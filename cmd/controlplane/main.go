@@ -34,9 +34,9 @@ func (cp *Controlplane) Start() error {
 	}
 
 	router := mux.NewRouter()
-	router.HandleFunc("/api/agents", cp.listAgents).Methods("GET")
-	router.HandleFunc("/api/agents/{id}/tasks", cp.createTask).Methods("POST")
-	router.HandleFunc("/api/tasks/{id}", cp.getTask).Methods("GET")
+	router.HandleFunc("/agents", cp.listAgents).Methods("GET")
+	router.HandleFunc("/agents/{id}/tasks", cp.createTask).Methods("POST")
+	router.HandleFunc("/tasks/{id}", cp.getTask).Methods("GET")
 
 	log.Println("Controlplane starting on :8080")
 	return http.ListenAndServe(":8080", router)
@@ -44,11 +44,11 @@ func (cp *Controlplane) Start() error {
 
 func (cp *Controlplane) handleAgentMessage(message *types.Message) {
 	switch message.Type {
-	case "register":
-		cp.handleAgentRegistration(message)
-	case "heartbeat":
+	case string(types.MessageTypeHeartbeat):
 		cp.handleHeartbeat(message)
-	case "task_result":
+	case string(types.MessageTypeRegister):
+		cp.handleAgentRegistration(message)
+	case string(types.MessageTypeTaskResult):
 		cp.handleTaskResult(message)
 	}
 }

@@ -1,31 +1,29 @@
 services:
   controlplane:
     container_name: server
-    image: ghcr.io/konfig/controlplane:latest
-    ports: 
+    build:
+      context: .
+      dockerfile: ./cmd/controlplane/Dockerfile
+    ports:
       - 10720:10720
     environment:
       - PORT=${SERVER_PORT}
-      - DATABASE_HOST=postgres
-      - DATABASE_USER=${DATABASE_USER}
-      - DATABASE_PASSWORD=${DATABASE_PASSWORD}
-      - DATABASE_NAME=${DATABASE_NAME}
-      - DATABASE_PORT=${DATABASE_PORT}
-      - DATABASE_SSL_MODE=${DATABASE_SSL_MODE}
     depends_on:
       database:
         condition: service_healthy
-    networks: 
+    networks:
       - controlplane
       - message-bus
 
   agent:
     container_name: agent
-    image: ghcr.io/konfig/agent:latest
-    ports: 
-      - 9647:9647
+    build:
+      context: .
+      dockerfile: ./cmd/agent/Dockerfile
+    ports:
+      - 6210:6210
     environment:
-      - PORT=${MONITOR_PORT}
+      - PORT=${AGENT_PORT}
     depends_on:
       database:
         condition: service_healthy
@@ -52,20 +50,20 @@ services:
       - postgres:/var/lib/postgresql/data
     environment:
       - POSTGRES_PASSWORD=${DATABASE_PASSWORD}
-      - POSTGRES_USER=${DATABASE_USER} 
+      - POSTGRES_USER=${DATABASE_USER}
       - POSTGRES_DB=${DATABASE_NAME}
     healthcheck:
-      test: [ 
+      test: [
         "CMD", "pg_isready",
         "-q",
-        "-U", "${DATABASE_USER}", 
-        "-d", "${DATABASE_NAME}" 
+        "-U", "${DATABASE_USER}",
+        "-d", "${DATABASE_NAME}"
       ]
       interval: 30s
       timeout: 60s
       retries: 5
-      start_period: 10s  
-    networks: 
+      start_period: 10s
+    networks:
       - controlplane
 
 networks:
