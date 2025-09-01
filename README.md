@@ -14,6 +14,4 @@ An infrastructure as code tool for configuration management.
 
 - **Message bus**: Communication between the Kontrolplane and Agents is facilitated by a high-performance message bus, which is central to the system’s scalability and reliability. The message bus enables asynchronous, reliable, and scalable exchange of commands, events, and state information. This decoupled design supports horizontal scaling, operational resilience, and real-time management of large distributed infrastructures.
 
-Communication between the Kontrolplane and Agents is facilitated by a high-performance message bus, ensuring asynchronous, reliable, and scalable exchange of commands, events, and state information. This decoupled design supports horizontal scaling, operational resilience, and real-time management of large distributed infrastructures.
-
 By utilizing Go’s strengths in performance and concurrency, Konfig delivers secure, efficient, and extensible configuration management suitable for both enterprise environments and open-source communities
