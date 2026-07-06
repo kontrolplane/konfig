@@ -1,14 +1,25 @@
 services:
   controlplane:
-    container_name: server
+    container_name: controlplane
     build:
       context: .
       dockerfile: ./cmd/controlplane/Dockerfile
     ports:
-      - 10720:10720
+      - ${SERVER_PORT}:${SERVER_PORT}
     environment:
       - PORT=${SERVER_PORT}
+      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - DATABASE_URL=postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@database:5432/${DATABASE_NAME}?sslmode=disable
+      - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID}
+      - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET}
+      - GITHUB_CALLBACK_URL=http://localhost:${SERVER_PORT}/authentication/github/callback
+      - FRONTEND_URL=http://localhost:${CLIENT_PORT}
+      - JWT_SIGNING_TOKEN=${JWT_SIGNING_TOKEN}
+      - JWT_TOKEN_EXPIRY=${JWT_TOKEN_EXPIRY}
+      - AGENT_TOKEN=${AGENT_TOKEN}
     depends_on:
+      messagebus:
+        condition: service_started
       database:
         condition: service_healthy
     networks:
@@ -17,24 +28,41 @@ services:
 
   agent:
     container_name: agent
+    hostname: konfig-agent
     build:
       context: .
       dockerfile: ./cmd/agent/Dockerfile
-    ports:
-      - 6210:6210
     environment:
-      - PORT=${AGENT_PORT}
+      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - AGENT_TOKEN=${AGENT_TOKEN}
+      - AGENT_FACTS=${AGENT_FACTS}
     depends_on:
-      database:
-        condition: service_healthy
+      - messagebus
     networks:
-      - controlplane
       - agent
       - message-bus
+
+  client:
+    container_name: client
+    image: node:26-alpine
+    working_dir: /app
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0 --port ${CLIENT_PORT}"
+    environment:
+      - VITE_API_URL=http://localhost:${SERVER_PORT}
+    volumes:
+      - ./client:/app
+      - /app/node_modules
+    ports:
+      - ${CLIENT_PORT}:${CLIENT_PORT}
+    depends_on:
+      - controlplane
+    networks:
+      - controlplane
 
   messagebus:
     container_name: nats
     image: nats:latest
+    command: ["--auth", "${NATS_TOKEN}"]
     ports:
       - 4222:4222
       - 8222:8222
@@ -44,8 +72,6 @@ services:
   database:
     container_name: postgres
     image: postgres:17.6
-    ports:
-      - 5432:5432
     volumes:
       - postgres:/var/lib/postgresql/data
     environment:
@@ -59,8 +85,8 @@ services:
         "-U", "${DATABASE_USER}",
         "-d", "${DATABASE_NAME}"
       ]
-      interval: 30s
-      timeout: 60s
+      interval: 5s
+      timeout: 5s
       retries: 5
       start_period: 10s
     networks:

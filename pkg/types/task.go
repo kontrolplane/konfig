@@ -1,5 +1,7 @@
 package types
 
+import "time"
+
 type TaskStatus string
 
 const (
@@ -10,11 +12,12 @@ const (
 )
 
 type Task struct {
-	ID       string                 `json:"id"`
-	AgentID  string                 `json:"agent_id"`
-	TaskType string                 `json:"task_type"`
-	Payload  map[string]interface{} `json:"payload"`
-	Status   TaskStatus             `json:"status"`
-	Result   string                 `json:"result,omitempty"`
-	Error    string                 `json:"error,omitempty"`
+	ID        string                 `json:"id"`
+	AgentID   string                 `json:"agent_id"`
+	TaskType  string                 `json:"task_type"`
+	Payload   map[string]interface{} `json:"payload"`
+	Status    TaskStatus             `json:"status"`
+	Result    string                 `json:"result,omitempty"`
+	Error     string                 `json:"error,omitempty"`
+	CreatedAt time.Time              `json:"created_at"`
 }

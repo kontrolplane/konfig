@@ -1,0 +1,284 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/kontrolplane/konfig/pkg/types"
+)
+
+// stateNode is one resource in a state run: its id, requisites, and how to
+// apply it. isService marks resources a watch requisite can refresh (restart).
+type stateNode struct {
+	id        string
+	require   []string
+	watch     []string
+	onchanges []string
+	apply     func(test bool) (bool, string, error)
+	isService bool
+	service   types.Service
+}
+
+// applyState runs a full state: it decodes the desired state from the task
+// payload, orders the resources by their requisites, applies them, and returns
+// a per-resource report. A truthy "test" flag makes it report what would change
+// without writing anything.
+func applyState(payload map[string]interface{}) (string, error) {
+
+	test, _ := payload["test"].(bool)
+
+	raw, ok := payload["state"]
+	if !ok {
+		return "", fmt.Errorf("state task is missing its state")
+	}
+
+	blob, err := json.Marshal(raw)
+	if err != nil {
+		return "", err
+	}
+
+	var desired types.DesiredState
+	err = json.Unmarshal(blob, &desired)
+	if err != nil {
+		return "", fmt.Errorf("decoding state: %w", err)
+	}
+
+	return runState(desired, test)
+}
+
+// runState orders the resources by requisite, applies each, and reports.
+func runState(desired types.DesiredState, test bool) (string, error) {
+
+	nodes := buildNodes(desired)
+
+	ordered, err := orderNodes(nodes)
+	if err != nil {
+		return "", err
+	}
+
+	changed := map[string]bool{}
+	failed := map[string]bool{}
+	lines := []string{}
+	anyFailed := false
+
+	for _, node := range ordered {
+
+		// A failed require dependency skips this resource.
+		blockedBy := firstFailedRequire(node, failed)
+		if blockedBy != "" {
+			failed[node.id] = true
+			anyFailed = true
+			lines = append(lines, fmt.Sprintf("%s: skipped (requisite %s failed)", node.id, blockedBy))
+			continue
+		}
+
+		// onchanges: only apply when a watched-for-change dependency changed.
+		if len(node.onchanges) > 0 && !anyChanged(node.onchanges, changed) {
+			lines = append(lines, fmt.Sprintf("%s: unchanged (no onchanges trigger)", node.id))
+			continue
+		}
+
+		didChange, message, err := node.apply(test)
+		if err != nil {
+			failed[node.id] = true
+			anyFailed = true
+			lines = append(lines, fmt.Sprintf("%s: failed (%v)", node.id, err))
+			continue
+		}
+
+		// watch: refresh a service when a watched dependency changed.
+		if node.isService && anyChanged(node.watch, changed) {
+			refreshed, refreshMessage, err := restartService(node.service, test)
+			if err != nil {
+				failed[node.id] = true
+				anyFailed = true
+				lines = append(lines, fmt.Sprintf("%s: failed (%v)", node.id, err))
+				continue
+			}
+			if refreshed {
+				didChange = true
+				message = refreshMessage
+			}
+		}
+
+		if didChange {
+			changed[node.id] = true
+		}
+		lines = append(lines, fmt.Sprintf("%s: %s", node.id, resultWord(didChange, message)))
+	}
+
+	report := strings.Join(lines, "\n")
+	if anyFailed {
+		return "", fmt.Errorf("%s", report)
+	}
+
+	return report, nil
+}
+
+func buildNodes(desired types.DesiredState) []*stateNode {
+
+	nodes := []*stateNode{}
+
+	for _, file := range desired.Files {
+		resource := file
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applyFileResource(resource, test) },
+		})
+	}
+
+	for _, pkg := range desired.Packages {
+		resource := pkg
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applyPackageResource(resource, test) },
+		})
+	}
+
+	for _, service := range desired.Services {
+		resource := service
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applyServiceResource(resource, test) },
+			isService: true,
+			service:   resource,
+		})
+	}
+
+	return nodes
+}
+
+// orderNodes returns the nodes in an order that respects every requisite (a
+// referenced resource is applied before the one that references it). It errors
+// on an unknown requisite reference or a dependency cycle.
+func orderNodes(nodes []*stateNode) ([]*stateNode, error) {
+
+	byId := map[string]*stateNode{}
+	for _, node := range nodes {
+		byId[node.id] = node
+	}
+
+	remaining := map[string]bool{}
+	for _, node := range nodes {
+		remaining[node.id] = true
+	}
+
+	dependencies := func(node *stateNode) []string {
+		combined := []string{}
+		combined = append(combined, node.require...)
+		combined = append(combined, node.watch...)
+		combined = append(combined, node.onchanges...)
+
+		for _, dependency := range combined {
+			if _, known := byId[dependency]; !known {
+				return nil
+			}
+		}
+		return combined
+	}
+
+	for _, node := range nodes {
+		if dependencies(node) == nil {
+			return nil, fmt.Errorf("resource %s references an unknown requisite", node.id)
+		}
+	}
+
+	ordered := []*stateNode{}
+	for len(remaining) > 0 {
+
+		progressed := false
+
+		// Walk nodes in declaration order and emit any whose dependencies are
+		// already satisfied, so independent resources keep a stable order.
+		for _, node := range nodes {
+			if !remaining[node.id] {
+				continue
+			}
+			if !dependenciesSatisfied(node, remaining) {
+				continue
+			}
+
+			ordered = append(ordered, node)
+			delete(remaining, node.id)
+			progressed = true
+		}
+
+		if !progressed {
+			return nil, fmt.Errorf("requisite cycle among resources")
+		}
+	}
+
+	return ordered, nil
+}
+
+func dependenciesSatisfied(node *stateNode, remaining map[string]bool) bool {
+
+	combined := []string{}
+	combined = append(combined, node.require...)
+	combined = append(combined, node.watch...)
+	combined = append(combined, node.onchanges...)
+
+	for _, dependency := range combined {
+		if remaining[dependency] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func firstFailedRequire(node *stateNode, failed map[string]bool) string {
+
+	for _, dependency := range node.require {
+		if failed[dependency] {
+			return dependency
+		}
+	}
+
+	return ""
+}
+
+func anyChanged(ids []string, changed map[string]bool) bool {
+
+	for _, id := range ids {
+		if changed[id] {
+			return true
+		}
+	}
+
+	return false
+}
+
+func resultWord(changed bool, message string) string {
+
+	if message != "" {
+		return message
+	}
+	return changedWord(changed)
+}
+
+// changedWord renders a boolean change result as the word used in reports.
+func changedWord(changed bool) string {
+
+	if changed {
+		return "changed"
+	}
+	return "unchanged"
+}
+
+// stringField reads a string value from an ad-hoc task payload.
+func stringField(payload map[string]interface{}, key string) string {
+
+	value, _ := payload[key].(string)
+	return value
+}

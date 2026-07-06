@@ -5,100 +5,160 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/kontrolplane/konfig/pkg/messagebus"
 	"github.com/kontrolplane/konfig/pkg/types"
+)
 
-	"github.com/google/uuid"
+const (
+	defaultNatsURL    = "nats://localhost:4222"
+	heartbeatInterval = 10 * time.Second
 )
 
 type Agent struct {
-	id   string
-	name string
-	mb   *messagebus.MessageBus
+	id         string
+	name       string
+	token      string
+	messageBus *messagebus.MessageBus
 }
 
-func NewAgent(id, name string, mb *messagebus.MessageBus) *Agent {
+// NewAgent creates an agent that communicates over the given message bus. The
+// token, when non-empty, is sent with register and heartbeat messages so the
+// controlplane can reject agents that do not share the secret.
+func NewAgent(id, name, token string, messageBus *messagebus.MessageBus) *Agent {
 	return &Agent{
-		id:   id,
-		name: name,
-		mb:   mb,
+		id:         id,
+		name:       name,
+		token:      token,
+		messageBus: messageBus,
 	}
 }
 
+// Start subscribes to controlplane messages, registers the agent, and blocks while heartbeating.
 func (a *Agent) Start() error {
+
 	log.Printf("Starting agent %s", a.id)
 
-	// Subscribe to controlplane messages
-	err := a.mb.SubscribeAgent(a.id, a.handleMessage)
+	err := a.messageBus.SubscribeAgent(a.id, a.handleMessage)
 	if err != nil {
 		return err
 	}
 
-	// Register with controlplane
 	a.register()
 
-	// Start heartbeat
 	go a.heartbeat()
 
-	// Keep running
 	select {}
 }
 
 func (a *Agent) register() {
+
 	message := &types.Message{
-		Type:    "register",
+		Type:    types.MessageTypeRegister,
 		AgentID: a.id,
 		Payload: map[string]interface{}{
-			"name": a.name,
+			"name":  a.name,
+			"token": a.token,
+			"facts": collectFacts(),
 		},
 		Timestamp: time.Now(),
 	}
 
-	a.mb.PublishToControlplane(message)
+	a.messageBus.PublishToControlplane(message)
+}
+
+const factsFilePath = "/etc/konfig/facts"
+
+// collectFacts gathers the facts this agent reports: operator-defined custom
+// facts (from the AGENT_FACTS env and an optional facts file) overlaid with the
+// built-in hostname/os/arch, which always win so they cannot be spoofed.
+func collectFacts() map[string]string {
+
+	facts := map[string]string{}
+
+	fileContents, err := os.ReadFile(factsFilePath)
+	if err == nil {
+		for key, value := range parseFacts(string(fileContents)) {
+			facts[key] = value
+		}
+	}
+
+	for key, value := range parseFacts(os.Getenv("AGENT_FACTS")) {
+		facts[key] = value
+	}
+
+	hostname, _ := os.Hostname()
+	facts["hostname"] = hostname
+	facts["os"] = runtime.GOOS
+	facts["arch"] = runtime.GOARCH
+
+	return facts
+}
+
+// parseFacts reads `key=value` facts separated by commas or newlines, ignoring
+// blank lines and entries without a key.
+func parseFacts(raw string) map[string]string {
+
+	facts := map[string]string{}
+
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '\n'
+	})
+
+	for _, field := range fields {
+		key, value, found := strings.Cut(field, "=")
+		if !found {
+			continue
+		}
+
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		facts[key] = strings.TrimSpace(value)
+	}
+
+	return facts
 }
 
 func (a *Agent) heartbeat() {
-	ticker := time.NewTicker(10 * time.Second)
+
+	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
 
 	for range ticker.C {
 		message := &types.Message{
-			Type:      "heartbeat",
-			AgentID:   a.id,
+			Type:    types.MessageTypeHeartbeat,
+			AgentID: a.id,
+			Payload: map[string]interface{}{
+				"name":  a.name,
+				"token": a.token,
+				"facts": collectFacts(),
+			},
 			Timestamp: time.Now(),
 		}
-		a.mb.PublishToControlplane(message)
+		a.messageBus.PublishToControlplane(message)
 	}
 }
 
 func (a *Agent) handleMessage(message *types.Message) {
 	switch message.Type {
-	case "task":
+	case types.MessageTypeTask:
 		a.executeTask(message)
 	}
 }
 
 func (a *Agent) executeTask(message *types.Message) {
-	taskData := message.Payload.(map[string]interface{})
-	taskType := taskData["task_type"].(string)
-	payload := taskData["payload"].(map[string]interface{})
 
 	log.Printf("Executing task %s", message.TaskID)
 
-	var result string
-	var err error
-
-	switch taskType {
-	case "shell":
-		result, err = a.runShellCommand(payload["command"].(string))
-	default:
-		err = fmt.Errorf("unknown task type: %s", taskType)
-	}
+	result, err := a.runTask(message)
 
 	resultMessage := &types.Message{
-		Type:      "task_result",
+		Type:      types.MessageTypeTaskResult,
 		AgentID:   a.id,
 		TaskID:    message.TaskID,
 		Timestamp: time.Now(),
@@ -114,33 +174,83 @@ func (a *Agent) executeTask(message *types.Message) {
 		}
 	}
 
-	a.mb.PublishToControlplane(resultMessage)
+	a.messageBus.PublishToControlplane(resultMessage)
+}
+
+func (a *Agent) runTask(message *types.Message) (string, error) {
+
+	taskData, ok := message.Payload.(map[string]interface{})
+	if !ok {
+		return "", fmt.Errorf("malformed task payload")
+	}
+
+	taskType, ok := taskData["task_type"].(string)
+	if !ok {
+		return "", fmt.Errorf("task is missing a task_type")
+	}
+
+	payload, ok := taskData["payload"].(map[string]interface{})
+	if !ok {
+		return "", fmt.Errorf("task is missing a payload")
+	}
+
+	switch taskType {
+	case "shell":
+		command, ok := payload["command"].(string)
+		if !ok {
+			return "", fmt.Errorf("shell task is missing a command")
+		}
+		return a.runShellCommand(command)
+	case "file":
+		return applyFile(payload)
+	case "package":
+		return applyPackage(payload)
+	case "service":
+		return applyService(payload)
+	case "state":
+		return applyState(payload)
+	default:
+		return "", fmt.Errorf("unknown task type: %s", taskType)
+	}
 }
 
 func (a *Agent) runShellCommand(command string) (string, error) {
-	cmd := exec.Command("sh", "-c", command)
-	output, err := cmd.CombinedOutput()
+
+	shellCommand := exec.Command("sh", "-c", command)
+
+	output, err := shellCommand.CombinedOutput()
 	return string(output), err
 }
 
 func main() {
+
+	hostname, _ := os.Hostname()
+
+	// The agent ID defaults to the hostname (salt-style minion id) so an agent
+	// keeps its identity — and its desired state — across restarts.
 	agentID := os.Getenv("AGENT_ID")
 	if agentID == "" {
-		agentID = uuid.New().String()
+		agentID = hostname
 	}
 
 	agentName := os.Getenv("AGENT_NAME")
 	if agentName == "" {
-		hostname, _ := os.Hostname()
 		agentName = hostname
 	}
 
-	mb, err := messagebus.NewMessageBus("nats://localhost:4222")
+	natsURL := os.Getenv("NATS_URL")
+	if natsURL == "" {
+		natsURL = defaultNatsURL
+	}
+
+	agentToken := os.Getenv("AGENT_TOKEN")
+
+	messageBus, err := messagebus.NewMessageBus(natsURL)
 	if err != nil {
 		log.Fatalf("Failed to connect to NATS: %v", err)
 	}
-	defer mb.Close()
+	defer messageBus.Close()
 
-	agent := NewAgent(agentID, agentName, mb)
+	agent := NewAgent(agentID, agentName, agentToken, messageBus)
 	log.Fatal(agent.Start())
 }

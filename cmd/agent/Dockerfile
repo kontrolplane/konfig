@@ -1,4 +1,4 @@
-FROM golang:1.24-alpine AS builder
+FROM golang:1.25-alpine AS builder
 
 WORKDIR /app
 
@@ -7,14 +7,12 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=linux go build -o controlplane cmd/controlplane/main.go
+RUN CGO_ENABLED=0 GOOS=linux go build -o agent ./cmd/agent
 
 FROM alpine:latest
 
 WORKDIR /workspace/agent/
 
 COPY --from=builder /app/agent .
-
-EXPOSE 6210
 
 CMD ["./agent"]

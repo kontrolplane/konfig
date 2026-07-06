@@ -1,0 +1,163 @@
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+CREATE TABLE IF NOT EXISTS agents (
+    id        TEXT PRIMARY KEY,
+    name      TEXT NOT NULL DEFAULT '',
+    status    TEXT NOT NULL,
+    last_seen TIMESTAMPTZ NOT NULL,
+    facts     JSONB NOT NULL DEFAULT '{}'
+);
+
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS facts JSONB NOT NULL DEFAULT '{}';
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id         TEXT PRIMARY KEY,
+    agent_id   TEXT NOT NULL,
+    task_type  TEXT NOT NULL,
+    payload    JSONB NOT NULL DEFAULT '{}',
+    status     TEXT NOT NULL,
+    result     TEXT NOT NULL DEFAULT '',
+    error      TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+CREATE TABLE IF NOT EXISTS desired_state (
+    agent_id  TEXT PRIMARY KEY,
+    resources JSONB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS organisations (
+    id UUID DEFAULT gen_random_uuid(),
+    name VARCHAR NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (id)
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id UUID DEFAULT gen_random_uuid(),
+    organisation_id UUID,
+    email VARCHAR UNIQUE NOT NULL,
+    first_name VARCHAR,
+    last_name VARCHAR,
+    avatar TEXT,
+    avatar_color TEXT,
+    role TEXT NOT NULL DEFAULT 'owner',
+    provider VARCHAR NOT NULL DEFAULT 'github',
+    provider_user_id VARCHAR,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (id),
+    FOREIGN KEY (organisation_id) REFERENCES organisations(id),
+    CONSTRAINT users_provider_unique UNIQUE (provider, provider_user_id)
+);
+
+CREATE TABLE IF NOT EXISTS teams (
+    id UUID DEFAULT gen_random_uuid(),
+    organisation_id UUID NOT NULL,
+    name VARCHAR NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (id),
+    FOREIGN KEY (organisation_id) REFERENCES organisations(id)
+);
+
+CREATE TABLE IF NOT EXISTS team_members (
+    team_id UUID NOT NULL,
+    user_id UUID NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (team_id, user_id),
+    FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS invitations (
+    id UUID DEFAULT gen_random_uuid(),
+    organisation_id UUID NOT NULL,
+    email VARCHAR NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member',
+    team_id UUID,
+    token VARCHAR NOT NULL UNIQUE,
+    invited_by_user_id UUID,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP NOT NULL,
+
+    PRIMARY KEY (id),
+    FOREIGN KEY (organisation_id) REFERENCES organisations(id),
+    FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_teams (
+    agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    team_id  UUID NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    PRIMARY KEY (agent_id, team_id)
+);
+
+CREATE INDEX IF NOT EXISTS agent_teams_team_id_idx ON agent_teams (team_id);
+
+-- An agent belongs to an organisation, resolved from its enrolment token.
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS organisation_id UUID;
+
+-- Per-organisation agent enrolment token (agents present it as AGENT_TOKEN).
+ALTER TABLE organisations ADD COLUMN IF NOT EXISTS agent_token TEXT;
+
+-- Profiles: named configuration documents applied to every agent their
+-- selector matches, within one organisation.
+CREATE TABLE IF NOT EXISTS profiles (
+    id              UUID DEFAULT gen_random_uuid(),
+    organisation_id UUID NOT NULL REFERENCES organisations(id),
+    name            VARCHAR NOT NULL,
+    selector        JSONB NOT NULL DEFAULT '{"requirements":[]}',
+    format          TEXT NOT NULL,
+    document        TEXT NOT NULL,
+    priority        INTEGER NOT NULL DEFAULT 0,
+    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (id)
+);
+
+CREATE INDEX IF NOT EXISTS profiles_organisation_id_idx ON profiles (organisation_id);
+
+-- Values: org-scoped data targeted at agents by selector, merged and exposed
+-- to config templates as the `value` variable.
+CREATE TABLE IF NOT EXISTS values (
+    id              UUID DEFAULT gen_random_uuid(),
+    organisation_id UUID NOT NULL REFERENCES organisations(id),
+    name            VARCHAR NOT NULL,
+    selector        JSONB NOT NULL DEFAULT '{"requirements":[]}',
+    data            JSONB NOT NULL DEFAULT '{}',
+    priority        INTEGER NOT NULL DEFAULT 0,
+    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (id)
+);
+
+CREATE INDEX IF NOT EXISTS values_organisation_id_idx ON values (organisation_id);
+
+-- Modules: reusable, parameterised config documents that profiles include.
+CREATE TABLE IF NOT EXISTS modules (
+    id              UUID DEFAULT gen_random_uuid(),
+    organisation_id UUID NOT NULL REFERENCES organisations(id),
+    name            VARCHAR NOT NULL,
+    format          TEXT NOT NULL,
+    document        TEXT NOT NULL,
+    parameters      JSONB NOT NULL DEFAULT '[]',
+    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (id),
+    UNIQUE (organisation_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS modules_organisation_id_idx ON modules (organisation_id);
+
+-- Profiles can include modules (with argument values).
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS includes JSONB NOT NULL DEFAULT '[]';

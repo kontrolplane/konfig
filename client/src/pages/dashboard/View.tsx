@@ -1,0 +1,349 @@
+import type { ReactNode } from 'react'
+import { Link } from '@tanstack/react-router'
+import { useQuery } from '@tanstack/react-query'
+import { Cell, Pie, PieChart } from 'recharts'
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  CircleOff,
+  Cpu,
+  MonitorCog,
+  Server,
+  Users,
+} from 'lucide-react'
+import { agentsQuery } from '@/lib/queries/agents'
+import { teamsQuery } from '@/lib/queries/teams'
+import { cn } from '@/lib/utils'
+import { DateTooltip } from '@/components/DateTooltip'
+import { Stat } from '@/components/Stat'
+import { StatusBadge } from '@/components/StatusBadge'
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  ChartContainer,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from '@/components/ui/chart'
+import { Skeleton } from '@/components/ui/skeleton'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+
+// Tally items by a string key, returning rows sorted most-common first.
+function countBy<T>(items: T[], key: (item: T) => string): { key: string; count: number }[] {
+  const counts = new Map<string, number>()
+
+  for (const item of items) {
+    const resolved = key(item)
+    counts.set(resolved, (counts.get(resolved) ?? 0) + 1)
+  }
+
+  return [...counts.entries()]
+    .map(([key, count]) => ({ key, count }))
+    .sort((a, b) => b.count - a.count)
+}
+
+// Categorical ramp: charts cycle the five --chart-* tokens so a slice's colour
+// is consistent by position across every breakdown. Semantic status colour
+// still lives in StatusBadge.
+const chartVar = (index: number) => `var(--chart-${(index % 5) + 1})`
+
+// AttachedRow joins its cells into one connected surface: a single Card outline
+// wrapping a hairline grid (gap-px over bg-border), so a row reads as one panel
+// split into cells rather than floating cards.
+function AttachedRow({ cols, children }: { cols: string; children: ReactNode }) {
+  return (
+    <Card className="overflow-hidden p-0">
+      <div className={cn('grid gap-px bg-border', cols)}>{children}</div>
+    </Card>
+  )
+}
+
+// A chart cell for use inside an AttachedRow: title, optional caption, and body.
+function Panel({
+  title,
+  description,
+  children,
+}: {
+  title: string
+  description?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <div className="flex flex-col bg-card">
+      <div className="px-5 pb-2 pt-4">
+        <h3 className="font-heading text-base font-medium leading-snug">{title}</h3>
+        <p className="text-xs text-muted-foreground">{description ?? ' '}</p>
+      </div>
+      <div className="px-5 pb-4">{children}</div>
+    </div>
+  )
+}
+
+// A donut breakdown, used for every distribution panel. Slices are coloured by
+// position via chartVar, with a wrapping legend beneath listing each category.
+function PieBreakdown({
+  title,
+  description,
+  rows,
+  unit = 'agents',
+}: {
+  title: string
+  description?: ReactNode
+  rows: { key: string; count: number }[]
+  unit?: string
+}) {
+  const config = { count: { label: unit } } satisfies ChartConfig
+
+  return (
+    <Panel title={title} description={description}>
+      {rows.length === 0 ? (
+        <p className="py-6 text-sm text-muted-foreground">no data.</p>
+      ) : (
+        <div className="-mt-2">
+          <ChartContainer config={config} className="mx-auto aspect-square max-h-[180px]">
+            <PieChart>
+              <ChartTooltip content={<ChartTooltipContent nameKey="key" hideLabel />} />
+              <Pie data={rows} dataKey="count" nameKey="key" innerRadius={45} strokeWidth={2}>
+                {rows.map((row, index) => (
+                  <Cell key={row.key} fill={chartVar(index)} />
+                ))}
+              </Pie>
+            </PieChart>
+          </ChartContainer>
+          <ul className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+            {rows.map((row, index) => (
+              <li key={row.key} className="flex items-center gap-1.5">
+                <span className="size-2 rounded-full" style={{ backgroundColor: chartVar(index) }} />
+                <span>{row.key}</span>
+                <span className="text-foreground">{row.count}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Panel>
+  )
+}
+
+function Header() {
+  return (
+    <p className="text-[13px] text-muted-foreground">
+      an overview of your agent fleet and its health.
+    </p>
+  )
+}
+
+export function View() {
+  const { data: agents, isLoading } = useQuery(agentsQuery())
+  const { data: teams } = useQuery(teamsQuery())
+
+  const list = agents ?? []
+  const total = list.length
+  const online = list.filter((agent) => agent.status === 'online').length
+  const offline = list.filter((agent) => agent.status === 'offline').length
+  const unreachable = list.filter((agent) => agent.status === 'unreachable').length
+
+  const healthPct = total ? Math.round((online / total) * 100) : 0
+  const teamCount = teams?.length ?? 0
+
+  const byStatus = countBy(list, (agent) => agent.status)
+  const byOperatingSystem = countBy(list, (agent) => agent.facts?.os || 'unknown')
+  const byArchitecture = countBy(list, (agent) => agent.facts?.arch || 'unknown')
+
+  const recent = [...list]
+    .sort((a, b) => +new Date(b.last_seen) - +new Date(a.last_seen))
+    .slice(0, 8)
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6">
+        <Header />
+        <Skeleton className="h-[112px] rounded-xl" />
+        <div className="grid gap-4 lg:grid-cols-3">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Skeleton key={i} className="h-[244px] rounded-xl" />
+          ))}
+        </div>
+        <Skeleton className="h-[220px] rounded-xl" />
+      </div>
+    )
+  }
+
+  if (total === 0) {
+    return (
+      <div className="space-y-6">
+        <Header />
+        <Card>
+          <CardContent className="flex flex-col items-center justify-center gap-4 py-16 text-center">
+            <div className="rounded-full bg-muted p-3 text-muted-foreground">
+              <Server className="size-6" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-foreground">no agents yet</p>
+              <p className="text-sm text-muted-foreground">
+                start one with <code>make up</code> and it will register itself here.
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-6">
+      <Header />
+
+      {offline + unreachable > 0 && (
+        <Link
+          to="/agents"
+          className="flex items-center gap-3 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive transition-colors hover:bg-destructive/10"
+        >
+          <AlertTriangle className="size-4 shrink-0" />
+          <span className="font-medium">
+            {offline + unreachable} of {total} {total === 1 ? 'agent' : 'agents'} not reporting
+          </span>
+          <span className="text-destructive/70">offline or unreachable.</span>
+          <ArrowRight className="ml-auto size-4" />
+        </Link>
+      )}
+
+      <AttachedRow cols="grid-cols-2 sm:grid-cols-4">
+        <Stat
+          label="agents"
+          value={total}
+          icon={<Server className="size-4" />}
+          sub={`${healthPct}% online`}
+          to="/agents"
+        />
+        <Stat
+          label="online"
+          value={online}
+          icon={<CheckCircle2 className="size-4" />}
+          sub={`${online} of ${total} reporting`}
+          to="/agents"
+        />
+        <Stat
+          label="offline"
+          value={offline}
+          icon={<CircleOff className="size-4" />}
+          to="/agents"
+        />
+        <Stat
+          label="unreachable"
+          value={unreachable}
+          icon={<AlertTriangle className="size-4" />}
+          alert={unreachable > 0}
+          to="/agents"
+        />
+      </AttachedRow>
+
+      <AttachedRow cols="grid-cols-2 sm:grid-cols-4">
+        <Stat
+          label="teams"
+          value={teamCount}
+          icon={<Users className="size-4" />}
+          sub="access groups"
+          size="compact"
+          to="/access/teams"
+        />
+        <Stat
+          label="operating systems"
+          value={byOperatingSystem.length}
+          icon={<MonitorCog className="size-4" />}
+          sub={byOperatingSystem.map((row) => row.key).join(', ') || '-'}
+          size="compact"
+        />
+        <Stat
+          label="architectures"
+          value={byArchitecture.length}
+          icon={<Cpu className="size-4" />}
+          sub={byArchitecture.map((row) => row.key).join(', ') || '-'}
+          size="compact"
+        />
+        <Stat
+          label="fleet health"
+          value={`${healthPct}%`}
+          icon={<CheckCircle2 className="size-4" />}
+          sub={`${online} online · ${offline + unreachable} down`}
+          size="compact"
+          alert={healthPct < 50}
+        />
+      </AttachedRow>
+
+      <AttachedRow cols="lg:grid-cols-3">
+        <PieBreakdown title="by status" rows={byStatus} />
+        <PieBreakdown
+          title="operating systems"
+          description={`${byOperatingSystem.length} ${byOperatingSystem.length === 1 ? 'os' : 'systems'} in the fleet`}
+          rows={byOperatingSystem}
+        />
+        <PieBreakdown
+          title="architectures"
+          description={`${byArchitecture.length} ${byArchitecture.length === 1 ? 'architecture' : 'architectures'}`}
+          rows={byArchitecture}
+        />
+      </AttachedRow>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <CardTitle>agents</CardTitle>
+          <CardAction>
+            <Link
+              to="/agents"
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+            >
+              view all
+              <ArrowRight className="size-3" />
+            </Link>
+          </CardAction>
+        </CardHeader>
+        <CardContent className="px-0">
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="px-6">name</TableHead>
+                <TableHead className="px-6">os / arch</TableHead>
+                <TableHead className="px-6">last seen</TableHead>
+                <TableHead className="px-6 text-right">status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {recent.map((agent) => (
+                <TableRow key={agent.id}>
+                  <TableCell className="px-6">
+                    <Link
+                      to="/agents/$agentId"
+                      params={{ agentId: agent.id }}
+                      className="font-medium hover:underline"
+                    >
+                      {agent.name}
+                    </Link>
+                  </TableCell>
+                  <TableCell className="px-6 text-muted-foreground">
+                    {agent.facts?.os && agent.facts?.arch
+                      ? `${agent.facts.os} / ${agent.facts.arch}`
+                      : '-'}
+                  </TableCell>
+                  <TableCell className="px-6 text-muted-foreground">
+                    <DateTooltip date={agent.last_seen} />
+                  </TableCell>
+                  <TableCell className="px-6 text-right">
+                    <StatusBadge status={agent.status} />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}

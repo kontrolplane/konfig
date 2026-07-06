@@ -1,16 +1,17 @@
 .PHONY: build run-controlplane run-agent
 
 build:
-	go build -o bin/controlplane cmd/controlplane/main.go
-	go build -o bin/agent cmd/agent/main.go
+	go build -o bin/controlplane ./cmd/controlplane
+	go build -o bin/agent ./cmd/agent
 
 run-controlplane:
-	go run cmd/controlplane/main.go
+	go run ./cmd/controlplane
 
 run-agent:
-	go run cmd/agent/main.go
+	go run ./cmd/agent
 
 up:
+	@test -f .env || cp .env.example .env
 	docker compose up --build
 
 down:

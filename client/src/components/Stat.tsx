@@ -1,0 +1,60 @@
+import type { ReactNode } from 'react'
+import { Link } from '@tanstack/react-router'
+import { cn } from '@/lib/utils'
+import { Skeleton } from '@/components/ui/skeleton'
+
+// One metric in a stat band: label, value, and a muted icon. Cells sit inside a
+// connected card's hairline grid (gap-px over bg-border), so the cell owns no
+// border of its own. `size` picks the headline band (2xl) or the compact detail
+// row (xl); the two share every other dimension so sibling bands read as kin.
+export function Stat({
+  label,
+  value,
+  icon,
+  sub,
+  to,
+  alert,
+  loading,
+  size = 'default',
+}: {
+  label: string
+  value: ReactNode
+  icon: ReactNode
+  sub?: ReactNode
+  to?: string
+  alert?: boolean
+  loading?: boolean
+  size?: 'default' | 'compact'
+}) {
+  const inner = (
+    <div
+      className={cn(
+        'flex h-full flex-col bg-card px-5 py-4',
+        size === 'default' && 'min-h-28',
+        to && 'transition-colors hover:bg-muted/40',
+      )}
+    >
+      <div className="flex items-center justify-between">
+        <span className="text-[11px] uppercase tracking-wider text-muted-foreground">{label}</span>
+        <span className={cn('text-muted-foreground', alert && 'text-destructive')}>{icon}</span>
+      </div>
+      <div
+        className={cn(
+          'mt-2.5 font-semibold tabular-nums',
+          size === 'default' ? 'text-2xl' : 'text-xl',
+          alert && 'text-destructive',
+        )}
+      >
+        {loading ? <Skeleton className="h-7 w-12" /> : value}
+      </div>
+      {sub && <p className="mt-1 text-xs text-muted-foreground">{sub}</p>}
+    </div>
+  )
+  return to ? (
+    <Link to={to} className="block h-full">
+      {inner}
+    </Link>
+  ) : (
+    inner
+  )
+}

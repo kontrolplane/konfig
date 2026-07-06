@@ -1,0 +1,218 @@
+import {
+  createRootRoute,
+  createRoute,
+  createRouter,
+  redirect,
+  Outlet,
+} from '@tanstack/react-router'
+import { currentAccount } from '@/lib/auth'
+import { Layout } from '@/components/Layout'
+import { Login } from '@/pages/Login'
+import { View as DashboardView } from '@/pages/dashboard/View'
+import { View as AgentsView } from '@/pages/agents/View'
+import { Layout as AgentLayout } from '@/pages/agents/$agentId/Layout'
+import { View as AgentOverview } from '@/pages/agents/$agentId/View'
+import { View as AgentTasks } from '@/pages/agents/$agentId/tasks/View'
+import { View as AgentState } from '@/pages/agents/$agentId/state/View'
+import { View as AgentApply } from '@/pages/agents/$agentId/apply/View'
+import { View as AgentRun } from '@/pages/agents/$agentId/run/View'
+import { View as AgentSettings } from '@/pages/agents/$agentId/settings/View'
+import { View as ProfilesView } from '@/pages/profiles/View'
+import { View as ProfileEditView } from '@/pages/profiles/Edit'
+import { View as ValuesView } from '@/pages/values/View'
+import { View as ValueEditView } from '@/pages/values/Edit'
+import { View as ModulesView } from '@/pages/modules/View'
+import { View as ModuleEditView } from '@/pages/modules/Edit'
+import { View as AccessOrganisationView } from '@/pages/access/organisation/View'
+import { View as AccessTeamsView } from '@/pages/access/teams/View'
+import { View as AccessUsersView } from '@/pages/access/users/View'
+import { View as AccountView } from '@/pages/account/View'
+import { View as InviteView } from '@/pages/invite/View'
+import { View as SettingsView } from '@/pages/settings/View'
+import { NotFound } from '@/pages/NotFound'
+
+// The root is a bare outlet; the app shell + auth gate live in the layout route
+// below, so /login and /invite/$token can render outside the shell.
+const rootRoute = createRootRoute({ component: () => <Outlet /> })
+
+const loginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/login',
+  component: Login,
+})
+
+// Public invitation preview: viewable signed-out (prompts sign-in to accept).
+const inviteRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/invite/$token',
+  component: InviteView,
+})
+
+// Pathless layout route: gates everything below it on the auth cookie and
+// renders the app shell. notFoundComponent keeps the 404 inside the shell for
+// signed-in users (signed-out visitors are redirected to login by beforeLoad).
+const appRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: 'app',
+  beforeLoad: () => {
+    if (!currentAccount()) throw redirect({ to: '/login' })
+  },
+  component: Layout,
+  notFoundComponent: NotFound,
+})
+
+const indexRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/',
+  component: DashboardView,
+})
+const agentsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/agents',
+  component: AgentsView,
+})
+// Detail is a layout (header + tabs) wrapping route-based tab children.
+const agentDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/agents/$agentId',
+  component: AgentLayout,
+})
+const agentOverviewRoute = createRoute({
+  getParentRoute: () => agentDetailRoute,
+  path: '/',
+  component: AgentOverview,
+})
+const agentTasksRoute = createRoute({
+  getParentRoute: () => agentDetailRoute,
+  path: 'tasks',
+  component: AgentTasks,
+})
+const agentStateRoute = createRoute({
+  getParentRoute: () => agentDetailRoute,
+  path: 'state',
+  component: AgentState,
+})
+const agentApplyRoute = createRoute({
+  getParentRoute: () => agentDetailRoute,
+  path: 'apply',
+  component: AgentApply,
+})
+const agentRunRoute = createRoute({
+  getParentRoute: () => agentDetailRoute,
+  path: 'run',
+  component: AgentRun,
+})
+const agentSettingsRoute = createRoute({
+  getParentRoute: () => agentDetailRoute,
+  path: 'settings',
+  component: AgentSettings,
+})
+const profilesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/profiles',
+  component: ProfilesView,
+})
+const profileNewRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/profiles/new',
+  component: ProfileEditView,
+})
+const profileEditRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/profiles/$profileId',
+  component: ProfileEditView,
+})
+const valuesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/values',
+  component: ValuesView,
+})
+const valueNewRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/values/new',
+  component: ValueEditView,
+})
+const valueEditRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/values/$valueId',
+  component: ValueEditView,
+})
+const modulesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/modules',
+  component: ModulesView,
+})
+const moduleNewRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/modules/new',
+  component: ModuleEditView,
+})
+const moduleEditRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/modules/$moduleId',
+  component: ModuleEditView,
+})
+const accessOrganisationRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/access/organisation',
+  component: AccessOrganisationView,
+})
+const accessTeamsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/access/teams',
+  component: AccessTeamsView,
+})
+const accessUsersRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/access/users',
+  component: AccessUsersView,
+})
+const accountRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/account',
+  component: AccountView,
+})
+const settingsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/settings',
+  component: SettingsView,
+})
+
+const routeTree = rootRoute.addChildren([
+  loginRoute,
+  inviteRoute,
+  appRoute.addChildren([
+    indexRoute,
+    agentsRoute,
+    agentDetailRoute.addChildren([
+      agentOverviewRoute,
+      agentTasksRoute,
+      agentStateRoute,
+      agentApplyRoute,
+      agentRunRoute,
+      agentSettingsRoute,
+    ]),
+    profilesRoute,
+    profileNewRoute,
+    profileEditRoute,
+    valuesRoute,
+    valueNewRoute,
+    valueEditRoute,
+    modulesRoute,
+    moduleNewRoute,
+    moduleEditRoute,
+    accessOrganisationRoute,
+    accessTeamsRoute,
+    accessUsersRoute,
+    accountRoute,
+    settingsRoute,
+  ]),
+])
+
+export const router = createRouter({ routeTree })
+
+declare module '@tanstack/react-router' {
+  interface Register {
+    router: typeof router
+  }
+}

@@ -1,0 +1,205 @@
+// Mirrors pkg/types (Go). Field names track the Go JSON tags, so keep them in
+// sync when a model changes.
+
+export type AgentStatus = 'online' | 'offline' | 'unreachable'
+
+export interface Agent {
+  id: string
+  name: string
+  status: AgentStatus
+  last_seen: string
+  // Facts the agent reports about its host: hostname, os, arch.
+  facts?: Record<string, string>
+}
+
+export type TaskStatus = 'pending' | 'running' | 'completed' | 'failed'
+
+export interface Task {
+  id: string
+  agent_id: string
+  task_type: string
+  payload: Record<string, unknown>
+  status: TaskStatus
+  result?: string
+  error?: string
+  created_at: string
+}
+
+// One file in an agent's desired state.
+export interface FileResource {
+  name: string
+  path: string
+  content: string
+  mode?: string
+  owner?: string
+  group?: string
+}
+
+// One package in an agent's desired state.
+export interface PackageResource {
+  name: string
+  ensure: 'present' | 'absent'
+}
+
+// One service in an agent's desired state.
+export interface ServiceResource {
+  name: string
+  ensure: 'running' | 'stopped'
+}
+
+// The full set of resources an agent should converge to.
+export interface DesiredState {
+  files: FileResource[]
+  packages: PackageResource[]
+  services: ServiceResource[]
+}
+
+export type ApplyFormat = 'hcl' | 'yaml'
+
+// A profile is a named, org-scoped config document with a selector that targets
+// agents by their facts. Field names track the Go JSON tags.
+export type SelectorOperator = 'equals' | 'not_equals' | 'matches' | 'in' | 'exists'
+
+export interface Requirement {
+  fact: string
+  operator: SelectorOperator
+  // `in` carries multiple values; the other value operators use `value`;
+  // `exists` uses neither.
+  value?: string
+  values?: string[]
+}
+
+// An empty requirements list matches all agents.
+export interface Selector {
+  requirements: Requirement[]
+}
+
+// A module included into a profile, referenced by the module's NAME, with the
+// args passed to its parameters (exposed to the module's document as params.<name>).
+export interface Include {
+  module: string
+  args: Record<string, string>
+}
+
+export interface Profile {
+  id: string
+  name: string
+  selector: Selector
+  format: ApplyFormat
+  document: string
+  priority: number
+  includes: Include[]
+  created_at: string
+  updated_at: string
+}
+
+// A value is org-scoped key/value data targeted at agents by a selector. Its
+// data is merged (highest priority wins) and exposed to config templates as
+// `value.<key>`. Mirrors the profile shape.
+export interface Value {
+  id: string
+  name: string
+  selector: Selector
+  data: Record<string, string>
+  priority: number
+  created_at: string
+  updated_at: string
+}
+
+// One named parameter of a module, with an optional default value.
+export interface ModuleParameter {
+  name: string
+  default?: string
+}
+
+// A module is a reusable, parameterized config bundle. Its document is rendered
+// with the agent's facts + value plus a `params.<name>` map.
+export interface Module {
+  id: string
+  name: string
+  format: ApplyFormat
+  document: string
+  parameters: ModuleParameter[]
+  created_at: string
+  updated_at: string
+}
+
+// Auth + access. Field names track the Go JSON tags (kontrolplane's surface).
+
+export type Role = 'owner' | 'admin' | 'member'
+
+// managers can change roles, remove members, manage teams and invitations.
+export const isManager = (role: Role | undefined) => role === 'owner' || role === 'admin'
+
+export interface User {
+  id: string
+  organisation_id: string
+  email: string
+  role: Role
+  first_name: string
+  last_name: string
+  avatar: string
+  avatar_color: string
+  provider: string
+  provider_user_id: string
+  created_at: string
+  updated_at: string
+}
+
+// The JWT payload decoded from the Authorization cookie. Only the fields the
+// client reads to render the current account; the server owns the rest.
+export interface Account {
+  id: string
+  organisation_id: string
+  email: string
+  role: Role
+  first_name: string
+  last_name: string
+  avatar: string
+  avatar_color: string
+}
+
+export interface Member {
+  user_id: string
+  email: string
+  first_name: string
+  last_name: string
+  role: Role
+  avatar: string
+}
+
+export interface Team {
+  id: string
+  name: string
+  member_count: number
+  created_at: string
+}
+
+// A team as returned for an agent's assignment (GET /agents/{id}/teams).
+export interface TeamRef {
+  id: string
+  name: string
+}
+
+export type InvitationStatus = 'pending' | 'accepted' | 'revoked' | 'expired'
+
+export interface Invitation {
+  id: string
+  organisation_name: string
+  email: string
+  role: Role
+  team_id: string | null
+  team_name: string | null
+  token: string
+  status: InvitationStatus
+  created_at: string
+  expires_at: string
+}
+
+// A page of results from a paginated list endpoint.
+export interface Page<T> {
+  items: T[]
+  total: number
+  page: number
+  limit: number
+}

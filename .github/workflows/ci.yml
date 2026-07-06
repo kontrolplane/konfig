@@ -1,0 +1,67 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test ./...
+      - name: gofmt
+        run: test -z "$(gofmt -l pkg cmd)"
+
+  client:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run lint
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: configure environment
+        run: cp .env.example .env
+      - name: start the stack
+        run: docker compose up --build -d
+      - name: wait for the controlplane
+        run: |
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null http://localhost:10720/health && exit 0
+            sleep 2
+          done
+          echo "controlplane did not become healthy" && docker compose logs && exit 1
+      - name: auth boundary is enforced (postgres mode)
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:10720/agents)
+          test "$code" = "401" || { echo "expected 401 got $code"; exit 1; }
+      - name: client serves
+        run: |
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null http://localhost:5173/ && exit 0
+            sleep 2
+          done
+          echo "client did not come up" && docker compose logs client && exit 1
+      - name: tear down
+        if: always()
+        run: docker compose down -v

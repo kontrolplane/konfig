@@ -33,3 +33,7 @@ go.work.sum
 
 # Build output
 bin
+
+
+# React
+node_modules/
