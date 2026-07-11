@@ -48,8 +48,11 @@ flowchart LR
 | state run / task dispatch | controlplane → agent | publish |
 | task result | agent → controlplane | publish |
 | artifact fetch (`konfig://`) | agent → controlplane | request / reply |
+| fleet events | controlplane → subscribers | publish (`events.<org>.<category>.<name>`) |
 
 File content for `source = "konfig://..."` resources rides the same NATS connection (request/reply on the `artifacts.get` subject), so agents never need an HTTP path back to the controlplane. See [File store](file-store.md).
+
+The controlplane publishes lifecycle, job, and state events on the `events.>` subject tree; `GET /events/stream` tails them and `konfig events` follows that. See [Events](events.md).
 
 ## Targeting model
 

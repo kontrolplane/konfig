@@ -24,6 +24,9 @@ import { View as ValuesView } from '@/pages/values/View'
 import { View as ValueEditView } from '@/pages/values/Edit'
 import { View as ModulesView } from '@/pages/modules/View'
 import { View as ModuleEditView } from '@/pages/modules/Edit'
+import { View as ReactorsView } from '@/pages/reactors/View'
+import { View as ReactorEditView } from '@/pages/reactors/Edit'
+import { View as EventsView } from '@/pages/events/View'
 import { View as FilesView } from '@/pages/files/View'
 import { View as AccessOrganisationView } from '@/pages/access/organisation/View'
 import { View as AccessTeamsView } from '@/pages/access/teams/View'
@@ -170,6 +173,26 @@ const moduleEditRoute = createRoute({
   path: '/modules/$moduleId',
   component: ModuleEditView,
 })
+const reactorsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/reactors',
+  component: ReactorsView,
+})
+const reactorNewRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/reactors/new',
+  component: ReactorEditView,
+})
+const reactorEditRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/reactors/$reactorId',
+  component: ReactorEditView,
+})
+const eventsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/events',
+  component: EventsView,
+})
 const filesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/files',
@@ -242,6 +265,10 @@ const routeTree = rootRoute.addChildren([
     modulesRoute,
     moduleNewRoute,
     moduleEditRoute,
+    reactorsRoute,
+    reactorNewRoute,
+    reactorEditRoute,
+    eventsRoute,
     filesRoute,
     accessOrganisationRoute,
     accessTeamsRoute,

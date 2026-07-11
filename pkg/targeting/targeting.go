@@ -79,6 +79,7 @@ func Merge(states []types.DesiredState) types.DesiredState {
 	merged.KernelModules = mergeKind(states, func(s types.DesiredState) []types.KernelModule { return s.KernelModules }, func(k types.KernelModule) string { return k.Name })
 	merged.Lines = mergeKind(states, func(s types.DesiredState) []types.LineInFile { return s.Lines }, func(l types.LineInFile) string { return l.Name })
 	merged.Blocks = mergeKind(states, func(s types.DesiredState) []types.BlockInFile { return s.Blocks }, func(b types.BlockInFile) string { return b.Name })
+	merged.Beacons = mergeKind(states, func(s types.DesiredState) []types.Beacon { return s.Beacons }, func(b types.Beacon) string { return b.Name })
 
 	return merged
 }

@@ -117,6 +117,52 @@ func (mb *MessageBus) RespondArtifacts(handler func(*types.ArtifactRequest) *typ
 	return err
 }
 
+// eventSubjectRoot is the root of the events.<org>.<category>.<name> subject
+// hierarchy every fleet event is published on.
+const eventSubjectRoot = "events"
+
+// eventOrgToken maps an org id to its subject token, using "none" for the empty
+// (auth-disabled) org so the subject always has a well-formed org segment.
+func eventOrgToken(orgID string) string {
+	if orgID == "" {
+		return "none"
+	}
+	return orgID
+}
+
+// eventSubject is the NATS subject an event is published on:
+// events.<org>.<category>.<name>, with "none" for the empty (auth-off) org.
+func eventSubject(event *types.Event) string {
+	return fmt.Sprintf("%s.%s.%s.%s", eventSubjectRoot, eventOrgToken(event.OrgID), event.Category, event.Name)
+}
+
+// PublishEvent publishes a fleet event on events.<org>.<category>.<name>.
+func (mb *MessageBus) PublishEvent(event *types.Event) error {
+	data, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	return mb.conn.Publish(eventSubject(event), data)
+}
+
+// SubscribeEvents delivers every event matching the subject pattern (e.g.
+// "events.>" for the whole fleet or "events.<org>.>" for one org) to the
+// handler, and returns a function that ends the subscription.
+func (mb *MessageBus) SubscribeEvents(pattern string, handler func(*types.Event)) (func(), error) {
+	sub, err := mb.conn.Subscribe(pattern, func(msg *nats.Msg) {
+		var event types.Event
+		if err := json.Unmarshal(msg.Data, &event); err != nil {
+			log.Printf("Error unmarshaling event: %v", err)
+			return
+		}
+		handler(&event)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return func() { sub.Unsubscribe() }, nil
+}
+
 func (mb *MessageBus) Close() {
 	if mb.conn != nil {
 		mb.conn.Close()

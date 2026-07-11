@@ -326,6 +326,35 @@ export interface GitSource {
   updated_at: string
 }
 
+// A reactor action kind.
+export type ReactorAction = 'converge' | 'run' | 'webhook'
+
+// A reactor: an org-scoped rule that fires an action when a fleet event matches
+// its pattern. An empty category or event is a wildcard for that field.
+export interface Reactor {
+  id: string
+  name: string
+  category: string
+  event: string
+  action: ReactorAction
+  function?: string
+  args?: Record<string, unknown>
+  webhook_url?: string
+  created_at: string
+  updated_at: string
+}
+
+// A fleet event as delivered over the events stream.
+export interface FleetEvent {
+  id: string
+  org_id?: string
+  category: string
+  name: string
+  agent_id?: string
+  data?: Record<string, unknown>
+  timestamp: string
+}
+
 // A page of results from a paginated list endpoint.
 export interface Page<T> {
   items: T[]

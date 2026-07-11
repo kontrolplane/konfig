@@ -44,7 +44,22 @@ func applyState(payload map[string]interface{}) (string, error) {
 		return "", fmt.Errorf("decoding state: %w", err)
 	}
 
-	return runState(desired, test)
+	// A dry run reports what resources would change; it does not reconfigure the
+	// live beacon watchers.
+	if !test && activeBeacons != nil {
+		activeBeacons.configure(desired.Beacons)
+	}
+
+	report, err := runState(desired, test)
+	if err == nil && len(desired.Beacons) > 0 {
+		summary := fmt.Sprintf("beacons: %d configured", len(desired.Beacons))
+		if report == "" {
+			report = summary
+		} else {
+			report = summary + "\n" + report
+		}
+	}
+	return report, err
 }
 
 // runState orders the resources by requisite, applies each, and reports.

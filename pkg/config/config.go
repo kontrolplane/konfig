@@ -41,6 +41,17 @@ type hclRoot struct {
 	KernelModules []hclKernelModule `hcl:"kernel_module,block"`
 	Lines         []hclLineInFile   `hcl:"line_in_file,block"`
 	Blocks        []hclBlockInFile  `hcl:"block_in_file,block"`
+	Beacons       []hclBeacon       `hcl:"beacon,block"`
+}
+
+type hclBeacon struct {
+	Name       string `hcl:"name,label"`
+	Type       string `hcl:"type"`
+	Path       string `hcl:"path,optional"`
+	Service    string `hcl:"service,optional"`
+	Mountpoint string `hcl:"mountpoint,optional"`
+	Threshold  int    `hcl:"threshold,optional"`
+	Interval   int    `hcl:"interval,optional"`
 }
 
 type hclFile struct {
@@ -312,6 +323,28 @@ func validate(state types.DesiredState) error {
 		}
 	}
 
+	for _, beacon := range state.Beacons {
+		switch beacon.Type {
+		case "file":
+			if beacon.Path == "" {
+				return fmt.Errorf("beacon %q (file) needs a path", beacon.Name)
+			}
+		case "service":
+			if beacon.Service == "" {
+				return fmt.Errorf("beacon %q (service) needs a service", beacon.Name)
+			}
+		case "disk":
+			if beacon.Mountpoint == "" {
+				return fmt.Errorf("beacon %q (disk) needs a mountpoint", beacon.Name)
+			}
+			if beacon.Threshold <= 0 || beacon.Threshold > 100 {
+				return fmt.Errorf("beacon %q (disk) needs a threshold between 1 and 100", beacon.Name)
+			}
+		default:
+			return fmt.Errorf("beacon %q has invalid type %q (want file, service, or disk)", beacon.Name, beacon.Type)
+		}
+	}
+
 	return nil
 }
 
@@ -480,6 +513,18 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Marker:     block.Marker,
 			Ensure:     orDefault(block.Ensure, defaultPresentEnsure),
 			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, Onchanges: block.Onchanges},
+		})
+	}
+
+	for _, block := range root.Beacons {
+		state.Beacons = append(state.Beacons, types.Beacon{
+			Name:       block.Name,
+			Type:       block.Type,
+			Path:       block.Path,
+			Service:    block.Service,
+			Mountpoint: block.Mountpoint,
+			Threshold:  block.Threshold,
+			Interval:   block.Interval,
 		})
 	}
 

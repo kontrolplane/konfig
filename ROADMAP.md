@@ -1,31 +1,29 @@
 # roadmap
 
+konfig aims to cover the remote-execution and configuration-management workflows teams rely on day to day, and be fast doing it. three pillars, in order:
+
+1. **fleet control**: remote execution, events/reactors, orchestration, states, file server. the configuration-management core.
+2. **reach**: agentless ssh mode, encrypted secrets, a CLI-first workflow.
+3. **quick**: every fleet operation is parallel by construction (NATS fan-out, no ssh loop), no-op converges are near-free, and speed is a measured, CI-enforced number: not a slogan.
+
 ## done
 
-- [x] working compose stack (controlplane, agent, nats, postgres) — `make up` works on a fresh clone
-- [x] hardened message handling — malformed messages are dropped, not panics; agents flip offline after missed heartbeats
+- [x] working compose stack (controlplane, agent, nats, postgres): `make up` works on a fresh clone
+- [x] hardened message handling: malformed messages are dropped, not panics; agents flip offline after missed heartbeats
 - [x] postgres persistence behind a `Storage` interface (in-memory kept for dev/tests)
 - [x] declarative `file` resource with idempotent check-then-apply on the agent
-- [x] config formats: HCL (bake-style blocks) and Jinja-templated YAML (salt-style)
-- [x] fact-based targeting via **profiles**: org-scoped config documents with a
-  **selector** (requirements over agent facts — `equals`/`not_equals`/`matches`/`in`/`exists`)
-  matched at converge time; per-agent apply layered on top as an override. Agents
-  enrol into an org with its agent token. (salt top-file / grain-match equivalent)
-- [x] **state requisites** — `require`/`watch`/`onchanges` between resources; converge
-  dispatches one ordered state run per agent, the agent topo-sorts and propagates
-  change (a watch restarts a service). (salt requisites)
-- [x] **value** — org-scoped data targeted by selector, merged and exposed to
-  config templates as `value.<key>`. HCL is now Jinja-rendered too. (salt value)
-- [x] **dry-run** — `test` state runs report what would change without writing;
-  per-agent and per-profile (fleet preview). (salt test=True)
-- [x] **modules** — reusable parameterised config bundles profiles include with
-  args, rendered with a `params.<name>` map. (salt modules)
+- [x] config format: HCL (bake-style blocks), evaluated natively — facts, values, and module params are exposed as HCL variables (`${hostname}`)
+- [x] fact-based targeting via **profiles**: org-scoped config documents with a **selector** (requirements over agent facts — `equals`/`not_equals`/`matches`/`in`/`exists`) matched at converge time; per-agent apply layered on top as an override. Agents enrol into an org with its agent token.
+- [x] **state requisites** — `require`/`watch`/`onchanges` between resources; converge dispatches one ordered state run per agent, the agent topo-sorts and propagates change (a watch restarts a service).
+- [x] **value** — org-scoped data targeted by selector, merged and exposed to config documents as `value.<key>`.
+- [x] **dry-run** — `test` state runs report what would change without writing; per-agent and per-profile (fleet preview).
+- [x] **modules** — reusable parameterised config bundles profiles include with args, rendered with a `params.<name>` map.
 
 ## next
 
 ### 1. desired state + reconciliation
 - [x] store parsed resources per agent in postgres (`desired_state` table)
-- [x] re-issue desired state when an agent reconnects (agent ID defaults to hostname, salt-style, so identity survives restarts)
+- [x] re-issue desired state when an agent reconnects (agent ID defaults to hostname, so identity survives restarts)
 - [x] periodic drift check: desired state re-applied every 5 minutes, reports changed/unchanged
 - [x] `GET /agents/{id}/state` to inspect an agent's desired state
 
@@ -36,7 +34,7 @@
 
 ### 3. template variables (facts)
 - [x] agents report facts (hostname, os, arch) with registration/heartbeat
-- [x] facts become the Jinja render context (`{{ hostname }}`)
+- [x] facts become HCL variables (`${hostname}`)
 - [x] operator-supplied vars in the apply request (`?vars=<json>`, value-style; overlaid on facts)
 
 ### 4. github auth + org/teams/users (ported from kontrolplane)
@@ -66,6 +64,85 @@
 - [x] CI: GitHub Actions — backend build/vet/test/gofmt, client typecheck/build/lint, compose e2e smoke (health + auth boundary + client up)
 - [x] `GET /agents/{id}/tasks` task history endpoint (+ `GET /agents/{id}`, CORS for the client)
 
+## phase 1 — fleet remote execution
+
+today one-off commands go to a single agent by id. the daily driver is one command against a whole fleet — `konfig run --fact role=web command '...'` — with results streaming back.
+
+- [x] targeted execution: `POST /run` with a selector (same requirements language as profiles) + a function; controlplane fans out over NATS to every matching online agent, org-scoped when auth is on
+- [x] execution functions: `ping`, `command`, `package`, `converge` (re-apply desired state now) — names match the UI vocabulary; each maps onto the agent's existing task types, no new plumbing
+- [x] more functions: `service` (reuses the agent's `service` verb) and `file` read (new `file_read` verb: read-only content fetch across the fleet)
+- [x] a **job** aggregates the fan-out: job id, per-agent results derived from the tasks, completion summary (`returned`/`total`/`complete`); `GET /jobs`, `GET /jobs/{id}`
+- [x] streaming results — `GET /jobs/{id}/stream` (SSE): a `result` event per agent as it returns, then a `done` event with the full report. Polls storage, no controlplane-internal pub/sub
+- [x] batch execution: `batch: 10%` or `batch: 5` — rolling fan-out that dispatches a wave, waits for it to return, then the next
+- [x] timeouts + partial results: a job fixes its target count at dispatch, so it completes with `returned/total`; offline agents get a failed "agent offline" task up front, so the job never waits on an agent that will never answer
+
+## phase 2 — CLI (the API is curl-first; the CLI makes it ergonomic)
+
+- [x] `konfig` binary (`cmd/konfig`, stdlib `flag` + `net/http`, no new deps) talking to the controlplane API; endpoint/token from `--flags`, `KONFIG_*` env, or `~/.config/konfig/config.json`. Auth is the JWT sent as the `Authorization` cookie, so no controlplane changes were needed
+- [x] `konfig run --fact role=web package traefik` — targeted execution; `--fact key=value` (repeatable, ANDs; glob → matches, else equals), `-batch`, and live results streamed from the job's SSE endpoint
+- [x] `konfig apply -f config.hcl --agent <id>` / `--profile <name>` — push state (profile resolved by name, converged now)
+- [x] `konfig state <agent>`, `konfig agents`, `konfig jobs [id]` — inspect
+- [x] `konfig test --agent <id> | --profile <name>` — dry-run; polls the task and prints the agent's per-resource "would change" report (not yet a unified diff)
+- [x] shell completion (`konfig completion bash`) + `-o json` on every command
+
+## phase 3 — more state modules (breadth = adoption)
+
+each idempotent check-then-apply like the existing three; ordered by how often they appear in real config trees:
+
+- [x] `cmd` resource with `creates` / `unless` / `onlyif` guards — the escape hatch that makes everything else optional
+- [x] `user` + `group` (present/absent, uid/gid, shell, home, authorized keys)
+- [x] `cron` (managed crontab entries, keyed by name)
+- [x] `file` growth: `ensure = "directory" | "symlink" | "absent"`, `recurse` for directories (`source` from the file server still waits on phase 4)
+- [x] `git` (clone/checkout a repo to a path at a rev) — code deploys
+- [x] `archive` (fetch + extract tarball, sha256-verified, zip-slip guarded)
+- [x] `sysctl`, `mount`, `kernel_module` — one "read current / write desired" pattern each (runtime state only; no sysctl.d/fstab persistence yet)
+- [x] `line_in_file` / `block_in_file` — manage a line or a marked block inside an existing file, idempotent in place
+
+## phase 4 — file server + git source (stop inlining file content)
+
+- [x] controlplane file store: org-scoped, sha256-hashed artifacts (`PUT`/`GET`/`DELETE /files/{name}`, `GET /files` to list); `file` resources reference `source = "konfig://motd"`, resolved in `dispatchStateRun` before the state goes out over NATS. auth-mode only (like profiles/values); unresolvable sources are dropped, not applied empty. exposed in the CLI (`konfig files`) and the web client (files page)
+- [x] agent-side cache by hash — a static source is dispatched as a hash reference (`source_hash`), not inlined content; the agent fetches it from the controlplane **over NATS request/reply** (`artifacts.get` subject, org-agent-token auth in the request payload) and caches it under `~/.cache/konfig/artifacts`, verifying sha256. one transport, no extra port or agent→controlplane HTTP reachability requirement (like Salt's file server over its minion connection). an unchanged converge is a cache hit and transfers nothing (quick pillar). ponytail: content rides NATS, bounded by `max_payload` (1 MB) — JetStream Object Store is the upgrade path if multi-MB artifacts ever appear
+- [x] **git source**: an org points at a git repo (`PUT /git-source`, `POST /git-source/sync`); a 2-minute poll loop shallow-clones it and syncs the repo's `files/` directory into the file store, keyed by relative path. CLI (`konfig git-source`) + web client. ponytail: additive (removed files aren't pruned), poll only (no webhook), and **files/ only** — syncing profiles/modules from git needs a manifest to carry their selectors/params, deferred
+- [x] per-host values live in the HCL document now that config is HCL-native (`content = "...${hostname}..."`), so sourced files are served **verbatim** — content-addressed and cacheable — rather than rendered server-side. (An earlier `template = true` Jinja-rendered source was dropped with the move to HCL.)
+
+## phase 5 — events, beacons, reactors
+
+- [x] event bus made first-class: agent lifecycle (registered/online/offline/deregistered), job returns, and state-run results published on `events.<org>.<category>.<name>` NATS subjects; `konfig events` tails them over SSE (`GET /events/stream`), and a live events page in the web client. best-effort, live-only (no replay); JetStream is the upgrade path
+- [x] **beacons**: agent-side watchers config'd via the desired-state channel (a `beacon` HCL block) — `file` changed, `service` down/up, `disk` above threshold, plus an automatic `agent_booted`. edge-triggered (baseline-then-transition), per-beacon poll interval; the agent reports them to the controlplane, which republishes them org-scoped
+- [x] **reactors**: org-scoped controlplane rules mapping an event pattern (`category`/`event`, wildcards) → an action (`converge` the agent, `run` a function, call a `webhook`). CRUD via API, `konfig reactors`, and the web client; converge/run debounced per reactor+agent as a runaway-loop backstop
+- [x] the flagship demo (`demo/`, `docs/demo.md`): beacon sees traefik die → reactor re-converges → service restarted, all hands-free — measured ~60 ms–1.2 s, bounded by the 1 s beacon poll
+
+## phase 6 — orchestration (multi-agent ordered workflows)
+
+- [ ] orchestration runs: an ordered document of steps, each step = a targeted state apply or execution function, with `require` between steps and fail-fast/continue policy
+- [ ] cross-host ordering: "migrate db on `role:db`, then rolling-restart `role:web` in batches of 25%" — the cross-host sequencing real deploys need
+- [ ] step gates: proceed only if all targets in the previous step succeeded
+- [ ] scheduled runs: cron-expression schedule for a state apply, function, or orchestration
+
+## phase 7 — secrets
+
+- [ ] encrypted values: sealed with an org key at rest, decrypted only at render time; API never returns plaintext
+- [ ] secrets never land in task history or logs — redaction at the report layer
+- [ ] external lookup hook (`value from env/file`, later vault/SSM) — one interface, providers as demand arrives
+
+## phase 8 — agentless ssh mode
+
+- [ ] ssh executor in the controlplane: for hosts without an agent, connect over ssh, push a static thin-applier binary (the agent's converge code compiled standalone), run the state, collect the report
+- [ ] ssh inventory: hosts + keys stored per org, facts gathered on first connect, same selectors/profiles/values apply — one config tree, two transports
+- [ ] `konfig run`/`apply` transparently mix agent and ssh targets
+
+## quick — the standing performance pillar (applies to every phase)
+
+- [ ] benchmark harness: N simulated agents in one process against a real controlplane + NATS; measure fan-out latency, converge throughput, no-op converge cost. numbers in the README, regressions fail CI
+- [ ] no-op converge is near-free: agent hashes rendered desired state, skips the full check pass when hash + facts are unchanged since last clean run
+- [ ] partial converge: controlplane diffs old/new desired state and dispatches only changed resources (with their requisite closure)
+- [ ] first-result latency: streaming returns (phase 1) so `konfig run` shows the first agent in milliseconds
+- [ ] agent stays tiny: single static binary, low idle memory, one NATS connection — publish the numbers alongside a baseline
+
+## sequencing
+
+phases 1–2 first (remote execution + CLI): they make konfig *usable* day to day, and everything later (orchestration steps, reactor actions, ssh transport) reuses the job/fan-out machinery built there. 3–4 next for breadth, 5–6 for the event-driven and orchestration features, 7–8 to reach hosts that run no agent. quick is not a phase — each phase lands with its benchmark.
+
 ## deliberately skipped (until demand)
 
-web UI, RBAC, HA controlplane, salt state-module compatibility, migration tooling (single schema file suffices until a second migration)
+RBAC beyond org roles, HA controlplane, state-module *source* compatibility with other tools (we match concepts, not their YAML), windows agents, migration tooling (single schema file suffices until a second migration), a plugin system (in-tree resources until a third party actually asks)

@@ -222,6 +222,33 @@ block_in_file "traefik-hosts" {
 }
 ```
 
+### `beacon`
+
+Configure an agent-side watcher that emits a [fleet event](events.md) on a state
+transition. Beacons are not converged like resources; they configure what the
+agent watches. `interval` (seconds, default 10) sets the poll cadence.
+
+```hcl
+beacon "traefik-down" {
+  type     = "service"
+  service  = "traefik"
+  interval = 1
+}
+
+beacon "config-changed" {
+  type = "file"
+  path = "/etc/traefik/traefik.yml"
+}
+
+beacon "root-disk" {
+  type       = "disk"
+  mountpoint = "/"
+  threshold  = 90
+}
+```
+
+See [Beacons](events.md#beacons) for the event each type emits.
+
 ## Desired state, drift, and dry-run
 
 An applied document becomes the agent's **desired state**: persisted, re-issued on reconnect, and re-converged periodically to repair drift.

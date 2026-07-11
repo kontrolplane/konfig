@@ -80,3 +80,21 @@ func TestMergeLaterWins(t *testing.T) {
 		t.Errorf("packages = %+v, want the base curl carried through", merged.Packages)
 	}
 }
+
+// Beacons must survive the merge, or they would be dropped on every re-converge
+// and agent restart even though the manual apply stored them.
+func TestMergeCarriesBeacons(t *testing.T) {
+
+	profile := types.DesiredState{
+		Beacons: []types.Beacon{{Name: "disk", Type: "disk", Mountpoint: "/", Threshold: 90}},
+	}
+	manual := types.DesiredState{
+		Beacons: []types.Beacon{{Name: "traefik", Type: "service", Service: "traefik"}},
+	}
+
+	merged := Merge([]types.DesiredState{profile, manual})
+
+	if len(merged.Beacons) != 2 {
+		t.Fatalf("got %d beacons, want 2 (both layers carried through)", len(merged.Beacons))
+	}
+}

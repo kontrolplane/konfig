@@ -9,6 +9,7 @@ const (
 	MessageTypeRegister   MessageType = "register"
 	MessageTypeTask       MessageType = "task"
 	MessageTypeTaskResult MessageType = "task_result"
+	MessageTypeEvent      MessageType = "event"
 )
 
 type Message struct {

@@ -259,6 +259,11 @@ func main() {
 	// hash from the controlplane over NATS request/reply, cached locally.
 	activeFileSource = newFileSource(messageBus, agentToken)
 
+	// The beacon manager watches what the desired state configures and emits
+	// beacon events to the controlplane.
+	activeBeacons = newBeaconManager(messageBus, agentID, agentToken)
+	go activeBeacons.start()
+
 	agent := NewAgent(agentID, agentName, agentToken, messageBus)
 	log.Fatal(agent.Start())
 }

@@ -207,3 +207,23 @@ CREATE TABLE IF NOT EXISTS git_sources (
 
 -- Profiles can include modules (with argument values).
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS includes JSONB NOT NULL DEFAULT '[]';
+
+-- Reactors map a fleet event pattern to an action (converge / run / webhook).
+CREATE TABLE IF NOT EXISTS reactors (
+    id              UUID DEFAULT gen_random_uuid(),
+    organisation_id UUID NOT NULL REFERENCES organisations(id),
+    name            VARCHAR NOT NULL,
+    category        VARCHAR NOT NULL DEFAULT '',
+    event           VARCHAR NOT NULL DEFAULT '',
+    action          VARCHAR NOT NULL,
+    function        VARCHAR NOT NULL DEFAULT '',
+    args            JSONB NOT NULL DEFAULT '{}',
+    webhook_url     VARCHAR NOT NULL DEFAULT '',
+    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (id),
+    UNIQUE (organisation_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS reactors_organisation_id_idx ON reactors (organisation_id);

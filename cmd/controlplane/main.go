@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kontrolplane/konfig/pkg/config"
@@ -60,6 +62,12 @@ type Controlplane struct {
 	// authentication is disabled and every route is served without a session.
 	authDB     *sql.DB
 	authConfig variables.ServerServiceConfiguration
+
+	// reactorFired debounces converge/run reactor actions per reactor+agent, so a
+	// misconfigured reactor (e.g. one that converges on a state result, which
+	// itself produces a state result) cannot spin into a runaway loop.
+	reactorMu    sync.Mutex
+	reactorFired map[string]time.Time
 }
 
 // NewControlplane creates a controlplane backed by the given storage and message bus.
@@ -127,6 +135,9 @@ func (cp *Controlplane) Start(port string) error {
 	go cp.watchTaskTimeouts()
 	if cp.authDB != nil {
 		go cp.watchGitSources()
+		if err := cp.startReactorEngine(); err != nil {
+			return err
+		}
 	}
 
 	router := cp.buildRouter()
@@ -225,6 +236,12 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/git-source", handlers.DeleteGitSource(db)).Methods("DELETE")
 	protected.HandleFunc("/git-source/sync", cp.syncGitSourceNow).Methods("POST")
 
+	protected.HandleFunc("/reactors", handlers.ListReactors(db)).Methods("GET")
+	protected.HandleFunc("/reactors", handlers.CreateReactor(db)).Methods("POST")
+	protected.HandleFunc("/reactors/{id}", handlers.GetReactor(db)).Methods("GET")
+	protected.HandleFunc("/reactors/{id}", handlers.UpdateReactor(db)).Methods("PATCH")
+	protected.HandleFunc("/reactors/{id}", handlers.DeleteReactor(db)).Methods("DELETE")
+
 	protected.HandleFunc("/organisation/agent-token", handlers.GetAgentToken(db)).Methods("GET")
 	protected.HandleFunc("/organisation/agent-token", handlers.RegenerateAgentToken(db)).Methods("POST")
 
@@ -248,6 +265,7 @@ func (cp *Controlplane) registerAgentRoutes(router *mux.Router) {
 	router.HandleFunc("/jobs", cp.listJobs).Methods("GET")
 	router.HandleFunc("/jobs/{id}", cp.getJob).Methods("GET")
 	router.HandleFunc("/jobs/{id}/stream", cp.streamJob).Methods("GET")
+	router.HandleFunc("/events/stream", cp.streamEvents).Methods("GET")
 }
 
 // corsMiddleware allows the browser client to call the API from another origin.
@@ -281,6 +299,16 @@ func (cp *Controlplane) watchAgentLiveness() {
 	for range ticker.C {
 		cutoff := time.Now().Add(-agentOfflineAfter)
 
+		// Emit an offline event for each agent about to flip, before the bulk
+		// mark, so the events name the agents that went away.
+		if agents, err := cp.storage.ListAgents(); err == nil {
+			for _, agent := range agents {
+				if agent.Status == types.AgentStatusOnline && agent.LastSeen.Before(cutoff) {
+					cp.emitEvent("agent", "offline", agent.ID, agent.OrganisationID, nil)
+				}
+			}
+		}
+
 		err := cp.storage.MarkStaleAgentsOffline(cutoff)
 		if err != nil {
 			log.Printf("Failed to mark stale agents offline: %v", err)
@@ -309,6 +337,37 @@ func (cp *Controlplane) watchTaskTimeouts() {
 	}
 }
 
+// orgToken renders an org id as an event subject token, empty for the nil org.
+func orgToken(orgID uuid.UUID) string {
+	if orgID == uuid.Nil {
+		return ""
+	}
+	return orgID.String()
+}
+
+// emitEvent publishes a fleet event on the org's events subject. A failure to
+// publish is logged, not fatal: events are a notification stream, not a
+// system-of-record.
+func (cp *Controlplane) emitEvent(category, name, agentID string, orgID uuid.UUID, data map[string]interface{}) {
+	// Events are best-effort: with no message bus (unit tests) there is nothing
+	// to publish to, and a fleet event is never worth a panic.
+	if cp.messageBus == nil {
+		return
+	}
+	event := &types.Event{
+		ID:        uuid.New().String(),
+		OrgID:     orgToken(orgID),
+		Category:  category,
+		Name:      name,
+		AgentID:   agentID,
+		Data:      data,
+		Timestamp: time.Now(),
+	}
+	if err := cp.messageBus.PublishEvent(event); err != nil {
+		log.Printf("Failed to publish %s.%s event: %v", category, name, err)
+	}
+}
+
 func (cp *Controlplane) handleAgentMessage(message *types.Message) {
 	switch message.Type {
 	case types.MessageTypeHeartbeat:
@@ -317,7 +376,147 @@ func (cp *Controlplane) handleAgentMessage(message *types.Message) {
 		cp.handleAgentRegistration(message)
 	case types.MessageTypeTaskResult:
 		cp.handleTaskResult(message)
+	case types.MessageTypeEvent:
+		cp.handleAgentEvent(message)
 	}
+}
+
+// handleAgentEvent republishes an agent-originated event (a beacon firing) on
+// the fleet event stream, scoped to the organisation the agent's token belongs
+// to. The token authorises the event, so an agent can only raise events within
+// its own org.
+func (cp *Controlplane) handleAgentEvent(message *types.Message) {
+
+	payload, ok := message.Payload.(map[string]interface{})
+	if !ok {
+		log.Printf("Dropping event from agent %s: malformed payload", message.AgentID)
+		return
+	}
+
+	organisationID, authorized := cp.authorizeAgent(payload)
+	if !authorized {
+		log.Printf("Rejecting event from agent %s: invalid token", message.AgentID)
+		return
+	}
+
+	name, _ := payload["event"].(string)
+	if name == "" {
+		log.Printf("Dropping event from agent %s: missing event name", message.AgentID)
+		return
+	}
+
+	data := map[string]interface{}{}
+	if raw, ok := payload["data"].(map[string]interface{}); ok {
+		data = raw
+	}
+	if beacon, ok := payload["beacon"].(string); ok && beacon != "" {
+		data["beacon"] = beacon
+	}
+
+	cp.emitEvent("beacon", name, message.AgentID, organisationID, data)
+}
+
+// reactorCooldown is the minimum interval between converge/run firings of the
+// same reactor for the same agent, a backstop against runaway reactor loops.
+const reactorCooldown = 5 * time.Second
+
+// startReactorEngine subscribes the controlplane to the fleet event stream so
+// stored reactors can fire on matching events. It runs only in auth mode, where
+// reactors (org-scoped, postgres-backed) exist.
+func (cp *Controlplane) startReactorEngine() error {
+	_, err := cp.messageBus.SubscribeEvents("events.>", cp.handleReactorEvent)
+	return err
+}
+
+// handleReactorEvent fires every reactor in the event's organisation whose
+// pattern matches the event.
+func (cp *Controlplane) handleReactorEvent(event *types.Event) {
+
+	if cp.authDB == nil || event.OrgID == "" {
+		return
+	}
+
+	organisationID, err := uuid.Parse(event.OrgID)
+	if err != nil {
+		return
+	}
+
+	reactors, err := queries.MatchReactors(cp.authDB, organisationID, event.Category, event.Name)
+	if err != nil {
+		log.Printf("Reactor match failed: %v", err)
+		return
+	}
+
+	for _, reactor := range reactors {
+		go cp.fireReactor(reactor, event)
+	}
+}
+
+// fireReactor runs a matched reactor's action against the agent the event names.
+func (cp *Controlplane) fireReactor(reactor types.Reactor, event *types.Event) {
+
+	switch reactor.Action {
+	case types.ReactorActionConverge:
+		if event.AgentID == "" || !cp.allowReactorFire(reactor.Id.String(), event.AgentID) {
+			return
+		}
+		log.Printf("Reactor %q converging %s on %s.%s", reactor.Name, event.AgentID, event.Category, event.Name)
+		cp.converge(event.AgentID)
+
+	case types.ReactorActionRun:
+		if event.AgentID == "" || !cp.allowReactorFire(reactor.Id.String(), event.AgentID) {
+			return
+		}
+		taskType, payload, err := resolveFunction(reactor.Function, reactor.Args)
+		if err != nil {
+			log.Printf("Reactor %q: %v", reactor.Name, err)
+			return
+		}
+		log.Printf("Reactor %q running %q on %s", reactor.Name, reactor.Function, event.AgentID)
+		if _, err := cp.dispatchTask(event.AgentID, "", taskType, payload); err != nil {
+			log.Printf("Reactor %q dispatch failed: %v", reactor.Name, err)
+		}
+
+	case types.ReactorActionWebhook:
+		cp.postReactorWebhook(reactor, event)
+	}
+}
+
+// allowReactorFire reports whether a converge/run reactor may fire for an agent
+// now, enforcing the per-reactor+agent cooldown.
+func (cp *Controlplane) allowReactorFire(reactorID, agentID string) bool {
+
+	cp.reactorMu.Lock()
+	defer cp.reactorMu.Unlock()
+
+	if cp.reactorFired == nil {
+		cp.reactorFired = map[string]time.Time{}
+	}
+
+	key := reactorID + ":" + agentID
+	now := time.Now()
+	if last, ok := cp.reactorFired[key]; ok && now.Sub(last) < reactorCooldown {
+		return false
+	}
+	cp.reactorFired[key] = now
+	return true
+}
+
+// postReactorWebhook POSTs the event as JSON to the reactor's webhook URL.
+func (cp *Controlplane) postReactorWebhook(reactor types.Reactor, event *types.Event) {
+
+	data, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	response, err := client.Post(reactor.WebhookURL, "application/json", bytes.NewReader(data))
+	if err != nil {
+		log.Printf("Reactor %q webhook to %s failed: %v", reactor.Name, reactor.WebhookURL, err)
+		return
+	}
+	response.Body.Close()
 }
 
 func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
@@ -351,6 +550,8 @@ func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
 
 	cp.storage.CreateAgent(agent)
 	log.Printf("Agent %s registered", agent.ID)
+
+	cp.emitEvent("agent", "registered", agent.ID, organisationID, map[string]interface{}{"name": name, "facts": agent.Facts})
 
 	// A registration means the agent (re)connected: re-issue its desired state.
 	cp.converge(agent.ID)
@@ -387,8 +588,13 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 	// promptly without dispatching on every 10-second beat.
 	existing, err := cp.storage.GetAgent(message.AgentID)
 	changed := err != nil || !factsEqual(existing.Facts, facts) || existing.OrganisationID != organisationID
+	cameOnline := err != nil || existing.Status != types.AgentStatusOnline
 
 	cp.storage.CreateAgent(agent)
+
+	if cameOnline {
+		cp.emitEvent("agent", "online", agent.ID, organisationID, nil)
+	}
 
 	if changed {
 		cp.converge(agent.ID)
@@ -797,6 +1003,22 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 	}
 
 	cp.storage.UpdateTask(task)
+
+	orgID := uuid.Nil
+	if agent, err := cp.storage.GetAgent(task.AgentID); err == nil {
+		orgID = agent.OrganisationID
+	}
+	status := string(task.Status)
+	if task.JobID != "" {
+		cp.emitEvent("job", "returned", task.AgentID, orgID, map[string]interface{}{
+			"job_id": task.JobID, "status": status, "result": task.Result, "error": task.Error,
+		})
+	}
+	if task.TaskType == "state" {
+		cp.emitEvent("state", "result", task.AgentID, orgID, map[string]interface{}{
+			"status": status, "result": task.Result, "error": task.Error,
+		})
+	}
 }
 
 func (cp *Controlplane) listAgents(w http.ResponseWriter, r *http.Request) {
@@ -923,11 +1145,18 @@ func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	agentID := vars["id"]
 
+	orgID := uuid.Nil
+	if agent, err := cp.storage.GetAgent(agentID); err == nil {
+		orgID = agent.OrganisationID
+	}
+
 	err := cp.storage.DeleteAgent(agentID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+
+	cp.emitEvent("agent", "deregistered", agentID, orgID, nil)
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1461,6 +1690,11 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, agent := range offlineAgents {
 		cp.recordOfflineTask(agent.ID, job.ID, offlineTaskType)
+		// Offline agents never report a result, so emit their job return here
+		// to keep the job.returned stream complete.
+		cp.emitEvent("job", "returned", agent.ID, agent.OrganisationID, map[string]interface{}{
+			"job_id": job.ID, "status": string(types.TaskStatusFailed), "error": "agent offline",
+		})
 	}
 
 	dispatch := func(agent *types.Agent) (string, error) {
@@ -1745,6 +1979,71 @@ func (cp *Controlplane) streamJob(w http.ResponseWriter, r *http.Request) {
 			if done {
 				return
 			}
+		}
+	}
+}
+
+// streamEvents tails fleet events over Server-Sent Events. It subscribes to the
+// caller's org events subject (the whole fleet when auth is off) and writes each
+// event as it arrives, with a periodic keepalive comment so idle connections and
+// proxies stay open.
+func (cp *Controlplane) streamEvents(w http.ResponseWriter, r *http.Request) {
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+
+	pattern := "events.>"
+	if cp.authDB != nil {
+		organisationID := middlewares.GetOrganisationIdentifier(r.Context())
+		pattern = fmt.Sprintf("events.%s.>", organisationID.String())
+	}
+
+	// Subscribe before writing any response, so a subscription failure returns a
+	// clean error status rather than a half-open event stream.
+	// A buffered channel bridges the NATS callback goroutine to this request
+	// goroutine, which is the only one that writes the response.
+	// ponytail: a slow client drops events past the buffer; a tail need not be
+	// lossless. Switch to a per-client JetStream consumer if replay is needed.
+	events := make(chan *types.Event, 64)
+	unsubscribe, err := cp.messageBus.SubscribeEvents(pattern, func(event *types.Event) {
+		select {
+		case events <- event:
+		default:
+		}
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer unsubscribe()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	fmt.Fprint(w, ": ok\n\n")
+	flusher.Flush()
+
+	keepalive := time.NewTicker(30 * time.Second)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case event := <-events:
+			// No named SSE event: the category/name live in the payload, so the
+			// default "message" event reaches both a browser EventSource and the
+			// CLI (which reads data: lines).
+			data, _ := json.Marshal(event)
+			fmt.Fprintf(w, "data: %s\n\n", data)
+			flusher.Flush()
+		case <-keepalive.C:
+			fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
 		}
 	}
 }

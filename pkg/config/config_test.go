@@ -263,12 +263,60 @@ func TestParseValidation(t *testing.T) {
 		"cron needs schedule":   `cron "c" { command = "/x" }`,
 		"bad mount ensure":      `mount "/m" { device = "/dev/x" ensure = "weird" }`,
 		"line needs a line":     `line_in_file "l" { path = "/a" line = "" }`,
+		"beacon bad type":       `beacon "b" { type = "bogus" }`,
+		"beacon file no path":   `beacon "b" { type = "file" }`,
+		"beacon svc no service": `beacon "b" { type = "service" }`,
+		"beacon disk no mount":  `beacon "b" { type = "disk" threshold = 90 }`,
+		"beacon disk bad thr":   `beacon "b" { type = "disk" mountpoint = "/" threshold = 0 }`,
 	}
 
 	for name, document := range cases {
 		if _, err := Parse([]byte(document), nil); err == nil {
 			t.Errorf("%s: Parse succeeded, want validation error", name)
 		}
+	}
+}
+
+func TestParseBeacons(t *testing.T) {
+
+	document := []byte(`
+beacon "traefik-down" {
+  type     = "service"
+  service  = "traefik"
+  interval = 1
+}
+
+beacon "config-changed" {
+  type = "file"
+  path = "/etc/traefik/traefik.yml"
+}
+
+beacon "root-disk" {
+  type       = "disk"
+  mountpoint = "/"
+  threshold  = 90
+}
+`)
+
+	state, err := Parse(document, nil)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	if len(state.Beacons) != 3 {
+		t.Fatalf("got %d beacons, want 3", len(state.Beacons))
+	}
+	if state.IsEmpty() {
+		t.Error("a state with beacons must not be empty (or it would never dispatch)")
+	}
+
+	service := state.Beacons[0]
+	if service.Type != "service" || service.Service != "traefik" || service.Interval != 1 {
+		t.Errorf("unexpected service beacon: %+v", service)
+	}
+	disk := state.Beacons[2]
+	if disk.Type != "disk" || disk.Mountpoint != "/" || disk.Threshold != 90 {
+		t.Errorf("unexpected disk beacon: %+v", disk)
 	}
 }
 

@@ -7,12 +7,14 @@ import {
   DatabaseIcon,
   FilesIcon,
   LayoutPanelLeftIcon,
+  RadioIcon,
   ScaleIcon,
   ScrollTextIcon,
   ServerIcon,
   SettingsIcon,
   UserIcon,
   UsersRoundIcon,
+  ZapIcon,
 } from 'lucide-react'
 
 import { Logo } from '@/components/Logo'
@@ -31,11 +33,15 @@ import {
 } from '@/components/ui/sidebar'
 
 const overview = [{ title: 'dashboard', to: '/', icon: LayoutPanelLeftIcon }] as const
-const fleet = [{ title: 'agents', to: '/agents', icon: ServerIcon }] as const
+const fleet = [
+  { title: 'agents', to: '/agents', icon: ServerIcon },
+  { title: 'events', to: '/events', icon: RadioIcon },
+] as const
 const configuration = [
   { title: 'profiles', to: '/profiles', icon: ScrollTextIcon },
   { title: 'values', to: '/values', icon: DatabaseIcon },
   { title: 'modules', to: '/modules', icon: BlocksIcon },
+  { title: 'reactors', to: '/reactors', icon: ZapIcon },
   { title: 'files', to: '/files', icon: FilesIcon },
 ] as const
 const access = [

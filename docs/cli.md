@@ -52,6 +52,32 @@ Dry-run: polls the task and prints the per-resource "would change" report.
 
 List fleet jobs, or show one with its per-agent results.
 
+### `konfig events`
+
+Tail fleet [events](events.md) as they happen (Ctrl-C to stop): agent lifecycle,
+job returns, state-run results, and beacon firings. Add `-o json` to emit one
+raw event per line for piping into `jq`.
+
+```sh
+konfig events
+konfig events -o json | jq 'select(.category == "beacon")'
+```
+
+### `konfig reactors [list | add <name> ... | rm <name>]`
+
+Manage [reactors](events.md#reactors) — event→action rules.
+
+```sh
+konfig reactors
+konfig reactors add traefik-heal --on beacon.service_down --action converge
+konfig reactors add notify --on job.returned --action webhook --webhook https://example.com/hook
+konfig reactors rm traefik-heal
+```
+
+`--on <category.event>` matches an event; either side may be `*` (or omitted)
+for a wildcard. `--action run` also needs `--function`; `--action webhook` needs
+`--webhook`.
+
 ### `konfig files [list | put <name> [-f <path>] | get <name> | rm <name>]`
 
 Manage the [file store](file-store.md). `put` reads `-f <path>` or stdin.

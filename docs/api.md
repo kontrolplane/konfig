@@ -38,6 +38,24 @@ Default port `10720` (compose): adjust to your `PORT`.
 | `GET` | `/jobs/{id}` | Job with per-agent results |
 | `GET` | `/jobs/{id}/stream` | Server-sent events: a `result` per agent, then `done` |
 
+## Events
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `GET` | `/events/stream` | Server-sent events: a live tail of fleet [events](events.md), scoped to the caller's org (whole fleet when auth is off) |
+
+## Reactors (org-scoped)
+
+Event→action rules. See [Reactors](events.md#reactors).
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `GET` | `/reactors` | List reactors |
+| `POST` | `/reactors` | Create a reactor (manager-only) |
+| `GET` | `/reactors/{id}` | One reactor |
+| `PATCH` | `/reactors/{id}` | Update a reactor (manager-only) |
+| `DELETE` | `/reactors/{id}` | Delete a reactor (manager-only) |
+
 ## Configuration (org-scoped)
 
 | Method | Path | Resource |

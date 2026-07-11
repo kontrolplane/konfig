@@ -11,6 +11,8 @@ Configuration management and remote execution for fleets of machines: a Go contr
 | [Configuration & resources](configuration.md) | HCL documents, every resource type, requisites, variables |
 | [Profiles, values & modules](profiles-values-modules.md) | Fleet-wide targeting by facts, shared data, reusable bundles |
 | [File store & git source](file-store.md) | Ship file content by reference, sync it from a git repo |
+| [Events](events.md) | The fleet event stream, beacons, and reactors |
+| [Self-healing demo](demo.md) | Beacon → reactor → converge: a service crash healed hands-free |
 | [CLI reference](cli.md) | The `konfig` command |
 | [HTTP API reference](api.md) | Every endpoint, grouped by area |
 | [Deployment & configuration](deployment.md) | Production setup, environment variables, auth |

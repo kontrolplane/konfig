@@ -10,6 +10,8 @@ import type {
   Module,
   ModuleParameter,
   Include,
+  Reactor,
+  ReactorAction,
   Invitation,
   Member,
   Page,
@@ -224,6 +226,44 @@ export const api = {
   },
 
   // Modules: reusable, parameterized config bundles included into profiles.
+  reactors: {
+    list: () => request<Reactor[]>('/reactors'),
+    get: (id: string) => request<Reactor>(`/reactors/${encodeURIComponent(id)}`),
+    create: (body: {
+      name: string
+      category: string
+      event: string
+      action: ReactorAction
+      function?: string
+      args?: Record<string, unknown>
+      webhook_url?: string
+    }) => request<{ id: string }>('/reactors', { method: 'POST', body: JSON.stringify(body) }),
+    update: (
+      id: string,
+      body: {
+        name: string
+        category: string
+        event: string
+        action: ReactorAction
+        function?: string
+        args?: Record<string, unknown>
+        webhook_url?: string
+      },
+    ) =>
+      request<{ status: string }>(`/reactors/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
+    remove: (id: string) =>
+      request<{ status: string }>(`/reactors/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  },
+
+  // The event stream is consumed with an EventSource (see the events page), so
+  // only its URL lives here.
+  events: {
+    streamUrl: `${BASE_URL}/events/stream`,
+  },
+
   modules: {
     list: () => request<Module[]>('/modules'),
     get: (id: string) => request<Module>(`/modules/${encodeURIComponent(id)}`),

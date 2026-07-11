@@ -204,6 +204,20 @@ type BlockInFile struct {
 // Id returns the resource identifier used in requisite references.
 func (b BlockInFile) Id() string { return "block_in_file." + b.Name }
 
+// Beacon is an agent-side watcher configured through the desired-state channel.
+// The agent polls it and emits a beacon event on a state transition — a file
+// changed, a service went down, disk crossed a threshold. Beacons are not
+// converged like resources: they configure what the agent watches.
+type Beacon struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`                 // file | service | disk
+	Path       string `json:"path,omitempty"`       // file: the watched path
+	Service    string `json:"service,omitempty"`    // service: the watched service
+	Mountpoint string `json:"mountpoint,omitempty"` // disk: the watched mountpoint
+	Threshold  int    `json:"threshold,omitempty"`  // disk: percent-used that fires the beacon
+	Interval   int    `json:"interval,omitempty"`   // seconds between polls (default 10)
+}
+
 // DesiredState is the full set of resources an agent should converge to.
 type DesiredState struct {
 	Files         []File         `json:"files"`
@@ -220,6 +234,7 @@ type DesiredState struct {
 	KernelModules []KernelModule `json:"kernel_modules"`
 	Lines         []LineInFile   `json:"lines"`
 	Blocks        []BlockInFile  `json:"blocks"`
+	Beacons       []Beacon       `json:"beacons,omitempty"`
 }
 
 // ResourceSource attributes a merged resource to the layer that produced it, so
@@ -290,5 +305,5 @@ func (d DesiredState) IsEmpty() bool {
 		len(d.Commands) == 0 && len(d.Users) == 0 && len(d.Groups) == 0 &&
 		len(d.Crons) == 0 && len(d.Gits) == 0 && len(d.Archives) == 0 &&
 		len(d.Sysctls) == 0 && len(d.Mounts) == 0 && len(d.KernelModules) == 0 &&
-		len(d.Lines) == 0 && len(d.Blocks) == 0
+		len(d.Lines) == 0 && len(d.Blocks) == 0 && len(d.Beacons) == 0
 }

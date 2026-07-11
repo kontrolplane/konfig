@@ -1,0 +1,7 @@
+#!/bin/sh
+# A stand-in for the traefik service: a process that stays up until it is
+# killed. Any real service (traefik, nginx, ...) behaves identically under the
+# self-heal loop this demo shows; a sleep loop keeps the demo self-contained.
+while true; do
+  sleep 1
+done

@@ -38,6 +38,10 @@ func main() {
 		err = cmdRun(args)
 	case "jobs":
 		err = cmdJobs(args)
+	case "events":
+		err = cmdEvents(args)
+	case "reactors":
+		err = cmdReactors(args)
 	case "apply":
 		err = cmdApply(args)
 	case "test":
@@ -71,6 +75,10 @@ usage:
   konfig state <agent>                          show an agent's desired state
   konfig run --fact role=web <function> [args]  targeted execution
   konfig jobs [id]                              list jobs, or show one
+  konfig events                                 tail fleet events (Ctrl-C to stop)
+  konfig reactors                               list event→action rules
+  konfig reactors add <name> --on <cat.event> --action <converge|run|webhook> [--function <fn>] [--webhook <url>]
+  konfig reactors rm <name>                     delete a reactor
 
 functions: ping | command <cmd> | package <name> [absent] | service <name> [stopped] | file <path> | converge
   konfig apply -f <file> --agent <id>           push a config document
@@ -262,6 +270,9 @@ func cmdState(args []string) error {
 	}
 	for _, service := range state.Services {
 		fmt.Printf("  service   %s (%s)\n", service.Name, service.Ensure)
+	}
+	for _, beacon := range state.Beacons {
+		fmt.Printf("  beacon    %s (%s)\n", beacon.Name, beacon.Type)
 	}
 	if state.IsEmpty() {
 		fmt.Println("  (empty)")
@@ -521,6 +532,239 @@ func (o *opts) showJob(jobID string) error {
 		printAgentResult(result)
 	}
 	return nil
+}
+
+// cmdEvents tails the controlplane event stream, printing each event as it
+// arrives until interrupted. With -o json it prints the raw event JSON per line.
+func cmdEvents(args []string) error {
+
+	fs := flag.NewFlagSet("events", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	request, err := http.NewRequest("GET", o.endpoint+"/events/stream", nil)
+	if err != nil {
+		return err
+	}
+	if o.token != "" {
+		request.AddCookie(&http.Cookie{Name: "Authorization", Value: o.token})
+	}
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		return fmt.Errorf("stream failed: %s: %s", response.Status, strings.TrimSpace(string(body)))
+	}
+
+	scanner := bufio.NewScanner(response.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(line[len("data:"):])
+		if payload == "" {
+			continue
+		}
+		if o.output == "json" {
+			fmt.Println(payload)
+			continue
+		}
+		var event eventLine
+		if json.Unmarshal([]byte(payload), &event) != nil {
+			continue
+		}
+		printEvent(event)
+	}
+	return scanner.Err()
+}
+
+type eventLine struct {
+	Category  string                 `json:"category"`
+	Name      string                 `json:"name"`
+	AgentID   string                 `json:"agent_id"`
+	Data      map[string]interface{} `json:"data"`
+	Timestamp time.Time              `json:"timestamp"`
+}
+
+// printEvent renders one event as a single line: time, category.name, agent, and
+// a status when the event carries one.
+func printEvent(event eventLine) {
+	fmt.Println(formatEvent(event))
+}
+
+// formatEvent builds the one-line human rendering of an event.
+func formatEvent(event eventLine) string {
+	line := fmt.Sprintf("%s  %-18s", event.Timestamp.Local().Format("15:04:05"), event.Category+"."+event.Name)
+	if event.AgentID != "" {
+		line += "  " + event.AgentID
+	}
+	if status, ok := event.Data["status"].(string); ok && status != "" {
+		line += "  " + status
+	}
+	return line
+}
+
+// cmdReactors manages event→action rules: list, add, rm.
+func cmdReactors(args []string) error {
+
+	action := "list"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action = args[0]
+		rest = args[1:]
+	}
+
+	switch action {
+	case "list":
+		return cmdReactorsList(rest)
+	case "add":
+		return cmdReactorsAdd(rest)
+	case "rm":
+		return cmdReactorsRemove(rest)
+	default:
+		return fmt.Errorf("unknown reactors action %q (list, add, rm)", action)
+	}
+}
+
+func cmdReactorsList(args []string) error {
+
+	fs := flag.NewFlagSet("reactors list", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	data, err := o.do("GET", "/reactors", nil)
+	if err != nil {
+		return err
+	}
+	if o.output == "json" {
+		printJSON(data)
+		return nil
+	}
+
+	var reactors []types.Reactor
+	if err := json.Unmarshal(data, &reactors); err != nil {
+		return err
+	}
+
+	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(writer, "NAME\tON\tACTION\tTARGET")
+	for _, reactor := range reactors {
+		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\n", reactor.Name, reactorPattern(reactor), reactor.Action, reactorTarget(reactor))
+	}
+	return writer.Flush()
+}
+
+// reactorPattern renders a reactor's match as category.event, with * for a
+// wildcard field.
+func reactorPattern(reactor types.Reactor) string {
+	category := reactor.Category
+	if category == "" {
+		category = "*"
+	}
+	event := reactor.Event
+	if event == "" {
+		event = "*"
+	}
+	return category + "." + event
+}
+
+func reactorTarget(reactor types.Reactor) string {
+	switch reactor.Action {
+	case types.ReactorActionRun:
+		return reactor.Function
+	case types.ReactorActionWebhook:
+		return reactor.WebhookURL
+	}
+	return ""
+}
+
+func cmdReactorsAdd(args []string) error {
+
+	fs := flag.NewFlagSet("reactors add", flag.ExitOnError)
+	o := bindCommon(fs)
+	on := fs.String("on", "", "event pattern to match: category.event (either side may be * or omitted for any)")
+	actionKind := fs.String("action", "", "action: converge | run | webhook")
+	function := fs.String("function", "", "function to run (for --action run)")
+	webhook := fs.String("webhook", "", "webhook URL (for --action webhook)")
+	fs.Parse(args)
+
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: konfig reactors add <name> --on <category.event> --action <converge|run|webhook> [--function <fn>] [--webhook <url>]")
+	}
+
+	category, event := parseReactorPattern(*on)
+	body := types.Reactor{
+		Name:       fs.Arg(0),
+		Category:   category,
+		Event:      event,
+		Action:     *actionKind,
+		Function:   *function,
+		WebhookURL: *webhook,
+	}
+	payload, _ := json.Marshal(body)
+
+	data, err := o.do("POST", "/reactors", payload)
+	if err != nil {
+		return err
+	}
+	printJSON(data)
+	return nil
+}
+
+// parseReactorPattern splits a "category.event" pattern; a "*" or empty side is
+// a wildcard (empty string on the wire).
+func parseReactorPattern(pattern string) (string, string) {
+	if pattern == "" || pattern == "*" {
+		return "", ""
+	}
+	category, event, found := strings.Cut(pattern, ".")
+	if !found {
+		category, event = pattern, ""
+	}
+	if category == "*" {
+		category = ""
+	}
+	if event == "*" {
+		event = ""
+	}
+	return category, event
+}
+
+func cmdReactorsRemove(args []string) error {
+
+	fs := flag.NewFlagSet("reactors rm", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: konfig reactors rm <name|id>")
+	}
+	target := fs.Arg(0)
+
+	// Reactors are unique by name within an org, so accept a name and resolve it
+	// to an id; a value that is already an id passes straight through.
+	if data, err := o.do("GET", "/reactors", nil); err == nil {
+		var reactors []types.Reactor
+		if json.Unmarshal(data, &reactors) == nil {
+			for _, reactor := range reactors {
+				if reactor.Name == target {
+					target = reactor.Id.String()
+					break
+				}
+			}
+		}
+	}
+
+	_, err := o.do("DELETE", "/reactors/"+target, nil)
+	return err
 }
 
 func cmdApply(args []string) error {
@@ -818,7 +1062,7 @@ func cmdCompletion(args []string) error {
 const bashCompletion = `# konfig bash completion: source this or add to ~/.bashrc:
 #   source <(konfig completion bash)
 _konfig() {
-  local commands="agents state run jobs apply test files git-source completion help"
+  local commands="agents state run jobs events reactors apply test files git-source completion help"
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=( $(compgen -W "$commands" -- "${COMP_WORDS[1]}") )
   fi
