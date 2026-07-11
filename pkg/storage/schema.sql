@@ -257,3 +257,21 @@ CREATE TABLE IF NOT EXISTS orchestration_runs (
 );
 
 CREATE INDEX IF NOT EXISTS orchestration_runs_organisation_id_idx ON orchestration_runs (organisation_id);
+
+-- Schedules fire a target (a run or an orchestration) on a cron expression.
+CREATE TABLE IF NOT EXISTS schedules (
+    id              UUID DEFAULT gen_random_uuid(),
+    organisation_id UUID NOT NULL REFERENCES organisations(id),
+    name            VARCHAR NOT NULL,
+    cron            VARCHAR NOT NULL,
+    kind            VARCHAR NOT NULL,
+    target          JSONB NOT NULL DEFAULT '{}',
+    last_run_at     TIMESTAMP,
+    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (id),
+    UNIQUE (organisation_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS schedules_organisation_id_idx ON schedules (organisation_id);

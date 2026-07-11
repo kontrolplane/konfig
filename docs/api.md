@@ -78,6 +78,15 @@ Ordered multi-agent workflows and their runs. See [Orchestration](orchestration.
 | `GET` | `/orchestration-runs` | List runs |
 | `GET` | `/orchestration-runs/{id}` | One run, with per-step results |
 
+## Schedules (org-scoped)
+
+Cron-triggered runs and orchestrations. See [Scheduling](orchestration.md#scheduling).
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `GET`/`POST` | `/schedules` | List / create schedules |
+| `GET`/`PATCH`/`DELETE` | `/schedules/{id}` | One schedule |
+
 ## Configuration (org-scoped)
 
 Profiles, values, and modules that define desired agent state.

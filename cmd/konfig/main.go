@@ -44,6 +44,8 @@ func main() {
 		err = cmdReactors(args)
 	case "orchestrations":
 		err = cmdOrchestrations(args)
+	case "schedules":
+		err = cmdSchedules(args)
 	case "apply":
 		err = cmdApply(args)
 	case "test":
@@ -86,6 +88,9 @@ usage:
   konfig orchestrations run <name>              run one and follow its steps
   konfig orchestrations runs [id]               list runs, or show one
   konfig orchestrations rm <name>               delete an orchestration
+  konfig schedules                              list cron schedules
+  konfig schedules add -f <file.json>           create a schedule
+  konfig schedules rm <name>                    delete a schedule
 
 functions: ping | command <cmd> | package <name> [absent] | service <name> [stopped] | file <path> | converge
   konfig apply -f <file> --agent <id>           push a config document
@@ -988,6 +993,111 @@ func (o *opts) orchestrationID(target string) (string, error) {
 	return target, nil
 }
 
+// cmdSchedules manages cron-triggered runs: list, add, rm.
+func cmdSchedules(args []string) error {
+
+	action := "list"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action = args[0]
+		rest = args[1:]
+	}
+
+	switch action {
+	case "list":
+		return cmdSchedulesList(rest)
+	case "add":
+		return cmdSchedulesAdd(rest)
+	case "rm":
+		return cmdSchedulesRemove(rest)
+	default:
+		return fmt.Errorf("unknown schedules action %q (list, add, rm)", action)
+	}
+}
+
+func cmdSchedulesList(args []string) error {
+
+	fs := flag.NewFlagSet("schedules list", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	data, err := o.do("GET", "/schedules", nil)
+	if err != nil {
+		return err
+	}
+	if o.output == "json" {
+		printJSON(data)
+		return nil
+	}
+
+	var schedules []types.Schedule
+	if err := json.Unmarshal(data, &schedules); err != nil {
+		return err
+	}
+
+	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(writer, "NAME\tCRON\tKIND\tLAST RUN")
+	for _, schedule := range schedules {
+		lastRun := "never"
+		if schedule.LastRunAt != nil {
+			lastRun = schedule.LastRunAt.Local().Format("2006-01-02 15:04")
+		}
+		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\n", schedule.Name, schedule.Cron, schedule.Kind, lastRun)
+	}
+	return writer.Flush()
+}
+
+func cmdSchedulesAdd(args []string) error {
+
+	fs := flag.NewFlagSet("schedules add", flag.ExitOnError)
+	o := bindCommon(fs)
+	file := fs.String("f", "", "path to a JSON schedule document ({\"name\":..., \"cron\":..., \"kind\":..., \"target\":{...}})")
+	fs.Parse(args)
+
+	if *file == "" {
+		return fmt.Errorf("usage: konfig schedules add -f <file.json>")
+	}
+
+	body, err := os.ReadFile(*file)
+	if err != nil {
+		return err
+	}
+
+	data, err := o.do("POST", "/schedules", body)
+	if err != nil {
+		return err
+	}
+	printJSON(data)
+	return nil
+}
+
+func cmdSchedulesRemove(args []string) error {
+
+	fs := flag.NewFlagSet("schedules rm", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: konfig schedules rm <name|id>")
+	}
+	target := fs.Arg(0)
+
+	if data, err := o.do("GET", "/schedules", nil); err == nil {
+		var schedules []types.Schedule
+		if json.Unmarshal(data, &schedules) == nil {
+			for _, schedule := range schedules {
+				if schedule.Name == target {
+					target = schedule.Id.String()
+					break
+				}
+			}
+		}
+	}
+
+	_, err := o.do("DELETE", "/schedules/"+target, nil)
+	return err
+}
+
 func cmdApply(args []string) error {
 
 	fs := flag.NewFlagSet("apply", flag.ExitOnError)
@@ -1283,7 +1393,7 @@ func cmdCompletion(args []string) error {
 const bashCompletion = `# konfig bash completion: source this or add to ~/.bashrc:
 #   source <(konfig completion bash)
 _konfig() {
-  local commands="agents state run jobs events reactors orchestrations apply test files git-source completion help"
+  local commands="agents state run jobs events reactors orchestrations schedules apply test files git-source completion help"
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=( $(compgen -W "$commands" -- "${COMP_WORDS[1]}") )
   fi

@@ -135,6 +135,7 @@ func (cp *Controlplane) Start(port string) error {
 	go cp.watchTaskTimeouts()
 	if cp.authDB != nil {
 		go cp.watchGitSources()
+		go cp.watchSchedules()
 		if err := cp.startReactorEngine(); err != nil {
 			return err
 		}
@@ -250,6 +251,12 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/orchestrations/{id}/run", cp.runOrchestration).Methods("POST")
 	protected.HandleFunc("/orchestration-runs", cp.listOrchestrationRuns).Methods("GET")
 	protected.HandleFunc("/orchestration-runs/{id}", cp.getOrchestrationRun).Methods("GET")
+
+	protected.HandleFunc("/schedules", handlers.ListSchedules(db)).Methods("GET")
+	protected.HandleFunc("/schedules", handlers.CreateSchedule(db)).Methods("POST")
+	protected.HandleFunc("/schedules/{id}", handlers.GetSchedule(db)).Methods("GET")
+	protected.HandleFunc("/schedules/{id}", handlers.UpdateSchedule(db)).Methods("PATCH")
+	protected.HandleFunc("/schedules/{id}", handlers.DeleteSchedule(db)).Methods("DELETE")
 
 	protected.HandleFunc("/organisation/agent-token", handlers.GetAgentToken(db)).Methods("GET")
 	protected.HandleFunc("/organisation/agent-token", handlers.RegenerateAgentToken(db)).Methods("POST")

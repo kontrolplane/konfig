@@ -37,8 +37,22 @@ func (cp *Controlplane) runOrchestration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Seed the run with every step pending, so the record is complete from the
-	// first read even before a step has started.
+	run, err := cp.startOrchestrationRun(organisationID, orchestration)
+	if err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	json.NewEncoder(w).Encode(run)
+}
+
+// startOrchestrationRun records a new run (every step pending, so the record is
+// complete from the first read) and kicks off its execution in the background.
+// Both the run endpoint and the scheduler use it.
+func (cp *Controlplane) startOrchestrationRun(organisationID uuid.UUID, orchestration types.Orchestration) (types.OrchestrationRun, error) {
+
 	steps := make([]types.StepResult, len(orchestration.Steps))
 	for i, step := range orchestration.Steps {
 		steps[i] = types.StepResult{Name: step.Name, Status: types.StepStatusPending}
@@ -46,23 +60,20 @@ func (cp *Controlplane) runOrchestration(w http.ResponseWriter, r *http.Request)
 
 	run := types.OrchestrationRun{
 		OrganisationId:  organisationID,
-		OrchestrationId: id,
+		OrchestrationId: orchestration.Id,
 		Name:            orchestration.Name,
 		Status:          types.OrchestrationRunRunning,
 		Steps:           steps,
 	}
 	runID, err := queries.CreateOrchestrationRun(cp.authDB, run)
 	if err != nil {
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
+		return types.OrchestrationRun{}, err
 	}
 	run.Id = runID
 
 	go cp.executeOrchestration(runID, organisationID, orchestration)
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
-	json.NewEncoder(w).Encode(run)
+	return run, nil
 }
 
 // executeOrchestration runs an orchestration's steps in requisite order. Each

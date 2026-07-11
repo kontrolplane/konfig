@@ -88,3 +88,46 @@ See the [API reference](api.md#orchestration-org-scoped).
 
 Orchestrations are org-scoped and exist only in auth (postgres) mode, like
 profiles and reactors.
+
+## Scheduling
+
+A **schedule** fires a target on a cron expression. There are two kinds:
+
+- **`run`** — a fleet function against a selector, exactly like `konfig run`.
+  Since `function: "converge"` re-applies desired state, a scheduled state apply
+  is just a converge run.
+- **`orchestration`** — run a named orchestration.
+
+The cron expression is the standard five fields — `minute hour day-of-month
+month day-of-week` — supporting `*`, ranges (`1-5`), steps (`*/15`), and lists
+(`1,15,30`). Day-of-week is `0-7` (0 and 7 are both Sunday). Matching uses the
+controlplane's local time.
+
+```json
+{
+  "name": "nightly-converge",
+  "cron": "0 3 * * *",
+  "kind": "run",
+  "target": { "function": "converge", "selector": { "requirements": [] } }
+}
+```
+
+```json
+{
+  "name": "hourly-deploy",
+  "cron": "0 * * * *",
+  "kind": "orchestration",
+  "target": { "orchestration_id": "…" }
+}
+```
+
+```sh
+konfig schedules add -f nightly.json
+konfig schedules              # name, cron, kind, last run
+konfig schedules rm nightly-converge
+```
+
+The scheduler dedupes per minute (a schedule fires at most once for a given
+minute, and the dedup survives a controlplane restart), so it is best-effort at
+minute granularity — it does not replay a schedule missed while the
+controlplane was down.

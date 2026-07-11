@@ -100,6 +100,17 @@ konfig orchestrations rm deploy
 `run` follows the run, printing each step as it resolves; it exits non-zero if
 the run fails.
 
+### `konfig schedules [list | add -f <file> | rm <name>]`
+
+Manage cron [schedules](orchestration.md#scheduling) that fire a run or an
+orchestration.
+
+```sh
+konfig schedules add -f nightly.json
+konfig schedules
+konfig schedules rm nightly-converge
+```
+
 ### `konfig files [list | put <name> [-f <path>] | get <name> | rm <name>]`
 
 Manage the [file store](file-store.md). `put` reads from `-f <path>` or from stdin.
