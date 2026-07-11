@@ -114,10 +114,10 @@ each idempotent check-then-apply like the existing three; ordered by how often t
 
 ## phase 6 — orchestration (multi-agent ordered workflows)
 
-- [ ] orchestration runs: an ordered document of steps, each step = a targeted state apply or execution function, with `require` between steps and fail-fast/continue policy
-- [ ] cross-host ordering: "migrate db on `role:db`, then rolling-restart `role:web` in batches of 25%" — the cross-host sequencing real deploys need
-- [ ] step gates: proceed only if all targets in the previous step succeeded
-- [ ] scheduled runs: cron-expression schedule for a state apply, function, or orchestration
+- [x] orchestration runs: an org-scoped ordered document of steps (selector + function + args + batch), `require` between steps and per-step `continue_on_failure`; each step fans out as a job (reusing `prepareJob`) and the engine waits for it before the next. `GET`/`POST /orchestrations`, `POST /orchestrations/{id}/run`, `/orchestration-runs`; `konfig orchestrations {list,add,run,runs,rm}`
+- [x] cross-host ordering: sequential steps with per-step selectors and batching ("migrate `role:db`, then rolling-restart `role:web` at 25%") — verified end to end
+- [x] step gates: a step is skipped when a step it requires did not succeed; the run fails fast on the first failed step unless it is `continue_on_failure`
+- [x] scheduled runs: a `schedule` fires a `run` (function `converge` = state apply) or an `orchestration` on a standard 5-field cron (in-tree parser in `pkg/cron`, no deps). 30s sweep, deduped per minute via `last_run_at` (restart-safe). `/schedules` CRUD; `konfig schedules {list,add,rm}`
 
 ## phase 7 — secrets
 
