@@ -228,13 +228,14 @@ const upsertTaskQuery = `
 INSERT INTO tasks (
 	id,
 	agent_id,
+	job_id,
 	task_type,
 	payload,
 	status,
 	result,
 	error,
 	created_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (id) DO UPDATE SET
 	status = EXCLUDED.status,
 	result = EXCLUDED.result,
@@ -260,6 +261,7 @@ func (p *Postgres) saveTask(task *types.Task) error {
 	_, err = p.db.Exec(upsertTaskQuery,
 		task.ID,
 		task.AgentID,
+		task.JobID,
 		task.TaskType,
 		payload,
 		task.Status,
@@ -271,7 +273,7 @@ func (p *Postgres) saveTask(task *types.Task) error {
 }
 
 const getTaskQuery = `
-SELECT id, agent_id, task_type, payload, status, result, error, created_at FROM tasks WHERE id = $1`
+SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_at FROM tasks WHERE id = $1`
 
 // GetTask returns the task with the given ID.
 func (p *Postgres) GetTask(id string) (*types.Task, error) {
@@ -286,13 +288,26 @@ func (p *Postgres) GetTask(id string) (*types.Task, error) {
 }
 
 const listTasksByAgentQuery = `
-SELECT id, agent_id, task_type, payload, status, result, error, created_at
+SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_at
 FROM tasks WHERE agent_id = $1 ORDER BY created_at DESC`
 
 // ListTasksByAgent returns the tasks dispatched to the given agent, newest first.
 func (p *Postgres) ListTasksByAgent(agentID string) ([]*types.Task, error) {
+	return p.queryTasks(listTasksByAgentQuery, agentID)
+}
 
-	rows, err := p.db.Query(listTasksByAgentQuery, agentID)
+const listTasksByJobQuery = `
+SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_at
+FROM tasks WHERE job_id = $1 ORDER BY created_at DESC`
+
+// ListTasksByJob returns the tasks belonging to the given job, newest first.
+func (p *Postgres) ListTasksByJob(jobID string) ([]*types.Task, error) {
+	return p.queryTasks(listTasksByJobQuery, jobID)
+}
+
+func (p *Postgres) queryTasks(query string, arg string) ([]*types.Task, error) {
+
+	rows, err := p.db.Query(query, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -318,6 +333,7 @@ func scanTask(row rowScanner) (*types.Task, error) {
 	err := row.Scan(
 		&task.ID,
 		&task.AgentID,
+		&task.JobID,
 		&task.TaskType,
 		&payload,
 		&task.Status,
@@ -357,6 +373,76 @@ func (p *Postgres) FailStaleTasks(cutoff time.Time, reason string) (int, error) 
 	}
 
 	return int(affected), nil
+}
+
+const insertJobQuery = `
+INSERT INTO jobs (id, function, args, targets, created_at) VALUES ($1, $2, $3, $4, $5)`
+
+// CreateJob stores the given job.
+func (p *Postgres) CreateJob(job *types.Job) error {
+
+	args, err := json.Marshal(job.Args)
+	if err != nil {
+		return err
+	}
+
+	_, err = p.db.Exec(insertJobQuery, job.ID, job.Function, args, job.Targets, job.CreatedAt)
+	return err
+}
+
+const getJobQuery = `
+SELECT id, function, args, targets, created_at FROM jobs WHERE id = $1`
+
+// GetJob returns the job with the given ID.
+func (p *Postgres) GetJob(id string) (*types.Job, error) {
+
+	job, err := scanJob(p.db.QueryRow(getJobQuery, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("job not found")
+	}
+	return job, err
+}
+
+const listJobsQuery = `
+SELECT id, function, args, targets, created_at FROM jobs ORDER BY created_at DESC`
+
+// ListJobs returns all jobs, newest first.
+func (p *Postgres) ListJobs() ([]*types.Job, error) {
+
+	rows, err := p.db.Query(listJobsQuery)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	jobs := make([]*types.Job, 0)
+	for rows.Next() {
+		job, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+
+	return jobs, rows.Err()
+}
+
+func scanJob(row rowScanner) (*types.Job, error) {
+
+	job := &types.Job{}
+	var args []byte
+
+	err := row.Scan(&job.ID, &job.Function, &args, &job.Targets, &job.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+
+	err = json.Unmarshal(args, &job.Args)
+	if err != nil {
+		return nil, err
+	}
+
+	return job, nil
 }
 
 const setDesiredStateQuery = `

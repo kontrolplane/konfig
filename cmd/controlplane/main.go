@@ -3,11 +3,13 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kontrolplane/konfig/pkg/config"
@@ -36,6 +38,14 @@ const (
 
 	taskTimeoutCheckInterval = 30 * time.Second
 	taskTimeout              = 5 * time.Minute
+
+	// ponytail: fixed batch pacing; make per-request if a fleet needs tuning.
+	batchPollInterval = 500 * time.Millisecond
+	batchWaveTimeout  = 2 * time.Minute
+
+	// jobStreamPollInterval is how often the SSE stream re-reads a job's tasks.
+	jobStreamPollInterval = 500 * time.Millisecond
+	jobStreamMaxDuration  = taskTimeout + time.Minute
 )
 
 type Controlplane struct {
@@ -214,6 +224,10 @@ func (cp *Controlplane) registerAgentRoutes(router *mux.Router) {
 	router.HandleFunc("/agents/{id}/state", cp.getAgentState).Methods("GET")
 	router.HandleFunc("/agents/{id}/profiles", cp.getAgentProfiles).Methods("GET")
 	router.HandleFunc("/tasks/{id}", cp.getTask).Methods("GET")
+	router.HandleFunc("/run", cp.run).Methods("POST")
+	router.HandleFunc("/jobs", cp.listJobs).Methods("GET")
+	router.HandleFunc("/jobs/{id}", cp.getJob).Methods("GET")
+	router.HandleFunc("/jobs/{id}/stream", cp.streamJob).Methods("GET")
 }
 
 // corsMiddleware allows the browser client to call the API from another origin.
@@ -555,7 +569,7 @@ func (cp *Controlplane) dispatchDesiredState(agentID string, state types.Desired
 		return []*types.Task{}
 	}
 
-	task, err := cp.dispatchStateRun(agentID, state, false)
+	task, err := cp.dispatchStateRun(agentID, "", state, false)
 	if err != nil {
 		log.Printf("Failed to dispatch state run to agent %s: %v", agentID, err)
 		return []*types.Task{}
@@ -566,14 +580,15 @@ func (cp *Controlplane) dispatchDesiredState(agentID string, state types.Desired
 
 // dispatchStateRun sends a state task carrying the whole desired state. When
 // test is true the agent reports what would change without writing anything.
-func (cp *Controlplane) dispatchStateRun(agentID string, state types.DesiredState, test bool) (*types.Task, error) {
+// jobID, when non-empty, links the task to a fleet job.
+func (cp *Controlplane) dispatchStateRun(agentID, jobID string, state types.DesiredState, test bool) (*types.Task, error) {
 
 	payload := map[string]interface{}{
 		"state": state,
 		"test":  test,
 	}
 
-	return cp.dispatchTask(agentID, "state", payload)
+	return cp.dispatchTask(agentID, jobID, "state", payload)
 }
 
 func (cp *Controlplane) watchDrift() {
@@ -652,7 +667,7 @@ func (cp *Controlplane) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	task, err := cp.dispatchTask(agentID, request.TaskType, request.Payload)
+	task, err := cp.dispatchTask(agentID, "", request.TaskType, request.Payload)
 	if err != nil {
 		http.Error(w, "failed to dispatch task", http.StatusInternalServerError)
 		return
@@ -784,6 +799,39 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 	if state.Services == nil {
 		state.Services = []types.Service{}
 	}
+	if state.Commands == nil {
+		state.Commands = []types.Command{}
+	}
+	if state.Users == nil {
+		state.Users = []types.UserAccount{}
+	}
+	if state.Groups == nil {
+		state.Groups = []types.Group{}
+	}
+	if state.Crons == nil {
+		state.Crons = []types.Cron{}
+	}
+	if state.Gits == nil {
+		state.Gits = []types.Git{}
+	}
+	if state.Archives == nil {
+		state.Archives = []types.Archive{}
+	}
+	if state.Sysctls == nil {
+		state.Sysctls = []types.Sysctl{}
+	}
+	if state.Mounts == nil {
+		state.Mounts = []types.Mount{}
+	}
+	if state.KernelModules == nil {
+		state.KernelModules = []types.KernelModule{}
+	}
+	if state.Lines == nil {
+		state.Lines = []types.LineInFile{}
+	}
+	if state.Blocks == nil {
+		state.Blocks = []types.BlockInFile{}
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(state)
@@ -805,7 +853,7 @@ func (cp *Controlplane) testAgent(w http.ResponseWriter, r *http.Request) {
 
 	state := cp.computeDesiredState(agent)
 
-	task, err := cp.dispatchStateRun(agentID, state, true)
+	task, err := cp.dispatchStateRun(agentID, "", state, true)
 	if err != nil {
 		http.Error(w, "failed to dispatch test run", http.StatusInternalServerError)
 		return
@@ -962,7 +1010,7 @@ func (cp *Controlplane) testProfile(w http.ResponseWriter, r *http.Request) {
 
 		state := cp.computeDesiredState(agent)
 
-		task, err := cp.dispatchStateRun(agent.ID, state, true)
+		task, err := cp.dispatchStateRun(agent.ID, "", state, true)
 		if err != nil {
 			log.Printf("Failed to dispatch test run to agent %s: %v", agent.ID, err)
 			continue
@@ -990,13 +1038,15 @@ func (cp *Controlplane) listAgentTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 // dispatchTask stores a new task and publishes it to the agent; the task is
-// marked failed immediately when publishing does not succeed.
-func (cp *Controlplane) dispatchTask(agentID string, taskType string, payload map[string]interface{}) (*types.Task, error) {
+// marked failed immediately when publishing does not succeed. jobID, when
+// non-empty, links the task to a fleet job.
+func (cp *Controlplane) dispatchTask(agentID, jobID, taskType string, payload map[string]interface{}) (*types.Task, error) {
 
 	// ponytail: running means dispatched; the agent does not ack that it started.
 	task := &types.Task{
 		ID:        uuid.New().String(),
 		AgentID:   agentID,
+		JobID:     jobID,
 		TaskType:  taskType,
 		Payload:   payload,
 		Status:    types.TaskStatusRunning,
@@ -1037,6 +1087,455 @@ func (cp *Controlplane) getTask(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(task)
+}
+
+// resolveFunction maps a fleet execution function and its args onto an existing
+// agent task type and payload, reusing the agent's resource code. The function
+// names match the vocabulary the UI uses (command, package, service, converge).
+// "converge" is not handled here — it re-runs the agent's own computed desired
+// state, so the run handler special-cases it.
+func resolveFunction(function string, args map[string]interface{}) (string, map[string]interface{}, error) {
+
+	switch function {
+	case "ping":
+		return "ping", map[string]interface{}{}, nil
+
+	case "command":
+		command, _ := args["command"].(string)
+		if command == "" {
+			return "", nil, fmt.Errorf("command requires a command argument")
+		}
+		return "shell", map[string]interface{}{"command": command}, nil
+
+	case "package":
+		name, _ := args["name"].(string)
+		if name == "" {
+			return "", nil, fmt.Errorf("package requires a name argument")
+		}
+		ensure, _ := args["ensure"].(string)
+		if ensure == "" {
+			ensure = "present"
+		}
+		return "package", map[string]interface{}{"name": name, "ensure": ensure}, nil
+
+	case "service":
+		name, _ := args["name"].(string)
+		if name == "" {
+			return "", nil, fmt.Errorf("service requires a name argument")
+		}
+		ensure, _ := args["ensure"].(string)
+		if ensure == "" {
+			ensure = "running"
+		}
+		return "service", map[string]interface{}{"name": name, "ensure": ensure}, nil
+
+	case "file":
+		path, _ := args["path"].(string)
+		if path == "" {
+			return "", nil, fmt.Errorf("file requires a path argument")
+		}
+		return "file_read", map[string]interface{}{"path": path}, nil
+
+	default:
+		return "", nil, fmt.Errorf("unknown function %q", function)
+	}
+}
+
+// run fans a function out over NATS to every online agent whose facts match the
+// selector, recording the dispatch as a job so results can be aggregated. When
+// authentication is on the fan-out is scoped to the caller's organisation.
+func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
+
+	var request struct {
+		Selector types.Selector         `json:"selector"`
+		Function string                 `json:"function"`
+		Args     map[string]interface{} `json:"args"`
+		Batch    string                 `json:"batch"`
+	}
+
+	err := json.NewDecoder(r.Body).Decode(&request)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	converge := request.Function == "converge"
+
+	var taskType string
+	var payload map[string]interface{}
+	if !converge {
+		taskType, payload, err = resolveFunction(request.Function, request.Args)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
+	agents, err := cp.storage.ListAgents()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	organisationID := uuid.Nil
+	if cp.authDB != nil {
+		organisationID = middlewares.GetOrganisationIdentifier(r.Context())
+	}
+
+	// Split matching agents into online (dispatch) and offline (reported as
+	// unreachable). The target count is fixed here so the job's completion is
+	// judged against every matched agent, not just the tasks dispatched so far.
+	online := []*types.Agent{}
+	offlineAgents := []*types.Agent{}
+	for _, agent := range agents {
+		if cp.authDB != nil && agent.OrganisationID != organisationID {
+			continue
+		}
+		if !targeting.Matches(agent.Facts, request.Selector) {
+			continue
+		}
+		if agent.Status == types.AgentStatusOnline {
+			online = append(online, agent)
+		} else {
+			offlineAgents = append(offlineAgents, agent)
+		}
+	}
+
+	batchSize, err := parseBatch(request.Batch, len(online))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	job := &types.Job{
+		ID:        uuid.New().String(),
+		Function:  request.Function,
+		Args:      request.Args,
+		Targets:   len(online) + len(offlineAgents),
+		CreatedAt: time.Now(),
+	}
+	err = cp.storage.CreateJob(job)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	// Record an offline agent's failure up front so the job reports it without
+	// waiting on an agent that will never answer.
+	offlineTaskType := "state"
+	if !converge {
+		offlineTaskType = taskType
+	}
+	for _, agent := range offlineAgents {
+		cp.recordOfflineTask(agent.ID, job.ID, offlineTaskType)
+	}
+
+	dispatch := func(agent *types.Agent) (string, error) {
+		if converge {
+			task, err := cp.dispatchStateRun(agent.ID, job.ID, cp.computeDesiredState(agent), false)
+			if err != nil {
+				return "", err
+			}
+			return task.ID, nil
+		}
+		task, err := cp.dispatchTask(agent.ID, job.ID, taskType, payload)
+		if err != nil {
+			return "", err
+		}
+		return task.ID, nil
+	}
+
+	dispatched := make([]string, 0, len(online))
+	for _, agent := range online {
+		dispatched = append(dispatched, agent.ID)
+	}
+
+	if batchSize == 0 {
+		for _, agent := range online {
+			if _, err := dispatch(agent); err != nil {
+				log.Printf("Failed to dispatch job %s to agent %s: %v", job.ID, agent.ID, err)
+			}
+		}
+	} else {
+		// Rolling fan-out: dispatch a wave, wait for it to return, then the next.
+		// Runs in the background so the request returns the job immediately.
+		go cp.runBatched(job.ID, online, batchSize, dispatch)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"job":     job,
+		"agents":  dispatched,
+		"offline": len(offlineAgents),
+		"batch":   batchSize,
+	})
+}
+
+// recordOfflineTask stores a failed task for an offline agent so a fleet job
+// reports it as unreachable rather than silently omitting it. The task is not
+// published — the agent is not listening.
+func (cp *Controlplane) recordOfflineTask(agentID, jobID, taskType string) {
+
+	task := &types.Task{
+		ID:        uuid.New().String(),
+		AgentID:   agentID,
+		JobID:     jobID,
+		TaskType:  taskType,
+		Status:    types.TaskStatusFailed,
+		Error:     "agent offline",
+		CreatedAt: time.Now(),
+	}
+	cp.storage.CreateTask(task)
+}
+
+// parseBatch turns a batch spec into a wave size. "" means no batching (dispatch
+// all at once). "N" is a fixed count; "N%" is a percentage of the target count,
+// rounded down but never below one.
+func parseBatch(spec string, total int) (int, error) {
+
+	if spec == "" {
+		return 0, nil
+	}
+
+	if strings.HasSuffix(spec, "%") {
+		percent, err := strconv.Atoi(strings.TrimSuffix(spec, "%"))
+		if err != nil || percent <= 0 {
+			return 0, fmt.Errorf("invalid batch percentage %q", spec)
+		}
+		size := total * percent / 100
+		if size < 1 {
+			size = 1
+		}
+		return size, nil
+	}
+
+	size, err := strconv.Atoi(spec)
+	if err != nil || size <= 0 {
+		return 0, fmt.Errorf("invalid batch size %q", spec)
+	}
+	return size, nil
+}
+
+// runBatched dispatches agents in waves of the given size, waiting for each
+// wave's tasks to return (or time out) before starting the next.
+func (cp *Controlplane) runBatched(jobID string, agents []*types.Agent, size int, dispatch func(*types.Agent) (string, error)) {
+
+	for start := 0; start < len(agents); start += size {
+		end := start + size
+		if end > len(agents) {
+			end = len(agents)
+		}
+
+		taskIDs := []string{}
+		for _, agent := range agents[start:end] {
+			id, err := dispatch(agent)
+			if err != nil {
+				log.Printf("Batch job %s: dispatch to %s failed: %v", jobID, agent.ID, err)
+				continue
+			}
+			taskIDs = append(taskIDs, id)
+		}
+
+		cp.waitForTasks(taskIDs, batchWaveTimeout)
+	}
+}
+
+// waitForTasks blocks until every named task has returned (reached a terminal
+// state) or the timeout elapses. The task-timeout sweep is the ultimate backstop
+// against a task that never returns, so a wave always eventually proceeds.
+func (cp *Controlplane) waitForTasks(taskIDs []string, timeout time.Duration) {
+
+	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(batchPollInterval)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		if time.Now().After(deadline) {
+			return
+		}
+
+		pending := false
+		for _, id := range taskIDs {
+			task, err := cp.storage.GetTask(id)
+			if err != nil {
+				continue
+			}
+			if task.Status == types.TaskStatusRunning || task.Status == types.TaskStatusPending {
+				pending = true
+				break
+			}
+		}
+		if !pending {
+			return
+		}
+	}
+}
+
+// jobAgentResult is one agent's return within a job.
+type jobAgentResult struct {
+	AgentID string           `json:"agent_id"`
+	TaskID  string           `json:"task_id"`
+	Status  types.TaskStatus `json:"status"`
+	Result  string           `json:"result,omitempty"`
+	Error   string           `json:"error,omitempty"`
+}
+
+// jobReport is a job plus its per-agent results and completion summary.
+type jobReport struct {
+	*types.Job
+	Agents   []jobAgentResult `json:"agents"`
+	Returned int              `json:"returned"`
+	Total    int              `json:"total"`
+	Complete bool             `json:"complete"`
+}
+
+// buildJobReport assembles a job's per-agent results from its tasks. A task in a
+// terminal state (completed/failed) counts as returned. Total is the job's target
+// count — fixed when the job was created — so a batched job (whose later waves'
+// tasks do not exist yet) reports complete only once every target has returned,
+// not merely the tasks dispatched so far.
+func (cp *Controlplane) buildJobReport(job *types.Job) (jobReport, error) {
+
+	tasks, err := cp.storage.ListTasksByJob(job.ID)
+	if err != nil {
+		return jobReport{}, err
+	}
+
+	report := jobReport{Job: job, Agents: []jobAgentResult{}, Total: job.Targets}
+	for _, task := range tasks {
+		report.Agents = append(report.Agents, jobAgentResult{
+			AgentID: task.AgentID,
+			TaskID:  task.ID,
+			Status:  task.Status,
+			Result:  task.Result,
+			Error:   task.Error,
+		})
+		if task.Status == types.TaskStatusCompleted || task.Status == types.TaskStatusFailed {
+			report.Returned++
+		}
+	}
+	report.Complete = report.Returned >= job.Targets
+
+	return report, nil
+}
+
+func (cp *Controlplane) getJob(w http.ResponseWriter, r *http.Request) {
+
+	job, err := cp.storage.GetJob(mux.Vars(r)["id"])
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+
+	report, err := cp.buildJobReport(job)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(report)
+}
+
+// streamJob streams a job's per-agent results over Server-Sent Events: a
+// `result` event for each agent as it returns, then a final `done` event with
+// the full report once the job completes (or the stream times out). It polls
+// storage rather than subscribing — good enough for live returns without a
+// controlplane-internal pub/sub.
+func (cp *Controlplane) streamJob(w http.ResponseWriter, r *http.Request) {
+
+	job, err := cp.storage.GetJob(mux.Vars(r)["id"])
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	sent := map[string]bool{}
+
+	// emit sends a result event for each newly-returned agent and, once the job
+	// is complete, a final done event. It returns true when the stream should end.
+	emit := func() bool {
+		report, err := cp.buildJobReport(job)
+		if err != nil {
+			return true
+		}
+
+		for _, result := range report.Agents {
+			if sent[result.AgentID] {
+				continue
+			}
+			if result.Status != types.TaskStatusCompleted && result.Status != types.TaskStatusFailed {
+				continue
+			}
+			sent[result.AgentID] = true
+			data, _ := json.Marshal(result)
+			fmt.Fprintf(w, "event: result\ndata: %s\n\n", data)
+		}
+
+		if report.Complete {
+			data, _ := json.Marshal(report)
+			fmt.Fprintf(w, "event: done\ndata: %s\n\n", data)
+			return true
+		}
+		return false
+	}
+
+	done := emit()
+	flusher.Flush()
+	if done {
+		return
+	}
+
+	ticker := time.NewTicker(jobStreamPollInterval)
+	defer ticker.Stop()
+	deadline := time.After(jobStreamMaxDuration)
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-deadline:
+			return
+		case <-ticker.C:
+			done := emit()
+			flusher.Flush()
+			if done {
+				return
+			}
+		}
+	}
+}
+
+func (cp *Controlplane) listJobs(w http.ResponseWriter, r *http.Request) {
+
+	jobs, err := cp.storage.ListJobs()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	reports := make([]jobReport, 0, len(jobs))
+	for _, job := range jobs {
+		report, err := cp.buildJobReport(job)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		reports = append(reports, report)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(reports)
 }
 
 func main() {

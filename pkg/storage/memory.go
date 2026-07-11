@@ -14,6 +14,7 @@ var _ Storage = (*Memory)(nil)
 type Memory struct {
 	agents  map[string]*types.Agent
 	tasks   map[string]*types.Task
+	jobs    map[string]*types.Job
 	desired map[string]types.DesiredState
 	mu      sync.RWMutex
 }
@@ -23,6 +24,7 @@ func NewMemory() *Memory {
 	return &Memory{
 		agents:  make(map[string]*types.Agent),
 		tasks:   make(map[string]*types.Task),
+		jobs:    make(map[string]*types.Job),
 		desired: make(map[string]types.DesiredState),
 	}
 }
@@ -138,6 +140,55 @@ func (m *Memory) ListTasksByAgent(agentID string) ([]*types.Task, error) {
 
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].CreatedAt.After(tasks[j].CreatedAt) })
 	return tasks, nil
+}
+
+// ListTasksByJob returns the tasks belonging to the given job, newest first.
+func (m *Memory) ListTasksByJob(jobID string) ([]*types.Task, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	tasks := make([]*types.Task, 0)
+	for _, task := range m.tasks {
+		if task.JobID == jobID {
+			tasks = append(tasks, task)
+		}
+	}
+
+	sort.Slice(tasks, func(i, j int) bool { return tasks[i].CreatedAt.After(tasks[j].CreatedAt) })
+	return tasks, nil
+}
+
+// CreateJob stores the given job.
+func (m *Memory) CreateJob(job *types.Job) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.jobs[job.ID] = job
+	return nil
+}
+
+// GetJob returns the job with the given ID.
+func (m *Memory) GetJob(id string) (*types.Job, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	job, exists := m.jobs[id]
+	if !exists {
+		return nil, fmt.Errorf("job not found")
+	}
+	return job, nil
+}
+
+// ListJobs returns all jobs, newest first.
+func (m *Memory) ListJobs() ([]*types.Job, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	jobs := make([]*types.Job, 0, len(m.jobs))
+	for _, job := range m.jobs {
+		jobs = append(jobs, job)
+	}
+
+	sort.Slice(jobs, func(i, j int) bool { return jobs[i].CreatedAt.After(jobs[j].CreatedAt) })
+	return jobs, nil
 }
 
 // FailStaleTasks marks still-running tasks created before the cutoff as failed,

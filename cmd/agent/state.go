@@ -155,6 +155,127 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 		})
 	}
 
+	for _, command := range desired.Commands {
+		resource := command
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applyCommandResource(resource, test) },
+		})
+	}
+
+	for _, account := range desired.Users {
+		resource := account
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applyUserResource(resource, test) },
+		})
+	}
+
+	for _, group := range desired.Groups {
+		resource := group
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applyGroupResource(resource, test) },
+		})
+	}
+
+	for _, cron := range desired.Crons {
+		resource := cron
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applyCronResource(resource, test) },
+		})
+	}
+
+	for _, git := range desired.Gits {
+		resource := git
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applyGitResource(resource, test) },
+		})
+	}
+
+	for _, archive := range desired.Archives {
+		resource := archive
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applyArchiveResource(resource, test) },
+		})
+	}
+
+	for _, sysctl := range desired.Sysctls {
+		resource := sysctl
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applySysctlResource(resource, test) },
+		})
+	}
+
+	for _, mount := range desired.Mounts {
+		resource := mount
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applyMountResource(resource, test) },
+		})
+	}
+
+	for _, module := range desired.KernelModules {
+		resource := module
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applyKernelModuleResource(resource, test) },
+		})
+	}
+
+	for _, line := range desired.Lines {
+		resource := line
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applyLineInFileResource(resource, test) },
+		})
+	}
+
+	for _, block := range desired.Blocks {
+		resource := block
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onchanges: resource.Onchanges,
+			apply:     func(test bool) (bool, string, error) { return applyBlockInFileResource(resource, test) },
+		})
+	}
+
 	return nodes
 }
 

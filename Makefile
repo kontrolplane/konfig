@@ -3,6 +3,7 @@
 build:
 	go build -o bin/controlplane ./cmd/controlplane
 	go build -o bin/agent ./cmd/agent
+	go build -o bin/konfig ./cmd/konfig
 
 run-controlplane:
 	go run ./cmd/controlplane

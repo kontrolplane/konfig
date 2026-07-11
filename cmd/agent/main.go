@@ -195,6 +195,8 @@ func (a *Agent) runTask(message *types.Message) (string, error) {
 	}
 
 	switch taskType {
+	case "ping":
+		return "pong", nil
 	case "shell":
 		command, ok := payload["command"].(string)
 		if !ok {
@@ -203,6 +205,8 @@ func (a *Agent) runTask(message *types.Message) (string, error) {
 		return a.runShellCommand(command)
 	case "file":
 		return applyFile(payload)
+	case "file_read":
+		return readFile(payload)
 	case "package":
 		return applyPackage(payload)
 	case "service":
@@ -226,8 +230,8 @@ func main() {
 
 	hostname, _ := os.Hostname()
 
-	// The agent ID defaults to the hostname (salt-style minion id) so an agent
-	// keeps its identity — and its desired state — across restarts.
+	// The agent ID defaults to the hostname so an agent keeps its identity —
+	// and its desired state — across restarts.
 	agentID := os.Getenv("AGENT_ID")
 	if agentID == "" {
 		agentID = hostname

@@ -14,9 +14,9 @@ type ModuleParameter struct {
 }
 
 // Module is a reusable, parameterised configuration document. Profiles include
-// modules (with argument values) to compose shared config, konfig's equivalent
-// of a salt module. Its document is rendered with the agent's normal template
-// context plus a `params` map of the resolved arguments.
+// modules (with argument values) to compose shared config. Its document is
+// rendered with the agent's normal template context plus a `params` map of the
+// resolved arguments.
 type Module struct {
 	Id             uuid.UUID          `json:"id"`
 	OrganisationId uuid.UUID          `json:"-"`

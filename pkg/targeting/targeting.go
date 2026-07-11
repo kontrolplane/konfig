@@ -58,53 +58,55 @@ func requirementHolds(facts map[string]string, requirement types.Requirement) bo
 	}
 }
 
-// Merge combines the desired states in order, de-duplicated by resource key
-// (file path, package name, service name). Callers pass states lowest-priority
-// first, so a later state wins a conflict.
+// Merge combines the desired states in order, de-duplicated by each resource's
+// key (a file by its path, everything else by name). Callers pass states
+// lowest-priority first, so a later state wins a conflict.
 func Merge(states []types.DesiredState) types.DesiredState {
-
-	files := map[string]types.File{}
-	packages := map[string]types.Package{}
-	services := map[string]types.Service{}
-
-	fileOrder := []string{}
-	packageOrder := []string{}
-	serviceOrder := []string{}
-
-	for _, state := range states {
-		for _, file := range state.Files {
-			if _, seen := files[file.Path]; !seen {
-				fileOrder = append(fileOrder, file.Path)
-			}
-			files[file.Path] = file
-		}
-
-		for _, pkg := range state.Packages {
-			if _, seen := packages[pkg.Name]; !seen {
-				packageOrder = append(packageOrder, pkg.Name)
-			}
-			packages[pkg.Name] = pkg
-		}
-
-		for _, service := range state.Services {
-			if _, seen := services[service.Name]; !seen {
-				serviceOrder = append(serviceOrder, service.Name)
-			}
-			services[service.Name] = service
-		}
-	}
 
 	merged := types.DesiredState{}
 
-	for _, key := range fileOrder {
-		merged.Files = append(merged.Files, files[key])
-	}
-	for _, key := range packageOrder {
-		merged.Packages = append(merged.Packages, packages[key])
-	}
-	for _, key := range serviceOrder {
-		merged.Services = append(merged.Services, services[key])
+	merged.Files = mergeKind(states, func(s types.DesiredState) []types.File { return s.Files }, func(f types.File) string { return f.Path })
+	merged.Packages = mergeKind(states, func(s types.DesiredState) []types.Package { return s.Packages }, func(p types.Package) string { return p.Name })
+	merged.Services = mergeKind(states, func(s types.DesiredState) []types.Service { return s.Services }, func(v types.Service) string { return v.Name })
+	merged.Commands = mergeKind(states, func(s types.DesiredState) []types.Command { return s.Commands }, func(c types.Command) string { return c.Name })
+	merged.Users = mergeKind(states, func(s types.DesiredState) []types.UserAccount { return s.Users }, func(u types.UserAccount) string { return u.Name })
+	merged.Groups = mergeKind(states, func(s types.DesiredState) []types.Group { return s.Groups }, func(g types.Group) string { return g.Name })
+	merged.Crons = mergeKind(states, func(s types.DesiredState) []types.Cron { return s.Crons }, func(c types.Cron) string { return c.Name })
+	merged.Gits = mergeKind(states, func(s types.DesiredState) []types.Git { return s.Gits }, func(g types.Git) string { return g.Name })
+	merged.Archives = mergeKind(states, func(s types.DesiredState) []types.Archive { return s.Archives }, func(a types.Archive) string { return a.Name })
+	merged.Sysctls = mergeKind(states, func(s types.DesiredState) []types.Sysctl { return s.Sysctls }, func(x types.Sysctl) string { return x.Name })
+	merged.Mounts = mergeKind(states, func(s types.DesiredState) []types.Mount { return s.Mounts }, func(m types.Mount) string { return m.Name })
+	merged.KernelModules = mergeKind(states, func(s types.DesiredState) []types.KernelModule { return s.KernelModules }, func(k types.KernelModule) string { return k.Name })
+	merged.Lines = mergeKind(states, func(s types.DesiredState) []types.LineInFile { return s.Lines }, func(l types.LineInFile) string { return l.Name })
+	merged.Blocks = mergeKind(states, func(s types.DesiredState) []types.BlockInFile { return s.Blocks }, func(b types.BlockInFile) string { return b.Name })
+
+	return merged
+}
+
+// mergeKind flattens one resource kind across states, keeping the last value for
+// each key and preserving first-seen order.
+func mergeKind[T any](states []types.DesiredState, get func(types.DesiredState) []T, key func(T) string) []T {
+
+	byKey := map[string]T{}
+	order := []string{}
+
+	for _, state := range states {
+		for _, item := range get(state) {
+			k := key(item)
+			if _, seen := byKey[k]; !seen {
+				order = append(order, k)
+			}
+			byKey[k] = item
+		}
 	}
 
+	if len(order) == 0 {
+		return nil
+	}
+
+	merged := make([]T, 0, len(order))
+	for _, k := range order {
+		merged = append(merged, byKey[k])
+	}
 	return merged
 }

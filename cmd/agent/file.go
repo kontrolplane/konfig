@@ -11,7 +11,10 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
-const defaultFileMode = "0644"
+const (
+	defaultFileMode = "0644"
+	defaultDirMode  = "0755"
+)
 
 // applyFile converges the file described by an ad-hoc task payload.
 func applyFile(payload map[string]interface{}) (string, error) {
@@ -40,25 +43,54 @@ func applyFile(payload map[string]interface{}) (string, error) {
 	return changedWord(changed), nil
 }
 
-// applyFileResource converges a file resource. It checks the current content,
-// mode, and ownership first and only writes when they differ. In test mode it
-// reports whether it would change without writing anything.
+// readFile returns the content of the file at the payload's path. It backs the
+// `file` fleet function, which inspects a file's content across many agents; the
+// declarative `file` resource is what writes.
+func readFile(payload map[string]interface{}) (string, error) {
+
+	path, ok := payload["path"].(string)
+	if !ok || path == "" {
+		return "", fmt.Errorf("file read task is missing a path")
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+
+	return string(content), nil
+}
+
+// applyFileResource converges a file resource, dispatching on its ensure mode.
 func applyFileResource(file types.File, test bool) (bool, string, error) {
 
 	if file.Path == "" {
 		return false, "", fmt.Errorf("file %q is missing a path", file.Name)
 	}
 
-	mode := file.Mode
-	if mode == "" {
-		mode = defaultFileMode
+	switch file.Ensure {
+	case "", "file":
+		return applyPlainFile(file, test)
+	case "directory":
+		return applyDirectory(file, test)
+	case "symlink":
+		return applySymlink(file, test)
+	case "absent":
+		return applyAbsent(file, test)
+	default:
+		return false, "", fmt.Errorf("file %q has invalid ensure %q", file.Name, file.Ensure)
 	}
+}
 
-	parsedMode, err := strconv.ParseUint(mode, 8, 32)
+// applyPlainFile converges a regular file: it checks the current content, mode,
+// and ownership first and only writes when they differ. In test mode it reports
+// whether it would change without writing anything.
+func applyPlainFile(file types.File, test bool) (bool, string, error) {
+
+	fileMode, err := parseFileMode(file.Mode, defaultFileMode)
 	if err != nil {
-		return false, "", fmt.Errorf("invalid file mode %q: %w", mode, err)
+		return false, "", err
 	}
-	fileMode := os.FileMode(parsedMode)
 
 	ownershipMatches, err := fileOwnershipMatches(file.Path, file.Owner, file.Group)
 	if err != nil {
@@ -99,6 +131,130 @@ func applyFileResource(file types.File, test bool) (bool, string, error) {
 	}
 
 	return true, "", nil
+}
+
+// applyDirectory ensures a directory exists at the path with the desired mode
+// and ownership. With Recurse it applies mode and ownership to the contents too.
+func applyDirectory(file types.File, test bool) (bool, string, error) {
+
+	dirMode, err := parseFileMode(file.Mode, defaultDirMode)
+	if err != nil {
+		return false, "", err
+	}
+
+	info, statErr := os.Stat(file.Path)
+	exists := statErr == nil && info.IsDir()
+	modeMatches := exists && info.Mode().Perm() == dirMode
+
+	ownershipMatches, err := fileOwnershipMatches(file.Path, file.Owner, file.Group)
+	if err != nil {
+		return false, "", err
+	}
+
+	// ponytail: non-recurse converges are cheap to check; a recurse always walks
+	// the tree, so it reports "changed" whenever recurse is requested rather than
+	// diffing every entry first.
+	if exists && modeMatches && ownershipMatches && !file.Recurse {
+		return false, "", nil
+	}
+
+	if test {
+		return true, "would change", nil
+	}
+
+	if err := os.MkdirAll(file.Path, dirMode); err != nil {
+		return false, "", err
+	}
+	if err := os.Chmod(file.Path, dirMode); err != nil {
+		return false, "", err
+	}
+	if err := applyFileOwnership(file.Path, file.Owner, file.Group); err != nil {
+		return false, "", err
+	}
+
+	if file.Recurse {
+		err := filepath.Walk(file.Path, func(path string, _ os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if chmodErr := os.Chmod(path, dirMode); chmodErr != nil {
+				return chmodErr
+			}
+			return applyFileOwnership(path, file.Owner, file.Group)
+		})
+		if err != nil {
+			return false, "", err
+		}
+	}
+
+	if exists && modeMatches && ownershipMatches {
+		return false, "", nil
+	}
+	return true, "", nil
+}
+
+// applySymlink ensures a symlink at the path points at Content (the target).
+func applySymlink(file types.File, test bool) (bool, string, error) {
+
+	current, err := os.Readlink(file.Path)
+	if err == nil && current == file.Content {
+		return false, "", nil
+	}
+
+	if test {
+		return true, "would change", nil
+	}
+
+	if err := os.MkdirAll(filepath.Dir(file.Path), 0o755); err != nil {
+		return false, "", err
+	}
+
+	// Replace whatever is at the path so the link points where we want.
+	if err := os.Remove(file.Path); err != nil && !os.IsNotExist(err) {
+		return false, "", err
+	}
+
+	if err := os.Symlink(file.Content, file.Path); err != nil {
+		return false, "", err
+	}
+
+	return true, "", nil
+}
+
+// applyAbsent removes the path if it exists (recursively for directories).
+func applyAbsent(file types.File, test bool) (bool, string, error) {
+
+	// Lstat so a dangling symlink still counts as present.
+	if _, err := os.Lstat(file.Path); os.IsNotExist(err) {
+		return false, "", nil
+	} else if err != nil {
+		return false, "", err
+	}
+
+	if test {
+		return true, "would remove", nil
+	}
+
+	if err := os.RemoveAll(file.Path); err != nil {
+		return false, "", err
+	}
+
+	return true, "removed", nil
+}
+
+// parseFileMode parses an octal mode string, falling back to def when empty.
+func parseFileMode(mode, def string) (os.FileMode, error) {
+
+	if mode == "" {
+		mode = def
+	}
+
+	parsed, err := strconv.ParseUint(mode, 8, 32)
+	if err != nil {
+		return 0, fmt.Errorf("invalid file mode %q: %w", mode, err)
+	}
+
+	return os.FileMode(parsed), nil
 }
 
 // fileOwnershipMatches reports whether the file's current owner and group

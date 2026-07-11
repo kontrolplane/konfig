@@ -1,0 +1,701 @@
+// Command konfig is the CLI for the konfig controlplane: targeted execution,
+// state apply, and inspection over the controlplane HTTP API.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/kontrolplane/konfig/pkg/types"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+
+	command := os.Args[1]
+	args := os.Args[2:]
+
+	var err error
+	switch command {
+	case "agents":
+		err = cmdAgents(args)
+	case "state":
+		err = cmdState(args)
+	case "run":
+		err = cmdRun(args)
+	case "jobs":
+		err = cmdJobs(args)
+	case "apply":
+		err = cmdApply(args)
+	case "test":
+		err = cmdTest(args)
+	case "completion":
+		err = cmdCompletion(args)
+	case "-h", "--help", "help":
+		usage()
+		return
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", command)
+		usage()
+		os.Exit(2)
+	}
+
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, `konfig — controlplane CLI
+
+usage:
+  konfig agents                                 list agents
+  konfig state <agent>                          show an agent's desired state
+  konfig run --fact role=web <function> [args]  targeted execution
+  konfig jobs [id]                              list jobs, or show one
+
+functions: ping | command <cmd> | package <name> [absent] | service <name> [stopped] | file <path> | converge
+  konfig apply -f <file> --agent <id>           push a config document
+  konfig apply --profile <name>                 converge a profile now
+  konfig test --agent <id> | --profile <name>   dry-run (what would change)
+  konfig completion bash                        print bash completion
+
+common flags: --endpoint, --token, -o json
+env: KONFIG_ENDPOINT, KONFIG_TOKEN
+`)
+}
+
+// opts holds the connection settings every command shares.
+type opts struct {
+	endpoint string
+	token    string
+	output   string
+}
+
+// bindCommon registers the shared flags on a flag set, defaulting from a config
+// file then the environment (a flag on the command line overrides both).
+func bindCommon(fs *flag.FlagSet) *opts {
+
+	cfg := loadConfigFile()
+
+	o := &opts{}
+	fs.StringVar(&o.endpoint, "endpoint", firstNonEmpty(os.Getenv("KONFIG_ENDPOINT"), cfg.Endpoint, "http://localhost:8080"), "controlplane endpoint")
+	fs.StringVar(&o.token, "token", firstNonEmpty(os.Getenv("KONFIG_TOKEN"), cfg.Token), "auth token (JWT)")
+	fs.StringVar(&o.output, "o", "", "output format: json")
+	return o
+}
+
+type configFile struct {
+	Endpoint string `json:"endpoint"`
+	Token    string `json:"token"`
+}
+
+// loadConfigFile reads ~/.config/konfig/config.json if present; a missing or
+// unreadable file yields empty defaults.
+func loadConfigFile() configFile {
+
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return configFile{}
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "konfig", "config.json"))
+	if err != nil {
+		return configFile{}
+	}
+
+	var cfg configFile
+	json.Unmarshal(data, &cfg)
+	return cfg
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// do performs an API request and returns the response body, turning a non-2xx
+// status into an error carrying the server's message.
+func (o *opts) do(method, path string, body []byte) ([]byte, error) {
+
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+
+	request, err := http.NewRequest(method, o.endpoint+path, reader)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if o.token != "" {
+		request.AddCookie(&http.Cookie{Name: "Authorization", Value: o.token})
+	}
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode >= 400 {
+		return nil, fmt.Errorf("%s: %s", response.Status, strings.TrimSpace(string(data)))
+	}
+
+	return data, nil
+}
+
+// printJSON re-indents and prints a JSON body, for `-o json`.
+func printJSON(data []byte) {
+	var out bytes.Buffer
+	json.Indent(&out, data, "", "  ")
+	fmt.Println(out.String())
+}
+
+func cmdAgents(args []string) error {
+
+	fs := flag.NewFlagSet("agents", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	data, err := o.do("GET", "/agents", nil)
+	if err != nil {
+		return err
+	}
+	if o.output == "json" {
+		printJSON(data)
+		return nil
+	}
+
+	var agents []types.Agent
+	if err := json.Unmarshal(data, &agents); err != nil {
+		return err
+	}
+
+	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(writer, "ID\tSTATUS\tOS/ARCH\tFACTS")
+	for _, agent := range agents {
+		fmt.Fprintf(writer, "%s\t%s\t%s/%s\t%s\n", agent.ID, agent.Status, agent.Facts["os"], agent.Facts["arch"], extraFacts(agent.Facts))
+	}
+	return writer.Flush()
+}
+
+// extraFacts renders the non-built-in facts as key=value, comma-separated.
+func extraFacts(facts map[string]string) string {
+	builtin := map[string]bool{"os": true, "arch": true, "hostname": true}
+	parts := []string{}
+	for key, value := range facts {
+		if !builtin[key] {
+			parts = append(parts, key+"="+value)
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+func cmdState(args []string) error {
+
+	fs := flag.NewFlagSet("state", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: konfig state <agent>")
+	}
+	agentID := fs.Arg(0)
+
+	data, err := o.do("GET", "/agents/"+agentID+"/state", nil)
+	if err != nil {
+		return err
+	}
+	if o.output == "json" {
+		printJSON(data)
+		return nil
+	}
+
+	var state types.DesiredState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return err
+	}
+
+	fmt.Printf("desired state for %s:\n", agentID)
+	for _, file := range state.Files {
+		fmt.Printf("  file      %s (mode %s)\n", file.Path, file.Mode)
+	}
+	for _, pkg := range state.Packages {
+		fmt.Printf("  package   %s (%s)\n", pkg.Name, pkg.Ensure)
+	}
+	for _, service := range state.Services {
+		fmt.Printf("  service   %s (%s)\n", service.Name, service.Ensure)
+	}
+	if state.IsEmpty() {
+		fmt.Println("  (empty)")
+	}
+	return nil
+}
+
+func cmdRun(args []string) error {
+
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	o := bindCommon(fs)
+	var facts factList
+	fs.Var(&facts, "fact", "target agents by a fact, e.g. --fact role=web (repeatable, all must match)")
+	batch := fs.String("batch", "", "rolling batch size, e.g. 5 or 10%")
+	fs.Parse(args)
+
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: konfig run --fact role=web <function> [args]")
+	}
+	function := fs.Arg(0)
+
+	selector, err := parseFacts(facts)
+	if err != nil {
+		return err
+	}
+
+	request := map[string]interface{}{
+		"selector": selector,
+		"function": function,
+		"args":     functionArgs(function, fs.Args()[1:]),
+		"batch":    *batch,
+	}
+	body, _ := json.Marshal(request)
+
+	data, err := o.do("POST", "/run", body)
+	if err != nil {
+		return err
+	}
+	if o.output == "json" {
+		printJSON(data)
+		return nil
+	}
+
+	var dispatch struct {
+		Job     struct{ ID string } `json:"job"`
+		Agents  []string            `json:"agents"`
+		Offline int                 `json:"offline"`
+	}
+	if err := json.Unmarshal(data, &dispatch); err != nil {
+		return err
+	}
+
+	fmt.Printf("job %s dispatched to %d agent(s)", dispatch.Job.ID, len(dispatch.Agents))
+	if dispatch.Offline > 0 {
+		fmt.Printf(", %d offline", dispatch.Offline)
+	}
+	fmt.Println()
+
+	return o.streamJob(dispatch.Job.ID)
+}
+
+// functionArgs turns positional CLI arguments into the args map each execution
+// function expects. Functions taking no arguments ignore the rest.
+func functionArgs(function string, rest []string) map[string]interface{} {
+
+	switch function {
+	case "command":
+		return map[string]interface{}{"command": strings.Join(rest, " ")}
+	case "package", "service":
+		args := map[string]interface{}{}
+		if len(rest) > 0 {
+			args["name"] = rest[0]
+		}
+		if len(rest) > 1 {
+			args["ensure"] = rest[1]
+		}
+		return args
+	case "file":
+		args := map[string]interface{}{}
+		if len(rest) > 0 {
+			args["path"] = rest[0]
+		}
+		return args
+	}
+	return map[string]interface{}{}
+}
+
+// factList collects repeated --fact flags.
+type factList []string
+
+func (f *factList) String() string { return strings.Join(*f, ",") }
+func (f *factList) Set(value string) error {
+	*f = append(*f, value)
+	return nil
+}
+
+// parseFacts turns --fact key=value targets into a selector; every fact must
+// match (logical AND). A value with glob characters uses the matches operator,
+// otherwise equals. No facts matches every agent.
+func parseFacts(facts factList) (types.Selector, error) {
+
+	selector := types.Selector{Requirements: []types.Requirement{}}
+
+	for _, fact := range facts {
+		key, value, found := strings.Cut(fact, "=")
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if !found || key == "" {
+			return selector, fmt.Errorf("invalid fact %q (want key=value)", fact)
+		}
+
+		operator := types.OperatorEquals
+		if strings.ContainsAny(value, "*?[") {
+			operator = types.OperatorMatches
+		}
+		selector.Requirements = append(selector.Requirements, types.Requirement{
+			Fact:     key,
+			Operator: operator,
+			Value:    value,
+		})
+	}
+
+	return selector, nil
+}
+
+// streamJob follows a job's SSE stream, printing each agent as it returns and a
+// final summary line.
+func (o *opts) streamJob(jobID string) error {
+
+	request, err := http.NewRequest("GET", o.endpoint+"/jobs/"+jobID+"/stream", nil)
+	if err != nil {
+		return err
+	}
+	if o.token != "" {
+		request.AddCookie(&http.Cookie{Name: "Authorization", Value: o.token})
+	}
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+
+	scanner := bufio.NewScanner(response.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+
+	event := ""
+	for scanner.Scan() {
+		line := scanner.Text()
+
+		switch {
+		case strings.HasPrefix(line, "event:"):
+			event = strings.TrimSpace(line[len("event:"):])
+
+		case strings.HasPrefix(line, "data:"):
+			payload := strings.TrimSpace(line[len("data:"):])
+
+			if event == "result" {
+				var result agentResult
+				json.Unmarshal([]byte(payload), &result)
+				printAgentResult(result)
+			}
+			if event == "done" {
+				var report jobReport
+				json.Unmarshal([]byte(payload), &report)
+				fmt.Printf("done: %d/%d returned\n", report.Returned, report.Total)
+				return nil
+			}
+		}
+	}
+	return scanner.Err()
+}
+
+type agentResult struct {
+	AgentID string `json:"agent_id"`
+	Status  string `json:"status"`
+	Result  string `json:"result"`
+	Error   string `json:"error"`
+}
+
+type jobReport struct {
+	ID       string        `json:"id"`
+	Function string        `json:"function"`
+	Agents   []agentResult `json:"agents"`
+	Returned int           `json:"returned"`
+	Total    int           `json:"total"`
+	Complete bool          `json:"complete"`
+}
+
+// printAgentResult prints one agent's return, indenting a multi-line result.
+func printAgentResult(result agentResult) {
+	if result.Error != "" {
+		fmt.Printf("  %s: FAILED %s\n", result.AgentID, result.Error)
+		return
+	}
+	value := strings.TrimRight(result.Result, "\n")
+	if strings.Contains(value, "\n") {
+		fmt.Printf("  %s:\n", result.AgentID)
+		for _, line := range strings.Split(value, "\n") {
+			fmt.Printf("    %s\n", line)
+		}
+		return
+	}
+	fmt.Printf("  %s: %s\n", result.AgentID, value)
+}
+
+func cmdJobs(args []string) error {
+
+	fs := flag.NewFlagSet("jobs", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	if fs.NArg() >= 1 {
+		return o.showJob(fs.Arg(0))
+	}
+
+	data, err := o.do("GET", "/jobs", nil)
+	if err != nil {
+		return err
+	}
+	if o.output == "json" {
+		printJSON(data)
+		return nil
+	}
+
+	var jobs []jobReport
+	if err := json.Unmarshal(data, &jobs); err != nil {
+		return err
+	}
+
+	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(writer, "ID\tFUNCTION\tRETURNED\tCOMPLETE")
+	for _, job := range jobs {
+		fmt.Fprintf(writer, "%s\t%s\t%d/%d\t%t\n", job.ID, job.Function, job.Returned, job.Total, job.Complete)
+	}
+	return writer.Flush()
+}
+
+func (o *opts) showJob(jobID string) error {
+
+	data, err := o.do("GET", "/jobs/"+jobID, nil)
+	if err != nil {
+		return err
+	}
+	if o.output == "json" {
+		printJSON(data)
+		return nil
+	}
+
+	var job jobReport
+	if err := json.Unmarshal(data, &job); err != nil {
+		return err
+	}
+
+	fmt.Printf("job %s (%s): %d/%d returned, complete=%t\n", job.ID, job.Function, job.Returned, job.Total, job.Complete)
+	for _, result := range job.Agents {
+		printAgentResult(result)
+	}
+	return nil
+}
+
+func cmdApply(args []string) error {
+
+	fs := flag.NewFlagSet("apply", flag.ExitOnError)
+	o := bindCommon(fs)
+	file := fs.String("f", "", "config document to apply")
+	agent := fs.String("agent", "", "target agent id")
+	profile := fs.String("profile", "", "target profile name (converge now)")
+	format := fs.String("format", "", "document format: hcl or yaml (inferred from extension)")
+	fs.Parse(args)
+
+	if *profile != "" {
+		return o.convergeProfile(*profile)
+	}
+
+	if *file == "" || *agent == "" {
+		return fmt.Errorf("usage: konfig apply -f <file> --agent <id>  (or --profile <name>)")
+	}
+
+	document, err := os.ReadFile(*file)
+	if err != nil {
+		return err
+	}
+
+	query := ""
+	if resolved := resolveFormat(*format, *file); resolved != "" {
+		query = "?format=" + resolved
+	}
+
+	data, err := o.do("POST", "/agents/"+*agent+"/apply"+query, document)
+	if err != nil {
+		return err
+	}
+	if o.output == "json" {
+		printJSON(data)
+		return nil
+	}
+	fmt.Printf("applied %s to %s\n", *file, *agent)
+	return nil
+}
+
+// resolveFormat returns the explicit format, or infers one from the file
+// extension (.hcl → hcl, .yaml/.yml → yaml); "" lets the server default.
+func resolveFormat(explicit, file string) string {
+	if explicit != "" {
+		return explicit
+	}
+	switch strings.ToLower(filepath.Ext(file)) {
+	case ".hcl":
+		return "hcl"
+	case ".yaml", ".yml":
+		return "yaml"
+	}
+	return ""
+}
+
+// convergeProfile resolves a profile by name and reconverges its agents now.
+func (o *opts) convergeProfile(name string) error {
+
+	id, err := o.profileID(name)
+	if err != nil {
+		return err
+	}
+
+	data, err := o.do("POST", "/profiles/"+id+"/converge", []byte("{}"))
+	if err != nil {
+		return err
+	}
+	fmt.Printf("converged profile %q: %s\n", name, strings.TrimSpace(string(data)))
+	return nil
+}
+
+// profileID looks up a profile's id by name.
+func (o *opts) profileID(name string) (string, error) {
+
+	data, err := o.do("GET", "/profiles", nil)
+	if err != nil {
+		return "", err
+	}
+
+	var profiles []types.Profile
+	if err := json.Unmarshal(data, &profiles); err != nil {
+		return "", err
+	}
+
+	for _, profile := range profiles {
+		if profile.Name == name {
+			return profile.Id.String(), nil
+		}
+	}
+	return "", fmt.Errorf("no profile named %q", name)
+}
+
+func cmdTest(args []string) error {
+
+	fs := flag.NewFlagSet("test", flag.ExitOnError)
+	o := bindCommon(fs)
+	agent := fs.String("agent", "", "target agent id")
+	profile := fs.String("profile", "", "target profile name")
+	fs.Parse(args)
+
+	switch {
+	case *agent != "":
+		data, err := o.do("POST", "/agents/"+*agent+"/test", nil)
+		if err != nil {
+			return err
+		}
+		var task types.Task
+		if err := json.Unmarshal(data, &task); err != nil {
+			return err
+		}
+		return o.pollTask(*agent, task.ID)
+
+	case *profile != "":
+		id, err := o.profileID(*profile)
+		if err != nil {
+			return err
+		}
+		data, err := o.do("POST", "/profiles/"+id+"/test", []byte("{}"))
+		if err != nil {
+			return err
+		}
+		var previews map[string]string
+		if err := json.Unmarshal(data, &previews); err != nil {
+			return err
+		}
+		for agentID, taskID := range previews {
+			o.pollTask(agentID, taskID)
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("usage: konfig test --agent <id> | --profile <name>")
+	}
+}
+
+// pollTask waits for a task to reach a terminal state and prints its report —
+// the agent's per-resource "would change" lines for a dry run.
+func (o *opts) pollTask(agentID, taskID string) error {
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		data, err := o.do("GET", "/tasks/"+taskID, nil)
+		if err != nil {
+			return err
+		}
+
+		var task types.Task
+		if err := json.Unmarshal(data, &task); err != nil {
+			return err
+		}
+
+		if task.Status == types.TaskStatusCompleted || task.Status == types.TaskStatusFailed {
+			report := task.Result
+			if task.Error != "" {
+				report = task.Error
+			}
+			fmt.Printf("%s:\n", agentID)
+			for _, line := range strings.Split(strings.TrimRight(report, "\n"), "\n") {
+				fmt.Printf("  %s\n", line)
+			}
+			return nil
+		}
+
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s: timed out waiting for dry-run report", agentID)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+func cmdCompletion(args []string) error {
+	if len(args) < 1 || args[0] != "bash" {
+		return fmt.Errorf("usage: konfig completion bash")
+	}
+	fmt.Print(bashCompletion)
+	return nil
+}
+
+const bashCompletion = `# konfig bash completion — source this or add to ~/.bashrc:
+#   source <(konfig completion bash)
+_konfig() {
+  local commands="agents state run jobs apply test completion help"
+  if [ "$COMP_CWORD" -eq 1 ]; then
+    COMPREPLY=( $(compgen -W "$commands" -- "${COMP_WORDS[1]}") )
+  fi
+}
+complete -F _konfig konfig
+`
