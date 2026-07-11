@@ -159,3 +159,99 @@
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
 }
+
+/* Code syntax highlighting tokens, tuned to the app's restrained,
+   low-chroma palette so highlighted code reads clearly without turning garish.
+   Tokens track light/dark via CSS variables. */
+:root {
+  --sh-comment: var(--muted-foreground);
+  --sh-punctuation: var(--muted-foreground);
+  --sh-string: oklch(0.5 0.1 150);
+  --sh-number: oklch(0.52 0.12 55);
+  --sh-keyword: oklch(0.5 0.14 290);
+  --sh-property: oklch(0.5 0.12 250);
+  --sh-function: oklch(0.5 0.12 225);
+  --sh-accent: oklch(0.55 0.15 25);
+}
+
+.dark {
+  --sh-string: oklch(0.8 0.1 150);
+  --sh-number: oklch(0.82 0.1 65);
+  --sh-keyword: oklch(0.8 0.11 300);
+  --sh-property: oklch(0.8 0.1 240);
+  --sh-function: oklch(0.82 0.09 220);
+  --sh-accent: oklch(0.78 0.12 30);
+}
+
+code[class*='language-'] {
+  color: var(--foreground);
+}
+.token.comment,
+.token.prolog,
+.token.doctype,
+.token.cdata {
+  color: var(--sh-comment);
+  font-style: italic;
+}
+.token.punctuation,
+.token.operator {
+  color: var(--sh-punctuation);
+}
+.token.string,
+.token.attr-value,
+.token.char,
+.token.regex,
+.token.inserted {
+  color: var(--sh-string);
+}
+.token.number,
+.token.boolean {
+  color: var(--sh-number);
+}
+.token.keyword,
+.token.atrule,
+.token.tag,
+.token.selector {
+  color: var(--sh-keyword);
+}
+.token.property,
+.token.attr-name,
+.token.constant,
+.token.symbol {
+  color: var(--sh-property);
+}
+.token.function,
+.token.builtin,
+.token.class-name {
+  color: var(--sh-function);
+}
+.token.variable,
+.token.interpolation-punctuation,
+.token.important {
+  color: var(--sh-accent);
+}
+
+/* Editor-pane surface for documentation code blocks: a touch deeper than the
+   card so highlighted code reads as its own crafted surface. */
+:root {
+  --code: oklch(0.985 0 0);
+  --code-border: oklch(0.912 0 0);
+}
+.dark {
+  --code: oklch(0.168 0 0);
+  --code-border: oklch(1 0 0 / 8%);
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+  pre {
+    tab-size: 2;
+  }
+}

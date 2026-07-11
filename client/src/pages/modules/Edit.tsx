@@ -5,37 +5,35 @@ import { toast } from 'sonner'
 import { ArrowLeft, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { moduleKeys, moduleQuery } from '@/lib/queries/modules'
-import { isManager, type ApplyFormat, type ModuleParameter } from '@/lib/api/types'
+import { profilesQuery } from '@/lib/queries/profiles'
+import { isManager, type ModuleParameter } from '@/lib/api/types'
 import { useAuth } from '@/lib/auth'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { KeyValueEditor, type Pair } from '@/components/KeyValueEditor'
+import { HclHelp } from '@/components/HclHelp'
 
-const EXAMPLE_HCL = `package "{{ params.package }}" {
+const EXAMPLE_HCL = `package "\${params.package}" {
   ensure = "present"
 }
 
-file "{{ params.package }}-motd" {
-  path    = "/etc/{{ params.package }}-motd"
-  content = "managed by konfig on {{ hostname }}"
+file "\${params.package}-motd" {
+  path    = "/etc/\${params.package}-motd"
+  content = "managed by konfig on \${hostname}"
 }
 `
 
 // Module parameters map to key/value rows: key = name, value = default.
 function parametersToEntries(parameters: ModuleParameter[] | undefined): Pair[] {
-  return (parameters ?? []).map((parameter) => ({ key: parameter.name, value: parameter.default ?? '' }))
+  return (parameters ?? []).map((parameter) => ({
+    key: parameter.name,
+    value: parameter.default ?? '',
+  }))
 }
 
 function entriesToParameters(pairs: Pair[]): ModuleParameter[] {
@@ -59,8 +57,14 @@ export function View() {
     enabled: isEdit,
   })
 
+  // Reverse edge: profiles that include this module. Filtered client-side from
+  // the profile list (includes reference a module by name).
+  const { data: profiles } = useQuery({ ...profilesQuery(), enabled: isEdit })
+  const includedBy = (profiles ?? []).filter((profile) =>
+    (profile.includes ?? []).some((include) => include.module === existing?.name),
+  )
+
   const [name, setName] = useState('')
-  const [format, setFormat] = useState<ApplyFormat>('hcl')
   const [document, setDocument] = useState(EXAMPLE_HCL)
   const [parameters, setParameters] = useState<Pair[]>([])
 
@@ -68,7 +72,6 @@ export function View() {
   useEffect(() => {
     if (existing) {
       setName(existing.name)
-      setFormat(existing.format)
       setDocument(existing.document)
       setParameters(parametersToEntries(existing.parameters))
     }
@@ -78,7 +81,7 @@ export function View() {
     mutationFn: async () => {
       const body = {
         name: name.trim(),
-        format,
+        format: 'hcl' as const,
         document,
         parameters: entriesToParameters(parameters),
       }
@@ -137,33 +140,15 @@ export function View() {
                 if (name.trim()) save.mutate()
               }}
             >
-              <div className="flex flex-wrap items-start gap-4">
-                <div className="min-w-[200px] flex-1 space-y-1.5">
-                  <Label htmlFor="module-name">name</Label>
-                  <Input
-                    id="module-name"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="webserver"
-                    disabled={!manager}
-                  />
-                </div>
-                <div className="w-32 space-y-1.5">
-                  <Label htmlFor="module-format">format</Label>
-                  <Select
-                    value={format}
-                    onValueChange={(v) => setFormat(v as ApplyFormat)}
-                    disabled={!manager}
-                  >
-                    <SelectTrigger id="module-format" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="hcl">hcl</SelectItem>
-                      <SelectItem value="yaml">yaml</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="module-name">name</Label>
+                <Input
+                  id="module-name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="webserver"
+                  disabled={!manager}
+                />
               </div>
 
               <div className="space-y-1.5">
@@ -187,6 +172,7 @@ export function View() {
 
               <div className="space-y-1.5">
                 <Label htmlFor="module-document">document</Label>
+                <HclHelp params />
                 <Textarea
                   id="module-document"
                   value={document}
@@ -230,6 +216,36 @@ export function View() {
                 </div>
               )}
             </form>
+          </CardContent>
+        </Card>
+      )}
+
+      {isEdit && !isLoading && (
+        <Card className="mt-4">
+          <CardHeader>
+            <CardTitle className="text-base">included by</CardTitle>
+            <CardDescription>
+              profiles that include this module. editing the document or parameters affects every
+              agent these profiles match.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {includedBy.length === 0 ? (
+              <p className="text-sm text-muted-foreground">no profiles include this module yet.</p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {includedBy.map((profile) => (
+                  <Link
+                    key={profile.id}
+                    to="/profiles/$profileId"
+                    params={{ profileId: profile.id }}
+                    className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium hover:bg-muted/70"
+                  >
+                    {profile.name}
+                  </Link>
+                ))}
+              </div>
+            )}
           </CardContent>
         </Card>
       )}

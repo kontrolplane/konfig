@@ -219,6 +219,8 @@ export const api = {
       }),
     remove: (id: string) =>
       request<{ status: string }>(`/values/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    // Agents currently matching this value's selector (impact list on the edit page).
+    agents: (id: string) => request<Agent[]>(`/values/${encodeURIComponent(id)}/agents`),
   },
 
   // Modules: reusable, parameterized config bundles included into profiles.
@@ -287,6 +289,7 @@ export const api = {
     remove: (teamId: string) =>
       request<void>(`/teams/${encodeURIComponent(teamId)}`, { method: 'DELETE' }),
     members: (teamId: string) => request<Member[]>(`/teams/${encodeURIComponent(teamId)}/members`),
+    agents: (teamId: string) => request<Agent[]>(`/teams/${encodeURIComponent(teamId)}/agents`),
     addMember: (teamId: string, userId: string) =>
       request<void>(`/teams/${encodeURIComponent(teamId)}/members`, {
         method: 'POST',

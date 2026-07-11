@@ -14,9 +14,9 @@ import (
 
 // moduleBody is the create/update request shape for a module.
 type moduleBody struct {
-	Name       string                   `json:"name"`
-	Format     string                   `json:"format"`
-	Document   string                   `json:"document"`
+	Name       string                  `json:"name"`
+	Format     string                  `json:"format"`
+	Document   string                  `json:"document"`
 	Parameters []types.ModuleParameter `json:"parameters"`
 }
 
@@ -178,8 +178,8 @@ func decodeModuleBody(r *http.Request) (moduleBody, string) {
 	if body.Name == "" {
 		return moduleBody{}, "name is required"
 	}
-	if body.Format != "hcl" && body.Format != "yaml" {
-		return moduleBody{}, "format must be hcl or yaml"
+	if body.Format != "hcl" {
+		return moduleBody{}, "format must be hcl"
 	}
 
 	return body, ""

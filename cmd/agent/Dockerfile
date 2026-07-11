@@ -9,7 +9,9 @@ COPY . .
 
 RUN CGO_ENABLED=0 GOOS=linux go build -o agent ./cmd/agent
 
-FROM alpine:latest
+# debian-slim ships the SysV `service` command, so service resources work;
+# alpine has no init/service manager.
+FROM debian:bookworm-slim
 
 WORKDIR /workspace/agent/
 

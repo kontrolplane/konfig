@@ -170,7 +170,7 @@ CREATE INDEX IF NOT EXISTS modules_organisation_id_idx ON modules (organisation_
 
 -- Files: the org file store. A `file` resource references an entry with
 -- source = "konfig://<name>"; the controlplane inlines the content at dispatch.
--- ponytail: content lives in a BYTEA column — fine for config artifacts;
+-- ponytail: content lives in a BYTEA column: fine for config artifacts;
 -- move to object storage if multi-MB blobs show up.
 CREATE TABLE IF NOT EXISTS files (
     id              UUID DEFAULT gen_random_uuid(),

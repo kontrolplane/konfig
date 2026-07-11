@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os/exec"
+	"strings"
 
 	"github.com/kontrolplane/konfig/pkg/types"
 )
@@ -118,14 +119,17 @@ var serviceManagers = []serviceManager{serviceManagerSystemd, serviceManagerOpen
 // host's PATH.
 func detectServiceManager() (serviceManager, error) {
 
-	for _, manager := range serviceManagers {
-		_, err := exec.LookPath(string(manager))
-		if err == nil {
+	names := make([]string, len(serviceManagers))
+	for i, manager := range serviceManagers {
+		if _, err := exec.LookPath(string(manager)); err == nil {
 			return manager, nil
 		}
+		names[i] = string(manager)
 	}
 
-	return "", fmt.Errorf("no supported service manager found")
+	// Name what was looked for: the usual cause is a container or macOS host with
+	// no init system, where `service` resources cannot converge.
+	return "", fmt.Errorf("no init system on PATH (looked for %s)", strings.Join(names, ", "))
 }
 
 // serviceRunning reports whether the named service is currently active.

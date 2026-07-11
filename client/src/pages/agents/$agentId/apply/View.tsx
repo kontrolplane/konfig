@@ -4,18 +4,10 @@ import { toast } from 'sonner'
 import { Send } from 'lucide-react'
 import { api } from '@/lib/api'
 import { agentKeys } from '@/lib/queries/agents'
-import type { ApplyFormat } from '@/lib/api/types'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
+import { HclHelp } from '@/components/HclHelp'
 import { useAgentId } from '../agent'
 
 const EXAMPLE_HCL = `file "motd" {
@@ -37,11 +29,10 @@ export function View() {
   const agentId = useAgentId()
   const queryClient = useQueryClient()
 
-  const [format, setFormat] = useState<ApplyFormat>('hcl')
   const [config, setConfig] = useState('')
 
   const apply = useMutation({
-    mutationFn: () => api.agents.apply(agentId, format, config),
+    mutationFn: () => api.agents.apply(agentId, 'hcl', config),
     onSuccess: async (tasks) => {
       // The apply dispatched tasks and replaced the desired state; refresh both tabs.
       await Promise.all([
@@ -59,8 +50,9 @@ export function View() {
       <CardHeader>
         <CardTitle>apply config</CardTitle>
         <CardDescription>
-          declare the desired state for this agent. applying parses the document and dispatches a
-          task per resource.
+          declare desired state for this one agent. this manual apply layers on top of every profile
+          the agent matches and wins any conflict. applying re-dispatches the merged state;
+          resources converge to the same result no matter how often they run.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -71,18 +63,7 @@ export function View() {
             apply.mutate()
           }}
         >
-          <div className="flex items-center justify-between gap-4">
-            <Label htmlFor="apply-format">format</Label>
-            <Select value={format} onValueChange={(v) => setFormat(v as ApplyFormat)}>
-              <SelectTrigger id="apply-format" className="w-40">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="hcl">hcl</SelectItem>
-                <SelectItem value="yaml">yaml</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+          <HclHelp />
           <Textarea
             value={config}
             onChange={(e) => setConfig(e.target.value)}

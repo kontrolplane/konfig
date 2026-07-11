@@ -109,6 +109,14 @@ func runState(desired types.DesiredState, test bool) (string, error) {
 	}
 
 	report := strings.Join(lines, "\n")
+	if len(ordered) > 0 {
+		// A summary header so a partial run reads as "2 changed, 1 failed" at a
+		// glance rather than a wall of same-looking lines.
+		summary := fmt.Sprintf("summary: %d changed, %d failed, %d unchanged",
+			len(changed), len(failed), len(ordered)-len(changed)-len(failed))
+		report = summary + "\n" + report
+	}
+
 	if anyFailed {
 		return "", fmt.Errorf("%s", report)
 	}

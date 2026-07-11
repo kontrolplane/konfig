@@ -3,6 +3,7 @@ import { ListChecks } from 'lucide-react'
 import type { Task } from '@/lib/api/types'
 import { DateTooltip } from '@/components/DateTooltip'
 import { StatusBadge } from '@/components/StatusBadge'
+import { StateReport } from '@/components/StateReport'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
@@ -80,16 +81,24 @@ function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void 
               </Block>
               {task.result && (
                 <Block label="result">
-                  <pre className="max-h-48 overflow-auto rounded-lg bg-muted/50 p-3 font-mono text-xs">
-                    {task.result}
-                  </pre>
+                  {task.task_type === 'state' ? (
+                    <StateReport text={task.result} className="max-h-48" />
+                  ) : (
+                    <pre className="max-h-48 overflow-auto rounded-lg bg-muted/50 p-3 font-mono text-xs">
+                      {task.result}
+                    </pre>
+                  )}
                 </Block>
               )}
               {task.error && (
                 <Block label="error">
-                  <pre className="max-h-48 overflow-auto rounded-lg bg-destructive/10 p-3 font-mono text-xs text-destructive">
-                    {task.error}
-                  </pre>
+                  {task.task_type === 'state' ? (
+                    <StateReport text={task.error} tone="failed" className="max-h-48" />
+                  ) : (
+                    <pre className="max-h-48 overflow-auto rounded-lg bg-destructive/10 p-3 font-mono text-xs text-destructive">
+                      {task.error}
+                    </pre>
+                  )}
                 </Block>
               )}
             </div>

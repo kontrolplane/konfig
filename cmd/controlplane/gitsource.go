@@ -59,7 +59,7 @@ func (cp *Controlplane) runGitSync(source types.GitSource) {
 
 // syncGitSource shallow-clones the repo and uploads every file under its files/
 // directory into the org file store, keyed by path relative to files/. It
-// returns the synced commit sha. ponytail: additive — files removed from the
+// returns the synced commit sha. ponytail: additive: files removed from the
 // repo are left in the store until deleted explicitly.
 func (cp *Controlplane) syncGitSource(source types.GitSource) (string, error) {
 

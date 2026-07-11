@@ -74,9 +74,11 @@ export function View() {
           {teams && teams.length > 0 ? (
             <div className="flex flex-wrap justify-end gap-1">
               {teams.map((t) => (
-                <Badge key={t.id} variant="secondary">
-                  {t.name}
-                </Badge>
+                <Link key={t.id} to="/access/teams" search={{ team: t.id }}>
+                  <Badge variant="secondary" className="hover:bg-secondary/70">
+                    {t.name}
+                  </Badge>
+                </Link>
               ))}
             </div>
           ) : (

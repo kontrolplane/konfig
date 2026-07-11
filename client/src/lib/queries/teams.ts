@@ -7,6 +7,7 @@ import { api } from '@/lib/api'
 export const teamKeys = {
   all: ['teams'] as const,
   members: (teamId: string) => ['teams', 'members', teamId] as const,
+  agents: (teamId: string) => ['teams', 'agents', teamId] as const,
 }
 
 export const teamsQuery = () =>
@@ -20,5 +21,13 @@ export const teamMembersQuery = (teamId: string, enabled: boolean) =>
   queryOptions({
     queryKey: teamKeys.members(teamId),
     queryFn: () => api.teams.members(teamId),
+    enabled,
+  })
+
+// Agents attached to a single team; only fetched when a team row is expanded.
+export const teamAgentsQuery = (teamId: string, enabled: boolean) =>
+  queryOptions({
+    queryKey: teamKeys.agents(teamId),
+    queryFn: () => api.teams.agents(teamId),
     enabled,
   })

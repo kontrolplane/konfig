@@ -12,16 +12,16 @@ file "motd" {
   owner   = "root"
 }
 
-package "nginx" {
+package "traefik" {
   ensure = "present"
 }
 
-service "nginx" {
+service "traefik" {
   ensure = "running"
 }
 `)
 
-	state, err := Parse(document, FormatHCL, nil)
+	state, err := Parse(document, nil)
 	if err != nil {
 		t.Fatalf("Parse failed: %v", err)
 	}
@@ -34,46 +34,74 @@ service "nginx" {
 		t.Errorf("unexpected file: %+v", file)
 	}
 
-	if len(state.Packages) != 1 || state.Packages[0].Name != "nginx" || state.Packages[0].Ensure != "present" {
+	if len(state.Packages) != 1 || state.Packages[0].Name != "traefik" || state.Packages[0].Ensure != "present" {
 		t.Errorf("unexpected packages: %+v", state.Packages)
 	}
-	if len(state.Services) != 1 || state.Services[0].Name != "nginx" || state.Services[0].Ensure != "running" {
+	if len(state.Services) != 1 || state.Services[0].Name != "traefik" || state.Services[0].Ensure != "running" {
 		t.Errorf("unexpected services: %+v", state.Services)
+	}
+}
+
+// HCL-native interpolation: facts and value are exposed as variables.
+func TestParseHCLVariables(t *testing.T) {
+
+	document := []byte(`
+file "motd" {
+  path    = "/etc/motd"
+  content = "host ${hostname} (${os}) in ${value.env}"
+}
+`)
+	vars := map[string]any{
+		"hostname": "node-1",
+		"os":       "linux",
+		"value":    map[string]string{"env": "prod"},
+	}
+
+	state, err := Parse(document, vars)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if state.Files[0].Content != "host node-1 (linux) in prod" {
+		t.Errorf("content = %q, want %q", state.Files[0].Content, "host node-1 (linux) in prod")
+	}
+}
+
+// Multiline file content via an HCL heredoc, with indentation stripped by the
+// `<<-` form and `${...}` interpolation applied inside it.
+func TestParseHeredocContent(t *testing.T) {
+
+	document := []byte("file \"motd\" {\n" +
+		"  path    = \"/etc/motd\"\n" +
+		"  content = <<-EOT\n" +
+		"    welcome to ${hostname}\n" +
+		"    line two\n" +
+		"  EOT\n" +
+		"}\n")
+
+	state, err := Parse(document, map[string]any{"hostname": "node-1"})
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if got, want := state.Files[0].Content, "welcome to node-1\nline two\n"; got != want {
+		t.Fatalf("content = %q, want %q", got, want)
 	}
 }
 
 func TestParseFileSource(t *testing.T) {
 
-	hcl := []byte(`
+	document := []byte(`
 file "motd" {
   path   = "/etc/motd"
   source = "konfig://motd"
 }
 `)
-	yaml := []byte(`
-files:
-  motd:
-    path: /etc/motd
-    source: konfig://motd
-`)
 
-	for _, tc := range []struct {
-		name     string
-		document []byte
-		format   string
-	}{
-		{"hcl", hcl, FormatHCL},
-		{"yaml", yaml, FormatYAML},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			state, err := Parse(tc.document, tc.format, nil)
-			if err != nil {
-				t.Fatalf("Parse failed: %v", err)
-			}
-			if len(state.Files) != 1 || state.Files[0].Source != "konfig://motd" {
-				t.Fatalf("source not parsed: %+v", state.Files)
-			}
-		})
+	state, err := Parse(document, nil)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if len(state.Files) != 1 || state.Files[0].Source != "konfig://motd" {
+		t.Fatalf("source not parsed: %+v", state.Files)
 	}
 }
 
@@ -88,7 +116,7 @@ cmd "bootstrap" {
 }
 `)
 
-	state, err := Parse(document, FormatHCL, nil)
+	state, err := Parse(document, nil)
 	if err != nil {
 		t.Fatalf("Parse failed: %v", err)
 	}
@@ -105,30 +133,16 @@ cmd "bootstrap" {
 	}
 }
 
-func TestParseYAMLCommand(t *testing.T) {
-
-	document := []byte("commands:\n  bootstrap:\n    run: /opt/bootstrap.sh\n    onlyif: test -d /opt\n")
-
-	state, err := Parse(document, FormatYAML, nil)
-	if err != nil {
-		t.Fatalf("Parse failed: %v", err)
-	}
-
-	if len(state.Commands) != 1 || state.Commands[0].Run != "/opt/bootstrap.sh" || state.Commands[0].Onlyif != "test -d /opt" {
-		t.Errorf("unexpected commands: %+v", state.Commands)
-	}
-}
-
 func TestParseCommandMissingRun(t *testing.T) {
 
 	document := []byte("cmd \"broken\" {\n  run = \"\"\n}\n")
 
-	if _, err := Parse(document, FormatHCL, nil); err == nil {
+	if _, err := Parse(document, nil); err == nil {
 		t.Error("Parse of cmd with empty run = nil error, want error")
 	}
 }
 
-func TestParsePhase3ResourcesHCL(t *testing.T) {
+func TestParsePhase3Resources(t *testing.T) {
 
 	document := []byte(`
 file "data" {
@@ -192,7 +206,7 @@ block_in_file "sshd" {
 }
 `)
 
-	state, err := Parse(document, FormatHCL, nil)
+	state, err := Parse(document, nil)
 	if err != nil {
 		t.Fatalf("Parse failed: %v", err)
 	}
@@ -238,31 +252,13 @@ block_in_file "sshd" {
 	}
 }
 
-func TestParsePhase3ResourcesYAML(t *testing.T) {
-
-	document := []byte("users:\n  deploy:\n    ensure: present\n    shell: /bin/bash\ncrons:\n  backup:\n    schedule: \"@daily\"\n    command: /opt/backup.sh\nsysctls:\n  net.ipv4.ip_forward:\n    value: \"1\"\n")
-
-	state, err := Parse(document, FormatYAML, nil)
-	if err != nil {
-		t.Fatalf("Parse failed: %v", err)
-	}
-
-	if len(state.Users) != 1 || state.Users[0].Name != "deploy" || state.Users[0].Shell != "/bin/bash" {
-		t.Errorf("unexpected users: %+v", state.Users)
-	}
-	if len(state.Crons) != 1 || state.Crons[0].Name != "backup" || state.Crons[0].Schedule != "@daily" {
-		t.Errorf("unexpected crons: %+v", state.Crons)
-	}
-	if len(state.Sysctls) != 1 || state.Sysctls[0].Value != "1" {
-		t.Errorf("unexpected sysctls: %+v", state.Sysctls)
-	}
-}
-
-func TestParsePhase3Validation(t *testing.T) {
+func TestParseValidation(t *testing.T) {
 
 	cases := map[string]string{
+		"missing path":          `file "f" { content = "x" }`,
 		"symlink needs content": `file "l" { path = "/a" ensure = "symlink" }`,
 		"bad file ensure":       `file "f" { path = "/a" ensure = "bogus" }`,
+		"bad package ensure":    `package "p" { ensure = "maybe" }`,
 		"git needs repo":        `git "g" { path = "/opt/x" }`,
 		"cron needs schedule":   `cron "c" { command = "/x" }`,
 		"bad mount ensure":      `mount "/m" { device = "/dev/x" ensure = "weird" }`,
@@ -270,7 +266,7 @@ func TestParsePhase3Validation(t *testing.T) {
 	}
 
 	for name, document := range cases {
-		if _, err := Parse([]byte(document), FormatHCL, nil); err == nil {
+		if _, err := Parse([]byte(document), nil); err == nil {
 			t.Errorf("%s: Parse succeeded, want validation error", name)
 		}
 	}
@@ -279,46 +275,32 @@ func TestParsePhase3Validation(t *testing.T) {
 func TestParseRequisites(t *testing.T) {
 
 	document := []byte(`
-package "nginx" {
+package "traefik" {
   ensure = "present"
 }
 
-file "nginx-conf" {
-  path    = "/etc/nginx/nginx.conf"
-  content = "worker_processes auto;"
-  require = ["package.nginx"]
+file "traefik-config" {
+  path    = "/etc/traefik/traefik.yml"
+  content = "log:\n  level: INFO"
+  require = ["package.traefik"]
 }
 
-service "nginx" {
+service "traefik" {
   ensure = "running"
-  watch  = ["file.nginx-conf"]
+  watch  = ["file.traefik-config"]
 }
 `)
 
-	state, err := Parse(document, FormatHCL, nil)
+	state, err := Parse(document, nil)
 	if err != nil {
 		t.Fatalf("Parse failed: %v", err)
 	}
 
-	if len(state.Files[0].Require) != 1 || state.Files[0].Require[0] != "package.nginx" {
-		t.Errorf("file require = %v, want [package.nginx]", state.Files[0].Require)
+	if len(state.Files[0].Require) != 1 || state.Files[0].Require[0] != "package.traefik" {
+		t.Errorf("file require = %v, want [package.traefik]", state.Files[0].Require)
 	}
-	if len(state.Services[0].Watch) != 1 || state.Services[0].Watch[0] != "file.nginx-conf" {
-		t.Errorf("service watch = %v, want [file.nginx-conf]", state.Services[0].Watch)
-	}
-}
-
-func TestParseRequisitesYAML(t *testing.T) {
-
-	document := []byte("services:\n  nginx:\n    ensure: running\n    watch: [file.nginx-conf]\n")
-
-	state, err := Parse(document, FormatYAML, nil)
-	if err != nil {
-		t.Fatalf("Parse failed: %v", err)
-	}
-
-	if len(state.Services[0].Watch) != 1 || state.Services[0].Watch[0] != "file.nginx-conf" {
-		t.Errorf("service watch = %v, want [file.nginx-conf]", state.Services[0].Watch)
+	if len(state.Services[0].Watch) != 1 || state.Services[0].Watch[0] != "file.traefik-config" {
+		t.Errorf("service watch = %v, want [file.traefik-config]", state.Services[0].Watch)
 	}
 }
 
@@ -326,7 +308,7 @@ func TestParseHCLPackageEnsureDefaults(t *testing.T) {
 
 	document := []byte("package \"curl\" {}\nservice \"cron\" {}\n")
 
-	state, err := Parse(document, FormatHCL, nil)
+	state, err := Parse(document, nil)
 	if err != nil {
 		t.Fatalf("Parse failed: %v", err)
 	}
@@ -336,94 +318,5 @@ func TestParseHCLPackageEnsureDefaults(t *testing.T) {
 	}
 	if state.Services[0].Ensure != "running" {
 		t.Errorf("service ensure default = %q, want running", state.Services[0].Ensure)
-	}
-}
-
-func TestParseYAMLWithJinja(t *testing.T) {
-
-	document := []byte(`
-{% set base = "/etc" %}
-files:
-  motd:
-    path: {{ base }}/motd
-    content: welcome
-  hosts:
-    path: {{ base }}/hosts
-    content: |
-      {% for host in ["alpha", "beta"] %}10.0.0.1 {{ host }}
-      {% endfor %}
-packages:
-  nginx:
-    ensure: present
-services:
-  nginx:
-    ensure: running
-`)
-
-	state, err := Parse(document, FormatYAML, nil)
-	if err != nil {
-		t.Fatalf("Parse failed: %v", err)
-	}
-
-	if len(state.Files) != 2 {
-		t.Fatalf("got %d files, want 2", len(state.Files))
-	}
-
-	// Sorted by name: hosts before motd.
-	if state.Files[0].Name != "hosts" || state.Files[0].Path != "/etc/hosts" {
-		t.Errorf("unexpected file: %+v", state.Files[0])
-	}
-	if state.Files[1].Name != "motd" || state.Files[1].Path != "/etc/motd" {
-		t.Errorf("unexpected file: %+v", state.Files[1])
-	}
-
-	if len(state.Packages) != 1 || state.Packages[0].Name != "nginx" {
-		t.Errorf("unexpected packages: %+v", state.Packages)
-	}
-	if len(state.Services) != 1 || state.Services[0].Name != "nginx" {
-		t.Errorf("unexpected services: %+v", state.Services)
-	}
-}
-
-func TestParseYAMLWithVars(t *testing.T) {
-
-	document := []byte("files:\n  motd:\n    path: /etc/motd\n    content: welcome to {{ hostname }}\n")
-	vars := map[string]any{"hostname": "node-1"}
-
-	state, err := Parse(document, FormatYAML, vars)
-	if err != nil {
-		t.Fatalf("Parse failed: %v", err)
-	}
-
-	if state.Files[0].Content != "welcome to node-1" {
-		t.Errorf("content = %q, want %q", state.Files[0].Content, "welcome to node-1")
-	}
-}
-
-func TestParseInvalidEnsure(t *testing.T) {
-
-	document := []byte("packages:\n  nginx:\n    ensure: maybe\n")
-
-	_, err := Parse(document, FormatYAML, nil)
-	if err == nil {
-		t.Fatal("expected an error for an invalid package ensure")
-	}
-}
-
-func TestParseUnknownFormat(t *testing.T) {
-
-	_, err := Parse([]byte("files: {}"), "toml", nil)
-	if err == nil {
-		t.Fatal("expected an error for unknown format")
-	}
-}
-
-func TestParseMissingPath(t *testing.T) {
-
-	document := []byte("files:\n  motd:\n    content: welcome\n")
-
-	_, err := Parse(document, FormatYAML, nil)
-	if err == nil {
-		t.Fatal("expected an error for a file resource without a path")
 	}
 }

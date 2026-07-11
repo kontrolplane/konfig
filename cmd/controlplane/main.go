@@ -184,6 +184,7 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/teams/{team_id}/members", handlers.ListTeamMembers(db)).Methods("GET")
 	protected.HandleFunc("/teams/{team_id}/members", handlers.AddTeamMember(db)).Methods("POST")
 	protected.HandleFunc("/teams/{team_id}/members/{user_id}", handlers.RemoveTeamMember(db)).Methods("DELETE")
+	protected.HandleFunc("/teams/{team_id}/agents", cp.listTeamAgents).Methods("GET")
 
 	protected.HandleFunc("/invitations", handlers.ListInvitations(db)).Methods("GET")
 	protected.HandleFunc("/invitations", handlers.CreateInvitation(db)).Methods("POST")
@@ -206,6 +207,7 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/values/{id}", handlers.GetValue(db)).Methods("GET")
 	protected.HandleFunc("/values/{id}", handlers.UpdateValue(db)).Methods("PATCH")
 	protected.HandleFunc("/values/{id}", handlers.DeleteValue(db)).Methods("DELETE")
+	protected.HandleFunc("/values/{id}/agents", cp.listValueAgents).Methods("GET")
 
 	protected.HandleFunc("/modules", handlers.ListModules(db)).Methods("GET")
 	protected.HandleFunc("/modules", handlers.CreateModule(db)).Methods("POST")
@@ -287,7 +289,7 @@ func (cp *Controlplane) watchAgentLiveness() {
 }
 
 // watchTaskTimeouts periodically fails tasks that have been dispatched but never
-// reported a result — typically because the target agent went away.
+// reported a result: typically because the target agent went away.
 func (cp *Controlplane) watchTaskTimeouts() {
 
 	ticker := time.NewTicker(taskTimeoutCheckInterval)
@@ -442,13 +444,22 @@ func (cp *Controlplane) converge(agentID string) {
 	cp.dispatchDesiredState(agentID, state)
 }
 
-// computeDesiredState is the effective desired state for an agent: every
-// organisation profile whose selector matches the agent's facts (rendered with
-// those facts), merged in priority order, with the per-agent manual apply
-// layered last so it wins a conflict.
-func (cp *Controlplane) computeDesiredState(agent *types.Agent) types.DesiredState {
+// stateSource is one layer of an agent's effective desired state, tagged with
+// the origin (manual apply / profile / module) that produced it. Layers are
+// ordered lowest priority first.
+type stateSource struct {
+	source types.ResourceSource
+	state  types.DesiredState
+}
 
-	ordered := []types.DesiredState{}
+// orderedStates returns the layers that make up an agent's effective desired
+// state, lowest priority first: matching profiles (and the modules they
+// include) followed by the per-agent manual apply, which therefore wins a
+// conflict. Both computeDesiredState and the state API derive from this so the
+// merged state and its per-resource attribution never drift apart.
+func (cp *Controlplane) orderedStates(agent *types.Agent) []stateSource {
+
+	ordered := []stateSource{}
 
 	if cp.authDB != nil && agent.OrganisationID != uuid.Nil {
 		ordered = append(ordered, cp.matchedProfileStates(agent)...)
@@ -458,15 +469,46 @@ func (cp *Controlplane) computeDesiredState(agent *types.Agent) types.DesiredSta
 	if err != nil {
 		log.Printf("Failed to load manual desired state for agent %s: %v", agent.ID, err)
 	} else {
-		ordered = append(ordered, manual)
+		ordered = append(ordered, stateSource{source: types.ResourceSource{Origin: "manual"}, state: manual})
 	}
 
-	return targeting.Merge(ordered)
+	return ordered
 }
 
-// matchedProfileStates renders each matching profile's document into a desired
-// state, in the organisation's priority order.
-func (cp *Controlplane) matchedProfileStates(agent *types.Agent) []types.DesiredState {
+// mergeStates flattens ordered layers into the effective desired state.
+func mergeStates(sources []stateSource) types.DesiredState {
+	states := make([]types.DesiredState, len(sources))
+	for i, source := range sources {
+		states[i] = source.state
+	}
+	return targeting.Merge(states)
+}
+
+// stateProvenance maps each resource id to the layer that last set it: the same
+// last-wins rule targeting.Merge applies, so the attribution shown in the UI
+// matches what actually converges.
+func stateProvenance(sources []stateSource) map[string]types.ResourceSource {
+	provenance := map[string]types.ResourceSource{}
+	for _, source := range sources {
+		for _, id := range source.state.ResourceIDs() {
+			provenance[id] = source.source
+		}
+	}
+	return provenance
+}
+
+// computeDesiredState is the effective desired state for an agent: every
+// organisation profile whose selector matches the agent's facts (rendered with
+// those facts), merged in priority order, with the per-agent manual apply
+// layered last so it wins a conflict.
+func (cp *Controlplane) computeDesiredState(agent *types.Agent) types.DesiredState {
+	return mergeStates(cp.orderedStates(agent))
+}
+
+// matchedProfileStates renders each matching profile's document (and its
+// included modules) into desired-state layers, in the organisation's priority
+// order, each tagged with its source.
+func (cp *Controlplane) matchedProfileStates(agent *types.Agent) []stateSource {
 
 	profiles, err := queries.ListProfiles(cp.authDB, agent.OrganisationID)
 	if err != nil {
@@ -476,7 +518,7 @@ func (cp *Controlplane) matchedProfileStates(agent *types.Agent) []types.Desired
 
 	vars := cp.templateVars(agent)
 
-	states := []types.DesiredState{}
+	sources := []stateSource{}
 	for _, profile := range profiles {
 		if !targeting.Matches(agent.Facts, profile.Selector) {
 			continue
@@ -485,33 +527,51 @@ func (cp *Controlplane) matchedProfileStates(agent *types.Agent) []types.Desired
 		// Included modules are expanded first; the profile's own document is
 		// applied last so it can override what a module produced.
 		for _, include := range profile.Includes {
-			state, err := cp.renderInclude(agent, include, vars)
+			state, moduleID, err := cp.renderInclude(agent, include, vars)
 			if err != nil {
 				log.Printf("Profile %s include %q failed for agent %s: %v", profile.Id, include.Module, agent.ID, err)
 				continue
 			}
-			states = append(states, state)
+			sources = append(sources, stateSource{
+				source: types.ResourceSource{
+					Origin:      "module",
+					ProfileID:   profile.Id.String(),
+					ProfileName: profile.Name,
+					ModuleID:    moduleID,
+					ModuleName:  include.Module,
+				},
+				state: state,
+			})
 		}
 
-		state, err := config.Parse([]byte(profile.Document), profile.Format, vars)
+		state, err := config.Parse([]byte(profile.Document), vars)
 		if err != nil {
 			log.Printf("Profile %s failed to render for agent %s: %v", profile.Id, agent.ID, err)
 			continue
 		}
-		states = append(states, state)
+		sources = append(sources, stateSource{
+			source: types.ResourceSource{
+				Origin:      "profile",
+				ProfileID:   profile.Id.String(),
+				ProfileName: profile.Name,
+			},
+			state: state,
+		})
 	}
 
-	return states
+	return sources
 }
 
 // renderInclude resolves a module by name and renders it with the agent's
 // template context plus a `params` map of the include's arguments (module
 // defaults filled in where the include omits them).
-func (cp *Controlplane) renderInclude(agent *types.Agent, include types.Include, baseVars map[string]any) (types.DesiredState, error) {
+// The resolved module's id is returned alongside the state so the caller can
+// attribute the produced resources back to the module.
+func (cp *Controlplane) renderInclude(agent *types.Agent, include types.Include, baseVars map[string]any) (types.DesiredState, string, error) {
 
 	module, err := queries.GetModuleByName(cp.authDB, agent.OrganisationID, include.Module)
 	if err != nil {
-		return types.DesiredState{}, err
+		return types.DesiredState{}, "", err
 	}
 
 	params := map[string]string{}
@@ -528,10 +588,11 @@ func (cp *Controlplane) renderInclude(agent *types.Agent, include types.Include,
 	}
 	vars["params"] = params
 
-	return config.Parse([]byte(module.Document), module.Format, vars)
+	state, err := config.Parse([]byte(module.Document), vars)
+	return state, module.Id.String(), err
 }
 
-// templateVars is the Jinja render context for an agent: its facts plus its id
+// templateVars is the variable context for an agent's HCL documents: its facts plus its id
 // and name, and the merged `value` data targeted at it.
 func (cp *Controlplane) templateVars(agent *types.Agent) map[string]any {
 
@@ -629,14 +690,10 @@ func (cp *Controlplane) resolveFileSources(agentID string, state *types.DesiredS
 		return
 	}
 
-	agent, _ := cp.storage.GetAgent(agentID)
 	organisationID := uuid.Nil
-	if agent != nil {
+	if agent, err := cp.storage.GetAgent(agentID); err == nil {
 		organisationID = agent.OrganisationID
 	}
-
-	// Built lazily, only when a templated source needs the agent's Jinja context.
-	var vars map[string]any
 
 	resolved := make([]types.File, 0, len(state.Files))
 	for _, file := range state.Files {
@@ -662,29 +719,8 @@ func (cp *Controlplane) resolveFileSources(agentID string, state *types.DesiredS
 			continue
 		}
 
-		if file.Template {
-			// A templated source is rendered per-agent, so it cannot be
-			// content-addressed; render now and inline the result.
-			if agent == nil {
-				log.Printf("file %q templates source %q but the agent is unknown, dropping", file.Name, file.Source)
-				continue
-			}
-			if vars == nil {
-				vars = cp.templateVars(agent)
-			}
-			rendered, err := config.RenderTemplate(artifact.Content, vars)
-			if err != nil {
-				log.Printf("file %q failed to render source %q: %v, dropping", file.Name, file.Source, err)
-				continue
-			}
-			file.Content = string(rendered)
-			file.SourceHash = ""
-			resolved = append(resolved, file)
-			continue
-		}
-
-		// Static source: reference the content by hash so the agent fetches and
-		// caches it, and an unchanged converge transfers nothing over the wire.
+		// Reference the content by hash so the agent fetches and caches it, and
+		// an unchanged converge transfers nothing over the wire.
 		file.SourceHash = artifact.Hash
 		file.Content = ""
 		resolved = append(resolved, file)
@@ -806,8 +842,6 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	agentID := vars["id"]
 
-	format := r.URL.Query().Get("format")
-
 	agent, err := cp.storage.GetAgent(agentID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
@@ -834,7 +868,7 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 		templateVars[key] = value
 	}
 
-	state, err := config.Parse(document, format, templateVars)
+	state, err := config.Parse(document, templateVars)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -910,8 +944,10 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The effective state the agent converges to: matched profiles merged with
-	// the per-agent override, not just the manually-applied layer.
-	state := cp.computeDesiredState(agent)
+	// the per-agent override, not just the manually-applied layer. Deriving the
+	// merged state and its attribution from the same layers keeps them in sync.
+	sources := cp.orderedStates(agent)
+	state := mergeStates(sources)
 
 	// The client expects arrays, so serialise empty (nil) resource lists as [].
 	if state.Files == nil {
@@ -957,8 +993,15 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 		state.Blocks = []types.BlockInFile{}
 	}
 
+	// Emit the merged state plus a resource-id → source map so the UI can show
+	// where each resource comes from. `sources` is always an object, never null.
+	response := struct {
+		types.DesiredState
+		Sources map[string]types.ResourceSource `json:"sources"`
+	}{DesiredState: state, Sources: stateProvenance(sources)}
+
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(state)
+	json.NewEncoder(w).Encode(response)
 }
 
 // testAgent dispatches a dry-run of the agent's current effective desired state:
@@ -1052,6 +1095,72 @@ func (cp *Controlplane) listProfileAgents(w http.ResponseWriter, r *http.Request
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(matched)
+}
+
+// listValueAgents returns the agents in the caller's organisation whose facts
+// currently match the value's selector, so the value edit page can show (and
+// link to) the agents its data reaches. Mirrors listProfileAgents.
+func (cp *Controlplane) listValueAgents(w http.ResponseWriter, r *http.Request) {
+
+	organisationID := middlewares.GetOrganisationIdentifier(r.Context())
+
+	valueID, err := uuid.Parse(mux.Vars(r)["id"])
+	if err != nil {
+		http.Error(w, "invalid value id", http.StatusBadRequest)
+		return
+	}
+
+	value, err := queries.GetValue(cp.authDB, valueID, organisationID)
+	if err != nil {
+		http.Error(w, "value not found", http.StatusNotFound)
+		return
+	}
+
+	agents, err := cp.storage.ListAgents()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	matched := []*types.Agent{}
+	for _, agent := range agents {
+		if agent.OrganisationID == organisationID && targeting.Matches(agent.Facts, value.Selector) {
+			matched = append(matched, agent)
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(matched)
+}
+
+// listTeamAgents returns the agents attached to a team, so the teams page can
+// show (and link to) them — the reverse of assigning teams on the agent page.
+func (cp *Controlplane) listTeamAgents(w http.ResponseWriter, r *http.Request) {
+
+	organisationID := middlewares.GetOrganisationIdentifier(r.Context())
+
+	teamID, err := uuid.Parse(mux.Vars(r)["team_id"])
+	if err != nil {
+		http.Error(w, "invalid team id", http.StatusBadRequest)
+		return
+	}
+
+	ids, err := queries.ListTeamAgentIDs(cp.authDB, teamID, organisationID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	agents := []*types.Agent{}
+	for _, id := range ids {
+		agent, err := cp.storage.GetAgent(id)
+		if err == nil {
+			agents = append(agents, agent)
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(agents)
 }
 
 // convergeProfile reconverges every online agent in the caller's organisation
@@ -1216,7 +1325,7 @@ func (cp *Controlplane) getTask(w http.ResponseWriter, r *http.Request) {
 // resolveFunction maps a fleet execution function and its args onto an existing
 // agent task type and payload, reusing the agent's resource code. The function
 // names match the vocabulary the UI uses (command, package, service, converge).
-// "converge" is not handled here — it re-runs the agent's own computed desired
+// "converge" is not handled here: it re-runs the agent's own computed desired
 // state, so the run handler special-cases it.
 func resolveFunction(function string, args map[string]interface{}) (string, map[string]interface{}, error) {
 
@@ -1397,7 +1506,7 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 
 // recordOfflineTask stores a failed task for an offline agent so a fleet job
 // reports it as unreachable rather than silently omitting it. The task is not
-// published — the agent is not listening.
+// published: the agent is not listening.
 func (cp *Controlplane) recordOfflineTask(agentID, jobID, taskType string) {
 
 	task := &types.Task{
@@ -1515,7 +1624,7 @@ type jobReport struct {
 
 // buildJobReport assembles a job's per-agent results from its tasks. A task in a
 // terminal state (completed/failed) counts as returned. Total is the job's target
-// count — fixed when the job was created — so a batched job (whose later waves'
+// count: fixed when the job was created: so a batched job (whose later waves'
 // tasks do not exist yet) reports complete only once every target has returned,
 // not merely the tasks dispatched so far.
 func (cp *Controlplane) buildJobReport(job *types.Job) (jobReport, error) {
@@ -1564,7 +1673,7 @@ func (cp *Controlplane) getJob(w http.ResponseWriter, r *http.Request) {
 // streamJob streams a job's per-agent results over Server-Sent Events: a
 // `result` event for each agent as it returns, then a final `done` event with
 // the full report once the job completes (or the stream times out). It polls
-// storage rather than subscribing — good enough for live returns without a
+// storage rather than subscribing: good enough for live returns without a
 // controlplane-internal pub/sub.
 func (cp *Controlplane) streamJob(w http.ResponseWriter, r *http.Request) {
 

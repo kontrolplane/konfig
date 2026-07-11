@@ -1,7 +1,6 @@
 # konfig documentation
 
-Configuration management and remote execution for fleets of machines — a Go
-controlplane, a small agent, and NATS between them.
+Configuration management and remote execution for fleets of machines: a Go controlplane, a small agent, and NATS between them.
 
 ## Guides
 
@@ -9,7 +8,7 @@ controlplane, a small agent, and NATS between them.
 |-------|----------------|
 | [Getting started](getting-started.md) | Run the stack, enrol an agent, apply your first config |
 | [Architecture](architecture.md) | Components, transports, and how a converge flows end to end |
-| [Configuration & resources](configuration.md) | HCL/YAML documents, every resource type, requisites, templating |
+| [Configuration & resources](configuration.md) | HCL documents, every resource type, requisites, variables |
 | [Profiles, values & modules](profiles-values-modules.md) | Fleet-wide targeting by facts, shared data, reusable bundles |
 | [File store & git source](file-store.md) | Ship file content by reference, sync it from a git repo |
 | [CLI reference](cli.md) | The `konfig` command |
@@ -23,5 +22,4 @@ controlplane, a small agent, and NATS between them.
 - Operating a fleet? See [Profiles, values & modules](profiles-values-modules.md).
 - Running it in production? See [Deployment](deployment.md).
 
-For the project roadmap, see [ROADMAP.md](../ROADMAP.md). To contribute, see
-[CONTRIBUTING.md](../CONTRIBUTING.md).
+For the project roadmap, see [ROADMAP.md](../ROADMAP.md). To contribute, see [CONTRIBUTING.md](../CONTRIBUTING.md).

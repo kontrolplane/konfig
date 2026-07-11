@@ -22,7 +22,7 @@ export function entriesToRecord(pairs: Pair[]): Record<string, string> {
 }
 
 // A controlled editor for rows of {key, value}. Reused for value data, module
-// parameters, and include args — the labels differ, the mechanics don't. When
+// parameters, and include args: the labels differ, the mechanics don't. When
 // `valueOptional` is set the value input is not required for a row to count.
 export function KeyValueEditor({
   value,

@@ -64,7 +64,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `konfig — controlplane CLI
+	fmt.Fprint(os.Stderr, `konfig: controlplane CLI
 
 usage:
   konfig agents                                 list agents
@@ -530,7 +530,6 @@ func cmdApply(args []string) error {
 	file := fs.String("f", "", "config document to apply")
 	agent := fs.String("agent", "", "target agent id")
 	profile := fs.String("profile", "", "target profile name (converge now)")
-	format := fs.String("format", "", "document format: hcl or yaml (inferred from extension)")
 	fs.Parse(args)
 
 	if *profile != "" {
@@ -546,12 +545,7 @@ func cmdApply(args []string) error {
 		return err
 	}
 
-	query := ""
-	if resolved := resolveFormat(*format, *file); resolved != "" {
-		query = "?format=" + resolved
-	}
-
-	data, err := o.do("POST", "/agents/"+*agent+"/apply"+query, document)
+	data, err := o.do("POST", "/agents/"+*agent+"/apply", document)
 	if err != nil {
 		return err
 	}
@@ -561,21 +555,6 @@ func cmdApply(args []string) error {
 	}
 	fmt.Printf("applied %s to %s\n", *file, *agent)
 	return nil
-}
-
-// resolveFormat returns the explicit format, or infers one from the file
-// extension (.hcl → hcl, .yaml/.yml → yaml); "" lets the server default.
-func resolveFormat(explicit, file string) string {
-	if explicit != "" {
-		return explicit
-	}
-	switch strings.ToLower(filepath.Ext(file)) {
-	case ".hcl":
-		return "hcl"
-	case ".yaml", ".yml":
-		return "yaml"
-	}
-	return ""
 }
 
 // convergeProfile resolves a profile by name and reconverges its agents now.
@@ -658,7 +637,7 @@ func cmdTest(args []string) error {
 	}
 }
 
-// pollTask waits for a task to reach a terminal state and prints its report —
+// pollTask waits for a task to reach a terminal state and prints its report:
 // the agent's per-resource "would change" lines for a dry run.
 func (o *opts) pollTask(agentID, taskID string) error {
 
@@ -836,7 +815,7 @@ func cmdCompletion(args []string) error {
 	return nil
 }
 
-const bashCompletion = `# konfig bash completion — source this or add to ~/.bashrc:
+const bashCompletion = `# konfig bash completion: source this or add to ~/.bashrc:
 #   source <(konfig completion bash)
 _konfig() {
   local commands="agents state run jobs apply test files git-source completion help"

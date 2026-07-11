@@ -2,15 +2,11 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ArrowLeft, Trash2 } from 'lucide-react'
+import { ArrowLeft, ExternalLink, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
-import {
-  profileKeys,
-  profileQuery,
-  profileAgentsQuery,
-} from '@/lib/queries/profiles'
+import { profileKeys, profileQuery, profileAgentsQuery } from '@/lib/queries/profiles'
 import { modulesQuery } from '@/lib/queries/modules'
-import { isManager, type ApplyFormat, type Include, type Selector } from '@/lib/api/types'
+import { isManager, type Include, type Selector } from '@/lib/api/types'
 import { useAuth } from '@/lib/auth'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -29,6 +25,7 @@ import { Link } from '@tanstack/react-router'
 import { Plus, X } from 'lucide-react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { SelectorEditor } from '@/components/SelectorEditor'
+import { HclHelp } from '@/components/HclHelp'
 import {
   KeyValueEditor,
   entriesToRecord,
@@ -72,9 +69,12 @@ export function View() {
   })
   const { data: modules } = useQuery(modulesQuery())
 
+  // Resolve an included module (referenced by name) to its id so it can link to
+  // the module editor.
+  const moduleIdByName = new Map((modules ?? []).map((m) => [m.name, m.id]))
+
   const [name, setName] = useState('')
   const [priority, setPriority] = useState('0')
-  const [format, setFormat] = useState<ApplyFormat>('hcl')
   const [selector, setSelector] = useState<Selector>(EMPTY_SELECTOR)
   const [document, setDocument] = useState(EXAMPLE_HCL)
   const [includes, setIncludes] = useState<IncludeDraft[]>([])
@@ -84,7 +84,6 @@ export function View() {
     if (existing) {
       setName(existing.name)
       setPriority(String(existing.priority))
-      setFormat(existing.format)
       setSelector(existing.selector ?? EMPTY_SELECTOR)
       setDocument(existing.document)
       setIncludes(
@@ -104,7 +103,7 @@ export function View() {
       const body = {
         name: name.trim(),
         selector,
-        format,
+        format: 'hcl' as const,
         document,
         priority: Number(priority) || 0,
         includes: resolvedIncludes,
@@ -189,22 +188,6 @@ export function View() {
                     disabled={!manager}
                   />
                 </div>
-                <div className="w-32 space-y-1.5">
-                  <Label htmlFor="profile-format">format</Label>
-                  <Select
-                    value={format}
-                    onValueChange={(v) => setFormat(v as ApplyFormat)}
-                    disabled={!manager}
-                  >
-                    <SelectTrigger id="profile-format" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="hcl">hcl</SelectItem>
-                      <SelectItem value="yaml">yaml</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
               </div>
 
               <div className="space-y-1.5">
@@ -214,18 +197,35 @@ export function View() {
                   <code>web-*</code>); <code>in</code> takes multiple comma-separated values.
                 </p>
                 <div className="pt-1">
-                  <SelectorEditor value={selector} onChange={setSelector} />
+                  <SelectorEditor value={selector} onChange={setSelector} disabled={!manager} />
                 </div>
                 {isEdit && (
-                  <p className="pt-1 text-xs text-muted-foreground">
-                    matches {matchingAgents?.length ?? 0}{' '}
-                    {(matchingAgents?.length ?? 0) === 1 ? 'agent' : 'agents'}
-                  </p>
+                  <div className="space-y-1 pt-1">
+                    <p className="text-xs text-muted-foreground">
+                      matches {matchingAgents?.length ?? 0}{' '}
+                      {(matchingAgents?.length ?? 0) === 1 ? 'agent' : 'agents'}
+                    </p>
+                    {matchingAgents && matchingAgents.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {matchingAgents.map((agent) => (
+                          <Link
+                            key={agent.id}
+                            to="/agents/$agentId"
+                            params={{ agentId: agent.id }}
+                            className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium hover:bg-muted/70"
+                          >
+                            {agent.name}
+                          </Link>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 
               <div className="space-y-1.5">
                 <Label htmlFor="profile-document">document</Label>
+                <HclHelp params />
                 <Textarea
                   id="profile-document"
                   value={document}
@@ -239,8 +239,8 @@ export function View() {
               <div className="space-y-1.5">
                 <Label>includes</Label>
                 <p className="text-[13px] text-muted-foreground">
-                  reuse modules, expanded before this profile's own document. arguments are
-                  exposed to the module as <code>params.&lt;key&gt;</code>.
+                  reuse modules, expanded before this profile's own document. arguments are exposed
+                  to the module as <code>params.&lt;key&gt;</code>.
                 </p>
                 <div className="space-y-3 pt-1">
                   {includes.length === 0 && (
@@ -271,6 +271,16 @@ export function View() {
                             ))}
                           </SelectContent>
                         </Select>
+                        {moduleIdByName.get(include.module) && (
+                          <Button asChild variant="ghost" size="icon-sm" title="open module">
+                            <Link
+                              to="/modules/$moduleId"
+                              params={{ moduleId: moduleIdByName.get(include.module)! }}
+                            >
+                              <ExternalLink />
+                            </Link>
+                          </Button>
+                        )}
                         {manager && (
                           <Button
                             type="button"
@@ -306,7 +316,9 @@ export function View() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() => setIncludes((current) => [...current, { module: '', args: [] }])}
+                      onClick={() =>
+                        setIncludes((current) => [...current, { module: '', args: [] }])
+                      }
                     >
                       <Plus />
                       include module

@@ -2,10 +2,12 @@ import * as React from 'react'
 import { Link, useLocation } from '@tanstack/react-router'
 import {
   BlocksIcon,
+  BookOpenIcon,
   Building2Icon,
   DatabaseIcon,
   FilesIcon,
   LayoutPanelLeftIcon,
+  ScaleIcon,
   ScrollTextIcon,
   ServerIcon,
   SettingsIcon,
@@ -41,7 +43,11 @@ const access = [
   { title: 'teams', to: '/access/teams', icon: UsersRoundIcon },
   { title: 'users', to: '/access/users', icon: UserIcon },
 ] as const
-const secondary = [{ title: 'settings', to: '/settings', icon: SettingsIcon }] as const
+const secondary = [
+  { title: 'settings', to: '/settings', icon: SettingsIcon },
+  { title: 'documentation', to: '/documentation', icon: BookOpenIcon },
+  { title: 'terms & privacy', to: '/legal', icon: ScaleIcon },
+] as const
 
 function NavList({
   items,

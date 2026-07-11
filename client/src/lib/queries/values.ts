@@ -7,6 +7,7 @@ import { api } from '@/lib/api'
 export const valueKeys = {
   all: ['values'] as const,
   detail: (id: string) => ['values', 'detail', id] as const,
+  agents: (id: string) => ['values', 'agents', id] as const,
 }
 
 export const valuesQuery = () =>
@@ -19,4 +20,11 @@ export const valueQuery = (id: string) =>
   queryOptions({
     queryKey: valueKeys.detail(id),
     queryFn: () => api.values.get(id),
+  })
+
+// Agents currently matching this value's selector (impact list on the edit page).
+export const valueAgentsQuery = (id: string) =>
+  queryOptions({
+    queryKey: valueKeys.agents(id),
+    queryFn: () => api.values.agents(id),
   })

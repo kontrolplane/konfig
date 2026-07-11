@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useForm, Controller } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -8,7 +8,7 @@ import { Copy, Search, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { isManager, type Member, type Role, type User } from '@/lib/api/types'
 import { teamKeys, teamsQuery } from '@/lib/queries/teams'
-import { organisationKeys, membersQuery, agentTokenQuery } from '@/lib/queries/organisation'
+import { organisationKeys, membersQuery } from '@/lib/queries/organisation'
 import { invitationKeys, invitationsQuery } from '@/lib/queries/invitations'
 import { userQuery } from '@/lib/queries/user'
 import { copyToClipboard } from '@/lib/utils'
@@ -57,7 +57,7 @@ const inviteSchema = z.object({
 })
 type InviteValues = z.infer<typeof inviteSchema>
 
-export function View() {
+export function View({ extra }: { extra?: ReactNode } = {}) {
   const queryClient = useQueryClient()
   const { data: me } = useQuery(userQuery())
   const manager = isManager(me?.role)
@@ -65,7 +65,6 @@ export function View() {
   const { data: members, isLoading: membersLoading } = useQuery(membersQuery())
   const { data: teams } = useQuery(teamsQuery())
   const { data: invitations } = useQuery(invitationsQuery(manager))
-  const { data: agentToken } = useQuery(agentTokenQuery())
 
   const [link, setLink] = useState('')
   const [query, setQuery] = useState('')
@@ -116,15 +115,6 @@ export function View() {
       toast.success('member removed')
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : 'could not remove member'),
-  })
-
-  const regenerateToken = useMutation({
-    mutationFn: () => api.organisation.regenerateAgentToken(),
-    onSuccess: (r) => {
-      queryClient.setQueryData(organisationKeys.agentToken, r.agent_token)
-      toast.success('agent token regenerated')
-    },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'could not regenerate token'),
   })
 
   const ownerCount = (members ?? []).filter((m) => m.role === 'owner').length
@@ -361,46 +351,6 @@ export function View() {
         )}
       </SettingsSection>
 
-      <SettingsSection
-        title="agent enrolment token"
-        description="set this as an agent's AGENT_TOKEN to enrol it in this organisation."
-      >
-        <div className="space-y-1.5">
-          <Label>token</Label>
-          <div className="flex items-center gap-2">
-            <Input
-              readOnly
-              value={agentToken ?? ''}
-              className="font-mono text-xs"
-              onFocus={(e) => e.target.select()}
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!agentToken}
-              onClick={() => copyToClipboard(agentToken ?? '', 'token copied')}
-            >
-              <Copy />
-              copy
-            </Button>
-            {manager && (
-              <ConfirmDialog
-                title="regenerate agent token"
-                description="regenerate the enrolment token? the old token stops working immediately; already-enrolled agents keep their organisation."
-                confirmLabel="regenerate"
-                onConfirm={() => regenerateToken.mutateAsync()}
-                trigger={
-                  <Button type="button" size="sm" variant="outline">
-                    regenerate
-                  </Button>
-                }
-              />
-            )}
-          </div>
-        </div>
-      </SettingsSection>
-
       {manager && invitations && invitations.length > 0 && (
         <SettingsSection
           title="pending invitations"
@@ -459,6 +409,8 @@ export function View() {
           </ul>
         </SettingsSection>
       )}
+
+      {extra}
     </div>
   )
 }

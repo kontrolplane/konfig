@@ -13,7 +13,7 @@ import (
 // artifactSubject carries content-addressed file fetches (request/reply). Agents
 // request an artifact by hash; the controlplane replies with its bytes.
 // ponytail: content rides NATS, so it is bounded by the server's max_payload
-// (1 MB default) — fine for config artifacts; move to a JetStream Object Store
+// (1 MB default): fine for config artifacts; move to a JetStream Object Store
 // if multi-MB blobs ever appear.
 const artifactSubject = "artifacts.get"
 

@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ArrowLeft, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
-import { valueKeys, valueQuery } from '@/lib/queries/values'
+import { valueKeys, valueQuery, valueAgentsQuery } from '@/lib/queries/values'
 import { isManager, type Selector } from '@/lib/api/types'
 import { useAuth } from '@/lib/auth'
 import { Button } from '@/components/ui/button'
@@ -35,6 +35,10 @@ export function View() {
 
   const { data: existing, isLoading } = useQuery({
     ...valueQuery(valueId ?? ''),
+    enabled: isEdit,
+  })
+  const { data: matchingAgents } = useQuery({
+    ...valueAgentsQuery(valueId ?? ''),
     enabled: isEdit,
   })
 
@@ -104,8 +108,8 @@ export function View() {
           <CardHeader>
             <CardTitle>{isEdit ? 'edit value' : 'create value'}</CardTitle>
             <CardDescription>
-              value data is merged (highest priority wins) and exposed to config templates as{' '}
-              <code>value.&lt;key&gt;</code>, e.g. <code>{'{{ value.db_password }}'}</code>.
+              value data is merged (highest priority wins) and exposed to config documents as{' '}
+              <code>value.&lt;key&gt;</code>, e.g. <code>{'${value.db_password}'}</code>.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -146,8 +150,30 @@ export function View() {
                   <code>web-*</code>); <code>in</code> takes multiple comma-separated values.
                 </p>
                 <div className="pt-1">
-                  <SelectorEditor value={selector} onChange={setSelector} />
+                  <SelectorEditor value={selector} onChange={setSelector} disabled={!manager} />
                 </div>
+                {isEdit && (
+                  <div className="space-y-1 pt-1">
+                    <p className="text-xs text-muted-foreground">
+                      applies to {matchingAgents?.length ?? 0}{' '}
+                      {(matchingAgents?.length ?? 0) === 1 ? 'agent' : 'agents'}
+                    </p>
+                    {matchingAgents && matchingAgents.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {matchingAgents.map((agent) => (
+                          <Link
+                            key={agent.id}
+                            to="/agents/$agentId"
+                            params={{ agentId: agent.id }}
+                            className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium hover:bg-muted/70"
+                          >
+                            {agent.name}
+                          </Link>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -163,7 +189,7 @@ export function View() {
                     keyPlaceholder="key (e.g. db_password)"
                     valuePlaceholder="value"
                     addLabel="add key"
-                    emptyText="no data — add a key to expose it to templates."
+                    emptyText="no data: add a key to expose it to templates."
                   />
                 </div>
               </div>
@@ -191,11 +217,7 @@ export function View() {
                   ) : (
                     <span />
                   )}
-                  <Button
-                    type="submit"
-                    size="sm"
-                    disabled={save.isPending || name.trim() === ''}
-                  >
+                  <Button type="submit" size="sm" disabled={save.isPending || name.trim() === ''}>
                     {isEdit ? 'save' : 'create'}
                   </Button>
                 </div>

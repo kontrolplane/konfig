@@ -3,13 +3,13 @@ package types
 // Requisites are cross-resource dependencies, referencing other resources by
 // their id ("<type>.<name>", e.g. "package.nginx"). Require orders this
 // resource after the named ones (and skips it if they fail). Watch also orders,
-// and additionally triggers a refresh — a service is restarted — when a watched
+// and additionally triggers a refresh: a service is restarted: when a watched
 // resource changed. Onchanges runs this resource only when a named resource
 // changed. Every resource kind embeds these.
 type Requisites struct {
-	Require   []string `json:"require,omitempty" yaml:"require"`
-	Watch     []string `json:"watch,omitempty" yaml:"watch"`
-	Onchanges []string `json:"onchanges,omitempty" yaml:"onchanges"`
+	Require   []string `json:"require,omitempty"`
+	Watch     []string `json:"watch,omitempty"`
+	Onchanges []string `json:"onchanges,omitempty"`
 }
 
 // File is a declarative file resource. Ensure selects what the resource manages:
@@ -17,39 +17,37 @@ type Requisites struct {
 // directory; "symlink" makes a link at Path pointing at Content; "absent"
 // removes Path. Recurse applies mode/ownership to a directory's contents too.
 type File struct {
-	Name    string `json:"name" yaml:"-"`
-	Path    string `json:"path" yaml:"path"`
-	Content string `json:"content" yaml:"content"`
-	Source  string `json:"source,omitempty" yaml:"source"` // konfig://<name>: content pulled from the org file store
-	// SourceHash is set by the controlplane when Source resolves to a static
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Content string `json:"content"`
+	Source  string `json:"source,omitempty"` // konfig://<name>: content pulled from the org file store
+	// SourceHash is set by the controlplane when Source resolves to a stored
 	// artifact: the agent fetches the content by this sha256 and caches it, so an
-	// unchanged converge transfers nothing. Empty when the content is inlined
-	// (a templated source, rendered per-agent).
-	SourceHash string `json:"source_hash,omitempty" yaml:"-"`
-	Template   bool   `json:"template,omitempty" yaml:"template"` // render a sourced file server-side with the agent's Jinja context
+	// unchanged converge transfers nothing.
+	SourceHash string `json:"source_hash,omitempty"`
 
-	Ensure     string `json:"ensure,omitempty" yaml:"ensure"` // file | directory | symlink | absent
-	Mode       string `json:"mode,omitempty" yaml:"mode"`
-	Owner      string `json:"owner,omitempty" yaml:"owner"`
-	Group      string `json:"group,omitempty" yaml:"group"`
-	Recurse    bool   `json:"recurse,omitempty" yaml:"recurse"`
-	Requisites `yaml:",inline"`
+	Ensure  string `json:"ensure,omitempty"` // file | directory | symlink | absent
+	Mode    string `json:"mode,omitempty"`
+	Owner   string `json:"owner,omitempty"`
+	Group   string `json:"group,omitempty"`
+	Recurse bool   `json:"recurse,omitempty"`
+	Requisites
 }
 
 // Package is a declarative package resource: the agent ensures the package is
 // present or absent using the host's package manager.
 type Package struct {
-	Name       string `json:"name" yaml:"-"`
-	Ensure     string `json:"ensure" yaml:"ensure"` // present | absent
-	Requisites `yaml:",inline"`
+	Name   string `json:"name"`
+	Ensure string `json:"ensure"` // present | absent
+	Requisites
 }
 
 // Service is a declarative service resource: the agent ensures the service is
 // running or stopped using the host's service manager.
 type Service struct {
-	Name       string `json:"name" yaml:"-"`
-	Ensure     string `json:"ensure" yaml:"ensure"` // running | stopped
-	Requisites `yaml:",inline"`
+	Name   string `json:"name"`
+	Ensure string `json:"ensure"` // running | stopped
+	Requisites
 }
 
 // Id returns the resource identifier used in requisite references.
@@ -67,12 +65,12 @@ func (s Service) Id() string { return "service." + s.Name }
 // guard command succeeds (exit 0); Onlyif runs it only when a guard command
 // succeeds. Without a guard the command runs on every converge.
 type Command struct {
-	Name       string `json:"name" yaml:"-"`
-	Run        string `json:"run" yaml:"run"`
-	Creates    string `json:"creates,omitempty" yaml:"creates"`
-	Unless     string `json:"unless,omitempty" yaml:"unless"`
-	Onlyif     string `json:"onlyif,omitempty" yaml:"onlyif"`
-	Requisites `yaml:",inline"`
+	Name    string `json:"name"`
+	Run     string `json:"run"`
+	Creates string `json:"creates,omitempty"`
+	Unless  string `json:"unless,omitempty"`
+	Onlyif  string `json:"onlyif,omitempty"`
+	Requisites
 }
 
 // Id returns the resource identifier used in requisite references.
@@ -82,14 +80,14 @@ func (c Command) Id() string { return "cmd." + c.Name }
 // useradd/usermod/userdel tools. (Named UserAccount to avoid colliding with the
 // auth User; its config vocabulary is still "user".)
 type UserAccount struct {
-	Name           string   `json:"name" yaml:"-"`
-	Ensure         string   `json:"ensure" yaml:"ensure"` // present | absent
-	UID            string   `json:"uid,omitempty" yaml:"uid"`
-	GID            string   `json:"gid,omitempty" yaml:"gid"`
-	Shell          string   `json:"shell,omitempty" yaml:"shell"`
-	Home           string   `json:"home,omitempty" yaml:"home"`
-	AuthorizedKeys []string `json:"authorized_keys,omitempty" yaml:"authorized_keys"`
-	Requisites     `yaml:",inline"`
+	Name           string   `json:"name"`
+	Ensure         string   `json:"ensure"` // present | absent
+	UID            string   `json:"uid,omitempty"`
+	GID            string   `json:"gid,omitempty"`
+	Shell          string   `json:"shell,omitempty"`
+	Home           string   `json:"home,omitempty"`
+	AuthorizedKeys []string `json:"authorized_keys,omitempty"`
+	Requisites
 }
 
 // Id returns the resource identifier used in requisite references.
@@ -97,10 +95,10 @@ func (u UserAccount) Id() string { return "user." + u.Name }
 
 // Group is a declarative group resource, managed with groupadd/groupdel.
 type Group struct {
-	Name       string `json:"name" yaml:"-"`
-	Ensure     string `json:"ensure" yaml:"ensure"` // present | absent
-	GID        string `json:"gid,omitempty" yaml:"gid"`
-	Requisites `yaml:",inline"`
+	Name   string `json:"name"`
+	Ensure string `json:"ensure"` // present | absent
+	GID    string `json:"gid,omitempty"`
+	Requisites
 }
 
 // Id returns the resource identifier used in requisite references.
@@ -109,12 +107,12 @@ func (g Group) Id() string { return "group." + g.Name }
 // Cron is a managed crontab entry keyed by Name. konfig owns the line and tags
 // it with a marker comment so it can be updated or removed idempotently.
 type Cron struct {
-	Name       string `json:"name" yaml:"-"`
-	Ensure     string `json:"ensure" yaml:"ensure"` // present | absent
-	Command    string `json:"command" yaml:"command"`
-	Schedule   string `json:"schedule" yaml:"schedule"` // "* * * * *"
-	User       string `json:"user,omitempty" yaml:"user"`
-	Requisites `yaml:",inline"`
+	Name     string `json:"name"`
+	Ensure   string `json:"ensure"` // present | absent
+	Command  string `json:"command"`
+	Schedule string `json:"schedule"` // "* * * * *"
+	User     string `json:"user,omitempty"`
+	Requisites
 }
 
 // Id returns the resource identifier used in requisite references.
@@ -123,11 +121,11 @@ func (c Cron) Id() string { return "cron." + c.Name }
 // Git clones a repository to Path and checks out Rev, keeping the working tree
 // at that revision on subsequent converges.
 type Git struct {
-	Name       string `json:"name" yaml:"-"`
-	Repo       string `json:"repo" yaml:"repo"`
-	Path       string `json:"path" yaml:"path"`
-	Rev        string `json:"rev,omitempty" yaml:"rev"` // branch, tag, or sha; default remote HEAD
-	Requisites `yaml:",inline"`
+	Name string `json:"name"`
+	Repo string `json:"repo"`
+	Path string `json:"path"`
+	Rev  string `json:"rev,omitempty"` // branch, tag, or sha; default remote HEAD
+	Requisites
 }
 
 // Id returns the resource identifier used in requisite references.
@@ -136,12 +134,12 @@ func (g Git) Id() string { return "git." + g.Name }
 // Archive fetches a tarball from Source, verifies it against Sha256, and
 // extracts it into Path. It is skipped when Creates already exists.
 type Archive struct {
-	Name       string `json:"name" yaml:"-"`
-	Source     string `json:"source" yaml:"source"` // http(s) URL
-	Path       string `json:"path" yaml:"path"`     // extraction directory
-	Sha256     string `json:"sha256,omitempty" yaml:"sha256"`
-	Creates    string `json:"creates,omitempty" yaml:"creates"`
-	Requisites `yaml:",inline"`
+	Name    string `json:"name"`
+	Source  string `json:"source"` // http(s) URL
+	Path    string `json:"path"`   // extraction directory
+	Sha256  string `json:"sha256,omitempty"`
+	Creates string `json:"creates,omitempty"`
+	Requisites
 }
 
 // Id returns the resource identifier used in requisite references.
@@ -149,9 +147,9 @@ func (a Archive) Id() string { return "archive." + a.Name }
 
 // Sysctl sets a kernel parameter (Name, e.g. net.ipv4.ip_forward) to Value.
 type Sysctl struct {
-	Name       string `json:"name" yaml:"-"`
-	Value      string `json:"value" yaml:"value"`
-	Requisites `yaml:",inline"`
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	Requisites
 }
 
 // Id returns the resource identifier used in requisite references.
@@ -159,12 +157,12 @@ func (s Sysctl) Id() string { return "sysctl." + s.Name }
 
 // Mount ensures a filesystem is mounted (or not) at Name (the mount point).
 type Mount struct {
-	Name       string `json:"name" yaml:"-"` // mount point
-	Device     string `json:"device" yaml:"device"`
-	Fstype     string `json:"fstype,omitempty" yaml:"fstype"`
-	Options    string `json:"options,omitempty" yaml:"options"`
-	Ensure     string `json:"ensure" yaml:"ensure"` // mounted | unmounted
-	Requisites `yaml:",inline"`
+	Name    string `json:"name"` // mount point
+	Device  string `json:"device"`
+	Fstype  string `json:"fstype,omitempty"`
+	Options string `json:"options,omitempty"`
+	Ensure  string `json:"ensure"` // mounted | unmounted
+	Requisites
 }
 
 // Id returns the resource identifier used in requisite references.
@@ -172,9 +170,9 @@ func (m Mount) Id() string { return "mount." + m.Name }
 
 // KernelModule ensures a kernel module is loaded or unloaded.
 type KernelModule struct {
-	Name       string `json:"name" yaml:"-"`
-	Ensure     string `json:"ensure" yaml:"ensure"` // present (loaded) | absent (unloaded)
-	Requisites `yaml:",inline"`
+	Name   string `json:"name"`
+	Ensure string `json:"ensure"` // present (loaded) | absent (unloaded)
+	Requisites
 }
 
 // Id returns the resource identifier used in requisite references.
@@ -182,11 +180,11 @@ func (k KernelModule) Id() string { return "kernel_module." + k.Name }
 
 // LineInFile ensures a single line is present or absent in the file at Path.
 type LineInFile struct {
-	Name       string `json:"name" yaml:"-"`
-	Path       string `json:"path" yaml:"path"`
-	Line       string `json:"line" yaml:"line"`
-	Ensure     string `json:"ensure" yaml:"ensure"` // present | absent
-	Requisites `yaml:",inline"`
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Line   string `json:"line"`
+	Ensure string `json:"ensure"` // present | absent
+	Requisites
 }
 
 // Id returns the resource identifier used in requisite references.
@@ -195,12 +193,12 @@ func (l LineInFile) Id() string { return "line_in_file." + l.Name }
 // BlockInFile manages a marked block of text within the file at Path. The block
 // is delimited by marker comments so it can be updated or removed in place.
 type BlockInFile struct {
-	Name       string `json:"name" yaml:"-"`
-	Path       string `json:"path" yaml:"path"`
-	Block      string `json:"block" yaml:"block"`
-	Marker     string `json:"marker,omitempty" yaml:"marker"` // default the resource name
-	Ensure     string `json:"ensure" yaml:"ensure"`           // present | absent
-	Requisites `yaml:",inline"`
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Block  string `json:"block"`
+	Marker string `json:"marker,omitempty"` // default the resource name
+	Ensure string `json:"ensure"`           // present | absent
+	Requisites
 }
 
 // Id returns the resource identifier used in requisite references.
@@ -222,6 +220,68 @@ type DesiredState struct {
 	KernelModules []KernelModule `json:"kernel_modules"`
 	Lines         []LineInFile   `json:"lines"`
 	Blocks        []BlockInFile  `json:"blocks"`
+}
+
+// ResourceSource attributes a merged resource to the layer that produced it, so
+// the UI can link back to what is responsible. Origin is "manual" (a per-agent
+// apply), "profile" (a matching profile's own document), or "module" (a module
+// a matching profile includes); the profile/module fields are set accordingly.
+type ResourceSource struct {
+	Origin      string `json:"origin"`
+	ProfileID   string `json:"profile_id,omitempty"`
+	ProfileName string `json:"profile_name,omitempty"`
+	ModuleID    string `json:"module_id,omitempty"`
+	ModuleName  string `json:"module_name,omitempty"`
+}
+
+// ResourceIDs returns the id ("<type>.<name>") of every resource in the state,
+// in a stable per-kind order. Used to attribute each merged resource to the
+// layer (manual apply, profile, module) that contributed it.
+func (d DesiredState) ResourceIDs() []string {
+	ids := []string{}
+	for _, f := range d.Files {
+		ids = append(ids, f.Id())
+	}
+	for _, p := range d.Packages {
+		ids = append(ids, p.Id())
+	}
+	for _, s := range d.Services {
+		ids = append(ids, s.Id())
+	}
+	for _, c := range d.Commands {
+		ids = append(ids, c.Id())
+	}
+	for _, u := range d.Users {
+		ids = append(ids, u.Id())
+	}
+	for _, g := range d.Groups {
+		ids = append(ids, g.Id())
+	}
+	for _, c := range d.Crons {
+		ids = append(ids, c.Id())
+	}
+	for _, g := range d.Gits {
+		ids = append(ids, g.Id())
+	}
+	for _, a := range d.Archives {
+		ids = append(ids, a.Id())
+	}
+	for _, s := range d.Sysctls {
+		ids = append(ids, s.Id())
+	}
+	for _, m := range d.Mounts {
+		ids = append(ids, m.Id())
+	}
+	for _, k := range d.KernelModules {
+		ids = append(ids, k.Id())
+	}
+	for _, l := range d.Lines {
+		ids = append(ids, l.Id())
+	}
+	for _, b := range d.Blocks {
+		ids = append(ids, b.Id())
+	}
+	return ids
 }
 
 // IsEmpty reports whether the desired state holds no resources.

@@ -18,14 +18,14 @@ type ModuleParameter struct {
 // rendered with the agent's normal template context plus a `params` map of the
 // resolved arguments.
 type Module struct {
-	Id             uuid.UUID          `json:"id"`
-	OrganisationId uuid.UUID          `json:"-"`
-	Name           string             `json:"name"`
-	Format         string             `json:"format"`
-	Document       string             `json:"document"`
+	Id             uuid.UUID         `json:"id"`
+	OrganisationId uuid.UUID         `json:"-"`
+	Name           string            `json:"name"`
+	Format         string            `json:"format"`
+	Document       string            `json:"document"`
 	Parameters     []ModuleParameter `json:"parameters"`
-	CreatedAt      time.Time          `json:"created_at"`
-	UpdatedAt      time.Time          `json:"updated_at"`
+	CreatedAt      time.Time         `json:"created_at"`
+	UpdatedAt      time.Time         `json:"updated_at"`
 }
 
 // Include references a module by name and supplies its argument values.

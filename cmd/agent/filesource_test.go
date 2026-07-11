@@ -57,7 +57,7 @@ func TestFileSourceCacheHit(t *testing.T) {
 }
 
 // A first fetch caches the content; the second read is a cache hit that does not
-// fetch again — the "unchanged converge transfers nothing" guarantee.
+// fetch again: the "unchanged converge transfers nothing" guarantee.
 func TestFileSourceFetchThenCache(t *testing.T) {
 
 	dir := t.TempDir()

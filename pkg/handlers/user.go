@@ -91,7 +91,7 @@ func UpdateUser(cfg variables.ServerServiceConfiguration, db *sql.DB) http.Handl
 
 		// Re-mint the auth cookie so a changed name shows up without re-login
 		// (the name lives in the JWT). Avatar is not in the token (too large).
-		token, tokenErr := issueToken(cfg, user.Id.String(), user.OrganisationId.String(), user.Email, user.FirstName, user.LastName)
+		token, tokenErr := issueToken(cfg, user.Id.String(), user.OrganisationId.String(), user.Email, user.FirstName, user.LastName, user.Role)
 		if tokenErr != nil {
 			log.Printf("token re-mint failed: %v", tokenErr)
 		} else {

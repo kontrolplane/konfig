@@ -230,8 +230,8 @@ func main() {
 
 	hostname, _ := os.Hostname()
 
-	// The agent ID defaults to the hostname so an agent keeps its identity —
-	// and its desired state — across restarts.
+	// The agent ID defaults to the hostname so an agent keeps its identity:
+	// and its desired state: across restarts.
 	agentID := os.Getenv("AGENT_ID")
 	if agentID == "" {
 		agentID = hostname

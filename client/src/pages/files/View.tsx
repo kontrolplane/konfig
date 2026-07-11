@@ -175,7 +175,7 @@ export function View() {
           </CardHeader>
           <CardContent className="space-y-3">
             <Input
-              placeholder="name (e.g. motd or nginx/nginx.conf)"
+              placeholder="name (e.g. motd or traefik/traefik.yml)"
               value={name}
               onChange={(e) => setName(e.target.value)}
             />

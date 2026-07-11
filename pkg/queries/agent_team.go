@@ -41,6 +41,35 @@ func GetAgentTeams(db *sql.DB, agentId string) ([]types.AgentTeam, error) {
 	return teams, nil
 }
 
+const listTeamAgentIDsQuery = `
+SELECT at.agent_id
+FROM agent_teams at
+JOIN teams t ON t.id = at.team_id
+WHERE at.team_id = $1 AND t.organisation_id = $2;
+`
+
+// ListTeamAgentIDs returns the ids of agents attached to the team, scoped to the
+// organisation so a foreign team id yields nothing.
+func ListTeamAgentIDs(db *sql.DB, teamId uuid.UUID, organisationId uuid.UUID) ([]string, error) {
+
+	rows, err := db.Query(listTeamAgentIDsQuery, teamId, organisationId)
+	if err != nil {
+		return nil, fmt.Errorf("fetching team agents: %w", err)
+	}
+	defer rows.Close()
+
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning team agent: %w", err)
+		}
+		ids = append(ids, id)
+	}
+
+	return ids, nil
+}
+
 const deleteAgentTeamsQuery = `DELETE FROM agent_teams WHERE agent_id = $1;`
 
 const insertAgentTeamQuery = `

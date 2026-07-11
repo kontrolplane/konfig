@@ -1,0 +1,63 @@
+# Deployment & configuration
+
+konfig runs in one of two modes, chosen by whether the controlplane has a database:
+
+- **In-memory / no-auth**: no `DATABASE_URL`. Storage is in memory and the API is open. For development only.
+- **PostgreSQL / authenticated**: `DATABASE_URL` set. State persists, GitHub login is enabled, and all API routes are guarded. Profiles, values, modules, the file store, and git sources are available only in this mode.
+
+The bundled `compose.yaml` runs the authenticated mode end to end.
+
+## Controlplane environment
+
+| Variable | Purpose |
+|----------|---------|
+| `PORT` | HTTP listen port |
+| `NATS_URL` | Message bus, e.g. `nats://token@host:4222` |
+| `DATABASE_URL` | PostgreSQL DSN; unset ⇒ in-memory + auth off |
+| `AGENT_TOKEN` | Global enrolment token; empty disables the shared-secret check |
+| `JWT_SIGNING_TOKEN` | HMAC key for session JWTs |
+| `JWT_TOKEN_EXPIRY` | Session lifetime |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | OAuth app credentials (enables login) |
+| `GITHUB_CALLBACK_URL` | OAuth redirect, `<controlplane>/authentication/github/callback` |
+| `FRONTEND_URL` | Web client origin (post-login redirect + CORS) |
+
+The controlplane applies its schema on startup, so a fresh PostgreSQL database needs no migration step.
+
+## Agent environment
+
+| Variable | Purpose |
+|----------|---------|
+| `NATS_URL` | Message bus (same as the controlplane) |
+| `AGENT_ID` | Stable identity; defaults to the hostname |
+| `AGENT_NAME` | Display name; defaults to the hostname |
+| `AGENT_TOKEN` | Enrolment token: an **org** token joins that org; the global token leaves the agent unassigned |
+| `AGENT_FACTS` | Custom facts, `key=value` comma/newline separated (also `/etc/konfig/facts`) |
+| `KONFIG_CACHE_DIR` | Where `konfig://` artifacts are cached (default `~/.cache/konfig/artifacts`) |
+
+The agent holds a single outbound NATS connection and needs no inbound ports and no HTTP path back to the controlplane.
+
+## Authentication
+
+1. Register a GitHub OAuth app; set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, and `GITHUB_CALLBACK_URL`.
+2. On first login, konfig provisions a personal organisation and a default team (the user is owner).
+3. Sessions are HMAC-signed JWTs (`JWT_SIGNING_TOKEN`) carried in the `Authorization` cookie.
+4. Roles: owner / admin / member: gate management endpoints; the last owner cannot be removed.
+
+## Enrolling agents into an organisation
+
+Each organisation has its own **agent token** (org page → agent token, or `GET /organisation/agent-token`). Set `AGENT_TOKEN` to that value on the agent and it registers into the organisation, becoming eligible for its profiles, values, and file store. The global `AGENT_TOKEN` (on the controlplane) admits agents as unassigned.
+
+## Security notes
+
+- Put TLS in front of the controlplane's HTTP API and secure the NATS connection (token + TLS): both carry credentials.
+- The agent executes converge actions with the privileges it runs as; treat the enrolment token as an access boundary, not a sandbox.
+- See [SECURITY.md](../SECURITY.md) for reporting vulnerabilities.
+
+## Continuous integration
+
+The repository's GitHub Actions workflow builds, vets, tests, and `gofmt`-checks the Go code; type-checks, lints, and builds the client; and runs a Compose smoke test (health, the auth boundary, and the client serving). Match it locally:
+
+```sh
+go build ./... && go vet ./... && go test ./... && test -z "$(gofmt -l pkg cmd)"
+npm --prefix client run typecheck && npm --prefix client run lint && npm --prefix client run build
+```

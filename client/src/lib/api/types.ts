@@ -47,14 +47,122 @@ export interface ServiceResource {
   ensure: 'running' | 'stopped'
 }
 
-// The full set of resources an agent should converge to.
+// One service in an agent's desired state.
+export interface CommandResource {
+  name: string
+  run: string
+  creates?: string
+  unless?: string
+  onlyif?: string
+}
+
+export interface UserResource {
+  name: string
+  ensure: 'present' | 'absent'
+  uid?: string
+  gid?: string
+  shell?: string
+  home?: string
+  authorized_keys?: string[]
+}
+
+export interface GroupResource {
+  name: string
+  ensure: 'present' | 'absent'
+  gid?: string
+}
+
+export interface CronResource {
+  name: string
+  ensure: 'present' | 'absent'
+  command: string
+  schedule: string
+  user?: string
+}
+
+export interface GitResource {
+  name: string
+  repo: string
+  path: string
+  rev?: string
+}
+
+export interface ArchiveResource {
+  name: string
+  source: string
+  path: string
+  sha256?: string
+  creates?: string
+}
+
+export interface SysctlResource {
+  name: string
+  value: string
+}
+
+export interface MountResource {
+  name: string
+  device: string
+  fstype?: string
+  options?: string
+  ensure: 'mounted' | 'unmounted'
+}
+
+export interface KernelModuleResource {
+  name: string
+  ensure: 'present' | 'absent'
+}
+
+export interface LineResource {
+  name: string
+  path: string
+  line: string
+  ensure: 'present' | 'absent'
+}
+
+export interface BlockResource {
+  name: string
+  path: string
+  block: string
+  marker?: string
+  ensure: 'present' | 'absent'
+}
+
+// The full set of resources an agent should converge to. Field names track the
+// Go JSON tags on types.DesiredState.
 export interface DesiredState {
   files: FileResource[]
   packages: PackageResource[]
   services: ServiceResource[]
+  commands: CommandResource[]
+  users: UserResource[]
+  groups: GroupResource[]
+  crons: CronResource[]
+  gits: GitResource[]
+  archives: ArchiveResource[]
+  sysctls: SysctlResource[]
+  mounts: MountResource[]
+  kernel_modules: KernelModuleResource[]
+  lines: LineResource[]
+  blocks: BlockResource[]
+  // Maps a resource id ("<type>.<name>", e.g. "package.nginx", "cmd.deploy") to
+  // the layer that contributed it, so the UI can link back to the profile or
+  // module responsible.
+  sources: Record<string, ResourceSource>
 }
 
-export type ApplyFormat = 'hcl' | 'yaml'
+// Where a merged resource came from. `origin` is 'manual' (a per-agent apply),
+// 'profile' (a matching profile's own document), or 'module' (a module a
+// matching profile includes); the profile/module fields are set accordingly.
+export interface ResourceSource {
+  origin: 'manual' | 'profile' | 'module'
+  profile_id?: string
+  profile_name?: string
+  module_id?: string
+  module_name?: string
+}
+
+export type ApplyFormat = 'hcl'
 
 // A profile is a named, org-scoped config document with a selector that targets
 // agents by their facts. Field names track the Go JSON tags.

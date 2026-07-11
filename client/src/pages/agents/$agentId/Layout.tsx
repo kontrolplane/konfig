@@ -1,7 +1,10 @@
 import { Link, Outlet } from '@tanstack/react-router'
-import { ArrowLeft } from 'lucide-react'
+import { useIsFetching, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, RefreshCw } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import { DateTooltip } from '@/components/DateTooltip'
 import { StatusBadge } from '@/components/StatusBadge'
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAgent, useAgentId } from './agent'
 
@@ -17,6 +20,8 @@ const tabs = [
 export function Layout() {
   const agentId = useAgentId()
   const { data: agent, isLoading } = useAgent()
+  const queryClient = useQueryClient()
+  const fetching = useIsFetching() > 0
 
   return (
     <div>
@@ -37,6 +42,16 @@ export function Layout() {
           <div className="mb-1 flex items-center gap-3">
             <h1 className="text-xl font-semibold">{agent.name}</h1>
             <StatusBadge status={agent.status} />
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="ml-auto"
+              aria-label="refresh"
+              disabled={fetching}
+              onClick={() => queryClient.invalidateQueries()}
+            >
+              <RefreshCw className={cn('size-4', fetching && 'animate-spin')} />
+            </Button>
           </div>
           <p className="mb-4 text-sm text-muted-foreground">
             <code className="text-[13px]">{agent.id}</code> &middot; last seen{' '}

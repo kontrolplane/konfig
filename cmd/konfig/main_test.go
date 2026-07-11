@@ -37,36 +37,19 @@ func TestFunctionArgs(t *testing.T) {
 	if got := functionArgs("command", []string{"echo", "hi"}); got["command"] != "echo hi" {
 		t.Errorf("command args = %v, want command 'echo hi'", got)
 	}
-	if got := functionArgs("package", []string{"nginx"}); got["name"] != "nginx" {
-		t.Errorf("package args = %v, want name nginx", got)
+	if got := functionArgs("package", []string{"traefik"}); got["name"] != "traefik" {
+		t.Errorf("package args = %v, want name traefik", got)
 	}
-	if got := functionArgs("package", []string{"nginx", "absent"}); got["ensure"] != "absent" {
+	if got := functionArgs("package", []string{"traefik", "absent"}); got["ensure"] != "absent" {
 		t.Errorf("package args = %v, want ensure absent", got)
 	}
 	if got := functionArgs("ping", nil); len(got) != 0 {
 		t.Errorf("ping args = %v, want empty", got)
 	}
-	if got := functionArgs("service", []string{"nginx", "stopped"}); got["name"] != "nginx" || got["ensure"] != "stopped" {
-		t.Errorf("service args = %v, want name nginx ensure stopped", got)
+	if got := functionArgs("service", []string{"traefik", "stopped"}); got["name"] != "traefik" || got["ensure"] != "stopped" {
+		t.Errorf("service args = %v, want name traefik ensure stopped", got)
 	}
 	if got := functionArgs("file", []string{"/etc/motd"}); got["path"] != "/etc/motd" {
 		t.Errorf("file args = %v, want path /etc/motd", got)
-	}
-}
-
-func TestResolveFormat(t *testing.T) {
-	cases := map[string]string{
-		"config.hcl":  "hcl",
-		"config.yaml": "yaml",
-		"config.yml":  "yaml",
-		"config.txt":  "",
-	}
-	for file, want := range cases {
-		if got := resolveFormat("", file); got != want {
-			t.Errorf("resolveFormat(%q) = %q, want %q", file, got, want)
-		}
-	}
-	if got := resolveFormat("hcl", "config.yaml"); got != "hcl" {
-		t.Errorf("explicit format should win, got %q", got)
 	}
 }

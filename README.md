@@ -1,122 +1,96 @@
-## konfig
+# konfig
 
-An infrastructure as code tool for configuration management. 
+**Configuration management and remote execution for fleets of machines** : a Go controlplane, a small agent, and NATS between them.
 
-### architecture
+[![CI](https://github.com/kontrolplane/konfig/actions/workflows/ci.yml/badge.svg)](https://github.com/kontrolplane/konfig/actions/workflows/ci.yml) [![Go Report Card](https://goreportcard.com/badge/github.com/kontrolplane/konfig)](https://goreportcard.com/report/github.com/kontrolplane/konfig) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) ![Go](https://img.shields.io/badge/go-1.25-00ADD8?logo=go&logoColor=white)
 
-`konfig` is an open-source configuration management platform engineered for scalable and robust infrastructure configuration. The architecture consists of two core components: the **controlplane** and the **agent**.
-
-- **controlplane**: Written in Go, the controlplane serves as the central orchestration service. It manages desired state information, schedules and coordinates configuration tasks, issues commands, collects status reports, and provides administrative interfaces for operators. The controlplane is responsible for maintaining consistency and control across all managed nodes.
-
-- **agent**: Also developed in Go, the agent runs on each target system to be managed. It receives instructions from the controlplane, applies configuration changes, monitors local system state, and reports status updates back to the controlplane.
-
-- **database**: controlplane persists its state—including managed node information, configuration tasks, and status reports—in a dedicated database backend. This ensures reliable operation, auditability, and recovery in case of failures.
-
-- **message bus**: Communication between the controlplane and agents is facilitated by a high-performance message bus, which is central to the system’s scalability and reliability. The message bus enables asynchronous, reliable, and scalable exchange of commands, events, and state information. This decoupled design supports horizontal scaling, operational resilience, and real-time management of large distributed infrastructures.
-
-By utilizing Go’s strengths in performance and concurrency, Konfig delivers secure, efficient, and extensible configuration management suitable for both enterprise environments and open-source communities
-
-### getting started
-
-```sh
-make up                        # starts controlplane, agent, client, nats, and postgres
-curl localhost:10720/agents    # list registered agents
-open http://localhost:5173     # web client (dashboard, agents, apply)
-```
-
-### applying configuration
-
-Declarative resources are applied per agent via `POST /agents/{id}/apply?format=hcl|yaml`. The agent converges each resource idempotently: results report `changed` or `unchanged`.
-
-HCL:
-
-Three resource types are supported — `file`, `package`, and `service` — each converged idempotently (re-applying reports `unchanged`).
+konfig converges declarative resources on your hosts and runs commands across a whole fleet in parallel: targeting machines by the facts they report, not by a hand-kept inventory. It aims to be small to operate and fast by construction: every fleet operation fans out over NATS, and no-op converges are near-free.
 
 ```hcl
-file "motd" {
-  path    = "/etc/motd"
-  content = "managed by konfig\n"
-  mode    = "0644"
-  owner   = "root"
-  group   = "root"
+package "traefik" { ensure = "present" }
+
+file "traefik-config" {
+  path     = "/etc/traefik/traefik.yml"
+  source   = "konfig://traefik.yml"     # content from the org file store
+  require  = ["package.traefik"]
 }
 
-package "nginx" {
-  ensure = "present"   # or "absent"
-}
-
-service "nginx" {
-  ensure = "running"   # or "stopped"
-}
-```
-
-YAML with Jinja templating (familiar to salt-stack users). Agent facts — `hostname`, `os`, `arch`, plus `agent_id` and `name` — are available as template variables:
-
-```yaml
-{% set base = "/etc" %}
-files:
-  motd:
-    path: {{ base }}/motd
-    content: managed by konfig on {{ hostname }} ({{ os }}/{{ arch }})
-packages:
-  nginx:
-    ensure: present
-services:
-  nginx:
-    ensure: running
-```
-
-Packages are managed via the host's package manager (apk/apt/dnf/yum) and services via its init system (systemd/OpenRC/SysV), both auto-detected. Operator-supplied template variables can be passed alongside facts:
-
-```sh
-curl -X POST "localhost:10720/agents/<agent-id>/apply?format=hcl" --data-binary @config.hcl
-curl -X POST "localhost:10720/agents/<agent-id>/apply?format=yaml&vars=%7B%22env%22%3A%22prod%22%7D" --data-binary @config.yaml
-```
-
-Applied configuration becomes the agent's **desired state**: it is persisted, re-issued whenever the agent reconnects, and re-converged periodically to repair drift. Inspect it via `GET /agents/{id}/state`, and the task history via `GET /agents/{id}/tasks`.
-
-### profiles — targeting many agents by their facts
-
-Applying by agent id is a per-machine override. To manage a fleet, define **profiles**: named configuration documents with a **selector** that targets agents by the facts they report. At converge time the controlplane matches every profile's selector against each agent's facts, renders and merges the matches (in priority order), then layers the agent's manual `apply` on top.
-
-A profile's selector is a list of requirements (all must hold; an empty list targets every agent). Operators are written in full: `equals`, `not_equals`, `matches` (glob), `in`, `exists`.
-
-```jsonc
-// POST /profiles
-{
-  "name": "web servers",
-  "priority": 10,
-  "format": "hcl",
-  "selector": { "requirements": [ { "fact": "role", "operator": "equals", "value": "web" } ] },
-  "document": "package \"nginx\" { ensure = \"present\" }"
-}
-```
-
-Agents report `hostname`/`os`/`arch` automatically; operators add their own facts (e.g. `role`, `env`) via the `AGENT_FACTS` env (`role=web,env=prod`) or a `/etc/konfig/facts` file. An agent joins an organisation — and so becomes eligible for its profiles — by enrolling with that organisation's **agent token** (shown on the org page); the global `AGENT_TOKEN` leaves it unassigned.
-
-### requisites — ordering and change-triggered actions
-
-Resources reference each other by id (`<type>.<name>`) to order a converge and react to change. `require` runs a resource after its dependency (and skips it if the dependency failed); `watch` additionally restarts a service when a watched resource changed; `onchanges` runs a resource only when a named resource changed. A converge is dispatched as a single ordered **state run**, and its result is a per-resource report (`file.nginx-conf: changed`, `service.nginx: restarted (watch)`).
-
-```hcl
-package "nginx" { ensure = "present" }
-file "nginx-conf" {
-  path    = "/etc/nginx/nginx.conf"
-  content = "worker_processes {{ value.workers }};"
-  require = ["package.nginx"]
-}
-service "nginx" {
+service "traefik" {
   ensure = "running"
-  watch  = ["file.nginx-conf"]   # restart nginx when its config changed
+  watch  = ["file.traefik-config"]      # restart when the config changes
 }
 ```
 
-### value, modules, and dry-run
+## Highlights
 
-**Value** is org-scoped data targeted at agents by a selector (like a profile); the merged data of the matching values is exposed to config templates as `value.<key>`, so config stays separate from the values a machine renders with. Both HCL and YAML documents are Jinja-rendered.
+- **Declarative resources**: `file`, `package`, `service`, `cmd`, `user`, `group`, `cron`, `git`, `archive`, `sysctl`, `mount`, `kernel_module`, `line_in_file`, `block_in_file`: each converged idempotently.
+- **Fact-based targeting**: [profiles](docs/profiles-values-modules.md) apply config to agents by selector; [values](docs/profiles-values-modules.md) and [modules](docs/profiles-values-modules.md) keep data and reusable bundles DRY.
+- **Fleet execution**: `konfig run --fact role=web command '...'` fans out over NATS with streaming results and rolling batches.
+- **File store & git source**: ship file content by reference (`source = "konfig://..."`) and sync it from a [git repo](docs/file-store.md).
+- **Requisites**: `require` / `watch` / `onchanges` order a converge and trigger change-driven actions like service restarts.
+- **HCL**, natively interpolated with the agent's facts and values (`content = "host ${hostname} in ${value.env}"`).
+- **A CLI, an HTTP API, and a web UI** over the same controlplane.
 
-**Modules** are reusable, parameterised config documents; a profile includes a module with argument values, and the module renders with the agent's facts + value plus a `params.<name>` map. Included modules expand before the profile's own document.
+## Quickstart
 
-**Dry-run** previews a converge without writing: `POST /agents/{id}/test` (one agent) or `POST /profiles/{id}/test` (every matching online agent) dispatch a state run in test mode whose report says what *would* change.
+```sh
+make up                        # controlplane, agent, nats, postgres, web client
+curl localhost:10720/health    # 200 OK
+open http://localhost:5173     # web UI
 
-One-off commands remain available via `POST /agents/{id}/tasks` with `{"task_type": "shell", "payload": {"command": "..."}}`, and task status via `GET /tasks/{id}`.
+# apply a config to one agent
+curl -X POST "localhost:10720/agents/<agent-id>/apply" --data-binary @config.hcl
+
+# or run a command across the fleet
+konfig run --fact role=web command 'systemctl reload traefik'
+```
+
+See [Getting started](docs/getting-started.md) for a full walkthrough.
+
+## Architecture
+
+Two Go binaries: the **controlplane** and the **agent**: connected by **NATS**, with **PostgreSQL** for persistence and a React web client. Agents hold a single outbound NATS connection and need no inbound ports.
+
+```mermaid
+flowchart LR
+  subgraph control["control plane"]
+    cp["controlplane"]
+    db[("PostgreSQL")]
+    cp --- db
+  end
+
+  op["operator<br/>(konfig CLI / curl)"] -->|HTTP API| cp
+  ui["web client"] -->|HTTP API| cp
+  git[("git repo")] -.->|poll sync| cp
+
+  cp <-->|NATS| bus(("message bus"))
+  bus <-->|NATS| a1["agent"]
+  bus <-->|NATS| a2["agent"]
+```
+
+More in [docs/architecture.md](docs/architecture.md).
+
+## Documentation
+
+| Guide | |
+|-------|--|
+| [Getting started](docs/getting-started.md) | Run the stack and apply your first config |
+| [Architecture](docs/architecture.md) | Components, transports, converge flow |
+| [Configuration & resources](docs/configuration.md) | HCL, every resource type, requisites |
+| [Profiles, values & modules](docs/profiles-values-modules.md) | Fleet targeting by facts |
+| [File store & git source](docs/file-store.md) | Content by reference, config as code |
+| [CLI reference](docs/cli.md) | The `konfig` command |
+| [HTTP API reference](docs/api.md) | Every endpoint |
+| [Deployment](docs/deployment.md) | Production setup, environment, auth |
+
+## Project status
+
+konfig is pre-1.0 and under active development. See the [roadmap](ROADMAP.md) for what's built and what's next.
+
+## Contributing
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md). For security issues, follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
+
+## License
+
+[MIT](LICENSE) © kontrolplane

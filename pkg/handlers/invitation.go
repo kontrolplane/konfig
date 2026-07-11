@@ -182,7 +182,7 @@ func AcceptInvitation(cfg variables.ServerServiceConfiguration, db *sql.DB) http
 		// The user's org (and role) changed; re-mint the cookie so it reflects immediately.
 		user, err := queries.GetUser(db, userId)
 		if err == nil {
-			token, tokenErr := issueToken(cfg, user.Id.String(), user.OrganisationId.String(), user.Email, user.FirstName, user.LastName)
+			token, tokenErr := issueToken(cfg, user.Id.String(), user.OrganisationId.String(), user.Email, user.FirstName, user.LastName, user.Role)
 			if tokenErr == nil {
 				http.SetCookie(w, &http.Cookie{
 					Name:     "Authorization",

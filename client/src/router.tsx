@@ -2,6 +2,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   redirect,
   Outlet,
 } from '@tanstack/react-router'
@@ -30,6 +31,9 @@ import { View as AccessUsersView } from '@/pages/access/users/View'
 import { View as AccountView } from '@/pages/account/View'
 import { View as InviteView } from '@/pages/invite/View'
 import { View as SettingsView } from '@/pages/settings/View'
+import { View as LegalView } from '@/pages/legal/View'
+import { PublicLegalPage } from '@/pages/legal/LegalDocument'
+import { termsDoc, privacyDoc } from '@/pages/legal/content'
 import { NotFound } from '@/pages/NotFound'
 
 // The root is a bare outlet; the app shell + auth gate live in the layout route
@@ -47,6 +51,19 @@ const inviteRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/invite/$token',
   component: InviteView,
+})
+
+// Public, pre-auth legal pages linked from the login screen; each document on
+// its own standalone page outside the app shell.
+const publicTermsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/legal/terms',
+  component: () => <PublicLegalPage doc={termsDoc} />,
+})
+const publicPrivacyRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/legal/privacy',
+  component: () => <PublicLegalPage doc={privacyDoc} />,
 })
 
 // Pathless layout route: gates everything below it on the auth cookie and
@@ -167,6 +184,10 @@ const accessTeamsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/access/teams',
   component: AccessTeamsView,
+  // `?team=<id>` (e.g. from an agent's team badge) opens and highlights that team.
+  validateSearch: (search: Record<string, unknown>): { team?: string } => ({
+    team: typeof search.team === 'string' ? search.team : undefined,
+  }),
 })
 const accessUsersRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -183,10 +204,24 @@ const settingsRoute = createRoute({
   path: '/settings',
   component: SettingsView,
 })
+const documentationRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/documentation',
+  // Code-split: the docs page pulls in the syntax highlighter, so it loads in
+  // its own chunk and can never take the rest of the app down with it.
+  component: lazyRouteComponent(() => import('@/pages/documentation/View'), 'View'),
+})
+const legalRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/legal',
+  component: LegalView,
+})
 
 const routeTree = rootRoute.addChildren([
   loginRoute,
   inviteRoute,
+  publicTermsRoute,
+  publicPrivacyRoute,
   appRoute.addChildren([
     indexRoute,
     agentsRoute,
@@ -213,6 +248,8 @@ const routeTree = rootRoute.addChildren([
     accessUsersRoute,
     accountRoute,
     settingsRoute,
+    documentationRoute,
+    legalRoute,
   ]),
 ])
 

@@ -1,24 +1,23 @@
-// Package config parses declarative configuration documents into resources.
-// Two formats are supported: HCL (docker-bake style blocks) and YAML rendered
-// through Jinja first, which keeps templated configs working.
+// Package config parses declarative HCL configuration documents into resources.
+// Documents are evaluated natively by HCL: agent facts, values, and module
+// params are exposed as variables, so a config interpolates them with HCL's own
+// syntax (`content = "host ${hostname}"`).
 package config
 
 import (
 	"fmt"
-	"sort"
 
 	"github.com/kontrolplane/konfig/pkg/types"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsimple"
-	"github.com/nikolalohinski/gonja/v2"
-	"github.com/nikolalohinski/gonja/v2/exec"
-	"gopkg.in/yaml.v3"
+	"github.com/zclconf/go-cty/cty"
 )
 
-const (
-	FormatHCL  = "hcl"
-	FormatYAML = "yaml"
+// FormatHCL is the only supported configuration format.
+const FormatHCL = "hcl"
 
+const (
 	defaultPackageEnsure = "present"
 	defaultServiceEnsure = "running"
 	defaultFileEnsure    = "file"
@@ -49,7 +48,6 @@ type hclFile struct {
 	Path      string   `hcl:"path"`
 	Content   string   `hcl:"content,optional"`
 	Source    string   `hcl:"source,optional"`
-	Template  bool     `hcl:"template,optional"`
 	Ensure    string   `hcl:"ensure,optional"`
 	Mode      string   `hcl:"mode,optional"`
 	Owner     string   `hcl:"owner,optional"`
@@ -189,39 +187,12 @@ type hclBlockInFile struct {
 	Onchanges []string `hcl:"onchanges,optional"`
 }
 
-type yamlRoot struct {
-	Files         map[string]types.File         `yaml:"files"`
-	Packages      map[string]types.Package      `yaml:"packages"`
-	Services      map[string]types.Service      `yaml:"services"`
-	Commands      map[string]types.Command      `yaml:"commands"`
-	Users         map[string]types.UserAccount  `yaml:"users"`
-	Groups        map[string]types.Group        `yaml:"groups"`
-	Crons         map[string]types.Cron         `yaml:"crons"`
-	Gits          map[string]types.Git          `yaml:"gits"`
-	Archives      map[string]types.Archive      `yaml:"archives"`
-	Sysctls       map[string]types.Sysctl       `yaml:"sysctls"`
-	Mounts        map[string]types.Mount        `yaml:"mounts"`
-	KernelModules map[string]types.KernelModule `yaml:"kernel_modules"`
-	Lines         map[string]types.LineInFile   `yaml:"lines"`
-	Blocks        map[string]types.BlockInFile  `yaml:"blocks"`
-}
+// Parse converts an HCL configuration document into a desired state. The vars
+// map (agent facts, the merged `value` data, module `params`, and operator vars)
+// is exposed to the document as HCL variables.
+func Parse(data []byte, vars map[string]any) (types.DesiredState, error) {
 
-// Parse converts a configuration document in the given format into a desired
-// state. The vars map is exposed to Jinja templates in YAML documents (agent
-// facts and operator-supplied variables); HCL documents ignore it.
-func Parse(data []byte, format string, vars map[string]any) (types.DesiredState, error) {
-
-	var state types.DesiredState
-	var err error
-
-	switch format {
-	case FormatHCL:
-		state, err = parseHCL(data, vars)
-	case FormatYAML:
-		state, err = parseYAML(data, vars)
-	default:
-		return types.DesiredState{}, fmt.Errorf("unknown format %q (supported: %s, %s)", format, FormatHCL, FormatYAML)
-	}
+	state, err := parseHCL(data, vars)
 	if err != nil {
 		return types.DesiredState{}, err
 	}
@@ -354,16 +325,10 @@ func ensurePresentAbsent(kind, name, ensure string) error {
 
 func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 
-	// HCL is Jinja-rendered first (like YAML), so facts, value, and module
-	// params work in HCL documents too. HCL has no `{{ }}` syntax of its own,
-	// so this cannot collide with real HCL.
-	rendered, err := renderTemplate(data, vars)
-	if err != nil {
-		return types.DesiredState{}, err
-	}
-
+	// Facts, value, and params are exposed as HCL variables, so the document
+	// interpolates them natively (`content = "host ${hostname}"`).
 	var root hclRoot
-	err = hclsimple.Decode("config.hcl", rendered, nil, &root)
+	err := hclsimple.Decode("config.hcl", data, evalContext(vars), &root)
 	if err != nil {
 		return types.DesiredState{}, err
 	}
@@ -376,7 +341,6 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Path:       block.Path,
 			Content:    block.Content,
 			Source:     block.Source,
-			Template:   block.Template,
 			Ensure:     orDefault(block.Ensure, defaultFileEnsure),
 			Mode:       block.Mode,
 			Owner:      block.Owner,
@@ -522,144 +486,49 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 	return state, nil
 }
 
-// RenderTemplate runs arbitrary content through Jinja with the given variables.
-// It backs server-side rendering of sourced files (a `file` with template = true).
-func RenderTemplate(data []byte, vars map[string]any) ([]byte, error) {
-	return renderTemplate(data, vars)
+// evalContext turns the variable map into an HCL evaluation context so a
+// document can reference facts, values, and params by name (`hostname`,
+// `value.env`, `params.port`).
+func evalContext(vars map[string]any) *hcl.EvalContext {
+
+	variables := make(map[string]cty.Value, len(vars))
+	for key, value := range vars {
+		variables[key] = ctyValue(value)
+	}
+
+	return &hcl.EvalContext{Variables: variables}
 }
 
-// renderTemplate runs a document through Jinja with the given variables.
-func renderTemplate(data []byte, vars map[string]any) ([]byte, error) {
+// ctyValue converts a template variable into an HCL value. Strings become
+// strings; maps become objects (so `value.env` and `params.port` work).
+func ctyValue(value any) cty.Value {
 
-	template, err := gonja.FromBytes(data)
-	if err != nil {
-		return nil, fmt.Errorf("parsing jinja template: %w", err)
+	switch typed := value.(type) {
+	case string:
+		return cty.StringVal(typed)
+	case bool:
+		return cty.BoolVal(typed)
+	case map[string]string:
+		if len(typed) == 0 {
+			return cty.EmptyObjectVal
+		}
+		object := make(map[string]cty.Value, len(typed))
+		for key, inner := range typed {
+			object[key] = cty.StringVal(inner)
+		}
+		return cty.ObjectVal(object)
+	case map[string]any:
+		if len(typed) == 0 {
+			return cty.EmptyObjectVal
+		}
+		object := make(map[string]cty.Value, len(typed))
+		for key, inner := range typed {
+			object[key] = ctyValue(inner)
+		}
+		return cty.ObjectVal(object)
+	default:
+		return cty.StringVal(fmt.Sprint(typed))
 	}
-
-	if vars == nil {
-		vars = map[string]any{}
-	}
-
-	rendered, err := template.ExecuteToBytes(exec.NewContext(vars))
-	if err != nil {
-		return nil, fmt.Errorf("rendering jinja template: %w", err)
-	}
-
-	return rendered, nil
-}
-
-func parseYAML(data []byte, vars map[string]any) (types.DesiredState, error) {
-
-	rendered, err := renderTemplate(data, vars)
-	if err != nil {
-		return types.DesiredState{}, err
-	}
-
-	var root yamlRoot
-	err = yaml.Unmarshal(rendered, &root)
-	if err != nil {
-		return types.DesiredState{}, err
-	}
-
-	var state types.DesiredState
-
-	for name, file := range root.Files {
-		file.Name = name
-		file.Ensure = orDefault(file.Ensure, defaultFileEnsure)
-		state.Files = append(state.Files, file)
-	}
-
-	for name, pkg := range root.Packages {
-		pkg.Name = name
-		pkg.Ensure = orDefault(pkg.Ensure, defaultPackageEnsure)
-		state.Packages = append(state.Packages, pkg)
-	}
-
-	for name, service := range root.Services {
-		service.Name = name
-		service.Ensure = orDefault(service.Ensure, defaultServiceEnsure)
-		state.Services = append(state.Services, service)
-	}
-
-	for name, command := range root.Commands {
-		command.Name = name
-		state.Commands = append(state.Commands, command)
-	}
-
-	for name, user := range root.Users {
-		user.Name = name
-		user.Ensure = orDefault(user.Ensure, defaultPresentEnsure)
-		state.Users = append(state.Users, user)
-	}
-
-	for name, group := range root.Groups {
-		group.Name = name
-		group.Ensure = orDefault(group.Ensure, defaultPresentEnsure)
-		state.Groups = append(state.Groups, group)
-	}
-
-	for name, cron := range root.Crons {
-		cron.Name = name
-		cron.Ensure = orDefault(cron.Ensure, defaultPresentEnsure)
-		state.Crons = append(state.Crons, cron)
-	}
-
-	for name, git := range root.Gits {
-		git.Name = name
-		state.Gits = append(state.Gits, git)
-	}
-
-	for name, archive := range root.Archives {
-		archive.Name = name
-		state.Archives = append(state.Archives, archive)
-	}
-
-	for name, sysctl := range root.Sysctls {
-		sysctl.Name = name
-		state.Sysctls = append(state.Sysctls, sysctl)
-	}
-
-	for name, mount := range root.Mounts {
-		mount.Name = name
-		mount.Ensure = orDefault(mount.Ensure, defaultMountEnsure)
-		state.Mounts = append(state.Mounts, mount)
-	}
-
-	for name, module := range root.KernelModules {
-		module.Name = name
-		module.Ensure = orDefault(module.Ensure, defaultPresentEnsure)
-		state.KernelModules = append(state.KernelModules, module)
-	}
-
-	for name, line := range root.Lines {
-		line.Name = name
-		line.Ensure = orDefault(line.Ensure, defaultPresentEnsure)
-		state.Lines = append(state.Lines, line)
-	}
-
-	for name, block := range root.Blocks {
-		block.Name = name
-		block.Ensure = orDefault(block.Ensure, defaultPresentEnsure)
-		state.Blocks = append(state.Blocks, block)
-	}
-
-	// YAML maps iterate in random order; sort each kind for deterministic tasks.
-	sort.Slice(state.Files, func(i, j int) bool { return state.Files[i].Name < state.Files[j].Name })
-	sort.Slice(state.Packages, func(i, j int) bool { return state.Packages[i].Name < state.Packages[j].Name })
-	sort.Slice(state.Services, func(i, j int) bool { return state.Services[i].Name < state.Services[j].Name })
-	sort.Slice(state.Commands, func(i, j int) bool { return state.Commands[i].Name < state.Commands[j].Name })
-	sort.Slice(state.Users, func(i, j int) bool { return state.Users[i].Name < state.Users[j].Name })
-	sort.Slice(state.Groups, func(i, j int) bool { return state.Groups[i].Name < state.Groups[j].Name })
-	sort.Slice(state.Crons, func(i, j int) bool { return state.Crons[i].Name < state.Crons[j].Name })
-	sort.Slice(state.Gits, func(i, j int) bool { return state.Gits[i].Name < state.Gits[j].Name })
-	sort.Slice(state.Archives, func(i, j int) bool { return state.Archives[i].Name < state.Archives[j].Name })
-	sort.Slice(state.Sysctls, func(i, j int) bool { return state.Sysctls[i].Name < state.Sysctls[j].Name })
-	sort.Slice(state.Mounts, func(i, j int) bool { return state.Mounts[i].Name < state.Mounts[j].Name })
-	sort.Slice(state.KernelModules, func(i, j int) bool { return state.KernelModules[i].Name < state.KernelModules[j].Name })
-	sort.Slice(state.Lines, func(i, j int) bool { return state.Lines[i].Name < state.Lines[j].Name })
-	sort.Slice(state.Blocks, func(i, j int) bool { return state.Blocks[i].Name < state.Blocks[j].Name })
-
-	return state, nil
 }
 
 // orDefault returns value when non-empty, otherwise fallback.

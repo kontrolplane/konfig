@@ -26,13 +26,31 @@ services:
       - controlplane
       - message-bus
 
-  agent:
-    container_name: agent
-    hostname: konfig-agent
+  agent-f06e2437:
+    container_name: agent-f06e2437
     build:
       context: .
       dockerfile: ./cmd/agent/Dockerfile
     environment:
+      - AGENT_ID=agent-f06e2437-0402-4968-8157-c0b2de30fe12
+      - AGENT_NAME=agent-f06e2437-0402-4968-8157-c0b2de30fe12
+      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - AGENT_TOKEN=${AGENT_TOKEN}
+      - AGENT_FACTS=${AGENT_FACTS}
+    depends_on:
+      - messagebus
+    networks:
+      - agent
+      - message-bus
+
+  agent-69cb1878:
+    container_name: agent-69cb1878
+    build:
+      context: .
+      dockerfile: ./cmd/agent/Dockerfile
+    environment:
+      - AGENT_ID=agent-69cb1878-788c-4746-b97d-504bbb3c059c
+      - AGENT_NAME=agent-69cb1878-788c-4746-b97d-504bbb3c059c
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
       - AGENT_TOKEN=${AGENT_TOKEN}
       - AGENT_FACTS=${AGENT_FACTS}

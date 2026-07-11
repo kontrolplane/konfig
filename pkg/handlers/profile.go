@@ -234,8 +234,8 @@ func validateProfileBody(body profileBody) string {
 		return "name is required"
 	}
 
-	if body.Format != "hcl" && body.Format != "yaml" {
-		return "format must be hcl or yaml"
+	if body.Format != "hcl" {
+		return "format must be hcl"
 	}
 
 	for _, requirement := range body.Selector.Requirements {

@@ -1,5 +1,9 @@
-// /access/organisation and /access/users show the same organisation-management
-// view (members table with role changes + removal, and the invitations section).
-// The source client duplicates this across both nav entries; we do the same by
-// re-exporting the single implementation.
-export { View } from '@/pages/access/users/View'
+// /access/organisation and /access/users share the members + invitations view.
+// The organisation page additionally shows the org's agent enrolment token; the
+// users page does not.
+import { View as AccessView } from '@/pages/access/users/View'
+import { AgentTokenSection } from '@/components/AgentTokenSection'
+
+export function View() {
+  return <AccessView extra={<AgentTokenSection />} />
+}

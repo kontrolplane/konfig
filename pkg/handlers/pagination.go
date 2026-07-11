@@ -6,23 +6,23 @@ import (
 	"strings"
 )
 
-// Pagination is a parsed page request: a 0-indexed page and a bounded limit.
+// Pagination is a parsed page request: a 1-indexed page and a bounded limit.
 type Pagination struct {
 	Page  int
 	Limit int
 }
 
 // Offset is the SQL OFFSET for this page.
-func (p Pagination) Offset() int { return p.Page * p.Limit }
+func (p Pagination) Offset() int { return (p.Page - 1) * p.Limit }
 
 // ParsePagination reads ?page= and ?limit= from the request, applying a default
-// limit and clamping to sane bounds (page >= 0, 1 <= limit <= max).
+// limit and clamping to sane bounds (page >= 1, 1 <= limit <= max).
 func ParsePagination(r *http.Request, defaultLimit, maxLimit int) Pagination {
 
 	pageParam := r.URL.Query().Get("page")
-	page := atoiOr(pageParam, 0)
-	if page < 0 {
-		page = 0
+	page := atoiOr(pageParam, 1)
+	if page < 1 {
+		page = 1
 	}
 
 	limitParam := r.URL.Query().Get("limit")

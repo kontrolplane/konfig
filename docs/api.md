@@ -1,0 +1,80 @@
+# HTTP API reference
+
+The controlplane exposes a JSON HTTP API. When authentication is enabled, all routes except the ones marked **public** require a valid session (the JWT in the `Authorization` cookie); org-scoped routes act on the caller's organisation. In in-memory/no-auth mode every route is open. See [Deployment](deployment.md).
+
+Default port `10720` (compose): adjust to your `PORT`.
+
+## Health & auth
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `GET` | `/health` | Liveness. **Public.** |
+| `GET` | `/authentication/github` | Start GitHub OAuth. **Public.** |
+| `GET` | `/authentication/github/callback` | OAuth callback. **Public.** |
+| `POST` | `/authentication/logout` | Clear the session. **Public.** |
+
+## Agents & tasks
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `GET` | `/agents` | List agents |
+| `GET` | `/agents/{id}` | Agent detail |
+| `DELETE` | `/agents/{id}` | Deregister (cascades tasks + state) |
+| `GET` | `/agents/{id}/tasks` | Task history |
+| `POST` | `/agents/{id}/tasks` | Dispatch a one-off task (`shell`) |
+| `POST` | `/agents/{id}/apply` | Apply an HCL config document (raw body) |
+| `POST` | `/agents/{id}/test` | Dry-run the agent's desired state |
+| `GET` | `/agents/{id}/state` | Effective desired state + `sources` (per-resource origin: manual/profile/module) |
+| `GET` | `/agents/{id}/profiles` | Profiles currently matching |
+| `GET`/`PUT` | `/agents/{id}/teams` | Team assignment |
+| `GET` | `/tasks/{id}` | Task status/result |
+
+## Fleet execution
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `POST` | `/run` | Targeted execution: selector + function, fans out over NATS |
+| `GET` | `/jobs` | List jobs |
+| `GET` | `/jobs/{id}` | Job with per-agent results |
+| `GET` | `/jobs/{id}/stream` | Server-sent events: a `result` per agent, then `done` |
+
+## Configuration (org-scoped)
+
+| Method | Path | Resource |
+|--------|------|----------|
+| `GET`/`POST` | `/profiles` | [Profiles](profiles-values-modules.md) |
+| `GET`/`PATCH`/`DELETE` | `/profiles/{id}` | |
+| `GET` | `/profiles/{id}/agents` | Agents the profile currently matches |
+| `POST` | `/profiles/{id}/converge` | Converge matching agents now |
+| `POST` | `/profiles/{id}/test` | Dry-run on matching agents |
+| `GET`/`POST` | `/values` | Values |
+| `GET`/`PATCH`/`DELETE` | `/values/{id}` | |
+| `GET` | `/values/{id}/agents` | Agents the value currently matches |
+| `GET`/`POST` | `/modules` | Modules |
+| `GET`/`PATCH`/`DELETE` | `/modules/{id}` | |
+
+## File store & git source (org-scoped)
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `GET` | `/files` | List artifacts (metadata) |
+| `PUT` | `/files/{name}` | Upload/replace (raw body) |
+| `GET` | `/files/{name}` | Download content |
+| `DELETE` | `/files/{name}` | Remove |
+| `GET`/`PUT`/`DELETE` | `/git-source` | Configure the org git source |
+| `POST` | `/git-source/sync` | Trigger a sync now |
+
+Agents fetch `konfig://` content over NATS (`artifacts.get` request/reply), not HTTP: see [File store](file-store.md).
+
+## Organisation, teams & users (org-scoped)
+
+| Method | Path |
+|--------|------|
+| `GET`/`PATCH` | `/user` |
+| `GET` | `/organisation/members` |
+| `PATCH`/`DELETE` | `/organisation/members/{user_id}` |
+| `GET`/`POST` | `/teams`, `/teams/{team_id}/members` |
+| `GET` | `/teams/{team_id}/agents` |
+| `PATCH`/`DELETE` | `/teams/{team_id}` |
+| `GET`/`POST` | `/invitations` |
+| `GET`/`POST` | `/organisation/agent-token` |

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useSearch } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -7,7 +8,7 @@ import { toast } from 'sonner'
 import { ChevronDown, ChevronRight, Pencil, Search, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { isManager, type Member, type Team } from '@/lib/api/types'
-import { teamKeys, teamsQuery, teamMembersQuery } from '@/lib/queries/teams'
+import { teamKeys, teamsQuery, teamMembersQuery, teamAgentsQuery } from '@/lib/queries/teams'
 import { membersQuery } from '@/lib/queries/organisation'
 import { userQuery } from '@/lib/queries/user'
 import { Button } from '@/components/ui/button'
@@ -111,16 +112,25 @@ function TeamRow({
   team,
   members,
   manager,
+  highlight = false,
 }: {
   team: Team
   members: Member[]
   manager: boolean
+  highlight?: boolean
 }) {
   const queryClient = useQueryClient()
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(highlight)
   const [addUser, setAddUser] = useState('')
+  const ref = useRef<HTMLLIElement>(null)
+
+  // Bring the deep-linked team into view once.
+  useEffect(() => {
+    if (highlight) ref.current?.scrollIntoView({ block: 'center' })
+  }, [highlight])
 
   const { data: teamMembers, isLoading } = useQuery(teamMembersQuery(team.id, open))
+  const { data: teamAgents } = useQuery(teamAgentsQuery(team.id, open))
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: teamKeys.members(team.id) })
@@ -155,7 +165,14 @@ function TeamRow({
   const candidates = members.filter((m) => !memberIds.has(m.user_id))
 
   return (
-    <li className="py-2.5 text-sm">
+    <li
+      ref={ref}
+      className={
+        highlight
+          ? 'rounded-md py-2.5 text-sm ring-2 ring-ring ring-offset-2 ring-offset-background'
+          : 'py-2.5 text-sm'
+      }
+    >
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
@@ -189,7 +206,31 @@ function TeamRow({
         )}
       </div>
       {open && (
-        <div className="mt-2 space-y-2 pl-5">
+        <div className="mt-2 space-y-3 pl-5">
+          <div className="space-y-1">
+            <div className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+              agents
+            </div>
+            {teamAgents && teamAgents.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {teamAgents.map((agent) => (
+                  <Link
+                    key={agent.id}
+                    to="/agents/$agentId"
+                    params={{ agentId: agent.id }}
+                    className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium hover:bg-muted/70"
+                  >
+                    {agent.name}
+                  </Link>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground">no agents in this team.</p>
+            )}
+          </div>
+          <div className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            members
+          </div>
           {isLoading ? (
             <p className="text-xs text-muted-foreground">loading…</p>
           ) : teamMembers && teamMembers.length > 0 ? (
@@ -272,6 +313,9 @@ export function View() {
   const { data: members } = useQuery(membersQuery())
   const { data: teams, isLoading: teamsLoading } = useQuery(teamsQuery())
 
+  // `?team=<id>` deep-link (from an agent's team badge) highlights that row.
+  const { team: highlightTeam } = useSearch({ strict: false }) as { team?: string }
+
   const [query, setQuery] = useState('')
   const form = useForm<CreateTeamValues>({
     resolver: zodResolver(createTeamSchema),
@@ -347,7 +391,13 @@ export function View() {
         ) : (
           <ul className="divide-y">
             {filtered.map((t) => (
-              <TeamRow key={t.id} team={t} members={members ?? []} manager={manager} />
+              <TeamRow
+                key={t.id}
+                team={t}
+                members={members ?? []}
+                manager={manager}
+                highlight={t.id === highlightTeam}
+              />
             ))}
           </ul>
         )}

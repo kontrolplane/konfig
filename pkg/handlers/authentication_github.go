@@ -110,7 +110,7 @@ func GithubCallback(cfg variables.ServerServiceConfiguration, db *sql.DB) http.H
 			return
 		}
 
-		jwtToken, err := issueToken(cfg, userId.String(), organisationId.String(), profile.email, user.FirstName, user.LastName)
+		jwtToken, err := issueToken(cfg, userId.String(), organisationId.String(), profile.email, user.FirstName, user.LastName, user.Role)
 		if err != nil {
 			log.Printf("token generation failed: %v", err)
 			http.Error(w, "Something went wrong on our end. Please try again.", http.StatusInternalServerError)
