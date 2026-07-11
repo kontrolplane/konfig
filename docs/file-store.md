@@ -1,12 +1,12 @@
 # File store & git source
 
-Instead of pasting a file's body into a `file` resource's `content`, upload it once to the org **file store** and reference it by name. A repo of files can be synced into the store automatically with a **git source**.
+Normally you paste a file's body straight into a `file` resource's `content`. The **file store** lets you upload that file once to the org and reference it by name instead. And a **git source** keeps the store in sync from a git repo automatically.
 
 Both features are org-scoped and require authentication (see [Deployment](deployment.md)).
 
 ## Referencing stored content
 
-A `file` resource points at a stored artifact with `source = "konfig://<name>"`:
+Upload a file to the store, then point a `file` resource at it with `source = "konfig://<name>"`:
 
 ```hcl
 file "traefik-config" {
@@ -17,11 +17,11 @@ file "traefik-config" {
 
 ### How resolution works
 
-The controlplane resolves the source at converge time and dispatches it to the agent as a content **hash**, not the bytes. The agent fetches the content from the controlplane **over NATS request/reply** (the same connection it already holds: no extra port), verifies the sha256, and caches it under `~/.cache/konfig/artifacts`. An unchanged converge is a cache hit and transfers nothing.
+The content moves by reference, not by value. At converge time the controlplane resolves the source and sends the agent a content **hash** instead of the bytes. The agent fetches the actual content from the controlplane, verifies its sha256, and caches it under `~/.cache/konfig/artifacts`. If nothing changed, the next converge is a cache hit and transfers nothing.
 
-This design mirrors Salt's file server, which ships content over the minion's existing connection with hash-based caching: one transport, one credential.
+The fetch rides the NATS connection the agent already holds (request/reply), so there is no extra port. This mirrors Salt's file server, which ships content over the minion's existing connection with hash-based caching: one transport, one credential.
 
-To inject host-specific values into a file, keep the file's dynamic parts in the HCL document (`content = "...${hostname}..."`) and use `source` for the static bulk; artifacts themselves are served verbatim.
+To inject host-specific values into a file, keep the dynamic parts in the HCL document (`content = "...${hostname}..."`) and use `source` for the static bulk. Artifacts themselves are served verbatim.
 
 ## Managing the store
 
@@ -49,7 +49,7 @@ Artifact names may contain slashes, so a tree of config maps cleanly: `konfig://
 
 ## Git source: config as code
 
-Point an organisation at a git repository and the controlplane syncs the repo's `files/` directory into the file store on a poll, so artifacts are PR-reviewed rather than pushed by hand.
+Point an organisation at a git repository and the controlplane polls it, syncing the repo's `files/` directory into the file store. Artifacts are then PR-reviewed rather than pushed by hand.
 
 ```sh
 konfig git-source set https://github.com/acme/config.git main

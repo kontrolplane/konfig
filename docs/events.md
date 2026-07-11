@@ -1,13 +1,27 @@
 # Events
 
-The controlplane publishes a stream of **fleet events** — facts about what is
-happening across the fleet — on NATS. Events are what `konfig events` tails,
-what the web client's live view shows, and (from phase 5 onward) what reactors
-match against to drive automated responses.
+konfig has three pieces that fit together into one story:
 
-## The stream
+- an **event** is a fact the controlplane publishes about the fleet — "an agent
+  went offline", "a job returned", "a beacon fired".
+- a **beacon** is an agent-side watcher you configure. When something changes on
+  the agent — a file changed, a service went down, disk got full — it emits an
+  event.
+- a **reactor** is a rule on the controlplane: "when an event matches this
+  pattern, do this action" — re-converge the agent, run a function, or call a
+  webhook.
 
-Every event is published on a NATS subject of the form:
+Chained together they self-heal the fleet: a beacon notices something → it
+emits an event → a reactor reacts. No human in the loop. See the
+[self-healing demo](demo.md) for a runnable end-to-end example.
+
+The rest of this page covers each piece in turn: the event stream, then
+beacons, then reactors.
+
+## The event stream
+
+The controlplane publishes every event on NATS. Each event lands on a subject
+of the form:
 
 ```
 events.<org>.<category>.<name>
@@ -16,12 +30,12 @@ events.<org>.<category>.<name>
 - `<org>` is the organisation id, or `none` when authentication is off.
 - `<category>.<name>` names the event (see the catalogue below).
 
-Consumers never talk to NATS directly. The controlplane exposes the stream over
-Server-Sent Events at `GET /events/stream`, scoped to the caller's organisation
-(the whole fleet when auth is disabled). The CLI and web client both read that
-endpoint.
+Consumers never talk to NATS directly. The controlplane re-exposes the stream
+over Server-Sent Events at `GET /events/stream`, scoped to the caller's
+organisation (the whole fleet when auth is disabled). The CLI and web client
+both read that endpoint.
 
-## Event catalogue
+### Event catalogue
 
 | Category | Name | Emitted when | Notable data |
 |----------|------|--------------|--------------|
@@ -36,32 +50,11 @@ endpoint.
 | `beacon` | `service_down` / `service_up` | a watched service stopped / recovered | `service`, `beacon` |
 | `beacon` | `disk_high` | a watched mountpoint crossed its usage threshold | `mountpoint`, `used_percent`, `threshold`, `beacon` |
 
-Beacon events originate on the agent (see [Beacons](#beacons)); the controlplane
-authorises them by the agent's org token and republishes them on the org's
-events subject.
+The `beacon` events start life on the agent (see [beacons](#beacons)). The
+controlplane authorises them by the agent's org token and republishes them on
+the org's events subject.
 
-## Beacons
-
-A **beacon** is an agent-side watcher, configured through the same
-desired-state channel as resources (a `beacon` block in an HCL document — see
-[Configuration](configuration.md#beacons)). The agent polls each beacon and
-emits an event only on a *transition* (edge-triggered), so a condition that
-holds does not re-fire every poll, and a fresh agent does not flood events for
-conditions that were already true at startup.
-
-Beacon types:
-
-- **`file`** — watches a path; fires `file_changed` when its size or mtime
-  changes (including appearing or vanishing).
-- **`service`** — watches a service; fires `service_down` when it stops and
-  `service_up` when it recovers.
-- **`disk`** — watches a mountpoint; fires `disk_high` when usage crosses
-  `threshold` percent.
-
-Each beacon polls every `interval` seconds (default 10). The automatic
-`agent_booted` beacon fires once when the agent starts.
-
-## Tailing events
+### Tailing events
 
 ```sh
 konfig events                                    # live, human-readable
@@ -72,7 +65,7 @@ The human view is one line per event: time, `category.name`, the agent, and a
 status where the event carries one. `-o json` emits one raw event object per
 line for piping.
 
-## Event shape
+### Event shape
 
 ```json
 {
@@ -86,14 +79,51 @@ line for piping.
 }
 ```
 
+### Delivery semantics
+
+The stream is **best-effort and live-only**. It carries events that occur while
+a consumer is connected — no replay, no backlog. A consumer that falls behind
+drops events rather than blocking the controlplane.
+
+So use events for *reacting* to change, not for audit. For the
+system-of-record view of a fan-out, read the job report (`GET /jobs/{id}`),
+which is derived from stored tasks.
+
+> Bounded by NATS `max_payload` (1 MB) like every other subject. If durable
+> replay is ever needed, a JetStream stream over `events.>` is the upgrade path.
+
+## Beacons
+
+A **beacon** is an agent-side watcher — the thing that turns a change on the
+agent into an event. You configure it through the same desired-state channel as
+resources: a `beacon` block in an HCL document (see
+[Configuration](configuration.md#beacon)).
+
+The agent polls each beacon and emits an event only on a *transition*
+(edge-triggered). A condition that keeps holding does not re-fire every poll,
+and a fresh agent does not flood events for conditions that were already true at
+startup.
+
+Beacon types:
+
+- **`file`** — watches a path; fires `file_changed` when its size or mtime
+  changes (including appearing or vanishing).
+- **`service`** — watches a service; fires `service_down` when it stops and
+  `service_up` when it recovers.
+- **`disk`** — watches a mountpoint; fires `disk_high` when usage crosses
+  `threshold` percent.
+
+Each beacon polls every `interval` seconds (default 10). The automatic
+`agent_booted` beacon fires once when the agent starts.
+
 ## Reactors
 
-A **reactor** is an org-scoped rule that fires an action when an event matches
-its pattern — the automated other half of the event stream. Reactors are
-managed via the API (`/reactors`), the CLI (`konfig reactors`), and the web
-client; they run on the controlplane and exist only in auth mode.
+A **reactor** is the automated other half of the stream: an org-scoped rule
+that runs an action when an event matches its pattern. Reactors are managed via
+the API (`/reactors`), the CLI (`konfig reactors`), and the web client. They run
+on the controlplane and exist only in auth mode.
 
-A reactor matches on `category` and `event`; an empty field is a wildcard, so a
+A reactor matches on `category` and `event`. An empty field is a wildcard, so a
 reactor can target one specific event (`beacon.service_down`) or a whole
 category (`beacon.*`). When an event matches, the action runs against the agent
 the event names:
@@ -112,28 +142,17 @@ konfig reactors add traefik-heal --on beacon.service_down --action converge
 konfig reactors add notify --on job.returned --action webhook --webhook https://example.com/hook
 ```
 
-These three pieces — beacon, event, reactor — compose into hands-free
-self-healing: a service crash detected and repaired with no human in the loop.
-See the [self-healing demo](demo.md) for a runnable end-to-end example.
+That first example is the whole self-healing loop in one line: the beacon fires
+`beacon.service_down`, the reactor matches it, and `converge` puts the service
+back — no human in the loop. See the [self-healing demo](demo.md) for the full
+walkthrough.
 
 **Loop safety.** `converge` and `run` actions are debounced per reactor+agent
-(a 5-second cooldown), so a misconfigured reactor — for example one that
-converges on a `state.result`, which itself produces a `state.result` — cannot
-spin into a runaway loop. Webhooks are not debounced (they do not generate
+(a 5-second cooldown). This stops a misconfigured reactor from spinning into a
+runaway loop — for example one that converges on a `state.result`, which itself
+produces a `state.result`. Webhooks are not debounced (they do not generate
 konfig events).
 
 > ponytail: reactors match on `category`/`event` only, not on event `data`, and
 > a `run`/`converge` action targets the event's own agent. Data-field matching
 > and selector-targeted actions are the upgrade path if a real need appears.
-
-## Delivery semantics
-
-The event stream is **best-effort and live-only**: it carries events that occur
-while a consumer is connected, with no replay or backlog. A consumer that falls
-behind drops events rather than blocking the controlplane. For the
-system-of-record view of a fan-out, read the job report (`GET /jobs/{id}`),
-which is derived from stored tasks; use events for reacting to change, not for
-audit.
-
-> Bounded by NATS `max_payload` (1 MB) like every other subject. If durable
-> replay is ever needed, a JetStream stream over `events.>` is the upgrade path.

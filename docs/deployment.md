@@ -1,13 +1,17 @@
 # Deployment & configuration
 
-konfig runs in one of two modes, chosen by whether the controlplane has a database:
+To run konfig for real you need four pieces: the controlplane (the API and web client), PostgreSQL (persistent state), NATS (the message bus between controlplane and agents), and one or more agents (which apply changes on target hosts).
 
-- **In-memory / no-auth**: no `DATABASE_URL`. Storage is in memory and the API is open. For development only.
-- **PostgreSQL / authenticated**: `DATABASE_URL` set. State persists, GitHub login is enabled, and all API routes are guarded. Profiles, values, modules, the file store, and git sources are available only in this mode.
+`make up` starts a dev version of this. The difference is what you configure:
 
-The bundled `compose.yaml` runs the authenticated mode end to end.
+- **Dev mode (`make up`)**: no `DATABASE_URL`. State lives in memory and the API is open — no login required. Use it for development only.
+- **Production mode**: set `DATABASE_URL` and state persists in PostgreSQL. Setting the database is also what turns authentication on: every API route is now guarded. Add the GitHub OAuth env vars on top and login is enabled. Profiles, values, modules, the file store, and git sources exist only in this mode.
+
+So: PostgreSQL enables auth; GitHub OAuth env enables login. The bundled `compose.yaml` wires up the full production mode end to end.
 
 ## Controlplane environment
+
+Set on the controlplane process.
 
 | Variable | Purpose |
 |----------|---------|
@@ -25,6 +29,8 @@ The controlplane applies its schema on startup, so a fresh PostgreSQL database n
 
 ## Agent environment
 
+Set on each agent process.
+
 | Variable | Purpose |
 |----------|---------|
 | `NATS_URL` | Message bus (same as the controlplane) |
@@ -34,18 +40,24 @@ The controlplane applies its schema on startup, so a fresh PostgreSQL database n
 | `AGENT_FACTS` | Custom facts, `key=value` comma/newline separated (also `/etc/konfig/facts`) |
 | `KONFIG_CACHE_DIR` | Where `konfig://` artifacts are cached (default `~/.cache/konfig/artifacts`) |
 
-The agent holds a single outbound NATS connection and needs no inbound ports and no HTTP path back to the controlplane.
+The agent holds a single outbound NATS connection. It needs no inbound ports and no HTTP path back to the controlplane.
 
 ## Authentication
+
+Authentication is only active in production mode (`DATABASE_URL` set). In dev mode the API is open and none of the steps below apply.
+
+Human login works like this:
 
 1. Register a GitHub OAuth app; set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, and `GITHUB_CALLBACK_URL`.
 2. On first login, konfig provisions a personal organisation and a default team (the user is owner).
 3. Sessions are HMAC-signed JWTs (`JWT_SIGNING_TOKEN`) carried in the `Authorization` cookie.
 4. Roles: owner / admin / member: gate management endpoints; the last owner cannot be removed.
 
+Agents don't log in. They authenticate to the controlplane with an `AGENT_TOKEN`.
+
 ## Enrolling agents into an organisation
 
-Each organisation has its own **agent token** (org page → agent token, or `GET /organisation/agent-token`). Set `AGENT_TOKEN` to that value on the agent and it registers into the organisation, becoming eligible for its profiles, values, and file store. The global `AGENT_TOKEN` (on the controlplane) admits agents as unassigned.
+Each organisation has its own **agent token** (org page → agent token, or `GET /organisation/agent-token`). Set `AGENT_TOKEN` to that value on the agent and it registers into that organisation, becoming eligible for its profiles, values, and file store. The global `AGENT_TOKEN` (on the controlplane) admits agents but leaves them unassigned.
 
 ## Security notes
 

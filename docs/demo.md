@@ -1,19 +1,30 @@
 # Flagship demo: hands-free self-healing
 
-A service dies. Nobody is watching. konfig notices and brings it back — in about
-a second, with no human in the loop.
+A service crashes. Nobody is watching. konfig notices on its own and brings it
+back — in about a second, with no human in the loop.
+
+That is the whole demo: watch a service die, then watch konfig heal it by itself.
+
+## How it works
 
 ```
-beacon (on the agent) sees traefik stop
-   └─▶ beacon.service_down event  (published on the fleet event stream)
-        └─▶ reactor matches the event, re-converges the agent
-             └─▶ desired state says traefik must run → agent restarts it
+1. beacon (on the agent) sees traefik stop
+      │
+      ▼
+2. it publishes a beacon.service_down event  (onto the fleet event stream)
+      │
+      ▼
+3. a reactor matches that event and re-converges the agent
+      │
+      ▼
+4. desired state says traefik must run → the agent restarts it
 ```
 
-Every piece is a phase-5 feature doing its normal job: a [beacon](events.md#beacons)
-watches the service, the controlplane turns its report into a
-[fleet event](events.md), and a [reactor](events.md#reactors) turns that event
-into a converge. Nothing in the loop is demo-specific.
+Three moving parts do the work, and none of them are demo-specific:
+
+- a [beacon](events.md#beacons) watches the service and reports when it stops.
+- a [fleet event](events.md) carries that report across the fleet.
+- a [reactor](events.md#reactors) reacts to the event by triggering a converge.
 
 ## Run it
 
@@ -22,9 +33,9 @@ into a converge. Nothing in the loop is demo-specific.
 ./demo/demo.sh down     # tear everything down
 ```
 
-The script stands up NATS, postgres, the controlplane, and one agent, seeds the
-org + reactor + desired state (see below), then kills traefik and watches it
-come back. Expected output ends with:
+The script stands up NATS, postgres, the controlplane, and one agent. It seeds
+the org, reactor, and desired state (see below), then kills traefik and watches
+it come back. Expected output ends with:
 
 ```
  KILLING traefik (simulating a crash) — nobody is watching...
@@ -39,8 +50,8 @@ controlplane-1  | Reactor "traefik-heal" converging demo-agent on beacon.service
 
 ## What's configured
 
-Two things, seeded in `demo/seed.sql` (creating an org normally goes through
-GitHub login; SQL keeps the demo self-contained):
+Just two things, seeded in `demo/seed.sql`. (Creating an org normally goes
+through GitHub login; SQL keeps the demo self-contained.)
 
 **The reactor** — when any beacon reports a service down, re-converge that agent:
 
@@ -49,7 +60,7 @@ INSERT INTO reactors (organisation_id, name, category, event, action)
 VALUES (…, 'traefik-heal', 'beacon', 'service_down', 'converge');
 ```
 
-**The agent's desired state** — traefik must run, and a beacon watches it every
+**The agent's desired state** — traefik must run, and a beacon checks it every
 second:
 
 ```json
@@ -59,18 +70,19 @@ second:
 }
 ```
 
-On registration the agent converges to this: traefik starts and the beacon arms
-with a baseline of "running". Killing traefik flips the beacon on its next poll,
-which sets the whole loop in motion.
+When the agent registers, it converges to this: traefik starts, and the beacon
+arms with a baseline of "running". Killing traefik flips the beacon on its next
+poll — and that kicks off the whole loop above.
 
 ## About the numbers
 
-Recovery is bounded by the **beacon poll interval** (1 second here) plus a small
+Recovery time is the **beacon poll interval** (1 second here) plus a small
 pipeline (event → reactor → converge → restart, tens of milliseconds). So a kill
-landing just before a poll heals in well under a second; one landing just after
-a poll waits nearly a full interval. Measured recoveries ranged from ~60 ms to
-~1.2 s; tighten `interval` for faster detection at the cost of more polling.
+that lands just before a poll heals in well under a second; one that lands just
+after a poll waits nearly a full interval. Measured recoveries ranged from
+~60 ms to ~1.2 s. Lower `interval` for faster detection, at the cost of more
+polling.
 
-The "traefik" here is a stand-in daemon so the demo is self-contained and fast;
-any real service managed by systemd, OpenRC, or SysV heals identically — the
-agent only ever runs `service <name> status` / `start`.
+The "traefik" here is a stand-in daemon, so the demo stays self-contained and
+fast. Any real service managed by systemd, OpenRC, or SysV heals identically —
+the agent only ever runs `service <name> status` / `start`.

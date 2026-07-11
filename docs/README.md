@@ -1,6 +1,6 @@
 # konfig documentation
 
-Configuration management and remote execution for fleets of machines: a Go controlplane, a small agent, and NATS between them.
+konfig keeps your servers configured the way you declare, and lets you run commands across many servers at once. Under the hood it's a Go controlplane, a small agent on each machine, and NATS carrying messages between them.
 
 ## Guides
 
@@ -17,11 +17,11 @@ Configuration management and remote execution for fleets of machines: a Go contr
 | [HTTP API reference](api.md) | Every endpoint, grouped by area |
 | [Deployment & configuration](deployment.md) | Production setup, environment variables, auth |
 
-## Quick links
+## Where to start
 
-- New here? Start with [Getting started](getting-started.md).
-- Writing config? Jump to [Configuration & resources](configuration.md).
-- Operating a fleet? See [Profiles, values & modules](profiles-values-modules.md).
-- Running it in production? See [Deployment](deployment.md).
+- Never used konfig? Start with [Getting started](getting-started.md) — it walks you from an empty setup to your first applied config.
+- Ready to write config? Head to [Configuration & resources](configuration.md) for the HCL syntax and resource types.
+- Managing more than one machine? Read [Profiles, values & modules](profiles-values-modules.md) to target and share config across a fleet.
+- Going to production? Follow [Deployment](deployment.md) for setup, environment variables, and auth.
 
 For the project roadmap, see [ROADMAP.md](../ROADMAP.md). To contribute, see [CONTRIBUTING.md](../CONTRIBUTING.md).

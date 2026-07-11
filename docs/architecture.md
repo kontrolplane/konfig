@@ -1,6 +1,8 @@
 # Architecture
 
-konfig has two Go binaries: the **controlplane** and the **agent**: connected by a **NATS** message bus, with **PostgreSQL** for persistence and a React web client.
+konfig is two Go programs. The **controlplane** is the central server: the brain that decides what each machine should look like. The **agent** is a small program that runs on each managed machine and makes it so. They talk over a **NATS** message bus, and the controlplane keeps its data in **PostgreSQL**. A React web client rounds it out.
+
+The agent always connects *out* to the controlplane. So managed machines need no inbound ports.
 
 ```mermaid
 flowchart LR
@@ -22,25 +24,29 @@ flowchart LR
 
 ## Components
 
-- **controlplane**: the central service. It exposes the HTTP API, stores desired state, matches profiles to agents, schedules state runs and fleet jobs, and answers agent requests over NATS. Stateless apart from the database.
+- **controlplane**: the central service, and the only part that thinks. It exposes the HTTP API, stores the desired state, matches profiles to agents, schedules state runs and fleet jobs, and answers agent requests over NATS. It holds no state of its own beyond the database.
 
-- **agent**: runs on each managed host. It holds one outbound NATS connection, registers itself, reports facts, receives state runs, and converges each resource idempotently. A single static binary with a small footprint.
+- **agent**: runs on each managed host. It opens one outbound NATS connection, registers itself, reports facts, receives state runs, and converges each resource idempotently. It is a single static binary with a small footprint.
 
-- **message bus (NATS)**: every controlplane ↔ agent exchange. Task dispatch and results are publish/subscribe; content-addressed file fetches are request/reply. Agents need only this one connection: no inbound ports.
+- **message bus (NATS)**: carries every controlplane ↔ agent exchange. Task dispatch and results are publish/subscribe. Content-addressed file fetches are request/reply. An agent needs only this one connection, and no inbound ports.
 
-- **database (PostgreSQL)**: persists agents, tasks, jobs, desired state, and: in authenticated mode: organisations, users, teams, profiles, values, modules, the file store, and git sources.
+- **database (PostgreSQL)**: stores agents, tasks, jobs, and desired state. In authenticated mode it also stores organisations, users, teams, profiles, values, modules, the file store, and git sources.
 
-- **web client**: a React app over the same HTTP API.
+- **web client**: a React app that talks to the same HTTP API.
 
 ## How a converge flows
 
-1. An operator applies a document (`POST /agents/{id}/apply`) or defines a profile that a set of agents match by their facts.
-2. The controlplane parses the document into a **desired state** and persists it.
-3. On agent registration, on a heartbeat that changes facts, and on a periodic drift check, the controlplane computes the agent's effective desired state (matching profiles merged in priority order, then the per-agent apply) and dispatches it as one ordered **state run** over NATS.
-4. The agent topologically sorts the resources by their [requisites](configuration.md#requisites), converges each one idempotently, and publishes a per-resource report back.
+Here is the path from "operator asks" to "machine changed":
+
+1. An operator applies a document (`POST /agents/{id}/apply`), or defines a profile that agents match by their facts.
+2. The controlplane parses the document into a **desired state** and saves it.
+3. The controlplane decides what a given agent should run. It does this in three situations: when the agent registers, when a heartbeat reports changed facts, and on a periodic drift check. It merges the matching profiles in priority order, adds any per-agent apply, and dispatches the result as one ordered **state run** over NATS.
+4. The agent sorts the resources by their [requisites](configuration.md#requisites), converges each one idempotently, and publishes a report per resource.
 5. The controlplane records the result as a task.
 
 ## Transports at a glance
+
+Each row is one kind of message, who sends it, and how NATS carries it.
 
 | Exchange | Direction | NATS pattern |
 |----------|-----------|--------------|
@@ -50,13 +56,15 @@ flowchart LR
 | artifact fetch (`konfig://`) | agent → controlplane | request / reply |
 | fleet events | controlplane → subscribers | publish (`events.<org>.<category>.<name>`) |
 
-File content for `source = "konfig://..."` resources rides the same NATS connection (request/reply on the `artifacts.get` subject), so agents never need an HTTP path back to the controlplane. See [File store](file-store.md).
+File content for `source = "konfig://..."` resources rides the same NATS connection (request/reply on the `artifacts.get` subject). So agents never need an HTTP path back to the controlplane. See [File store](file-store.md).
 
-The controlplane publishes lifecycle, job, and state events on the `events.>` subject tree; `GET /events/stream` tails them and `konfig events` follows that. See [Events](events.md).
+The controlplane publishes lifecycle, job, and state events on the `events.>` subject tree. `GET /events/stream` tails them, and `konfig events` follows that. See [Events](events.md).
 
 ## Targeting model
 
-- **By id**: `POST /agents/{id}/apply` is a per-machine override.
-- **By facts**: [profiles](profiles-values-modules.md) carry a selector matched against each agent's reported facts at converge time.
+There are two ways to say which machines a change applies to:
 
-Agents report `hostname`, `os`, and `arch` automatically; operators add custom facts (`role`, `env`, …) via `AGENT_FACTS` or `/etc/konfig/facts`. An agent joins an organisation by enrolling with that organisation's agent token.
+- **By id**: `POST /agents/{id}/apply` is a per-machine override.
+- **By facts**: [profiles](profiles-values-modules.md) carry a selector, matched against each agent's reported facts at converge time.
+
+Agents report `hostname`, `os`, and `arch` automatically. Operators add custom facts (`role`, `env`, …) via `AGENT_FACTS` or `/etc/konfig/facts`. An agent joins an organisation by enrolling with that organisation's agent token.

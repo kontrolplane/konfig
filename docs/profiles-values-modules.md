@@ -1,19 +1,38 @@
 # Profiles, values & modules
 
-Applying by agent id is a per-machine override. To manage a fleet, target agents by the **facts** they report.
+Applying config by agent id configures one machine at a time. To configure a whole fleet at once, you target agents by the **facts** they report.
+
+## The three core ideas
+
+This page is about applying config to many machines at once. Three concepts make that possible:
+
+- **fact** — something an agent reports about itself. Some are automatic (`hostname`, `os`), some you set yourself (a role like `role=web`). *Why:* facts are how you label and group machines.
+- **selector** — a rule that picks agents by their facts (e.g. "all agents where `role` = `web`"). *Why:* a selector lets you address a group without naming each machine.
+- **profile** — a config document plus a selector. The config applies to every agent the selector matches. *Why:* this is how you configure a whole group at once.
+
+Two more concepts build on top:
+
+- **value** — shared data (key/values) targeted by a selector and exposed to your config as `value.<key>`. *Why:* so you don't hard-code the same thing in many places.
+- **module** — a reusable, parameterised config bundle a profile can include with arguments (`params.<name>`). *Why:* so you write common config once and reuse it.
+
+The flow in one line: you label agents with a fact (`role=web`) → a profile's selector (`role equals web`) matches those agents → the profile's config applies to each of them.
 
 ## Facts
 
-Every agent reports `hostname`, `os`, and `arch` automatically. Operators add custom facts: `role`, `env`, `datacenter`, …: two ways:
+A **fact** is something an agent reports about itself.
+
+Every agent reports `hostname`, `os`, and `arch` automatically. Operators add custom facts: `role`, `env`, `datacenter`, …. There are two ways to set them:
 
 - The `AGENT_FACTS` environment variable: `role=web,env=prod`.
 - An `/etc/konfig/facts` file, one `key=value` per line.
 
-Built-in facts always win, so they cannot be spoofed. Facts become both the targeting input and the HCL variables a document interpolates (`${hostname}`, `${role}`).
+Built-in facts always win, so they cannot be spoofed. Facts do two jobs: they are the input selectors target on, and they are HCL variables a document can interpolate (`${hostname}`, `${role}`).
 
 ## Profiles
 
-A **profile** is a named configuration document with a **selector** that targets agents by their facts. At converge time the controlplane matches every profile's selector against each agent, renders and merges the matches in priority order, then layers the agent's manual `apply` on top.
+A **profile** is a named configuration document with a **selector** that targets agents by their facts. When a profile's selector matches an agent, the profile's config applies to that agent.
+
+At converge time the controlplane matches every profile's selector against each agent, renders and merges the matches in priority order, then layers the agent's manual `apply` on top.
 
 ```jsonc
 // POST /profiles
@@ -32,7 +51,9 @@ A **profile** is a named configuration document with a **selector** that targets
 
 ### Selectors
 
-A selector is a list of requirements; **all** must hold (an empty list targets every agent). Operators:
+A **selector** is a list of requirements. **All** of them must hold for an agent to match. An empty list targets every agent.
+
+Operators:
 
 | Operator | Meaning |
 |----------|---------|
@@ -43,7 +64,9 @@ A selector is a list of requirements; **all** must hold (an empty list targets e
 
 ## Values
 
-A **value** is org-scoped data targeted at agents by a selector, exactly like a profile: but instead of resources it carries a key/value `data` map. The merged data of every matching value (highest priority last) is exposed to config templates as `value.<key>`, keeping the data a machine renders with separate from the config itself.
+A **value** is org-scoped data targeted at agents by a selector, exactly like a profile. The difference: instead of resources, it carries a key/value `data` map.
+
+Every value whose selector matches an agent is merged together (highest priority last). The merged result is exposed to that agent's config templates as `value.<key>`. This keeps the data a machine renders with separate from the config itself, so you don't repeat the same values across many documents.
 
 ```jsonc
 // POST /values
@@ -64,7 +87,9 @@ file "traefik-config" {
 
 ## Modules
 
-A **module** is a reusable, parameterised configuration document. A profile *includes* a module with argument values; the module renders with the agent's facts and `value`, plus a `params.<name>` map. Included modules expand before the profile's own document, so the profile can override what a module produced.
+A **module** is a reusable, parameterised configuration document — common config you write once and reuse.
+
+A profile *includes* a module and passes it argument values. The module then renders with the agent's facts and `value`, plus a `params.<name>` map holding those arguments. Included modules expand before the profile's own document, so the profile can override what a module produced.
 
 ```jsonc
 // POST /modules
@@ -90,4 +115,6 @@ A profile includes it with arguments:
 
 ## Organisations
 
-Profiles, values, modules, the file store, and git sources are all **org-scoped** and available only when authentication is enabled (see [Deployment](deployment.md)). An agent joins an organisation: and becomes eligible for its profiles: by enrolling with that organisation's **agent token** (shown on the org page). The global `AGENT_TOKEN` leaves an agent unassigned.
+Profiles, values, modules, the file store, and git sources are all **org-scoped**. They are available only when authentication is enabled (see [Deployment](deployment.md)).
+
+An agent joins an organisation — and becomes eligible for its profiles — by enrolling with that organisation's **agent token** (shown on the org page). The global `AGENT_TOKEN` leaves an agent unassigned.

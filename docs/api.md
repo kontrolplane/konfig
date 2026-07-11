@@ -1,10 +1,14 @@
 # HTTP API reference
 
-The controlplane exposes a JSON HTTP API. When authentication is enabled, all routes except the ones marked **public** require a valid session (the JWT in the `Authorization` cookie); org-scoped routes act on the caller's organisation. In in-memory/no-auth mode every route is open. See [Deployment](deployment.md).
+The controlplane exposes a JSON HTTP API. It is the single backend for both the CLI and the web UI; both talk to the same routes described here.
+
+Auth works like this. Sign-in issues a JWT, stored in the `Authorization` cookie. In postgres mode authentication is active, so every route except the ones marked **public** needs that cookie. Routes marked **org-scoped** act only on the caller's organisation. In in-memory/no-auth mode authentication is off and every route is open. See [Deployment](deployment.md).
 
 Default port `10720` (compose): adjust to your `PORT`.
 
 ## Health & auth
+
+Liveness check and the GitHub OAuth sign-in flow.
 
 | Method | Path | Notes |
 |--------|------|-------|
@@ -14,6 +18,8 @@ Default port `10720` (compose): adjust to your `PORT`.
 | `POST` | `/authentication/logout` | Clear the session. **Public.** |
 
 ## Agents & tasks
+
+Inspect registered agents and run one-off tasks against them.
 
 | Method | Path | Notes |
 |--------|------|-------|
@@ -31,6 +37,8 @@ Default port `10720` (compose): adjust to your `PORT`.
 
 ## Fleet execution
 
+Run a function across many agents at once and read back the results.
+
 | Method | Path | Notes |
 |--------|------|-------|
 | `POST` | `/run` | Targeted execution: selector + function, fans out over NATS |
@@ -39,6 +47,8 @@ Default port `10720` (compose): adjust to your `PORT`.
 | `GET` | `/jobs/{id}/stream` | Server-sent events: a `result` per agent, then `done` |
 
 ## Events
+
+Live stream of fleet activity.
 
 | Method | Path | Notes |
 |--------|------|-------|
@@ -58,6 +68,8 @@ Event→action rules. See [Reactors](events.md#reactors).
 
 ## Configuration (org-scoped)
 
+Profiles, values, and modules that define desired agent state.
+
 | Method | Path | Resource |
 |--------|------|----------|
 | `GET`/`POST` | `/profiles` | [Profiles](profiles-values-modules.md) |
@@ -73,6 +85,8 @@ Event→action rules. See [Reactors](events.md#reactors).
 
 ## File store & git source (org-scoped)
 
+Store artifacts and point the org at a git source.
+
 | Method | Path | Notes |
 |--------|------|-------|
 | `GET` | `/files` | List artifacts (metadata) |
@@ -85,6 +99,8 @@ Event→action rules. See [Reactors](events.md#reactors).
 Agents fetch `konfig://` content over NATS (`artifacts.get` request/reply), not HTTP: see [File store](file-store.md).
 
 ## Organisation, teams & users (org-scoped)
+
+Manage the caller's account, org members, teams, invitations, and agent tokens.
 
 | Method | Path |
 |--------|------|

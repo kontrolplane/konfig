@@ -1,8 +1,10 @@
 # Configuration & resources
 
-A konfig configuration is a declarative **HCL** document listing resources an agent should converge to: Docker-bake-style blocks, evaluated natively by HCL.
+A konfig configuration is an **HCL** document that lists *resources* — the things a machine should have, like a file, a package, or a running service. The agent *converges* to it: it checks each resource, then changes only what is wrong. So applying the same document twice is safe.
 
-Apply a document to one agent with `POST /agents/{id}/apply`, or attach it to a [profile](profiles-values-modules.md) to target many agents by their facts. Every resource is converged idempotently: re-applying reports `unchanged`.
+Each block is Docker-bake-style and evaluated natively by HCL.
+
+Apply a document to one agent with `POST /agents/{id}/apply`, or attach it to a [profile](profiles-values-modules.md) to target many agents by their facts. Every resource is *idempotent*: applying it again when nothing has changed does nothing, and the report says `unchanged`.
 
 ## A first document
 
@@ -28,11 +30,18 @@ service "traefik" {
 }
 ```
 
-Multiline file content uses an HCL **heredoc**. The `<<-EOT` form strips the leading indentation, so the block can line up with the rest of the document; [variables](#variables) interpolate inside a heredoc just like any other string.
+Multiline file content uses an HCL **heredoc**. The `<<-EOT` form strips the leading indentation, so the block can line up with the rest of the document. [Variables](#variables) interpolate inside a heredoc just like in any other string.
 
 ## Variables
 
-Agent facts: `hostname`, `os`, `arch`, plus `agent_id` and `name`: and any matched [`value`](profiles-values-modules.md) data are exposed as HCL variables, so a document interpolates them with HCL's own `${...}` syntax:
+A *variable* lets you drop a fact or value into a string with `${...}`. For example, `content = "host ${hostname}"` writes the machine's hostname into the file.
+
+These are exposed as HCL variables:
+
+- Agent facts: `hostname`, `os`, `arch`, plus `agent_id` and `name`.
+- Any matched [`value`](profiles-values-modules.md) data.
+
+A document interpolates them with HCL's own `${...}` syntax:
 
 ```hcl
 file "motd" {
@@ -41,9 +50,9 @@ file "motd" {
 }
 ```
 
-Operator-supplied variables can be passed alongside facts as a JSON object in the `?vars=` query parameter; they win on a name clash. Referencing a fact or value key that isn't set is an error, so target such config with a [selector](profiles-values-modules.md) that only matches agents where it applies.
+Operator-supplied variables can be passed alongside facts as a JSON object in the `?vars=` query parameter. They win on a name clash. Referencing a fact or value key that isn't set is an error, so target such config with a [selector](profiles-values-modules.md) that only matches agents where it applies.
 
-Because `${...}` is HCL interpolation, a **literal** `${` in file content: a shell `${VAR}`, a systemd `${X}`: must be escaped as `$${`:
+Because `${...}` is HCL interpolation, a **literal** `${` in file content — a shell `${VAR}`, a systemd `${X}` — must be escaped as `$${`:
 
 ```hcl
 file "env" {
@@ -54,12 +63,12 @@ file "env" {
 
 ## Requisites
 
-Resources reference each other by id (`<type>.<name>`) to order a converge and react to change. A converge runs as a single ordered state run.
+A *requisite* is a relationship between resources: it sets the order of a converge and reacts to change. Resources reference each other by id (`<type>.<name>`). A converge runs as a single ordered state run.
 
 | Requisite | Effect |
 |-----------|--------|
-| `require` | Run this resource after the named ones; skip it if any failed. |
-| `watch` | Order like `require`, and additionally refresh a service (restart it) when a watched resource changed. |
+| `require` | Do X before Y: run this resource after the named ones, and skip it if any failed. |
+| `watch` | If X changed, act on Y: order like `require`, and additionally refresh a service (restart it) when a watched resource changed. |
 | `onchanges` | Run this resource only when a named resource changed. |
 
 ```hcl
@@ -73,11 +82,11 @@ The report names each resource's outcome, e.g. `service.traefik: restarted (watc
 
 ## Resource reference
 
-Every resource is labelled by name and converged idempotently. `ensure` selects the target state where applicable.
+Every resource is labelled by name and converged idempotently. `ensure` selects the target state where applicable. Each entry below says what the resource does in one sentence, then shows an example.
 
 ### `file`
 
-Manage a file, directory, symlink, or absence.
+Manage a file, directory, symlink, or its absence.
 
 | Field | Notes |
 |-------|-------|
@@ -99,7 +108,7 @@ file "traefik-dir" {
 
 ### `package`
 
-Present or absent, via the host's package manager (apk/apt/dnf/yum, auto-detected).
+Install or remove a package via the host's package manager (apk/apt/dnf/yum, auto-detected).
 
 ```hcl
 package "traefik" { ensure = "present" }   # or "absent"
@@ -107,13 +116,13 @@ package "traefik" { ensure = "present" }   # or "absent"
 
 ### `service`
 
-Running or stopped, via the host's init system (systemd/OpenRC/SysV, auto-detected).
+Keep a service running or stopped via the host's init system (systemd/OpenRC/SysV, auto-detected).
 
 ```hcl
 service "traefik" { ensure = "running" }   # or "stopped"
 ```
 
-> Needs a real init system on the host. The bundled demo agent runs in an Alpine container with no init, so `service` resources report `failed (no init system on PATH …)` there even though `package`/`file` converge fine — run the agent on a systemd/OpenRC host to manage services.
+> `service` needs the host's init system (systemd, OpenRC, or the SysV `service` command) with the named service defined. A bare container usually has nothing to manage, so run the agent on a real host — or ship an init script, as the [self-healing demo](demo.md) does — to converge `service` resources. `package` and `file` need no init system.
 
 ### `cmd`
 
@@ -135,6 +144,8 @@ cmd "bootstrap" {
 
 ### `user` / `group`
 
+Manage a system user or group.
+
 ```hcl
 group "web" { ensure = "present"; gid = "1500" }
 
@@ -150,7 +161,7 @@ user "traefik" {
 
 ### `cron`
 
-A managed crontab entry, keyed by name and tagged with a marker comment.
+Manage a crontab entry, keyed by name and tagged with a marker comment.
 
 ```hcl
 cron "backup" {
@@ -188,7 +199,7 @@ archive "traefik-bin" {
 
 ### `sysctl` / `mount` / `kernel_module`
 
-Runtime kernel and mount state.
+Manage runtime kernel and mount state.
 
 ```hcl
 sysctl "net.ipv4.ip_forward" { value = "1" }
@@ -205,7 +216,7 @@ kernel_module "br_netfilter" { ensure = "present" }   # or "absent"
 
 ### `line_in_file` / `block_in_file`
 
-Manage a single line or a marked block inside an existing file, in place.
+Manage a single line, or a marked block, inside an existing file — in place.
 
 ```hcl
 line_in_file "forwarding" {
@@ -224,9 +235,7 @@ block_in_file "traefik-hosts" {
 
 ### `beacon`
 
-Configure an agent-side watcher that emits a [fleet event](events.md) on a state
-transition. Beacons are not converged like resources; they configure what the
-agent watches. `interval` (seconds, default 10) sets the poll cadence.
+A *beacon* is an agent-side watcher that emits a [fleet event](events.md) when something changes — a file, a service, or disk usage. Beacons are not converged like resources; they configure what the agent watches. `interval` (seconds, default 10) sets the poll cadence.
 
 ```hcl
 beacon "traefik-down" {

@@ -1,10 +1,14 @@
 # konfig
 
-**Configuration management and remote execution for fleets of machines** : a Go controlplane, a small agent, and NATS between them.
+konfig manages configuration and runs commands across fleets of machines. You declare the state you want, and konfig makes each machine match it. You can also run a command on many machines at once.
 
 [![CI](https://github.com/kontrolplane/konfig/actions/workflows/ci.yml/badge.svg)](https://github.com/kontrolplane/konfig/actions/workflows/ci.yml) [![Go Report Card](https://goreportcard.com/badge/github.com/kontrolplane/konfig)](https://goreportcard.com/report/github.com/kontrolplane/konfig) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) ![Go](https://img.shields.io/badge/go-1.25-00ADD8?logo=go&logoColor=white)
 
-konfig converges declarative resources on your hosts and runs commands across a whole fleet in parallel: targeting machines by the facts they report, not by a hand-kept inventory. It aims to be small to operate and fast by construction: every fleet operation fans out over NATS, and no-op converges are near-free.
+konfig has three parts. The **controlplane** is the central server, the brain that stores what you want and talks to agents. An **agent** is a small program on each managed machine. It connects out to the controlplane and does the work. **NATS** is the message bus between them.
+
+You pick which machines an operation runs on by the **facts** they report, such as their hostname, OS, or a role you assign. There is no inventory file to keep in sync. Every fleet operation fans out over NATS in parallel, and re-running a config that is already applied is nearly free.
+
+Here is a config that installs Traefik, writes its config file, and keeps the service running:
 
 ```hcl
 package "traefik" { ensure = "present" }
@@ -21,15 +25,17 @@ service "traefik" {
 }
 ```
 
+Applying this config **converges** each machine: konfig installs what is missing and fixes anything that has drifted from the desired state. Converging is safe to repeat as often as you like.
+
 ## Highlights
 
-- **Declarative resources**: `file`, `package`, `service`, `cmd`, `user`, `group`, `cron`, `git`, `archive`, `sysctl`, `mount`, `kernel_module`, `line_in_file`, `block_in_file`: each converged idempotently.
-- **Fact-based targeting**: [profiles](docs/profiles-values-modules.md) apply config to agents by selector; [values](docs/profiles-values-modules.md) and [modules](docs/profiles-values-modules.md) keep data and reusable bundles DRY.
-- **Fleet execution**: `konfig run --fact role=web command '...'` fans out over NATS with streaming results and rolling batches.
-- **File store & git source**: ship file content by reference (`source = "konfig://..."`) and sync it from a [git repo](docs/file-store.md).
-- **Requisites**: `require` / `watch` / `onchanges` order a converge and trigger change-driven actions like service restarts.
-- **HCL**, natively interpolated with the agent's facts and values (`content = "host ${hostname} in ${value.env}"`).
-- **A CLI, an HTTP API, and a web UI** over the same controlplane.
+- **Declarative resources**. konfig converges each resource idempotently: `file`, `package`, `service`, `cmd`, `user`, `group`, `cron`, `git`, `archive`, `sysctl`, `mount`, `kernel_module`, `line_in_file`, `block_in_file`.
+- **Fact-based targeting**. [profiles](docs/profiles-values-modules.md) apply config to agents by selector. [values](docs/profiles-values-modules.md) and [modules](docs/profiles-values-modules.md) keep data and reusable bundles DRY.
+- **Fleet execution**. `konfig run --fact role=web command '...'` fans out over NATS with streaming results and rolling batches.
+- **File store and git source**. Ship file content by reference (`source = "konfig://..."`) and sync it from a [git repo](docs/file-store.md).
+- **Requisites**. `require`, `watch`, and `onchanges` order a converge and trigger change-driven actions like service restarts.
+- **HCL config**, interpolated with the agent's facts and values (`content = "host ${hostname} in ${value.env}"`).
+- **One controlplane, three ways to use it**: a CLI, an HTTP API, and a web UI.
 
 ## Quickstart
 
@@ -49,7 +55,7 @@ See [Getting started](docs/getting-started.md) for a full walkthrough.
 
 ## Architecture
 
-Two Go binaries: the **controlplane** and the **agent**: connected by **NATS**, with **PostgreSQL** for persistence and a React web client. Agents hold a single outbound NATS connection and need no inbound ports.
+konfig is two Go binaries: the **controlplane** and the **agent**. NATS connects them, PostgreSQL stores the controlplane's data, and a React web client sits on top. Each agent holds a single outbound NATS connection, so managed machines need no inbound ports.
 
 ```mermaid
 flowchart LR
@@ -89,7 +95,7 @@ konfig is pre-1.0 and under active development. See the [roadmap](ROADMAP.md) fo
 
 ## Contributing
 
-Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md). For security issues, follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md). For security issues, follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
 
 ## License
 
