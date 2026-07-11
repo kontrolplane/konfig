@@ -196,6 +196,28 @@ export interface Invitation {
   expires_at: string
 }
 
+// An artifact in the org file store, referenced by `source = "konfig://<name>"`.
+export interface Artifact {
+  id: string
+  name: string
+  hash: string
+  size: number
+  created_at: string
+  updated_at: string
+}
+
+// A git repo the org file store syncs from.
+export interface GitSource {
+  id: string
+  repo: string
+  branch: string
+  last_sha: string
+  last_synced_at: string | null
+  last_error: string
+  created_at: string
+  updated_at: string
+}
+
 // A page of results from a paginated list endpoint.
 export interface Page<T> {
   items: T[]

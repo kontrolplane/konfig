@@ -48,6 +48,8 @@ type hclFile struct {
 	Name      string   `hcl:"name,label"`
 	Path      string   `hcl:"path"`
 	Content   string   `hcl:"content,optional"`
+	Source    string   `hcl:"source,optional"`
+	Template  bool     `hcl:"template,optional"`
 	Ensure    string   `hcl:"ensure,optional"`
 	Mode      string   `hcl:"mode,optional"`
 	Owner     string   `hcl:"owner,optional"`
@@ -373,6 +375,8 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Name:       block.Name,
 			Path:       block.Path,
 			Content:    block.Content,
+			Source:     block.Source,
+			Template:   block.Template,
 			Ensure:     orDefault(block.Ensure, defaultFileEnsure),
 			Mode:       block.Mode,
 			Owner:      block.Owner,
@@ -516,6 +520,12 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 	}
 
 	return state, nil
+}
+
+// RenderTemplate runs arbitrary content through Jinja with the given variables.
+// It backs server-side rendering of sourced files (a `file` with template = true).
+func RenderTemplate(data []byte, vars map[string]any) ([]byte, error) {
+	return renderTemplate(data, vars)
 }
 
 // renderTemplate runs a document through Jinja with the given variables.

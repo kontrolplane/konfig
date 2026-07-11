@@ -42,6 +42,41 @@ service "nginx" {
 	}
 }
 
+func TestParseFileSource(t *testing.T) {
+
+	hcl := []byte(`
+file "motd" {
+  path   = "/etc/motd"
+  source = "konfig://motd"
+}
+`)
+	yaml := []byte(`
+files:
+  motd:
+    path: /etc/motd
+    source: konfig://motd
+`)
+
+	for _, tc := range []struct {
+		name     string
+		document []byte
+		format   string
+	}{
+		{"hcl", hcl, FormatHCL},
+		{"yaml", yaml, FormatYAML},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, err := Parse(tc.document, tc.format, nil)
+			if err != nil {
+				t.Fatalf("Parse failed: %v", err)
+			}
+			if len(state.Files) != 1 || state.Files[0].Source != "konfig://motd" {
+				t.Fatalf("source not parsed: %+v", state.Files)
+			}
+		})
+	}
+}
+
 func TestParseHCLCommand(t *testing.T) {
 
 	document := []byte(`

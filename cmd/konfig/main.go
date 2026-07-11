@@ -42,6 +42,10 @@ func main() {
 		err = cmdApply(args)
 	case "test":
 		err = cmdTest(args)
+	case "files":
+		err = cmdFiles(args)
+	case "git-source":
+		err = cmdGitSource(args)
 	case "completion":
 		err = cmdCompletion(args)
 	case "-h", "--help", "help":
@@ -72,6 +76,14 @@ functions: ping | command <cmd> | package <name> [absent] | service <name> [stop
   konfig apply -f <file> --agent <id>           push a config document
   konfig apply --profile <name>                 converge a profile now
   konfig test --agent <id> | --profile <name>   dry-run (what would change)
+  konfig files                                  list file-store artifacts
+  konfig files put <name> [-f <path>]           upload an artifact (stdin if no -f)
+  konfig files get <name>                       print an artifact's content
+  konfig files rm <name>                        delete an artifact
+  konfig git-source                             show the org git source
+  konfig git-source set <repo> [branch]         point the org at a git repo
+  konfig git-source sync                        sync the git source now
+  konfig git-source rm                          remove the git source
   konfig completion bash                        print bash completion
 
 common flags: --endpoint, --token, -o json
@@ -681,6 +693,141 @@ func (o *opts) pollTask(agentID, taskID string) error {
 	}
 }
 
+func cmdFiles(args []string) error {
+
+	fs := flag.NewFlagSet("files", flag.ExitOnError)
+	path := fs.String("f", "", "file to upload (put); stdin if omitted")
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	action := "list"
+	if fs.NArg() > 0 {
+		action = fs.Arg(0)
+	}
+
+	switch action {
+	case "list":
+		data, err := o.do("GET", "/files", nil)
+		if err != nil {
+			return err
+		}
+		if o.output == "json" {
+			printJSON(data)
+			return nil
+		}
+		var files []types.Artifact
+		if err := json.Unmarshal(data, &files); err != nil {
+			return err
+		}
+		writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(writer, "NAME\tSIZE\tHASH")
+		for _, file := range files {
+			fmt.Fprintf(writer, "%s\t%d\t%s\n", file.Name, file.Size, short(file.Hash))
+		}
+		return writer.Flush()
+
+	case "put":
+		if fs.NArg() < 2 {
+			return fmt.Errorf("usage: konfig files put <name> [-f <path>]")
+		}
+		name := fs.Arg(1)
+		var content []byte
+		var err error
+		if *path != "" {
+			content, err = os.ReadFile(*path)
+		} else {
+			content, err = io.ReadAll(os.Stdin)
+		}
+		if err != nil {
+			return err
+		}
+		data, err := o.do("PUT", "/files/"+name, content)
+		if err != nil {
+			return err
+		}
+		printJSON(data)
+		return nil
+
+	case "get":
+		if fs.NArg() < 2 {
+			return fmt.Errorf("usage: konfig files get <name>")
+		}
+		data, err := o.do("GET", "/files/"+fs.Arg(1), nil)
+		if err != nil {
+			return err
+		}
+		os.Stdout.Write(data)
+		return nil
+
+	case "rm":
+		if fs.NArg() < 2 {
+			return fmt.Errorf("usage: konfig files rm <name>")
+		}
+		_, err := o.do("DELETE", "/files/"+fs.Arg(1), nil)
+		return err
+
+	default:
+		return fmt.Errorf("unknown files action %q (list, put, get, rm)", action)
+	}
+}
+
+func cmdGitSource(args []string) error {
+
+	fs := flag.NewFlagSet("git-source", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	action := "show"
+	if fs.NArg() > 0 {
+		action = fs.Arg(0)
+	}
+
+	switch action {
+	case "show":
+		data, err := o.do("GET", "/git-source", nil)
+		if err != nil {
+			return err
+		}
+		printJSON(data)
+		return nil
+
+	case "set":
+		if fs.NArg() < 2 {
+			return fmt.Errorf("usage: konfig git-source set <repo> [branch]")
+		}
+		body := map[string]string{"repo": fs.Arg(1)}
+		if fs.NArg() > 2 {
+			body["branch"] = fs.Arg(2)
+		}
+		payload, _ := json.Marshal(body)
+		_, err := o.do("PUT", "/git-source", payload)
+		return err
+
+	case "sync":
+		data, err := o.do("POST", "/git-source/sync", []byte("{}"))
+		if err != nil {
+			return err
+		}
+		printJSON(data)
+		return nil
+
+	case "rm":
+		_, err := o.do("DELETE", "/git-source", nil)
+		return err
+
+	default:
+		return fmt.Errorf("unknown git-source action %q (show, set, sync, rm)", action)
+	}
+}
+
+// short truncates a hash for display.
+func short(hash string) string {
+	if len(hash) > 12 {
+		return hash[:12]
+	}
+	return hash
+}
+
 func cmdCompletion(args []string) error {
 	if len(args) < 1 || args[0] != "bash" {
 		return fmt.Errorf("usage: konfig completion bash")
@@ -692,7 +839,7 @@ func cmdCompletion(args []string) error {
 const bashCompletion = `# konfig bash completion — source this or add to ~/.bashrc:
 #   source <(konfig completion bash)
 _konfig() {
-  local commands="agents state run jobs apply test completion help"
+  local commands="agents state run jobs apply test files git-source completion help"
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=( $(compgen -W "$commands" -- "${COMP_WORDS[1]}") )
   fi

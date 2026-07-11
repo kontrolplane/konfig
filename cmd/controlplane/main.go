@@ -117,9 +117,17 @@ func (cp *Controlplane) Start(port string) error {
 		return err
 	}
 
+	err = cp.messageBus.RespondArtifacts(cp.handleArtifactRequest)
+	if err != nil {
+		return err
+	}
+
 	go cp.watchAgentLiveness()
 	go cp.watchDrift()
 	go cp.watchTaskTimeouts()
+	if cp.authDB != nil {
+		go cp.watchGitSources()
+	}
 
 	router := cp.buildRouter()
 
@@ -204,6 +212,16 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/modules/{id}", handlers.GetModule(db)).Methods("GET")
 	protected.HandleFunc("/modules/{id}", handlers.UpdateModule(db)).Methods("PATCH")
 	protected.HandleFunc("/modules/{id}", handlers.DeleteModule(db)).Methods("DELETE")
+
+	protected.HandleFunc("/files", handlers.ListFiles(db)).Methods("GET")
+	protected.HandleFunc("/files/{name:.+}", handlers.GetFile(db)).Methods("GET")
+	protected.HandleFunc("/files/{name:.+}", handlers.UploadFile(db)).Methods("PUT")
+	protected.HandleFunc("/files/{name:.+}", handlers.DeleteFile(db)).Methods("DELETE")
+
+	protected.HandleFunc("/git-source", handlers.GetGitSource(db)).Methods("GET")
+	protected.HandleFunc("/git-source", handlers.PutGitSource(db)).Methods("PUT")
+	protected.HandleFunc("/git-source", handlers.DeleteGitSource(db)).Methods("DELETE")
+	protected.HandleFunc("/git-source/sync", cp.syncGitSourceNow).Methods("POST")
 
 	protected.HandleFunc("/organisation/agent-token", handlers.GetAgentToken(db)).Methods("GET")
 	protected.HandleFunc("/organisation/agent-token", handlers.RegenerateAgentToken(db)).Methods("POST")
@@ -583,12 +601,118 @@ func (cp *Controlplane) dispatchDesiredState(agentID string, state types.Desired
 // jobID, when non-empty, links the task to a fleet job.
 func (cp *Controlplane) dispatchStateRun(agentID, jobID string, state types.DesiredState, test bool) (*types.Task, error) {
 
+	cp.resolveFileSources(agentID, &state)
+
 	payload := map[string]interface{}{
 		"state": state,
 		"test":  test,
 	}
 
 	return cp.dispatchTask(agentID, jobID, "state", payload)
+}
+
+// resolveFileSources inlines the content of any file resource that references
+// the org file store (source = "konfig://<name>") before the state goes out
+// over NATS. A file whose source cannot be resolved is dropped with a log
+// rather than applied with empty content. Sources need auth mode (the store is
+// org-scoped); without it, sourced files are dropped.
+func (cp *Controlplane) resolveFileSources(agentID string, state *types.DesiredState) {
+
+	hasSource := false
+	for _, file := range state.Files {
+		if file.Source != "" {
+			hasSource = true
+			break
+		}
+	}
+	if !hasSource {
+		return
+	}
+
+	agent, _ := cp.storage.GetAgent(agentID)
+	organisationID := uuid.Nil
+	if agent != nil {
+		organisationID = agent.OrganisationID
+	}
+
+	// Built lazily, only when a templated source needs the agent's Jinja context.
+	var vars map[string]any
+
+	resolved := make([]types.File, 0, len(state.Files))
+	for _, file := range state.Files {
+		if file.Source == "" {
+			resolved = append(resolved, file)
+			continue
+		}
+
+		name, ok := strings.CutPrefix(file.Source, "konfig://")
+		if !ok {
+			log.Printf("file %q has unsupported source %q, dropping", file.Name, file.Source)
+			continue
+		}
+
+		if cp.authDB == nil || organisationID == uuid.Nil {
+			log.Printf("file %q sources %q but the file store needs auth mode, dropping", file.Name, file.Source)
+			continue
+		}
+
+		artifact, err := queries.GetFileByName(cp.authDB, organisationID, name)
+		if err != nil {
+			log.Printf("file %q source %q unresolved: %v, dropping", file.Name, file.Source, err)
+			continue
+		}
+
+		if file.Template {
+			// A templated source is rendered per-agent, so it cannot be
+			// content-addressed; render now and inline the result.
+			if agent == nil {
+				log.Printf("file %q templates source %q but the agent is unknown, dropping", file.Name, file.Source)
+				continue
+			}
+			if vars == nil {
+				vars = cp.templateVars(agent)
+			}
+			rendered, err := config.RenderTemplate(artifact.Content, vars)
+			if err != nil {
+				log.Printf("file %q failed to render source %q: %v, dropping", file.Name, file.Source, err)
+				continue
+			}
+			file.Content = string(rendered)
+			file.SourceHash = ""
+			resolved = append(resolved, file)
+			continue
+		}
+
+		// Static source: reference the content by hash so the agent fetches and
+		// caches it, and an unchanged converge transfers nothing over the wire.
+		file.SourceHash = artifact.Hash
+		file.Content = ""
+		resolved = append(resolved, file)
+	}
+
+	state.Files = resolved
+}
+
+// handleArtifactRequest resolves an agent's artifact fetch (over NATS
+// request/reply): it authenticates the caller by its org agent token and returns
+// the artifact's content scoped to that organisation.
+func (cp *Controlplane) handleArtifactRequest(request *types.ArtifactRequest) *types.ArtifactReply {
+
+	if cp.authDB == nil {
+		return &types.ArtifactReply{Error: "file store unavailable"}
+	}
+
+	organisationID, err := queries.OrganisationByAgentToken(cp.authDB, request.Token)
+	if err != nil || organisationID == uuid.Nil {
+		return &types.ArtifactReply{Error: "unauthorized"}
+	}
+
+	artifact, err := queries.GetFileByHash(cp.authDB, organisationID, request.Hash)
+	if err != nil {
+		return &types.ArtifactReply{Error: "artifact not found"}
+	}
+
+	return &types.ArtifactReply{Content: artifact.Content}
 }
 
 func (cp *Controlplane) watchDrift() {

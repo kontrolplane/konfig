@@ -23,6 +23,7 @@ import { View as ValuesView } from '@/pages/values/View'
 import { View as ValueEditView } from '@/pages/values/Edit'
 import { View as ModulesView } from '@/pages/modules/View'
 import { View as ModuleEditView } from '@/pages/modules/Edit'
+import { View as FilesView } from '@/pages/files/View'
 import { View as AccessOrganisationView } from '@/pages/access/organisation/View'
 import { View as AccessTeamsView } from '@/pages/access/teams/View'
 import { View as AccessUsersView } from '@/pages/access/users/View'
@@ -152,6 +153,11 @@ const moduleEditRoute = createRoute({
   path: '/modules/$moduleId',
   component: ModuleEditView,
 })
+const filesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/files',
+  component: FilesView,
+})
 const accessOrganisationRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/access/organisation',
@@ -201,6 +207,7 @@ const routeTree = rootRoute.addChildren([
     modulesRoute,
     moduleNewRoute,
     moduleEditRoute,
+    filesRoute,
     accessOrganisationRoute,
     accessTeamsRoute,
     accessUsersRoute,

@@ -4,7 +4,9 @@
 import type {
   Agent,
   ApplyFormat,
+  Artifact,
   DesiredState,
+  GitSource,
   Module,
   ModuleParameter,
   Include,
@@ -246,6 +248,32 @@ export const api = {
       request<{ status: string }>(`/modules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
 
+  // Files: the org file store. A `file` resource references an artifact with
+  // source = "konfig://<name>".
+  files: {
+    list: () => request<Artifact[]>('/files'),
+    // Content is the raw body (not JSON); returns { name, hash, size }.
+    put: (name: string, content: string) =>
+      request<{ id: string; name: string; hash: string; size: number }>(
+        `/files/${encodeURIComponent(name)}`,
+        { method: 'PUT', headers: { 'Content-Type': 'text/plain' }, body: content },
+      ),
+    remove: (name: string) =>
+      request<{ status: string }>(`/files/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  },
+
+  // Git source: sync the org file store from a git repo's files/ directory.
+  gitSource: {
+    get: () => request<GitSource>('/git-source'),
+    set: (repo: string, branch: string) =>
+      request<{ status: string }>('/git-source', {
+        method: 'PUT',
+        body: JSON.stringify({ repo, branch }),
+      }),
+    sync: () => request<{ status: string; sha: string }>('/git-source/sync', { method: 'POST' }),
+    remove: () => request<{ status: string }>('/git-source', { method: 'DELETE' }),
+  },
+
   teams: {
     list: (params: { page?: number; limit?: number } = {}) =>
       request<Page<Team>>(`/teams${qs(params)}`),
@@ -258,18 +286,16 @@ export const api = {
       }),
     remove: (teamId: string) =>
       request<void>(`/teams/${encodeURIComponent(teamId)}`, { method: 'DELETE' }),
-    members: (teamId: string) =>
-      request<Member[]>(`/teams/${encodeURIComponent(teamId)}/members`),
+    members: (teamId: string) => request<Member[]>(`/teams/${encodeURIComponent(teamId)}/members`),
     addMember: (teamId: string, userId: string) =>
       request<void>(`/teams/${encodeURIComponent(teamId)}/members`, {
         method: 'POST',
         body: JSON.stringify({ user_id: userId }),
       }),
     removeMember: (teamId: string, userId: string) =>
-      request<void>(
-        `/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
-        { method: 'DELETE' },
-      ),
+      request<void>(`/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`, {
+        method: 'DELETE',
+      }),
   },
 
   invitations: {
@@ -280,8 +306,7 @@ export const api = {
     remove: (invitationId: string) =>
       request<void>(`/invitations/${encodeURIComponent(invitationId)}`, { method: 'DELETE' }),
     // Public: preview an invitation by its token (no session required).
-    preview: (token: string) =>
-      request<Invitation>(`/invitations/${encodeURIComponent(token)}`),
+    preview: (token: string) => request<Invitation>(`/invitations/${encodeURIComponent(token)}`),
     accept: (token: string) =>
       request<Invitation>(`/invitations/${encodeURIComponent(token)}/accept`, { method: 'POST' }),
   },

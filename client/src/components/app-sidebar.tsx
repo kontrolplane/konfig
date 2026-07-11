@@ -4,6 +4,7 @@ import {
   BlocksIcon,
   Building2Icon,
   DatabaseIcon,
+  FilesIcon,
   LayoutPanelLeftIcon,
   ScrollTextIcon,
   ServerIcon,
@@ -33,6 +34,7 @@ const configuration = [
   { title: 'profiles', to: '/profiles', icon: ScrollTextIcon },
   { title: 'values', to: '/values', icon: DatabaseIcon },
   { title: 'modules', to: '/modules', icon: BlocksIcon },
+  { title: 'files', to: '/files', icon: FilesIcon },
 ] as const
 const access = [
   { title: 'organisation', to: '/access/organisation', icon: Building2Icon },
@@ -45,12 +47,7 @@ function NavList({
   items,
   pathname,
 }: {
-  items:
-    | typeof overview
-    | typeof fleet
-    | typeof configuration
-    | typeof access
-    | typeof secondary
+  items: typeof overview | typeof fleet | typeof configuration | typeof access | typeof secondary
   pathname: string
 }) {
   return (

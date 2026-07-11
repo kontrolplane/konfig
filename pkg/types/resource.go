@@ -17,9 +17,17 @@ type Requisites struct {
 // directory; "symlink" makes a link at Path pointing at Content; "absent"
 // removes Path. Recurse applies mode/ownership to a directory's contents too.
 type File struct {
-	Name       string `json:"name" yaml:"-"`
-	Path       string `json:"path" yaml:"path"`
-	Content    string `json:"content" yaml:"content"`
+	Name    string `json:"name" yaml:"-"`
+	Path    string `json:"path" yaml:"path"`
+	Content string `json:"content" yaml:"content"`
+	Source  string `json:"source,omitempty" yaml:"source"` // konfig://<name>: content pulled from the org file store
+	// SourceHash is set by the controlplane when Source resolves to a static
+	// artifact: the agent fetches the content by this sha256 and caches it, so an
+	// unchanged converge transfers nothing. Empty when the content is inlined
+	// (a templated source, rendered per-agent).
+	SourceHash string `json:"source_hash,omitempty" yaml:"-"`
+	Template   bool   `json:"template,omitempty" yaml:"template"` // render a sourced file server-side with the agent's Jinja context
+
 	Ensure     string `json:"ensure,omitempty" yaml:"ensure"` // file | directory | symlink | absent
 	Mode       string `json:"mode,omitempty" yaml:"mode"`
 	Owner      string `json:"owner,omitempty" yaml:"owner"`

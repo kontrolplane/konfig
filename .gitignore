@@ -37,3 +37,4 @@ bin
 
 # React
 node_modules/
+client/dist/

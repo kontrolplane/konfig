@@ -255,6 +255,10 @@ func main() {
 	}
 	defer messageBus.Close()
 
+	// The file source lets `source = "konfig://..."` resources fetch content by
+	// hash from the controlplane over NATS request/reply, cached locally.
+	activeFileSource = newFileSource(messageBus, agentToken)
+
 	agent := NewAgent(agentID, agentName, agentToken, messageBus)
 	log.Fatal(agent.Start())
 }

@@ -1,0 +1,121 @@
+package queries
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/kontrolplane/konfig/pkg/types"
+)
+
+const putGitSourceQuery = `
+INSERT INTO git_sources (organisation_id, repo, branch)
+VALUES ($1, $2, $3)
+ON CONFLICT (organisation_id)
+DO UPDATE SET repo = $2, branch = $3, updated_at = CURRENT_TIMESTAMP;
+`
+
+// PutGitSource sets (or replaces) the organisation's git source.
+func PutGitSource(db *sql.DB, organisationId uuid.UUID, repo, branch string) error {
+
+	if branch == "" {
+		branch = "main"
+	}
+
+	_, err := db.Exec(putGitSourceQuery, organisationId, repo, branch)
+	if err != nil {
+		return fmt.Errorf("storing git source: %w", err)
+	}
+
+	return nil
+}
+
+const gitSourceColumns = `id, organisation_id, repo, branch, last_sha, last_synced_at, last_error, created_at, updated_at`
+
+// GetGitSource returns the organisation's git source.
+func GetGitSource(db *sql.DB, organisationId uuid.UUID) (types.GitSource, error) {
+
+	row := db.QueryRow(`SELECT `+gitSourceColumns+` FROM git_sources WHERE organisation_id = $1 LIMIT 1;`, organisationId)
+
+	source, err := scanGitSource(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return types.GitSource{}, fmt.Errorf("no git source configured")
+	}
+	return source, err
+}
+
+// ListGitSources returns every organisation's git source (for the poll loop).
+func ListGitSources(db *sql.DB) ([]types.GitSource, error) {
+
+	rows, err := db.Query(`SELECT ` + gitSourceColumns + ` FROM git_sources;`)
+	if err != nil {
+		return nil, fmt.Errorf("listing git sources: %w", err)
+	}
+	defer rows.Close()
+
+	sources := []types.GitSource{}
+	for rows.Next() {
+		source, err := scanGitSource(rows)
+		if err != nil {
+			return nil, err
+		}
+		sources = append(sources, source)
+	}
+
+	return sources, rows.Err()
+}
+
+// UpdateGitSourceStatus records the outcome of a sync attempt.
+func UpdateGitSourceStatus(db *sql.DB, organisationId uuid.UUID, sha, syncError string) error {
+
+	_, err := db.Exec(`
+UPDATE git_sources
+SET last_sha = $2, last_error = $3, last_synced_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+WHERE organisation_id = $1;`, organisationId, sha, syncError)
+	if err != nil {
+		return fmt.Errorf("updating git source status: %w", err)
+	}
+
+	return nil
+}
+
+// DeleteGitSource removes the organisation's git source.
+func DeleteGitSource(db *sql.DB, organisationId uuid.UUID) error {
+
+	result, err := db.Exec(`DELETE FROM git_sources WHERE organisation_id = $1;`, organisationId)
+	if err != nil {
+		return fmt.Errorf("deleting git source: %w", err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return fmt.Errorf("no git source configured")
+	}
+
+	return nil
+}
+
+func scanGitSource(row rowScanner) (types.GitSource, error) {
+
+	var source types.GitSource
+	err := row.Scan(
+		&source.Id,
+		&source.OrganisationId,
+		&source.Repo,
+		&source.Branch,
+		&source.LastSha,
+		&source.LastSyncedAt,
+		&source.LastError,
+		&source.CreatedAt,
+		&source.UpdatedAt,
+	)
+	if err != nil {
+		return types.GitSource{}, err
+	}
+
+	return source, nil
+}

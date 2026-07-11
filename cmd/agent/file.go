@@ -68,6 +68,11 @@ func applyFileResource(file types.File, test bool) (bool, string, error) {
 		return false, "", fmt.Errorf("file %q is missing a path", file.Name)
 	}
 
+	// Pull konfig:// content (by hash) from the controlplane before converging.
+	if err := resolveFileSource(&file); err != nil {
+		return false, "", err
+	}
+
 	switch file.Ensure {
 	case "", "file":
 		return applyPlainFile(file, test)

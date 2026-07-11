@@ -1,0 +1,22 @@
+package types
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// GitSource points an organisation at a git repository. The controlplane polls
+// it and syncs the repo's files/ directory into the org file store, so config
+// artifacts are managed as code (PR-reviewed) rather than pushed via the API.
+type GitSource struct {
+	Id             uuid.UUID  `json:"id"`
+	OrganisationId uuid.UUID  `json:"-"`
+	Repo           string     `json:"repo"`
+	Branch         string     `json:"branch"`
+	LastSha        string     `json:"last_sha"`
+	LastSyncedAt   *time.Time `json:"last_synced_at"`
+	LastError      string     `json:"last_error"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+}
