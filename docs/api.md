@@ -66,6 +66,18 @@ Event→action rules. See [Reactors](events.md#reactors).
 | `PATCH` | `/reactors/{id}` | Update a reactor (manager-only) |
 | `DELETE` | `/reactors/{id}` | Delete a reactor (manager-only) |
 
+## Orchestration (org-scoped)
+
+Ordered multi-agent workflows and their runs. See [Orchestration](orchestration.md).
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `GET`/`POST` | `/orchestrations` | List / create orchestrations |
+| `GET`/`PATCH`/`DELETE` | `/orchestrations/{id}` | One orchestration |
+| `POST` | `/orchestrations/{id}/run` | Start a run (returns the run; steps execute in the background) |
+| `GET` | `/orchestration-runs` | List runs |
+| `GET` | `/orchestration-runs/{id}` | One run, with per-step results |
+
 ## Configuration (org-scoped)
 
 Profiles, values, and modules that define desired agent state.

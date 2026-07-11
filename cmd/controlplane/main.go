@@ -242,6 +242,15 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/reactors/{id}", handlers.UpdateReactor(db)).Methods("PATCH")
 	protected.HandleFunc("/reactors/{id}", handlers.DeleteReactor(db)).Methods("DELETE")
 
+	protected.HandleFunc("/orchestrations", handlers.ListOrchestrations(db)).Methods("GET")
+	protected.HandleFunc("/orchestrations", handlers.CreateOrchestration(db)).Methods("POST")
+	protected.HandleFunc("/orchestrations/{id}", handlers.GetOrchestration(db)).Methods("GET")
+	protected.HandleFunc("/orchestrations/{id}", handlers.UpdateOrchestration(db)).Methods("PATCH")
+	protected.HandleFunc("/orchestrations/{id}", handlers.DeleteOrchestration(db)).Methods("DELETE")
+	protected.HandleFunc("/orchestrations/{id}/run", cp.runOrchestration).Methods("POST")
+	protected.HandleFunc("/orchestration-runs", cp.listOrchestrationRuns).Methods("GET")
+	protected.HandleFunc("/orchestration-runs/{id}", cp.getOrchestrationRun).Methods("GET")
+
 	protected.HandleFunc("/organisation/agent-token", handlers.GetAgentToken(db)).Methods("GET")
 	protected.HandleFunc("/organisation/agent-token", handlers.RegenerateAgentToken(db)).Methods("POST")
 
@@ -1603,45 +1612,28 @@ func resolveFunction(function string, args map[string]interface{}) (string, map[
 	}
 }
 
-// run fans a function out over NATS to every online agent whose facts match the
-// selector, recording the dispatch as a job so results can be aggregated. When
-// authentication is on the fan-out is scoped to the caller's organisation.
-func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
+// prepareJob resolves a selector to matching agents (scoped to the org when auth
+// is on), creates a job, records offline agents as failed up front, and returns
+// the job, the online agents, a dispatch closure, and the batch size. Both the
+// /run handler and the orchestration engine build on it, so a step and a manual
+// run fan out through exactly the same path.
+func (cp *Controlplane) prepareJob(organisationID uuid.UUID, selector types.Selector, function string, args map[string]interface{}, batch string) (*types.Job, []*types.Agent, func(*types.Agent) (string, error), int, error) {
 
-	var request struct {
-		Selector types.Selector         `json:"selector"`
-		Function string                 `json:"function"`
-		Args     map[string]interface{} `json:"args"`
-		Batch    string                 `json:"batch"`
-	}
-
-	err := json.NewDecoder(r.Body).Decode(&request)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	converge := request.Function == "converge"
+	converge := function == "converge"
 
 	var taskType string
 	var payload map[string]interface{}
 	if !converge {
-		taskType, payload, err = resolveFunction(request.Function, request.Args)
+		resolvedType, resolvedPayload, err := resolveFunction(function, args)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+			return nil, nil, nil, 0, err
 		}
+		taskType, payload = resolvedType, resolvedPayload
 	}
 
 	agents, err := cp.storage.ListAgents()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	organisationID := uuid.Nil
-	if cp.authDB != nil {
-		organisationID = middlewares.GetOrganisationIdentifier(r.Context())
+		return nil, nil, nil, 0, err
 	}
 
 	// Split matching agents into online (dispatch) and offline (reported as
@@ -1653,7 +1645,7 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 		if cp.authDB != nil && agent.OrganisationID != organisationID {
 			continue
 		}
-		if !targeting.Matches(agent.Facts, request.Selector) {
+		if !targeting.Matches(agent.Facts, selector) {
 			continue
 		}
 		if agent.Status == types.AgentStatusOnline {
@@ -1663,23 +1655,20 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	batchSize, err := parseBatch(request.Batch, len(online))
+	batchSize, err := parseBatch(batch, len(online))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return nil, nil, nil, 0, err
 	}
 
 	job := &types.Job{
 		ID:        uuid.New().String(),
-		Function:  request.Function,
-		Args:      request.Args,
+		Function:  function,
+		Args:      args,
 		Targets:   len(online) + len(offlineAgents),
 		CreatedAt: time.Now(),
 	}
-	err = cp.storage.CreateJob(job)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+	if err := cp.storage.CreateJob(job); err != nil {
+		return nil, nil, nil, 0, err
 	}
 
 	// Record an offline agent's failure up front so the job reports it without
@@ -1690,8 +1679,6 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, agent := range offlineAgents {
 		cp.recordOfflineTask(agent.ID, job.ID, offlineTaskType)
-		// Offline agents never report a result, so emit their job return here
-		// to keep the job.returned stream complete.
 		cp.emitEvent("job", "returned", agent.ID, agent.OrganisationID, map[string]interface{}{
 			"job_id": job.ID, "status": string(types.TaskStatusFailed), "error": "agent offline",
 		})
@@ -1710,6 +1697,38 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 			return "", err
 		}
 		return task.ID, nil
+	}
+
+	return job, online, dispatch, batchSize, nil
+}
+
+// run fans a function out over NATS to every online agent whose facts match the
+// selector, recording the dispatch as a job so results can be aggregated. When
+// authentication is on the fan-out is scoped to the caller's organisation.
+func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
+
+	var request struct {
+		Selector types.Selector         `json:"selector"`
+		Function string                 `json:"function"`
+		Args     map[string]interface{} `json:"args"`
+		Batch    string                 `json:"batch"`
+	}
+
+	err := json.NewDecoder(r.Body).Decode(&request)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	organisationID := uuid.Nil
+	if cp.authDB != nil {
+		organisationID = middlewares.GetOrganisationIdentifier(r.Context())
+	}
+
+	job, online, dispatch, batchSize, err := cp.prepareJob(organisationID, request.Selector, request.Function, request.Args, request.Batch)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	dispatched := make([]string, 0, len(online))
@@ -1733,7 +1752,7 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"job":     job,
 		"agents":  dispatched,
-		"offline": len(offlineAgents),
+		"offline": job.Targets - len(online),
 		"batch":   batchSize,
 	})
 }

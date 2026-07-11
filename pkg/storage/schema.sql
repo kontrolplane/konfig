@@ -227,3 +227,33 @@ CREATE TABLE IF NOT EXISTS reactors (
 );
 
 CREATE INDEX IF NOT EXISTS reactors_organisation_id_idx ON reactors (organisation_id);
+
+-- Orchestrations are ordered, multi-agent workflows; a run records one execution.
+CREATE TABLE IF NOT EXISTS orchestrations (
+    id              UUID DEFAULT gen_random_uuid(),
+    organisation_id UUID NOT NULL REFERENCES organisations(id),
+    name            VARCHAR NOT NULL,
+    steps           JSONB NOT NULL DEFAULT '[]',
+    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (id),
+    UNIQUE (organisation_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS orchestrations_organisation_id_idx ON orchestrations (organisation_id);
+
+CREATE TABLE IF NOT EXISTS orchestration_runs (
+    id               UUID DEFAULT gen_random_uuid(),
+    organisation_id  UUID NOT NULL REFERENCES organisations(id),
+    orchestration_id UUID NOT NULL,
+    name             VARCHAR NOT NULL,
+    status           VARCHAR NOT NULL,
+    steps            JSONB NOT NULL DEFAULT '[]',
+    created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (id)
+);
+
+CREATE INDEX IF NOT EXISTS orchestration_runs_organisation_id_idx ON orchestration_runs (organisation_id);

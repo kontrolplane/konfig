@@ -86,6 +86,20 @@ konfig reactors rm traefik-heal
 for a wildcard. `--action run` also needs `--function`; `--action webhook` needs
 `--webhook`.
 
+### `konfig orchestrations [list | add -f <file> | run <name> | runs [id] | rm <name>]`
+
+Manage [orchestrations](orchestration.md) — ordered multi-agent workflows.
+
+```sh
+konfig orchestrations add -f deploy.json   # create from a JSON document
+konfig orchestrations run deploy           # run it and follow each step live
+konfig orchestrations runs                 # run history
+konfig orchestrations rm deploy
+```
+
+`run` follows the run, printing each step as it resolves; it exits non-zero if
+the run fails.
+
 ### `konfig files [list | put <name> [-f <path>] | get <name> | rm <name>]`
 
 Manage the [file store](file-store.md). `put` reads from `-f <path>` or from stdin.

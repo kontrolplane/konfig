@@ -42,6 +42,8 @@ func main() {
 		err = cmdEvents(args)
 	case "reactors":
 		err = cmdReactors(args)
+	case "orchestrations":
+		err = cmdOrchestrations(args)
 	case "apply":
 		err = cmdApply(args)
 	case "test":
@@ -79,6 +81,11 @@ usage:
   konfig reactors                               list event→action rules
   konfig reactors add <name> --on <cat.event> --action <converge|run|webhook> [--function <fn>] [--webhook <url>]
   konfig reactors rm <name>                     delete a reactor
+  konfig orchestrations                         list orchestrations
+  konfig orchestrations add -f <file.json>      create an orchestration
+  konfig orchestrations run <name>              run one and follow its steps
+  konfig orchestrations runs [id]               list runs, or show one
+  konfig orchestrations rm <name>               delete an orchestration
 
 functions: ping | command <cmd> | package <name> [absent] | service <name> [stopped] | file <path> | converge
   konfig apply -f <file> --agent <id>           push a config document
@@ -767,6 +774,220 @@ func cmdReactorsRemove(args []string) error {
 	return err
 }
 
+// cmdOrchestrations manages multi-agent workflows: list, add, run, rm, runs.
+func cmdOrchestrations(args []string) error {
+
+	action := "list"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action = args[0]
+		rest = args[1:]
+	}
+
+	switch action {
+	case "list":
+		return cmdOrchestrationsList(rest)
+	case "add":
+		return cmdOrchestrationsAdd(rest)
+	case "run":
+		return cmdOrchestrationsRun(rest)
+	case "rm":
+		return cmdOrchestrationsRemove(rest)
+	case "runs":
+		return cmdOrchestrationRuns(rest)
+	default:
+		return fmt.Errorf("unknown orchestrations action %q (list, add, run, rm, runs)", action)
+	}
+}
+
+func cmdOrchestrationsList(args []string) error {
+
+	fs := flag.NewFlagSet("orchestrations list", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	data, err := o.do("GET", "/orchestrations", nil)
+	if err != nil {
+		return err
+	}
+	if o.output == "json" {
+		printJSON(data)
+		return nil
+	}
+
+	var orchestrations []types.Orchestration
+	if err := json.Unmarshal(data, &orchestrations); err != nil {
+		return err
+	}
+
+	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(writer, "NAME\tSTEPS")
+	for _, orchestration := range orchestrations {
+		fmt.Fprintf(writer, "%s\t%d\n", orchestration.Name, len(orchestration.Steps))
+	}
+	return writer.Flush()
+}
+
+func cmdOrchestrationsAdd(args []string) error {
+
+	fs := flag.NewFlagSet("orchestrations add", flag.ExitOnError)
+	o := bindCommon(fs)
+	file := fs.String("f", "", "path to a JSON orchestration document ({\"name\":..., \"steps\":[...]})")
+	fs.Parse(args)
+
+	if *file == "" {
+		return fmt.Errorf("usage: konfig orchestrations add -f <file.json>")
+	}
+
+	body, err := os.ReadFile(*file)
+	if err != nil {
+		return err
+	}
+
+	data, err := o.do("POST", "/orchestrations", body)
+	if err != nil {
+		return err
+	}
+	printJSON(data)
+	return nil
+}
+
+func cmdOrchestrationsRemove(args []string) error {
+
+	fs := flag.NewFlagSet("orchestrations rm", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: konfig orchestrations rm <name|id>")
+	}
+
+	id, err := o.orchestrationID(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	_, err = o.do("DELETE", "/orchestrations/"+id, nil)
+	return err
+}
+
+// cmdOrchestrationsRun triggers a run and follows it: it polls the run and prints
+// each step's outcome as it resolves, until the run finishes.
+func cmdOrchestrationsRun(args []string) error {
+
+	fs := flag.NewFlagSet("orchestrations run", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: konfig orchestrations run <name|id>")
+	}
+
+	id, err := o.orchestrationID(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+
+	data, err := o.do("POST", "/orchestrations/"+id+"/run", []byte("{}"))
+	if err != nil {
+		return err
+	}
+	var run types.OrchestrationRun
+	if err := json.Unmarshal(data, &run); err != nil {
+		return err
+	}
+	fmt.Printf("run %s started\n", run.Id)
+
+	printed := map[string]types.StepStatus{}
+	for {
+		data, err := o.do("GET", "/orchestration-runs/"+run.Id.String(), nil)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(data, &run); err != nil {
+			return err
+		}
+
+		for _, step := range run.Steps {
+			if printed[step.Name] == step.Status {
+				continue
+			}
+			// Only announce terminal or running transitions, not the initial pending.
+			if step.Status != types.StepStatusPending {
+				fmt.Printf("  %-20s %s", step.Name, step.Status)
+				if step.Total > 0 || step.Status == types.StepStatusSucceeded || step.Status == types.StepStatusFailed {
+					fmt.Printf(" (%d/%d)", step.Returned, step.Total)
+				}
+				fmt.Println()
+			}
+			printed[step.Name] = step.Status
+		}
+
+		if run.Status != types.OrchestrationRunRunning {
+			fmt.Printf("run %s\n", run.Status)
+			if run.Status == types.OrchestrationRunFailed {
+				os.Exit(1)
+			}
+			return nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func cmdOrchestrationRuns(args []string) error {
+
+	fs := flag.NewFlagSet("orchestrations runs", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	if fs.NArg() >= 1 {
+		data, err := o.do("GET", "/orchestration-runs/"+fs.Arg(0), nil)
+		if err != nil {
+			return err
+		}
+		printJSON(data)
+		return nil
+	}
+
+	data, err := o.do("GET", "/orchestration-runs", nil)
+	if err != nil {
+		return err
+	}
+	if o.output == "json" {
+		printJSON(data)
+		return nil
+	}
+
+	var runs []types.OrchestrationRun
+	if err := json.Unmarshal(data, &runs); err != nil {
+		return err
+	}
+
+	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(writer, "ID\tORCHESTRATION\tSTATUS")
+	for _, run := range runs {
+		fmt.Fprintf(writer, "%s\t%s\t%s\n", run.Id, run.Name, run.Status)
+	}
+	return writer.Flush()
+}
+
+// orchestrationID resolves an orchestration name (unique within an org) to its
+// id; a value that is already an id passes straight through.
+func (o *opts) orchestrationID(target string) (string, error) {
+	data, err := o.do("GET", "/orchestrations", nil)
+	if err != nil {
+		return "", err
+	}
+	var orchestrations []types.Orchestration
+	if json.Unmarshal(data, &orchestrations) == nil {
+		for _, orchestration := range orchestrations {
+			if orchestration.Name == target {
+				return orchestration.Id.String(), nil
+			}
+		}
+	}
+	return target, nil
+}
+
 func cmdApply(args []string) error {
 
 	fs := flag.NewFlagSet("apply", flag.ExitOnError)
@@ -1062,7 +1283,7 @@ func cmdCompletion(args []string) error {
 const bashCompletion = `# konfig bash completion: source this or add to ~/.bashrc:
 #   source <(konfig completion bash)
 _konfig() {
-  local commands="agents state run jobs events reactors apply test files git-source completion help"
+  local commands="agents state run jobs events reactors orchestrations apply test files git-source completion help"
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=( $(compgen -W "$commands" -- "${COMP_WORDS[1]}") )
   fi

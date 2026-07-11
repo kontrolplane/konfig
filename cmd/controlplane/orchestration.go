@@ -1,0 +1,275 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/mux"
+	"github.com/kontrolplane/konfig/pkg/middlewares"
+	"github.com/kontrolplane/konfig/pkg/queries"
+	"github.com/kontrolplane/konfig/pkg/types"
+)
+
+// orchestrationStepTimeout bounds how long a step waits for its job to return
+// before moving on. The task-timeout sweep fails a truly stuck task, so a step
+// always eventually resolves.
+const orchestrationStepTimeout = taskTimeout + time.Minute
+
+// runOrchestration starts a run of the named orchestration and returns the run
+// record immediately; the steps execute in the background.
+func (cp *Controlplane) runOrchestration(w http.ResponseWriter, r *http.Request) {
+
+	organisationID := middlewares.GetOrganisationIdentifier(r.Context())
+
+	id, err := uuid.Parse(mux.Vars(r)["id"])
+	if err != nil {
+		http.Error(w, "invalid orchestration id", http.StatusBadRequest)
+		return
+	}
+
+	orchestration, err := queries.GetOrchestration(cp.authDB, id, organisationID)
+	if err != nil {
+		http.Error(w, "orchestration not found", http.StatusNotFound)
+		return
+	}
+
+	// Seed the run with every step pending, so the record is complete from the
+	// first read even before a step has started.
+	steps := make([]types.StepResult, len(orchestration.Steps))
+	for i, step := range orchestration.Steps {
+		steps[i] = types.StepResult{Name: step.Name, Status: types.StepStatusPending}
+	}
+
+	run := types.OrchestrationRun{
+		OrganisationId:  organisationID,
+		OrchestrationId: id,
+		Name:            orchestration.Name,
+		Status:          types.OrchestrationRunRunning,
+		Steps:           steps,
+	}
+	runID, err := queries.CreateOrchestrationRun(cp.authDB, run)
+	if err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	run.Id = runID
+
+	go cp.executeOrchestration(runID, organisationID, orchestration)
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	json.NewEncoder(w).Encode(run)
+}
+
+// executeOrchestration runs an orchestration's steps in requisite order. Each
+// step fans out as a job (the same path as `/run`) and the engine waits for it
+// to return before evaluating the next. A step is skipped when a step it
+// requires did not succeed; a failed step stops the run unless it is marked
+// continue_on_failure.
+func (cp *Controlplane) executeOrchestration(runID, organisationID uuid.UUID, orchestration types.Orchestration) {
+
+	// Results in declared order for stable display; a name index for gating.
+	results := make([]types.StepResult, len(orchestration.Steps))
+	byName := map[string]*types.StepResult{}
+	for i, step := range orchestration.Steps {
+		results[i] = types.StepResult{Name: step.Name, Status: types.StepStatusPending}
+		byName[step.Name] = &results[i]
+	}
+
+	persist := func(status types.OrchestrationRunStatus) {
+		if err := queries.UpdateOrchestrationRun(cp.authDB, runID, status, results); err != nil {
+			log.Printf("Orchestration run %s: persist failed: %v", runID, err)
+		}
+	}
+
+	ordered, err := orderSteps(orchestration.Steps)
+	if err != nil {
+		log.Printf("Orchestration %q: %v", orchestration.Name, err)
+		persist(types.OrchestrationRunFailed)
+		return
+	}
+
+	log.Printf("Orchestration %q run %s: starting %d step(s)", orchestration.Name, runID, len(ordered))
+
+	runFailed := false
+	for _, step := range ordered {
+		result := byName[step.Name]
+
+		if blocked := firstUnsatisfied(step.Require, byName); blocked != "" {
+			result.Status = types.StepStatusSkipped
+			log.Printf("Orchestration run %s: step %q skipped (requisite %q not satisfied)", runID, step.Name, blocked)
+			persist(types.OrchestrationRunRunning)
+			continue
+		}
+
+		result.Status = types.StepStatusRunning
+		persist(types.OrchestrationRunRunning)
+
+		ok, jobID, returned, total := cp.executeStep(organisationID, step)
+		result.JobID = jobID
+		result.Returned = returned
+		result.Total = total
+		if ok {
+			result.Status = types.StepStatusSucceeded
+		} else {
+			result.Status = types.StepStatusFailed
+			runFailed = true
+		}
+		log.Printf("Orchestration run %s: step %q %s (%d/%d)", runID, step.Name, result.Status, returned, total)
+		persist(types.OrchestrationRunRunning)
+
+		if !ok && !step.ContinueOnFailure {
+			// Fail-fast: everything not yet run is skipped.
+			for i := range results {
+				if results[i].Status == types.StepStatusPending {
+					results[i].Status = types.StepStatusSkipped
+				}
+			}
+			persist(types.OrchestrationRunFailed)
+			return
+		}
+	}
+
+	if runFailed {
+		persist(types.OrchestrationRunFailed)
+	} else {
+		persist(types.OrchestrationRunSucceeded)
+	}
+}
+
+// executeStep dispatches one step as a job, waits for it to return, and reports
+// whether every target succeeded, along with the returned/total counts.
+func (cp *Controlplane) executeStep(organisationID uuid.UUID, step types.Step) (bool, string, int, int) {
+
+	job, online, dispatch, batchSize, err := cp.prepareJob(organisationID, step.Selector, step.Function, step.Args, step.Batch)
+	if err != nil {
+		log.Printf("Orchestration step %q: %v", step.Name, err)
+		return false, "", 0, 0
+	}
+
+	if batchSize == 0 {
+		ids := make([]string, 0, len(online))
+		for _, agent := range online {
+			id, dispatchErr := dispatch(agent)
+			if dispatchErr != nil {
+				log.Printf("Orchestration step %q: dispatch to %s failed: %v", step.Name, agent.ID, dispatchErr)
+				continue
+			}
+			ids = append(ids, id)
+		}
+		cp.waitForTasks(ids, orchestrationStepTimeout)
+	} else {
+		// runBatched blocks per wave, which is exactly the pacing a step wants.
+		cp.runBatched(job.ID, online, batchSize, dispatch)
+	}
+
+	report, err := cp.buildJobReport(job)
+	if err != nil {
+		return false, job.ID, 0, 0
+	}
+
+	// A step succeeds only when every target returned and none failed. An
+	// offline target (pre-recorded as failed) therefore fails the step.
+	succeeded := report.Complete
+	for _, agent := range report.Agents {
+		if agent.Status == types.TaskStatusFailed {
+			succeeded = false
+		}
+	}
+
+	return succeeded, job.ID, report.Returned, report.Total
+}
+
+// orderSteps returns the steps in an order that respects every `require` (a
+// required step comes first). It errors on a requisite cycle. An unknown
+// requisite is left for the run-time gate to skip, not ordered around.
+func orderSteps(steps []types.Step) ([]types.Step, error) {
+
+	remaining := map[string]bool{}
+	for _, step := range steps {
+		remaining[step.Name] = true
+	}
+
+	ordered := []types.Step{}
+	for len(remaining) > 0 {
+		progressed := false
+
+		// Walk in declaration order so independent steps keep a stable order.
+		for _, step := range steps {
+			if !remaining[step.Name] {
+				continue
+			}
+			ready := true
+			for _, requisite := range step.Require {
+				if remaining[requisite] {
+					ready = false
+					break
+				}
+			}
+			if !ready {
+				continue
+			}
+			ordered = append(ordered, step)
+			delete(remaining, step.Name)
+			progressed = true
+		}
+
+		if !progressed {
+			return nil, fmt.Errorf("requisite cycle among steps")
+		}
+	}
+
+	return ordered, nil
+}
+
+// firstUnsatisfied returns the first requisite that has not succeeded (including
+// an unknown one), or "" when all requisites succeeded.
+func firstUnsatisfied(require []string, byName map[string]*types.StepResult) string {
+	for _, requisite := range require {
+		result, ok := byName[requisite]
+		if !ok || result.Status != types.StepStatusSucceeded {
+			return requisite
+		}
+	}
+	return ""
+}
+
+// listOrchestrationRuns lists the caller's organisation orchestration runs.
+func (cp *Controlplane) listOrchestrationRuns(w http.ResponseWriter, r *http.Request) {
+
+	organisationID := middlewares.GetOrganisationIdentifier(r.Context())
+
+	runs, err := queries.ListOrchestrationRuns(cp.authDB, organisationID)
+	if err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(runs)
+}
+
+// getOrchestrationRun returns one orchestration run.
+func (cp *Controlplane) getOrchestrationRun(w http.ResponseWriter, r *http.Request) {
+
+	organisationID := middlewares.GetOrganisationIdentifier(r.Context())
+
+	id, err := uuid.Parse(mux.Vars(r)["id"])
+	if err != nil {
+		http.Error(w, "invalid run id", http.StatusBadRequest)
+		return
+	}
+
+	run, err := queries.GetOrchestrationRun(cp.authDB, id, organisationID)
+	if err != nil {
+		http.Error(w, "orchestration run not found", http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(run)
+}
