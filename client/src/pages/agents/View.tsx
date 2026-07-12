@@ -137,7 +137,7 @@ export function View() {
                   </Link>
                 </TableCell>
                 <TableCell className="px-4 py-3 text-muted-foreground">
-                  <code className="text-xs">{a.id.slice(0, 8)}</code>
+                  <code className="text-xs">{a.id}</code>
                 </TableCell>
                 <TableCell className="px-4 py-3">
                   <StatusBadge status={a.status} />

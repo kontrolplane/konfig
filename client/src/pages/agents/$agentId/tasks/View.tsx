@@ -59,7 +59,7 @@ function Block({ label, children }: { label: string; children: React.ReactNode }
 function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void }) {
   return (
     <Dialog open={!!task} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-3xl">
         {task && (
           <>
             <DialogHeader>
@@ -75,16 +75,16 @@ function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void 
 
             <div className="space-y-4">
               <Block label="payload">
-                <pre className="max-h-48 overflow-auto rounded-lg bg-muted/50 p-3 font-mono text-xs">
+                <pre className="max-h-96 overflow-auto rounded-lg bg-muted/50 p-3 font-mono text-xs">
                   {JSON.stringify(task.payload, null, 2)}
                 </pre>
               </Block>
               {task.result && (
                 <Block label="result">
                   {task.task_type === 'state' ? (
-                    <StateReport text={task.result} className="max-h-48" />
+                    <StateReport text={task.result} className="max-h-96" />
                   ) : (
-                    <pre className="max-h-48 overflow-auto rounded-lg bg-muted/50 p-3 font-mono text-xs">
+                    <pre className="max-h-96 overflow-auto rounded-lg bg-muted/50 p-3 font-mono text-xs">
                       {task.result}
                     </pre>
                   )}
@@ -93,9 +93,9 @@ function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void 
               {task.error && (
                 <Block label="error">
                   {task.task_type === 'state' ? (
-                    <StateReport text={task.error} tone="failed" className="max-h-48" />
+                    <StateReport text={task.error} tone="failed" className="max-h-96" />
                   ) : (
-                    <pre className="max-h-48 overflow-auto rounded-lg bg-destructive/10 p-3 font-mono text-xs text-destructive">
+                    <pre className="max-h-96 overflow-auto rounded-lg bg-destructive/10 p-3 font-mono text-xs text-destructive">
                       {task.error}
                     </pre>
                   )}
