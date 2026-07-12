@@ -1,0 +1,62 @@
+# Multi-distro test harness: NATS, a memory-mode (no-auth) controlplane, and two
+# agents each for Debian, Alpine, and Fedora. The controlplane runs without a
+# database, so the CLI needs no token — target the fleet by facts:
+#
+#   konfig run --endpoint http://localhost:8091 --fact distro=alpine ping
+#   konfig run --endpoint http://localhost:8091 --fact role=web ping
+#
+# Each distro's two agents differ by role (web / db), so you can target across
+# distros (by role) or within one (by distro).
+services:
+  messagebus:
+    image: nats:latest
+    networks: [distros]
+
+  controlplane:
+    build:
+      context: ../..
+      dockerfile: ./cmd/controlplane/Dockerfile
+    environment:
+      - PORT=8080
+      - NATS_URL=nats://messagebus:4222
+    ports:
+      - "8091:8080"
+    depends_on:
+      - messagebus
+    networks: [distros]
+
+  debian-web:
+    build: { context: ../.., dockerfile: ./demo/distros/agent.debian.Dockerfile }
+    environment: [NATS_URL=nats://messagebus:4222, AGENT_ID=debian-web, AGENT_NAME=debian-web, AGENT_FACTS=role=web]
+    depends_on: [messagebus]
+    networks: [distros]
+  debian-db:
+    build: { context: ../.., dockerfile: ./demo/distros/agent.debian.Dockerfile }
+    environment: [NATS_URL=nats://messagebus:4222, AGENT_ID=debian-db, AGENT_NAME=debian-db, AGENT_FACTS=role=db]
+    depends_on: [messagebus]
+    networks: [distros]
+
+  alpine-web:
+    build: { context: ../.., dockerfile: ./demo/distros/agent.alpine.Dockerfile }
+    environment: [NATS_URL=nats://messagebus:4222, AGENT_ID=alpine-web, AGENT_NAME=alpine-web, AGENT_FACTS=role=web]
+    depends_on: [messagebus]
+    networks: [distros]
+  alpine-db:
+    build: { context: ../.., dockerfile: ./demo/distros/agent.alpine.Dockerfile }
+    environment: [NATS_URL=nats://messagebus:4222, AGENT_ID=alpine-db, AGENT_NAME=alpine-db, AGENT_FACTS=role=db]
+    depends_on: [messagebus]
+    networks: [distros]
+
+  fedora-web:
+    build: { context: ../.., dockerfile: ./demo/distros/agent.fedora.Dockerfile }
+    environment: [NATS_URL=nats://messagebus:4222, AGENT_ID=fedora-web, AGENT_NAME=fedora-web, AGENT_FACTS=role=web]
+    depends_on: [messagebus]
+    networks: [distros]
+  fedora-db:
+    build: { context: ../.., dockerfile: ./demo/distros/agent.fedora.Dockerfile }
+    environment: [NATS_URL=nats://messagebus:4222, AGENT_ID=fedora-db, AGENT_NAME=fedora-db, AGENT_FACTS=role=db]
+    depends_on: [messagebus]
+    networks: [distros]
+
+networks:
+  distros: {}
