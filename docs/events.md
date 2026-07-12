@@ -13,7 +13,7 @@ konfig has three pieces that fit together into one story:
 
 Chained together they self-heal the fleet: a beacon notices something → it
 emits an event → a reactor reacts. No human in the loop. See the
-[self-healing demo](demo.md) for a runnable end-to-end example.
+[self-healing demonstration](demonstration.md) for a runnable end-to-end example.
 
 The rest of this page covers each piece in turn: the event stream, then
 beacons, then reactors.
@@ -144,7 +144,7 @@ konfig reactors add notify --on job.returned --action webhook --webhook https://
 
 That first example is the whole self-healing loop in one line: the beacon fires
 `beacon.service_down`, the reactor matches it, and `converge` puts the service
-back — no human in the loop. See the [self-healing demo](demo.md) for the full
+back — no human in the loop. See the [self-healing demonstration](demonstration.md) for the full
 walkthrough.
 
 **Loop safety.** `converge` and `run` actions are debounced per reactor+agent

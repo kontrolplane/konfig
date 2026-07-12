@@ -24,6 +24,7 @@ Set on the controlplane process.
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | OAuth app credentials (enables login) |
 | `GITHUB_CALLBACK_URL` | OAuth redirect, `<controlplane>/authentication/github/callback` |
 | `FRONTEND_URL` | Web client origin (post-login redirect + CORS) |
+| `BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD` | Both set ⇒ username/password login via `POST /authentication/login` (for the CLI/API without OAuth) |
 
 The controlplane applies its schema on startup, so a fresh PostgreSQL database needs no migration step.
 
@@ -52,6 +53,8 @@ Human login works like this:
 2. On first login, konfig provisions a personal organisation and a default team (the user is owner).
 3. Sessions are HMAC-signed JWTs (`JWT_SIGNING_TOKEN`) carried in the `Authorization` cookie.
 4. Roles: owner / admin / member: gate management endpoints; the last owner cannot be removed.
+
+Alternatively, set `BASIC_AUTH_USER` and `BASIC_AUTH_PASSWORD` to enable username/password login (`POST /authentication/login`, HTTP Basic) — a first login provisions an org just like OAuth. This lets the CLI authenticate without a GitHub app (`konfig login --user … --password …`), which is handy for local stacks, CI, and testing.
 
 Agents don't log in. They authenticate to the controlplane with an `AGENT_TOKEN`.
 

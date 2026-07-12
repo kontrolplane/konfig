@@ -13,7 +13,7 @@ konfig keeps your servers configured the way you declare, and lets you run comma
 | [File store & git source](file-store.md) | Ship file content by reference, sync it from a git repo |
 | [Events](events.md) | The fleet event stream, beacons, and reactors |
 | [Orchestration](orchestration.md) | Ordered multi-agent workflows (migrate, then rolling-restart) |
-| [Self-healing demo](demo.md) | Beacon → reactor → converge: a service crash healed hands-free |
+| [Self-healing demo](demonstration.md) | Beacon → reactor → converge: a service crash healed hands-free |
 | [CLI reference](cli.md) | The `konfig` command |
 | [HTTP API reference](api.md) | Every endpoint, grouped by area |
 | [Deployment & configuration](deployment.md) | Production setup, environment variables, auth |

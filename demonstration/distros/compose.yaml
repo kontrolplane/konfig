@@ -26,34 +26,34 @@ services:
     networks: [distros]
 
   debian-web:
-    build: { context: ../.., dockerfile: ./demo/distros/agent.debian.Dockerfile }
+    build: { context: ../.., dockerfile: ./demonstration/distros/agent.debian.Dockerfile }
     environment: [NATS_URL=nats://messagebus:4222, AGENT_ID=debian-web, AGENT_NAME=debian-web, AGENT_FACTS=role=web]
     depends_on: [messagebus]
     networks: [distros]
   debian-db:
-    build: { context: ../.., dockerfile: ./demo/distros/agent.debian.Dockerfile }
+    build: { context: ../.., dockerfile: ./demonstration/distros/agent.debian.Dockerfile }
     environment: [NATS_URL=nats://messagebus:4222, AGENT_ID=debian-db, AGENT_NAME=debian-db, AGENT_FACTS=role=db]
     depends_on: [messagebus]
     networks: [distros]
 
   alpine-web:
-    build: { context: ../.., dockerfile: ./demo/distros/agent.alpine.Dockerfile }
+    build: { context: ../.., dockerfile: ./demonstration/distros/agent.alpine.Dockerfile }
     environment: [NATS_URL=nats://messagebus:4222, AGENT_ID=alpine-web, AGENT_NAME=alpine-web, AGENT_FACTS=role=web]
     depends_on: [messagebus]
     networks: [distros]
   alpine-db:
-    build: { context: ../.., dockerfile: ./demo/distros/agent.alpine.Dockerfile }
+    build: { context: ../.., dockerfile: ./demonstration/distros/agent.alpine.Dockerfile }
     environment: [NATS_URL=nats://messagebus:4222, AGENT_ID=alpine-db, AGENT_NAME=alpine-db, AGENT_FACTS=role=db]
     depends_on: [messagebus]
     networks: [distros]
 
   fedora-web:
-    build: { context: ../.., dockerfile: ./demo/distros/agent.fedora.Dockerfile }
+    build: { context: ../.., dockerfile: ./demonstration/distros/agent.fedora.Dockerfile }
     environment: [NATS_URL=nats://messagebus:4222, AGENT_ID=fedora-web, AGENT_NAME=fedora-web, AGENT_FACTS=role=web]
     depends_on: [messagebus]
     networks: [distros]
   fedora-db:
-    build: { context: ../.., dockerfile: ./demo/distros/agent.fedora.Dockerfile }
+    build: { context: ../.., dockerfile: ./demonstration/distros/agent.fedora.Dockerfile }
     environment: [NATS_URL=nats://messagebus:4222, AGENT_ID=fedora-db, AGENT_NAME=fedora-db, AGENT_FACTS=role=db]
     depends_on: [messagebus]
     networks: [distros]

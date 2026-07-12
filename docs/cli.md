@@ -16,9 +16,19 @@
 | `--token` | `KONFIG_TOKEN` | `token` | — |
 | `-o json` | — | — | table output |
 
-The token is the JWT issued by the web login. It is sent as the `Authorization` cookie. Every command prints tables by default; add `-o json` to get raw JSON instead.
+The token is a session JWT — from the web login, or from `konfig login` (see below). It is sent as the `Authorization` cookie. Every command prints tables by default; add `-o json` to get raw JSON instead.
+
+In dev/no-auth mode (controlplane without `DATABASE_URL`) no token is needed at all.
 
 ## Commands
+
+### `konfig login --user <u> --password <p>`
+
+Authenticate with username/password (HTTP Basic) and save the resulting token and endpoint to `~/.config/konfig/config.json`, so later commands need neither `--token` nor `--endpoint`. Requires a controlplane with `BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD` set (see [deployment](deployment.md#authentication)). Example:
+
+```sh
+konfig login --endpoint http://localhost:8080 --user admin --password admin
+```
 
 ### `konfig agents`
 

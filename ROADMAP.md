@@ -110,7 +110,7 @@ each idempotent check-then-apply like the existing three; ordered by how often t
 - [x] event bus made first-class: agent lifecycle (registered/online/offline/deregistered), job returns, and state-run results published on `events.<org>.<category>.<name>` NATS subjects; `konfig events` tails them over SSE (`GET /events/stream`), and a live events page in the web client. best-effort, live-only (no replay); JetStream is the upgrade path
 - [x] **beacons**: agent-side watchers config'd via the desired-state channel (a `beacon` HCL block) — `file` changed, `service` down/up, `disk` above threshold, plus an automatic `agent_booted`. edge-triggered (baseline-then-transition), per-beacon poll interval; the agent reports them to the controlplane, which republishes them org-scoped
 - [x] **reactors**: org-scoped controlplane rules mapping an event pattern (`category`/`event`, wildcards) → an action (`converge` the agent, `run` a function, call a `webhook`). CRUD via API, `konfig reactors`, and the web client; converge/run debounced per reactor+agent as a runaway-loop backstop
-- [x] the flagship demo (`demo/`, `docs/demo.md`): beacon sees traefik die → reactor re-converges → service restarted, all hands-free — measured ~60 ms–1.2 s, bounded by the 1 s beacon poll
+- [x] the flagship demonstration (`demonstration/`, `docs/demonstration.md`): beacon sees traefik die → reactor re-converges → service restarted, all hands-free — measured ~60 ms–1.2 s, bounded by the 1 s beacon poll
 
 ## phase 6 — orchestration (multi-agent ordered workflows)
 

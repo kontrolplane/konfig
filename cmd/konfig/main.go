@@ -30,6 +30,8 @@ func main() {
 
 	var err error
 	switch command {
+	case "login":
+		err = cmdLogin(args)
 	case "agents":
 		err = cmdAgents(args)
 	case "state":
@@ -75,6 +77,7 @@ func usage() {
 	fmt.Fprint(os.Stderr, `konfig: controlplane CLI
 
 usage:
+  konfig login --user <u> --password <p>        get a token via basic auth, save it
   konfig agents                                 list agents
   konfig state <agent>                          show an agent's desired state
   konfig run --fact role=web <function> [args]  targeted execution
@@ -153,6 +156,78 @@ func loadConfigFile() configFile {
 	var cfg configFile
 	json.Unmarshal(data, &cfg)
 	return cfg
+}
+
+// saveConfigFile writes ~/.config/konfig/config.json (0600, it holds a token).
+func saveConfigFile(cfg configFile) error {
+
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return err
+	}
+
+	konfigDir := filepath.Join(dir, "konfig")
+	if err := os.MkdirAll(konfigDir, 0o755); err != nil {
+		return err
+	}
+
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(filepath.Join(konfigDir, "config.json"), data, 0o600)
+}
+
+// cmdLogin exchanges basic-auth credentials for a session token and saves it
+// (with the endpoint) to the config file so later commands need no --token.
+func cmdLogin(args []string) error {
+
+	fs := flag.NewFlagSet("login", flag.ExitOnError)
+	o := bindCommon(fs)
+	user := fs.String("user", "", "basic-auth username")
+	password := fs.String("password", "", "basic-auth password")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	if *user == "" || *password == "" {
+		return fmt.Errorf("--user and --password are required")
+	}
+
+	request, err := http.NewRequest("POST", o.endpoint+"/authentication/login", nil)
+	if err != nil {
+		return err
+	}
+	request.SetBasicAuth(*user, *password)
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("login failed (%d): %s", response.StatusCode, strings.TrimSpace(string(data)))
+	}
+
+	var body struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(data, &body); err != nil || body.Token == "" {
+		return fmt.Errorf("login response missing token")
+	}
+
+	if err := saveConfigFile(configFile{Endpoint: o.endpoint, Token: body.Token}); err != nil {
+		return fmt.Errorf("saving token: %w", err)
+	}
+
+	fmt.Printf("logged in to %s; token saved\n", o.endpoint)
+	return nil
 }
 
 func firstNonEmpty(values ...string) string {

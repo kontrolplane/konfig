@@ -1,5 +1,5 @@
-# Demo agent: the konfig agent plus a SysV-managed "traefik" service the
-# self-heal loop can start, watch, and restart. Build context is the repo root.
+# Demonstration agent: the konfig agent plus a SysV-managed "traefik" service
+# the self-heal loop can start, watch, and restart. Build context is the repo root.
 FROM golang:1.25-alpine AS builder
 
 WORKDIR /app
@@ -18,8 +18,8 @@ RUN apt-get update \
 
 WORKDIR /workspace/agent/
 COPY --from=builder /app/agent .
-COPY demo/traefik-daemon /usr/local/bin/traefik-daemon
-COPY demo/traefik.init /etc/init.d/traefik
+COPY demonstration/traefik-daemon /usr/local/bin/traefik-daemon
+COPY demonstration/traefik.init /etc/init.d/traefik
 RUN chmod +x /usr/local/bin/traefik-daemon /etc/init.d/traefik
 
 CMD ["./agent"]

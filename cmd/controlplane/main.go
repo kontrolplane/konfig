@@ -172,6 +172,11 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	router.HandleFunc("/authentication/github/callback", handlers.GithubCallback(cfg, db)).Methods("GET")
 	router.HandleFunc("/authentication/logout", handlers.Logout()).Methods("POST")
 
+	// Username/password login, only when configured (BASIC_AUTH_USER/PASSWORD).
+	if cfg.BasicAuthUser != "" && cfg.BasicAuthPassword != "" {
+		router.HandleFunc("/authentication/login", handlers.BasicLogin(cfg, db)).Methods("POST")
+	}
+
 	// Public invitation endpoints, addressed by token.
 	router.HandleFunc("/invitations/{token}", handlers.GetInvitation(db)).Methods("GET")
 	router.HandleFunc("/invitations/{token}/accept", handlers.AcceptInvitation(cfg, db)).Methods("POST")
@@ -2175,5 +2180,7 @@ func loadAuthConfig() variables.ServerServiceConfiguration {
 		GithubClientSecret: os.Getenv("GITHUB_CLIENT_SECRET"),
 		GithubCallbackURL:  callbackURL,
 		FrontendURL:        frontendURL,
+		BasicAuthUser:      os.Getenv("BASIC_AUTH_USER"),
+		BasicAuthPassword:  os.Getenv("BASIC_AUTH_PASSWORD"),
 	}
 }

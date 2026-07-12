@@ -8,8 +8,8 @@ its facts, and `package`/`service` resources behave across distros.
 ## Run it
 
 ```sh
-docker compose -f demo/distros/compose.yaml -p konfig-distros up -d --build
-docker compose -f demo/distros/compose.yaml -p konfig-distros down          # tear down
+docker compose -f demonstration/distros/compose.yaml -p konfig-distros up -d --build
+docker compose -f demonstration/distros/compose.yaml -p konfig-distros down          # tear down
 ```
 
 The controlplane runs without a database, so the CLI needs no token:
@@ -50,6 +50,6 @@ which is what makes this targeting work.
   systemd host to manage Fedora services.
 - **Alpine `service`** needs an OpenRC init script for the service in question;
   `rc-service` and the OpenRC runtime are set up, but a bare binary still needs
-  its own init script (as the [self-healing demo](../demo.md) provides for SysV).
+  its own init script (as the [self-healing demonstration](../../docs/demonstration.md) provides for SysV).
 - This harness is no-auth (no postgres), so profiles/reactors/orchestrations/
   schedules (org-scoped) aren't exercised here — use the auth stack for those.

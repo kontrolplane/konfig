@@ -122,7 +122,7 @@ Keep a service running or stopped via the host's init system (systemd/OpenRC/Sys
 service "traefik" { ensure = "running" }   # or "stopped"
 ```
 
-> `service` needs the host's init system (systemd, OpenRC, or the SysV `service` command) with the named service defined. A bare container usually has nothing to manage, so run the agent on a real host — or ship an init script, as the [self-healing demo](demo.md) does — to converge `service` resources. `package` and `file` need no init system.
+> `service` needs the host's init system (systemd, OpenRC, or the SysV `service` command) with the named service defined. A bare container usually has nothing to manage, so run the agent on a real host — or ship an init script, as the [self-healing demonstration](demonstration.md) does — to converge `service` resources. `package` and `file` need no init system.
 
 ### `cmd`
 

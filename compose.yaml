@@ -30,10 +30,10 @@ services:
   # (apk/OpenRC), and Fedora (dnf), on their native base images. The pair per
   # distro differ by a role fact (web/db), so you can target across distros
   # (--fact role=web) or within one (--fact distro=alpine). All enrol into the
-  # same org so profiles match. (Standalone no-auth variant: demo/distros/.)
+  # same org so profiles match. (Standalone no-auth variant: demonstration/distros/.)
   debian-web:
     container_name: debian-web
-    build: { context: ., dockerfile: ./demo/distros/agent.debian.Dockerfile }
+    build: { context: ., dockerfile: ./demonstration/distros/agent.debian.Dockerfile }
     environment:
       - AGENT_ID=debian-web
       - AGENT_NAME=debian-web
@@ -45,7 +45,7 @@ services:
 
   debian-db:
     container_name: debian-db
-    build: { context: ., dockerfile: ./demo/distros/agent.debian.Dockerfile }
+    build: { context: ., dockerfile: ./demonstration/distros/agent.debian.Dockerfile }
     environment:
       - AGENT_ID=debian-db
       - AGENT_NAME=debian-db
@@ -57,7 +57,7 @@ services:
 
   alpine-web:
     container_name: alpine-web
-    build: { context: ., dockerfile: ./demo/distros/agent.alpine.Dockerfile }
+    build: { context: ., dockerfile: ./demonstration/distros/agent.alpine.Dockerfile }
     environment:
       - AGENT_ID=alpine-web
       - AGENT_NAME=alpine-web
@@ -69,7 +69,7 @@ services:
 
   alpine-db:
     container_name: alpine-db
-    build: { context: ., dockerfile: ./demo/distros/agent.alpine.Dockerfile }
+    build: { context: ., dockerfile: ./demonstration/distros/agent.alpine.Dockerfile }
     environment:
       - AGENT_ID=alpine-db
       - AGENT_NAME=alpine-db
@@ -81,7 +81,7 @@ services:
 
   fedora-web:
     container_name: fedora-web
-    build: { context: ., dockerfile: ./demo/distros/agent.fedora.Dockerfile }
+    build: { context: ., dockerfile: ./demonstration/distros/agent.fedora.Dockerfile }
     environment:
       - AGENT_ID=fedora-web
       - AGENT_NAME=fedora-web
@@ -93,7 +93,7 @@ services:
 
   fedora-db:
     container_name: fedora-db
-    build: { context: ., dockerfile: ./demo/distros/agent.fedora.Dockerfile }
+    build: { context: ., dockerfile: ./demonstration/distros/agent.fedora.Dockerfile }
     environment:
       - AGENT_ID=fedora-db
       - AGENT_NAME=fedora-db
