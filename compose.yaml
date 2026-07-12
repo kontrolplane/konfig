@@ -26,39 +26,82 @@ services:
       - controlplane
       - message-bus
 
-  agent-f06e2437:
-    container_name: agent-f06e2437
-    build:
-      context: .
-      dockerfile: ./cmd/agent/Dockerfile
+  # A multi-distro dev fleet: two agents each for Debian (apt/SysV), Alpine
+  # (apk/OpenRC), and Fedora (dnf), on their native base images. The pair per
+  # distro differ by a role fact (web/db), so you can target across distros
+  # (--fact role=web) or within one (--fact distro=alpine). All enrol into the
+  # same org so profiles match. (Standalone no-auth variant: demo/distros/.)
+  debian-web:
+    container_name: debian-web
+    build: { context: ., dockerfile: ./demo/distros/agent.debian.Dockerfile }
     environment:
-      - AGENT_ID=agent-f06e2437-0402-4968-8157-c0b2de30fe12
-      - AGENT_NAME=agent-f06e2437-0402-4968-8157-c0b2de30fe12
+      - AGENT_ID=debian-web
+      - AGENT_NAME=debian-web
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=${AGENT_TOKEN}
-      - AGENT_FACTS=${AGENT_FACTS}
-    depends_on:
-      - messagebus
-    networks:
-      - agent
-      - message-bus
+      - AGENT_TOKEN=cd9c021c-3228-4010-9161-ed0c6b326922
+      - AGENT_FACTS=role=web
+    depends_on: [messagebus]
+    networks: [agent, message-bus]
 
-  agent-69cb1878:
-    container_name: agent-69cb1878
-    build:
-      context: .
-      dockerfile: ./cmd/agent/Dockerfile
+  debian-db:
+    container_name: debian-db
+    build: { context: ., dockerfile: ./demo/distros/agent.debian.Dockerfile }
     environment:
-      - AGENT_ID=agent-69cb1878-788c-4746-b97d-504bbb3c059c
-      - AGENT_NAME=agent-69cb1878-788c-4746-b97d-504bbb3c059c
+      - AGENT_ID=debian-db
+      - AGENT_NAME=debian-db
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=${AGENT_TOKEN}
-      - AGENT_FACTS=${AGENT_FACTS}
-    depends_on:
-      - messagebus
-    networks:
-      - agent
-      - message-bus
+      - AGENT_TOKEN=cd9c021c-3228-4010-9161-ed0c6b326922
+      - AGENT_FACTS=role=db
+    depends_on: [messagebus]
+    networks: [agent, message-bus]
+
+  alpine-web:
+    container_name: alpine-web
+    build: { context: ., dockerfile: ./demo/distros/agent.alpine.Dockerfile }
+    environment:
+      - AGENT_ID=alpine-web
+      - AGENT_NAME=alpine-web
+      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - AGENT_TOKEN=cd9c021c-3228-4010-9161-ed0c6b326922
+      - AGENT_FACTS=role=web
+    depends_on: [messagebus]
+    networks: [agent, message-bus]
+
+  alpine-db:
+    container_name: alpine-db
+    build: { context: ., dockerfile: ./demo/distros/agent.alpine.Dockerfile }
+    environment:
+      - AGENT_ID=alpine-db
+      - AGENT_NAME=alpine-db
+      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - AGENT_TOKEN=cd9c021c-3228-4010-9161-ed0c6b326922
+      - AGENT_FACTS=role=db
+    depends_on: [messagebus]
+    networks: [agent, message-bus]
+
+  fedora-web:
+    container_name: fedora-web
+    build: { context: ., dockerfile: ./demo/distros/agent.fedora.Dockerfile }
+    environment:
+      - AGENT_ID=fedora-web
+      - AGENT_NAME=fedora-web
+      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - AGENT_TOKEN=cd9c021c-3228-4010-9161-ed0c6b326922
+      - AGENT_FACTS=role=web
+    depends_on: [messagebus]
+    networks: [agent, message-bus]
+
+  fedora-db:
+    container_name: fedora-db
+    build: { context: ., dockerfile: ./demo/distros/agent.fedora.Dockerfile }
+    environment:
+      - AGENT_ID=fedora-db
+      - AGENT_NAME=fedora-db
+      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - AGENT_TOKEN=cd9c021c-3228-4010-9161-ed0c6b326922
+      - AGENT_FACTS=role=db
+    depends_on: [messagebus]
+    networks: [agent, message-bus]
 
   client:
     container_name: client

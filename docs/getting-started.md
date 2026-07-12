@@ -26,7 +26,7 @@ On first run this copies `.env.example` to `.env`, then starts five services wit
 | Service | Role |
 |---------|------|
 | `controlplane` | Orchestration API + NATS handler (Go) |
-| `agent` | Applies config on a managed host (Go) |
+| `debian-*` / `alpine-*` / `fedora-*` | Six agents — two per distro (a `web` and a `db`) — so you can target across distros or within one (Go) |
 | `messagebus` | NATS: controlplane ↔ agent transport |
 | `database` | PostgreSQL: persisted state |
 | `client` | React web UI |
@@ -35,11 +35,11 @@ Once it's up, check that each piece is reachable:
 
 ```sh
 curl localhost:10720/health          # 200 OK
-curl localhost:10720/agents          # the agent registers within a few seconds
+curl localhost:10720/agents          # the six agents register within a few seconds
 open http://localhost:5173           # web UI: dashboard, agents, apply
 ```
 
-You should see `200 OK` from `/health`, one agent listed by `/agents` after a few seconds, and the web UI open in your browser.
+You should see `200 OK` from `/health`, the six agents listed by `/agents` after a few seconds (once you're authenticated), and the web UI open in your browser.
 
 ## 2. Apply your first config
 
