@@ -38,7 +38,7 @@ A *variable* lets you drop a fact or value into a string with `${...}`. For exam
 
 These are exposed as HCL variables:
 
-- Agent facts: `hostname`, `os`, `arch`, plus `agent_id` and `name`.
+- Agent facts: `hostname`, `os`, `arch`, `cpus`, `distro`, `distro_version`, `kernel`, `package_manager` (apt-get/apk/dnf/yum), `init` (systemctl/rc-service/service), plus `agent_id` and `name`.
 - Any matched [`value`](profiles-values-modules.md) data.
 
 A document interpolates them with HCL's own `${...}` syntax:

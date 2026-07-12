@@ -67,4 +67,4 @@ There are two ways to say which machines a change applies to:
 - **By id**: `POST /agents/{id}/apply` is a per-machine override.
 - **By facts**: [profiles](profiles-values-modules.md) carry a selector, matched against each agent's reported facts at converge time.
 
-Agents report `hostname`, `os`, and `arch` automatically. Operators add custom facts (`role`, `env`, …) via `AGENT_FACTS` or `/etc/konfig/facts`. An agent joins an organisation by enrolling with that organisation's agent token.
+Agents report a set of facts automatically — `hostname`, `os`, `arch`, `cpus`, `distro`, `distro_version`, `kernel`, and the detected `package_manager` and `init` system (so config can branch on how a host installs packages or manages services). Operators add custom facts (`role`, `env`, …) via `AGENT_FACTS` or `/etc/konfig/facts`. An agent joins an organisation by enrolling with that organisation's agent token.

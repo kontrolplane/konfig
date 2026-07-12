@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -94,8 +95,69 @@ func collectFacts() map[string]string {
 	facts["hostname"] = hostname
 	facts["os"] = runtime.GOOS
 	facts["arch"] = runtime.GOARCH
+	facts["cpus"] = strconv.Itoa(runtime.NumCPU())
+
+	// Distro identity, so config can target agents by their Linux flavour
+	// (`selector { fact = "distro" operator = "equals" value = "debian" }`).
+	if id, version := osRelease(); id != "" {
+		facts["distro"] = id
+		if version != "" {
+			facts["distro_version"] = version
+		}
+	}
+	if release := kernelRelease(); release != "" {
+		facts["kernel"] = release
+	}
+
+	// The detected package manager and init system, so config can branch on how
+	// this host installs packages and manages services (apt vs apk, systemd vs
+	// SysV) — the natural axes for cross-distro state.
+	if manager, err := detectPackageManager(); err == nil {
+		facts["package_manager"] = manager.binary
+	}
+	if manager, err := detectServiceManager(); err == nil {
+		facts["init"] = string(manager)
+	}
 
 	return facts
+}
+
+// osRelease reads the distro ID and version from /etc/os-release (empty when it
+// is absent, e.g. on macOS during development).
+func osRelease() (id, version string) {
+	data, err := os.ReadFile("/etc/os-release")
+	if err != nil {
+		return "", ""
+	}
+	return parseOSRelease(string(data))
+}
+
+// parseOSRelease extracts ID and VERSION_ID from os-release content.
+func parseOSRelease(content string) (id, version string) {
+	for _, line := range strings.Split(content, "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		value = strings.Trim(strings.TrimSpace(value), `"`)
+		switch strings.TrimSpace(key) {
+		case "ID":
+			id = value
+		case "VERSION_ID":
+			version = value
+		}
+	}
+	return id, version
+}
+
+// kernelRelease returns the running kernel release (`uname -r`), or empty when
+// it cannot be determined.
+func kernelRelease() string {
+	output, err := exec.Command("uname", "-r").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(output))
 }
 
 // parseFacts reads `key=value` facts separated by commas or newlines, ignoring

@@ -30,3 +30,30 @@ func TestParseFacts(t *testing.T) {
 		}
 	}
 }
+
+func TestParseOSRelease(t *testing.T) {
+
+	content := `NAME="Debian GNU/Linux"
+ID=debian
+VERSION_ID="12"
+VERSION="12 (bookworm)"
+PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
+`
+	id, version := parseOSRelease(content)
+	if id != "debian" {
+		t.Errorf("id = %q, want debian", id)
+	}
+	if version != "12" {
+		t.Errorf("version = %q, want 12", version)
+	}
+
+	// Alpine has no VERSION_ID quotes and a bare ID.
+	id, version = parseOSRelease("ID=alpine\nVERSION_ID=3.20.0\n")
+	if id != "alpine" || version != "3.20.0" {
+		t.Errorf("alpine parse = (%q, %q), want (alpine, 3.20.0)", id, version)
+	}
+
+	if id, _ := parseOSRelease(""); id != "" {
+		t.Errorf("empty content id = %q, want empty", id)
+	}
+}

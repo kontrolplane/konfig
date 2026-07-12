@@ -21,7 +21,7 @@ The flow in one line: you label agents with a fact (`role=web`) → a profile's 
 
 A **fact** is something an agent reports about itself.
 
-Every agent reports `hostname`, `os`, and `arch` automatically. Operators add custom facts: `role`, `env`, `datacenter`, …. There are two ways to set them:
+Every agent reports a set of facts automatically — `hostname`, `os`, `arch`, `cpus`, `distro`, `distro_version`, `kernel`, and the detected `package_manager` and `init` system. Operators add custom facts: `role`, `env`, `datacenter`, …. There are two ways to set them:
 
 - The `AGENT_FACTS` environment variable: `role=web,env=prod`.
 - An `/etc/konfig/facts` file, one `key=value` per line.
