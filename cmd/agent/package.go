@@ -15,13 +15,17 @@ type packageManager struct {
 	isInstalled []string // args to check a package; exit 0 means installed
 	install     []string
 	remove      []string
+	refresh     []string // args to refresh the package index before an install (empty = none)
 }
 
 // ponytail: apk/apt/dnf/yum cover the common Linux hosts; add more managers here
-// when a target needs one.
+// when a target needs one. apt/apk refresh the index before installing because
+// minimal base images ship with empty package lists (a bare `apt-get install`
+// then reports "Unable to locate package"); dnf/yum refresh their metadata on
+// demand, so they need no explicit refresh.
 var packageManagers = []packageManager{
-	{binary: "apk", isInstalled: []string{"info", "-e"}, install: []string{"add"}, remove: []string{"del"}},
-	{binary: "apt-get", isInstalled: []string{}, install: []string{"install", "-y"}, remove: []string{"remove", "-y"}},
+	{binary: "apk", isInstalled: []string{"info", "-e"}, install: []string{"add"}, remove: []string{"del"}, refresh: []string{"update"}},
+	{binary: "apt-get", isInstalled: []string{}, install: []string{"install", "-y"}, remove: []string{"remove", "-y"}, refresh: []string{"update"}},
 	{binary: "dnf", isInstalled: []string{}, install: []string{"install", "-y"}, remove: []string{"remove", "-y"}},
 	{binary: "yum", isInstalled: []string{}, install: []string{"install", "-y"}, remove: []string{"remove", "-y"}},
 }
@@ -75,6 +79,9 @@ func applyPackageResource(pkg types.Package, test bool) (bool, string, error) {
 		}
 		if test {
 			return true, "would install", nil
+		}
+		if err = manager.refreshIndex(); err != nil {
+			return false, "", err
 		}
 		err = manager.run(manager.install, pkg.Name)
 
@@ -130,6 +137,24 @@ func (m packageManager) packageInstalled(name string) (bool, error) {
 		err := exec.Command("rpm", "-q", name).Run()
 		return err == nil, nil
 	}
+}
+
+// refreshIndex refreshes the package index (e.g. `apt-get update`) when the
+// manager needs it, so an install can find packages on a minimal base image. A
+// manager with no refresh args is a no-op.
+func (m packageManager) refreshIndex() error {
+
+	if len(m.refresh) == 0 {
+		return nil
+	}
+
+	command := exec.Command(m.binary, m.refresh...)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s %s: %v: %s", m.binary, strings.Join(m.refresh, " "), err, strings.TrimSpace(string(output)))
+	}
+
+	return nil
 }
 
 // run executes a package-manager subcommand (install/remove) for the package.
