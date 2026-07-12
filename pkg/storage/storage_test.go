@@ -16,6 +16,12 @@ func TestFailStaleTasks(t *testing.T) {
 		Status:    types.TaskStatusRunning,
 		CreatedAt: time.Now().Add(-10 * time.Minute),
 	}
+	// Dispatched but never acked by the agent: must be swept too.
+	staleDispatched := &types.Task{
+		ID:        "stale-dispatched",
+		Status:    types.TaskStatusPending,
+		CreatedAt: time.Now().Add(-10 * time.Minute),
+	}
 	fresh := &types.Task{
 		ID:        "fresh",
 		Status:    types.TaskStatusRunning,
@@ -27,6 +33,7 @@ func TestFailStaleTasks(t *testing.T) {
 		CreatedAt: time.Now().Add(-10 * time.Minute),
 	}
 	store.CreateTask(stale)
+	store.CreateTask(staleDispatched)
 	store.CreateTask(fresh)
 	store.CreateTask(done)
 
@@ -36,13 +43,18 @@ func TestFailStaleTasks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FailStaleTasks: %v", err)
 	}
-	if failed != 1 {
-		t.Fatalf("failed count = %d, want 1", failed)
+	if failed != 2 {
+		t.Fatalf("failed count = %d, want 2", failed)
 	}
 
 	staleTask, _ := store.GetTask("stale")
 	if staleTask.Status != types.TaskStatusFailed || staleTask.Error != "timed out" {
 		t.Errorf("stale task = %+v, want failed with reason", staleTask)
+	}
+
+	staleDispatchedTask, _ := store.GetTask("stale-dispatched")
+	if staleDispatchedTask.Status != types.TaskStatusFailed {
+		t.Errorf("stale dispatched task status = %s, want failed", staleDispatchedTask.Status)
 	}
 
 	freshTask, _ := store.GetTask("fresh")

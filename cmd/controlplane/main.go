@@ -46,7 +46,10 @@ const (
 	batchWaveTimeout  = 2 * time.Minute
 
 	// jobStreamPollInterval is how often the SSE stream re-reads a job's tasks.
-	jobStreamPollInterval = 500 * time.Millisecond
+	// It bounds the first-result latency `konfig run` can show (quick pillar),
+	// so it is short; the read is one indexed query per open stream per tick.
+	// ponytail: polling, not pub/sub — revisit if streams-per-controlplane grows.
+	jobStreamPollInterval = 100 * time.Millisecond
 	jobStreamMaxDuration  = taskTimeout + time.Minute
 )
 
@@ -395,6 +398,8 @@ func (cp *Controlplane) handleAgentMessage(message *types.Message) {
 		cp.handleHeartbeat(message)
 	case types.MessageTypeRegister:
 		cp.handleAgentRegistration(message)
+	case types.MessageTypeTaskAck:
+		cp.handleTaskAck(message)
 	case types.MessageTypeTaskResult:
 		cp.handleTaskResult(message)
 	case types.MessageTypeEvent:
@@ -482,7 +487,8 @@ func (cp *Controlplane) fireReactor(reactor types.Reactor, event *types.Event) {
 			return
 		}
 		log.Printf("Reactor %q converging %s on %s.%s", reactor.Name, event.AgentID, event.Category, event.Name)
-		cp.converge(event.AgentID)
+		// A reactor fires to fix something now, so it must not be skippable.
+		cp.converge(event.AgentID, false)
 
 	case types.ReactorActionRun:
 		if event.AgentID == "" || !cp.allowReactorFire(reactor.Id.String(), event.AgentID) {
@@ -575,7 +581,9 @@ func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
 	cp.emitEvent("agent", "registered", agent.ID, organisationID, map[string]interface{}{"name": name, "facts": agent.Facts})
 
 	// A registration means the agent (re)connected: re-issue its desired state.
-	cp.converge(agent.ID)
+	// Fast: a reconnect with unchanged state is a no-op the agent can skip; the
+	// drift check catches anything that changed while it was gone.
+	cp.converge(agent.ID, true)
 }
 
 func (cp *Controlplane) handleHeartbeat(message *types.Message) {
@@ -618,7 +626,11 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 	}
 
 	if changed {
-		cp.converge(agent.ID)
+		// Fast: this fires on a facts/org change (state differs → the agent
+		// full-passes anyway) or on the controlplane rediscovering a still-running
+		// agent after its own restart (state identical → the agent skips, avoiding
+		// a fleet-wide check storm).
+		cp.converge(agent.ID, true)
 	}
 }
 
@@ -658,7 +670,11 @@ func factsFromPayload(payload map[string]interface{}) map[string]string {
 
 // converge re-dispatches the agent's effective desired state; applying it is
 // idempotent on the agent, so unchanged resources report "unchanged".
-func (cp *Controlplane) converge(agentID string) {
+// fast, when true, lets the agent skip the check pass if this exact desired
+// state already converged clean (a redundant reconnect/heartbeat re-dispatch).
+// It must be false for any converge that has to do real work now — the periodic
+// drift check, a reactor firing, an explicit operator converge.
+func (cp *Controlplane) converge(agentID string, fast bool) {
 
 	agent, err := cp.storage.GetAgent(agentID)
 	if err != nil {
@@ -668,7 +684,7 @@ func (cp *Controlplane) converge(agentID string) {
 
 	state := cp.computeDesiredState(agent)
 
-	cp.dispatchDesiredState(agentID, state)
+	cp.dispatchDesiredState(agentID, state, fast)
 }
 
 // stateSource is one layer of an agent's effective desired state, tagged with
@@ -869,13 +885,13 @@ func (cp *Controlplane) valueFor(agent *types.Agent) map[string]string {
 // state run, so the agent can order the resources by their requisites and
 // propagate change between them (a watch restarting a service). It returns the
 // created task, or nil when there is nothing to apply or dispatch failed.
-func (cp *Controlplane) dispatchDesiredState(agentID string, state types.DesiredState) []*types.Task {
+func (cp *Controlplane) dispatchDesiredState(agentID string, state types.DesiredState, fast bool) []*types.Task {
 
 	if state.IsEmpty() {
 		return []*types.Task{}
 	}
 
-	task, err := cp.dispatchStateRun(agentID, "", state, false)
+	task, err := cp.dispatchStateRun(agentID, "", state, false, fast)
 	if err != nil {
 		log.Printf("Failed to dispatch state run to agent %s: %v", agentID, err)
 		return []*types.Task{}
@@ -886,14 +902,16 @@ func (cp *Controlplane) dispatchDesiredState(agentID string, state types.Desired
 
 // dispatchStateRun sends a state task carrying the whole desired state. When
 // test is true the agent reports what would change without writing anything.
-// jobID, when non-empty, links the task to a fleet job.
-func (cp *Controlplane) dispatchStateRun(agentID, jobID string, state types.DesiredState, test bool) (*types.Task, error) {
+// When fast is true the agent may skip the check pass if the state is unchanged
+// since its last clean converge. jobID, when non-empty, links the task to a job.
+func (cp *Controlplane) dispatchStateRun(agentID, jobID string, state types.DesiredState, test, fast bool) (*types.Task, error) {
 
 	cp.resolveFileSources(agentID, &state)
 
 	payload := map[string]interface{}{
 		"state": state,
 		"test":  test,
+		"fast":  fast,
 	}
 
 	return cp.dispatchTask(agentID, jobID, "state", payload)
@@ -992,10 +1010,31 @@ func (cp *Controlplane) watchDrift() {
 
 		for _, agent := range agents {
 			if agent.Status == types.AgentStatusOnline {
-				cp.converge(agent.ID)
+				// The drift check's whole job is catching out-of-band drift, so it
+				// always does the full check pass (never fast).
+				cp.converge(agent.ID, false)
 			}
 		}
 	}
+}
+
+// handleTaskAck marks a dispatched task as running: the agent picked it up and
+// started executing. A result that raced ahead of the ack wins: an ack never
+// downgrades a terminal status.
+func (cp *Controlplane) handleTaskAck(message *types.Message) {
+
+	task, err := cp.storage.GetTask(message.TaskID)
+	if err != nil {
+		log.Printf("Dropping ack for unknown task %s", message.TaskID)
+		return
+	}
+
+	if task.Status != types.TaskStatusPending {
+		return
+	}
+
+	task.Status = types.TaskStatusRunning
+	cp.storage.UpdateTask(task)
 }
 
 func (cp *Controlplane) handleTaskResult(message *types.Message) {
@@ -1123,7 +1162,8 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tasks := cp.dispatchDesiredState(agentID, state)
+	// A manual apply is an explicit operator action: never skip it.
+	tasks := cp.dispatchDesiredState(agentID, state, false)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(tasks)
@@ -1270,7 +1310,7 @@ func (cp *Controlplane) testAgent(w http.ResponseWriter, r *http.Request) {
 
 	state := cp.computeDesiredState(agent)
 
-	task, err := cp.dispatchStateRun(agentID, "", state, true)
+	task, err := cp.dispatchStateRun(agentID, "", state, true, false)
 	if err != nil {
 		http.Error(w, "failed to dispatch test run", http.StatusInternalServerError)
 		return
@@ -1450,7 +1490,8 @@ func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 
-		cp.converge(agent.ID)
+		// An explicit operator converge should do real work, not be skipped.
+		cp.converge(agent.ID, false)
 		converged++
 	}
 
@@ -1493,7 +1534,7 @@ func (cp *Controlplane) testProfile(w http.ResponseWriter, r *http.Request) {
 
 		state := cp.computeDesiredState(agent)
 
-		task, err := cp.dispatchStateRun(agent.ID, "", state, true)
+		task, err := cp.dispatchStateRun(agent.ID, "", state, true, false)
 		if err != nil {
 			log.Printf("Failed to dispatch test run to agent %s: %v", agent.ID, err)
 			continue
@@ -1525,14 +1566,14 @@ func (cp *Controlplane) listAgentTasks(w http.ResponseWriter, r *http.Request) {
 // non-empty, links the task to a fleet job.
 func (cp *Controlplane) dispatchTask(agentID, jobID, taskType string, payload map[string]interface{}) (*types.Task, error) {
 
-	// ponytail: running means dispatched; the agent does not ack that it started.
+	// pending means dispatched; the agent's start ack flips it to running.
 	task := &types.Task{
 		ID:        uuid.New().String(),
 		AgentID:   agentID,
 		JobID:     jobID,
 		TaskType:  taskType,
 		Payload:   payload,
-		Status:    types.TaskStatusRunning,
+		Status:    types.TaskStatusPending,
 		CreatedAt: time.Now(),
 	}
 
@@ -1698,7 +1739,7 @@ func (cp *Controlplane) prepareJob(organisationID uuid.UUID, selector types.Sele
 
 	dispatch := func(agent *types.Agent) (string, error) {
 		if converge {
-			task, err := cp.dispatchStateRun(agent.ID, job.ID, cp.computeDesiredState(agent), false)
+			task, err := cp.dispatchStateRun(agent.ID, job.ID, cp.computeDesiredState(agent), false, false)
 			if err != nil {
 				return "", err
 			}

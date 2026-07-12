@@ -217,6 +217,15 @@ func (a *Agent) executeTask(message *types.Message) {
 
 	log.Printf("Executing task %s", message.TaskID)
 
+	// Ack before running so the controlplane can tell a task that started (and
+	// may legitimately run long) from one that was never picked up.
+	a.messageBus.PublishToControlplane(&types.Message{
+		Type:      types.MessageTypeTaskAck,
+		AgentID:   a.id,
+		TaskID:    message.TaskID,
+		Timestamp: time.Now(),
+	})
+
 	result, err := a.runTask(message)
 
 	resultMessage := &types.Message{

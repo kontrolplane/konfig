@@ -8,6 +8,7 @@ const (
 	MessageTypeHeartbeat  MessageType = "heartbeat"
 	MessageTypeRegister   MessageType = "register"
 	MessageTypeTask       MessageType = "task"
+	MessageTypeTaskAck    MessageType = "task_ack"
 	MessageTypeTaskResult MessageType = "task_result"
 	MessageTypeEvent      MessageType = "event"
 )

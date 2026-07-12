@@ -356,13 +356,13 @@ func scanTask(row rowScanner) (*types.Task, error) {
 const failStaleTasksQuery = `
 UPDATE tasks
 SET status = $1, error = $2
-WHERE status = $3 AND created_at < $4`
+WHERE status IN ($3, $4) AND created_at < $5`
 
-// FailStaleTasks marks still-running tasks created before the cutoff as failed,
-// returning how many were affected.
+// FailStaleTasks marks non-terminal (pending or running) tasks created before
+// the cutoff as failed, returning how many were affected.
 func (p *Postgres) FailStaleTasks(cutoff time.Time, reason string) (int, error) {
 
-	result, err := p.db.Exec(failStaleTasksQuery, types.TaskStatusFailed, reason, types.TaskStatusRunning, cutoff)
+	result, err := p.db.Exec(failStaleTasksQuery, types.TaskStatusFailed, reason, types.TaskStatusPending, types.TaskStatusRunning, cutoff)
 	if err != nil {
 		return 0, err
 	}

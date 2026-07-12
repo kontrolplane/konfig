@@ -41,7 +41,7 @@ Here is the path from "operator asks" to "machine changed":
 1. An operator applies a document (`POST /agents/{id}/apply`), or defines a profile that agents match by their facts.
 2. The controlplane parses the document into a **desired state** and saves it.
 3. The controlplane decides what a given agent should run. It does this in three situations: when the agent registers, when a heartbeat reports changed facts, and on a periodic drift check. It merges the matching profiles in priority order, adds any per-agent apply, and dispatches the result as one ordered **state run** over NATS.
-4. The agent sorts the resources by their [requisites](configuration.md#requisites), converges each one idempotently, and publishes a report per resource.
+4. The agent acks that it picked the run up (the task flips from `pending` to `running`), sorts the resources by their [requisites](configuration.md#requisites), converges each one idempotently, and publishes a report per resource. On a reconnect or heartbeat re-dispatch of a state the agent already converged clean, it skips the check pass (a desired-state hash compare) and reports a no-op; the periodic drift check never takes this path, so out-of-band drift is still caught.
 5. The controlplane records the result as a task.
 
 ## Transports at a glance
@@ -52,6 +52,7 @@ Each row is one kind of message, who sends it, and how NATS carries it.
 |----------|-----------|--------------|
 | register / heartbeat | agent → controlplane | publish |
 | state run / task dispatch | controlplane → agent | publish |
+| task start ack | agent → controlplane | publish |
 | task result | agent → controlplane | publish |
 | artifact fetch (`konfig://`) | agent → controlplane | request / reply |
 | fleet events | controlplane → subscribers | publish (`events.<org>.<category>.<name>`) |

@@ -191,15 +191,15 @@ func (m *Memory) ListJobs() ([]*types.Job, error) {
 	return jobs, nil
 }
 
-// FailStaleTasks marks still-running tasks created before the cutoff as failed,
-// returning how many were affected.
+// FailStaleTasks marks non-terminal (pending or running) tasks created before
+// the cutoff as failed, returning how many were affected.
 func (m *Memory) FailStaleTasks(cutoff time.Time, reason string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	failed := 0
 	for _, task := range m.tasks {
-		if task.Status == types.TaskStatusRunning && task.CreatedAt.Before(cutoff) {
+		if (task.Status == types.TaskStatusRunning || task.Status == types.TaskStatusPending) && task.CreatedAt.Before(cutoff) {
 			task.Status = types.TaskStatusFailed
 			task.Error = reason
 			failed++

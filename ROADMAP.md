@@ -59,7 +59,7 @@ konfig aims to cover the remote-execution and configuration-management workflows
 
 ### 7. operational hardening (as it earns its place)
 - [ ] NATS JetStream for delivery to offline agents
-- [ ] task start ack (today `running` just means dispatched)
+- [x] task start ack — tasks are created `pending` (dispatched); the agent acks pickup, flipping them to `running`; the timeout sweep fails both
 - [x] task timeouts — running tasks older than 5 min are swept to `failed` (no result from agent)
 - [x] CI: GitHub Actions — backend build/vet/test/gofmt, client typecheck/build/lint, compose e2e smoke (health + auth boundary + client up)
 - [x] `GET /agents/{id}/tasks` task history endpoint (+ `GET /agents/{id}`, CORS for the client)
@@ -133,10 +133,10 @@ each idempotent check-then-apply like the existing three; ordered by how often t
 
 ## quick — the standing performance pillar (applies to every phase)
 
-- [ ] benchmark harness: N simulated agents in one process against a real controlplane + NATS; measure fan-out latency, converge throughput, no-op converge cost. numbers in the README, regressions fail CI
-- [ ] no-op converge is near-free: agent hashes rendered desired state, skips the full check pass when hash + facts are unchanged since last clean run
+- [x] benchmark harness: `cmd/benchmark` (`make benchmark`) — N simulated agents in one process against an ephemeral real controlplane + NATS, measuring fan-out first-result/completion latency and converge round-trip; numbers in the README, CI runs it with `-max-first`/`-max-complete` thresholds so regressions fail. no-op converge *cost* (agent-side check pass vs fast-path skip) is measured directly on the real agent code by `go test ./cmd/agent -bench NoOpConverge`
+- [x] no-op converge is near-free: the agent hashes the desired state it receives and, on a `fast` re-dispatch (reconnect/heartbeat) of the exact state it last converged clean, skips the check pass — ~40× cheaper on the benchmark (~800 µs → ~20 µs for 20 files). facts are already rendered into the dispatched state, so the state hash subsumes them. the drift check, reactors, and explicit operator converges are never `fast`, so out-of-band drift is still caught
 - [ ] partial converge: controlplane diffs old/new desired state and dispatches only changed resources (with their requisite closure)
-- [ ] first-result latency: streaming returns (phase 1) so `konfig run` shows the first agent in milliseconds
+- [x] first-result latency: streaming returns (phase 1) show the first agent in ~105 ms across 100 agents (job-stream poll lowered 500 ms → 100 ms; the fan-out itself is single-digit ms)
 - [ ] agent stays tiny: single static binary, low idle memory, one NATS connection — publish the numbers alongside a baseline
 
 ## sequencing

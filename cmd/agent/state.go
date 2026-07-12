@@ -1,12 +1,39 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/kontrolplane/konfig/pkg/types"
 )
+
+// cleanStateHash remembers the hash of the last desired state that converged
+// clean, so a redundant "fast" re-dispatch of the exact same state can skip the
+// whole check pass. It is read and written only from the task-handling
+// goroutine, but is package-global, so a mutex guards it.
+// ponytail: in-memory, lost on agent restart — then the next converge full-passes.
+var cleanStateHash = &stateHashCache{}
+
+type stateHashCache struct {
+	mu   sync.Mutex
+	hash string
+}
+
+func (c *stateHashCache) matches(hash string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hash != "" && c.hash == hash
+}
+
+func (c *stateHashCache) set(hash string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.hash = hash
+}
 
 // stateNode is one resource in a state run: its id, requisites, and how to
 // apply it. isService marks resources a watch requisite can refresh (restart).
@@ -28,6 +55,10 @@ func applyState(payload map[string]interface{}) (string, error) {
 
 	test, _ := payload["test"].(bool)
 
+	// fast marks a redundant re-dispatch (an agent reconnect / heartbeat) where
+	// skipping is safe: the drift check and beacons still catch out-of-band drift.
+	fast, _ := payload["fast"].(bool)
+
 	raw, ok := payload["state"]
 	if !ok {
 		return "", fmt.Errorf("state task is missing its state")
@@ -44,6 +75,17 @@ func applyState(payload map[string]interface{}) (string, error) {
 		return "", fmt.Errorf("decoding state: %w", err)
 	}
 
+	digest := sha256.Sum256(blob)
+	stateHash := hex.EncodeToString(digest[:])
+
+	// Fast path: a reconnect/heartbeat re-dispatch of the exact state we last
+	// converged clean is a no-op — skip the check pass entirely. The 5-minute
+	// drift check (never fast) and beacons remain the backstop for out-of-band
+	// drift, so skipping here only defers correction to that window.
+	if fast && !test && cleanStateHash.matches(stateHash) {
+		return "no-op: desired state unchanged since last converge (fast path)", nil
+	}
+
 	// A dry run reports what resources would change; it does not reconfigure the
 	// live beacon watchers.
 	if !test && activeBeacons != nil {
@@ -51,6 +93,13 @@ func applyState(payload map[string]interface{}) (string, error) {
 	}
 
 	report, err := runState(desired, test)
+
+	// A successful converge means the system now matches this desired state, so
+	// an identical fast re-dispatch can skip. A failure or dry run must not cache.
+	if err == nil && !test {
+		cleanStateHash.set(stateHash)
+	}
+
 	if err == nil && len(desired.Beacons) > 0 {
 		summary := fmt.Sprintf("beacons: %d configured", len(desired.Beacons))
 		if report == "" {
