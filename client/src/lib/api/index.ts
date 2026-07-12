@@ -12,6 +12,12 @@ import type {
   Include,
   Reactor,
   ReactorAction,
+  Orchestration,
+  OrchestrationRun,
+  Step,
+  Schedule,
+  ScheduleKind,
+  ScheduleTarget,
   Invitation,
   Member,
   Page,
@@ -262,6 +268,46 @@ export const api = {
   // only its URL lives here.
   events: {
     streamUrl: `${BASE_URL}/events/stream`,
+  },
+
+  orchestrations: {
+    list: () => request<Orchestration[]>('/orchestrations'),
+    get: (id: string) => request<Orchestration>(`/orchestrations/${encodeURIComponent(id)}`),
+    create: (body: { name: string; steps: Step[] }) =>
+      request<{ id: string }>('/orchestrations', { method: 'POST', body: JSON.stringify(body) }),
+    update: (id: string, body: { name: string; steps: Step[] }) =>
+      request<{ status: string }>(`/orchestrations/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
+    remove: (id: string) =>
+      request<{ status: string }>(`/orchestrations/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    run: (id: string) =>
+      request<OrchestrationRun>(`/orchestrations/${encodeURIComponent(id)}/run`, {
+        method: 'POST',
+      }),
+    runs: () => request<OrchestrationRun[]>('/orchestration-runs'),
+    getRun: (id: string) =>
+      request<OrchestrationRun>(`/orchestration-runs/${encodeURIComponent(id)}`),
+  },
+
+  schedules: {
+    list: () => request<Schedule[]>('/schedules'),
+    get: (id: string) => request<Schedule>(`/schedules/${encodeURIComponent(id)}`),
+    create: (body: { name: string; cron: string; kind: ScheduleKind; target: ScheduleTarget }) =>
+      request<{ id: string }>('/schedules', { method: 'POST', body: JSON.stringify(body) }),
+    update: (
+      id: string,
+      body: { name: string; cron: string; kind: ScheduleKind; target: ScheduleTarget },
+    ) =>
+      request<{ status: string }>(`/schedules/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
+    remove: (id: string) =>
+      request<{ status: string }>(`/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
 
   modules: {

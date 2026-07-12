@@ -26,6 +26,12 @@ import { View as ModulesView } from '@/pages/modules/View'
 import { View as ModuleEditView } from '@/pages/modules/Edit'
 import { View as ReactorsView } from '@/pages/reactors/View'
 import { View as ReactorEditView } from '@/pages/reactors/Edit'
+import { View as OrchestrationsView } from '@/pages/orchestrations/View'
+import { View as OrchestrationEditView } from '@/pages/orchestrations/Edit'
+import { View as OrchestrationRunsView } from '@/pages/orchestration-runs/View'
+import { View as OrchestrationRunDetailView } from '@/pages/orchestration-runs/Detail'
+import { View as SchedulesView } from '@/pages/schedules/View'
+import { View as ScheduleEditView } from '@/pages/schedules/Edit'
 import { View as EventsView } from '@/pages/events/View'
 import { View as FilesView } from '@/pages/files/View'
 import { View as AccessOrganisationView } from '@/pages/access/organisation/View'
@@ -193,6 +199,46 @@ const eventsRoute = createRoute({
   path: '/events',
   component: EventsView,
 })
+const orchestrationsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/orchestrations',
+  component: OrchestrationsView,
+})
+const orchestrationNewRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/orchestrations/new',
+  component: OrchestrationEditView,
+})
+const orchestrationEditRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/orchestrations/$orchestrationId',
+  component: OrchestrationEditView,
+})
+const orchestrationRunsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/orchestration-runs',
+  component: OrchestrationRunsView,
+})
+const orchestrationRunDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/orchestration-runs/$runId',
+  component: OrchestrationRunDetailView,
+})
+const schedulesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/schedules',
+  component: SchedulesView,
+})
+const scheduleNewRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/schedules/new',
+  component: ScheduleEditView,
+})
+const scheduleEditRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/schedules/$scheduleId',
+  component: ScheduleEditView,
+})
 const filesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/files',
@@ -268,6 +314,14 @@ const routeTree = rootRoute.addChildren([
     reactorsRoute,
     reactorNewRoute,
     reactorEditRoute,
+    orchestrationsRoute,
+    orchestrationNewRoute,
+    orchestrationEditRoute,
+    orchestrationRunsRoute,
+    orchestrationRunDetailRoute,
+    schedulesRoute,
+    scheduleNewRoute,
+    scheduleEditRoute,
     eventsRoute,
     filesRoute,
     accessOrganisationRoute,

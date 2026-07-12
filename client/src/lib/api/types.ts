@@ -355,6 +355,73 @@ export interface FleetEvent {
   timestamp: string
 }
 
+// One step of an orchestration: a function fanned out to the agents a selector
+// matches, optionally batched and gated behind earlier steps.
+export interface Step {
+  name: string
+  selector: Selector
+  function: string
+  args?: Record<string, unknown>
+  batch?: string
+  require?: string[]
+  continue_on_failure?: boolean
+}
+
+// An orchestration: an ordered, multi-agent workflow.
+export interface Orchestration {
+  id: string
+  name: string
+  steps: Step[]
+  created_at: string
+  updated_at: string
+}
+
+export type StepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
+export type OrchestrationRunStatus = 'running' | 'succeeded' | 'failed'
+
+// One step's progress within a run.
+export interface StepResult {
+  name: string
+  job_id?: string
+  status: StepStatus
+  returned: number
+  total: number
+}
+
+// One execution of an orchestration.
+export interface OrchestrationRun {
+  id: string
+  orchestration_id: string
+  name: string
+  status: OrchestrationRunStatus
+  steps: StepResult[]
+  created_at: string
+  updated_at: string
+}
+
+export type ScheduleKind = 'run' | 'orchestration'
+
+// What a schedule runs when it fires.
+export interface ScheduleTarget {
+  selector?: Selector
+  function?: string
+  args?: Record<string, unknown>
+  batch?: string
+  orchestration_id?: string
+}
+
+// A cron-triggered run or orchestration.
+export interface Schedule {
+  id: string
+  name: string
+  cron: string
+  kind: ScheduleKind
+  target: ScheduleTarget
+  last_run_at?: string | null
+  created_at: string
+  updated_at: string
+}
+
 // A page of results from a paginated list endpoint.
 export interface Page<T> {
   items: T[]

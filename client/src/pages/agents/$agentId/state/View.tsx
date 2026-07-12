@@ -184,7 +184,7 @@ export function View() {
   const chips = (...values: (string | undefined)[]) => values.filter((v): v is string => !!v)
 
   // The layer that contributed a resource, keyed by its "<type>.<name>" id.
-  const sourceOf = (id: string) => state.sources[id]
+  const sourceOf = (id: string) => state.sources?.[id]
 
   return (
     <div>
