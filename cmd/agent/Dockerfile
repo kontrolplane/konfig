@@ -10,8 +10,13 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o agent ./cmd/agent
 
 # debian-slim ships the SysV `service` command, so service resources work;
-# alpine has no init/service manager.
+# alpine has no init/service manager. ca-certificates lets the archive resource
+# (and any HTTPS fetch) verify TLS; git backs the git resource.
 FROM debian:bookworm-slim
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates git \
+  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace/agent/
 
