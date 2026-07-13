@@ -71,13 +71,40 @@ type Controlplane struct {
 	// itself produces a state result) cannot spin into a runaway loop.
 	reactorMu    sync.Mutex
 	reactorFired map[string]time.Time
+
+	// lastDispatched remembers the last source-resolved desired state sent to
+	// each agent, so a partial converge can diff against it and dispatch only the
+	// changed requisite closure. In-memory only: on restart it is empty, so the
+	// next converge sends the full state and repopulates it.
+	dispatchMu     sync.Mutex
+	lastDispatched map[string]types.DesiredState
 }
+
+// dispatchMode selects how much of an agent's desired state a converge sends and
+// how the agent treats it.
+type dispatchMode int
+
+const (
+	// dispatchFull sends the whole state and has the agent check every resource.
+	// Used where a converge must do real work now: the drift check, a reactor
+	// firing, an explicit operator converge.
+	dispatchFull dispatchMode = iota
+	// dispatchFast sends the whole state but lets the agent skip the check pass
+	// when it already converged this exact state clean. Used for reconnect /
+	// heartbeat re-dispatches.
+	dispatchFast
+	// dispatchPartial sends only the resources that changed since the last
+	// dispatch, plus their requisite closure. Used for config-change dispatches
+	// (a manual apply, a profile converge).
+	dispatchPartial
+)
 
 // NewControlplane creates a controlplane backed by the given storage and message bus.
 func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *Controlplane {
 	return &Controlplane{
-		storage:    store,
-		messageBus: messageBus,
+		storage:        store,
+		messageBus:     messageBus,
+		lastDispatched: map[string]types.DesiredState{},
 	}
 }
 
@@ -487,8 +514,8 @@ func (cp *Controlplane) fireReactor(reactor types.Reactor, event *types.Event) {
 			return
 		}
 		log.Printf("Reactor %q converging %s on %s.%s", reactor.Name, event.AgentID, event.Category, event.Name)
-		// A reactor fires to fix something now, so it must not be skippable.
-		cp.converge(event.AgentID, false)
+		// A reactor fires to fix something now, so it must do the full check pass.
+		cp.converge(event.AgentID, dispatchFull)
 
 	case types.ReactorActionRun:
 		if event.AgentID == "" || !cp.allowReactorFire(reactor.Id.String(), event.AgentID) {
@@ -583,7 +610,7 @@ func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
 	// A registration means the agent (re)connected: re-issue its desired state.
 	// Fast: a reconnect with unchanged state is a no-op the agent can skip; the
 	// drift check catches anything that changed while it was gone.
-	cp.converge(agent.ID, true)
+	cp.converge(agent.ID, dispatchFast)
 }
 
 func (cp *Controlplane) handleHeartbeat(message *types.Message) {
@@ -630,7 +657,7 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 		// full-passes anyway) or on the controlplane rediscovering a still-running
 		// agent after its own restart (state identical → the agent skips, avoiding
 		// a fleet-wide check storm).
-		cp.converge(agent.ID, true)
+		cp.converge(agent.ID, dispatchFast)
 	}
 }
 
@@ -670,11 +697,9 @@ func factsFromPayload(payload map[string]interface{}) map[string]string {
 
 // converge re-dispatches the agent's effective desired state; applying it is
 // idempotent on the agent, so unchanged resources report "unchanged".
-// fast, when true, lets the agent skip the check pass if this exact desired
-// state already converged clean (a redundant reconnect/heartbeat re-dispatch).
-// It must be false for any converge that has to do real work now — the periodic
-// drift check, a reactor firing, an explicit operator converge.
-func (cp *Controlplane) converge(agentID string, fast bool) {
+// mode selects how the agent's desired state is dispatched (full / fast / partial);
+// see dispatchMode.
+func (cp *Controlplane) converge(agentID string, mode dispatchMode) {
 
 	agent, err := cp.storage.GetAgent(agentID)
 	if err != nil {
@@ -684,7 +709,7 @@ func (cp *Controlplane) converge(agentID string, fast bool) {
 
 	state := cp.computeDesiredState(agent)
 
-	cp.dispatchDesiredState(agentID, state, fast)
+	cp.dispatchDesiredState(agentID, state, mode)
 }
 
 // stateSource is one layer of an agent's effective desired state, tagged with
@@ -881,23 +906,60 @@ func (cp *Controlplane) valueFor(agent *types.Agent) map[string]string {
 	return merged
 }
 
-// dispatchDesiredState sends the whole desired state to the agent as a single
-// state run, so the agent can order the resources by their requisites and
-// propagate change between them (a watch restarting a service). It returns the
-// created task, or nil when there is nothing to apply or dispatch failed.
-func (cp *Controlplane) dispatchDesiredState(agentID string, state types.DesiredState, fast bool) []*types.Task {
+// dispatchDesiredState sends an agent's desired state as a single state run, so
+// the agent can order the resources by their requisites and propagate change
+// between them (a watch restarting a service). The mode selects how much is sent
+// (see dispatchMode). It returns the created task, or nil when there is nothing
+// to send or dispatch failed.
+func (cp *Controlplane) dispatchDesiredState(agentID string, state types.DesiredState, mode dispatchMode) []*types.Task {
 
-	if state.IsEmpty() {
+	// Resolve konfig:// sources up front so the state we track as the baseline
+	// carries source_hash — a changed artifact then reads as a changed resource
+	// in the next partial diff. (dispatchStateRun resolves again; it is idempotent
+	// and a no-op when there are no sources.)
+	cp.resolveFileSources(agentID, &state)
+
+	previous, hadPrevious := cp.getLastDispatched(agentID)
+	cp.setLastDispatched(agentID, state)
+
+	toSend := state
+	if mode == dispatchPartial && hadPrevious {
+		// Only the resources that changed since the last dispatch, plus their
+		// requisite closure. With no baseline (first dispatch, or after a restart)
+		// we fall through and send the full state.
+		toSend = targeting.PartialState(previous, state)
+	}
+
+	if toSend.IsEmpty() {
 		return []*types.Task{}
 	}
 
-	task, err := cp.dispatchStateRun(agentID, "", state, false, fast)
+	task, err := cp.dispatchStateRun(agentID, "", toSend, false, mode == dispatchFast)
 	if err != nil {
 		log.Printf("Failed to dispatch state run to agent %s: %v", agentID, err)
 		return []*types.Task{}
 	}
 
 	return []*types.Task{task}
+}
+
+func (cp *Controlplane) getLastDispatched(agentID string) (types.DesiredState, bool) {
+	cp.dispatchMu.Lock()
+	defer cp.dispatchMu.Unlock()
+	state, ok := cp.lastDispatched[agentID]
+	return state, ok
+}
+
+func (cp *Controlplane) setLastDispatched(agentID string, state types.DesiredState) {
+	cp.dispatchMu.Lock()
+	defer cp.dispatchMu.Unlock()
+	cp.lastDispatched[agentID] = state
+}
+
+func (cp *Controlplane) forgetLastDispatched(agentID string) {
+	cp.dispatchMu.Lock()
+	defer cp.dispatchMu.Unlock()
+	delete(cp.lastDispatched, agentID)
 }
 
 // dispatchStateRun sends a state task carrying the whole desired state. When
@@ -1011,8 +1073,8 @@ func (cp *Controlplane) watchDrift() {
 		for _, agent := range agents {
 			if agent.Status == types.AgentStatusOnline {
 				// The drift check's whole job is catching out-of-band drift, so it
-				// always does the full check pass (never fast).
-				cp.converge(agent.ID, false)
+				// always does the full check pass (never fast, never partial).
+				cp.converge(agent.ID, dispatchFull)
 			}
 		}
 	}
@@ -1162,8 +1224,8 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A manual apply is an explicit operator action: never skip it.
-	tasks := cp.dispatchDesiredState(agentID, state, false)
+	// A manual apply pushes new config: send only the changed requisite closure.
+	tasks := cp.dispatchDesiredState(agentID, state, dispatchPartial)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(tasks)
@@ -1217,6 +1279,7 @@ func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cp.forgetLastDispatched(agentID)
 	cp.emitEvent("agent", "deregistered", agentID, orgID, nil)
 
 	w.WriteHeader(http.StatusNoContent)
@@ -1490,8 +1553,9 @@ func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 
-		// An explicit operator converge should do real work, not be skipped.
-		cp.converge(agent.ID, false)
+		// A profile converge propagates a config change: send only the changed
+		// requisite closure. The drift check (full) remains the drift backstop.
+		cp.converge(agent.ID, dispatchPartial)
 		converged++
 	}
 
