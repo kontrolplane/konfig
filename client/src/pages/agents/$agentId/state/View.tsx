@@ -12,7 +12,6 @@ import {
   Users,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Link } from '@tanstack/react-router'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -29,33 +28,19 @@ interface Row {
   body?: string
 }
 
-const linkClass = 'font-medium text-foreground hover:underline'
+const nameClass = 'font-medium text-foreground'
 
-// A muted label naming the layer a resource came from: the profile and/or
-// module are clickable, so the profile → module → manual-apply chain that
-// produced this resource is navigable instead of implicit.
+// A muted label naming the layer a resource came from: the profile → module →
+// manual-apply chain that produced this resource. Profiles and modules are
+// managed in the git source, so the names are shown but not linked.
 function SourceLabel({ source }: { source?: ResourceSource }) {
   if (!source) return null
 
   if (source.origin === 'module' && source.module_id) {
     return (
       <span className="text-xs text-muted-foreground">
-        from module{' '}
-        <Link to="/modules/$moduleId" params={{ moduleId: source.module_id }} className={linkClass}>
-          {source.module_name}
-        </Link>{' '}
-        via profile{' '}
-        {source.profile_id ? (
-          <Link
-            to="/profiles/$profileId"
-            params={{ profileId: source.profile_id }}
-            className={linkClass}
-          >
-            {source.profile_name}
-          </Link>
-        ) : (
-          source.profile_name
-        )}
+        from module <span className={nameClass}>{source.module_name}</span> via profile{' '}
+        <span className={nameClass}>{source.profile_name}</span>
       </span>
     )
   }
@@ -63,14 +48,7 @@ function SourceLabel({ source }: { source?: ResourceSource }) {
   if (source.origin === 'profile' && source.profile_id) {
     return (
       <span className="text-xs text-muted-foreground">
-        from profile{' '}
-        <Link
-          to="/profiles/$profileId"
-          params={{ profileId: source.profile_id }}
-          className={linkClass}
-        >
-          {source.profile_name}
-        </Link>
+        from profile <span className={nameClass}>{source.profile_name}</span>
       </span>
     )
   }

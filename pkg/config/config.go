@@ -14,9 +14,6 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-// FormatHCL is the only supported configuration format.
-const FormatHCL = "hcl"
-
 const (
 	defaultPackageEnsure = "present"
 	defaultServiceEnsure = "running"

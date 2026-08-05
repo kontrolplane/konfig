@@ -89,20 +89,15 @@ Cron-triggered runs and orchestrations. See [Scheduling](orchestration.md#schedu
 
 ## Configuration (org-scoped)
 
-Profiles, values, and modules that define desired agent state.
+Profiles, values, and modules that define desired agent state. These are **read-only** over the API: they are declared in a `konfig.hcl` manifest in the org's [git source](file-store.md#git-source-config-as-code) and reconciled by the controlplane. There are no create/update/delete endpoints.
 
 | Method | Path | Resource |
 |--------|------|----------|
-| `GET`/`POST` | `/profiles` | [Profiles](profiles-values-modules.md) |
-| `GET`/`PATCH`/`DELETE` | `/profiles/{id}` | |
-| `GET` | `/profiles/{id}/agents` | Agents the profile currently matches |
+| `GET` | `/profiles` | [Profiles](profiles-values-modules.md) |
 | `POST` | `/profiles/{id}/converge` | Converge matching agents now |
 | `POST` | `/profiles/{id}/test` | Dry-run on matching agents |
-| `GET`/`POST` | `/values` | Values |
-| `GET`/`PATCH`/`DELETE` | `/values/{id}` | |
-| `GET` | `/values/{id}/agents` | Agents the value currently matches |
-| `GET`/`POST` | `/modules` | Modules |
-| `GET`/`PATCH`/`DELETE` | `/modules/{id}` | |
+| `GET` | `/values` | Values |
+| `GET` | `/modules` | Modules |
 
 ## File store & git source (org-scoped)
 

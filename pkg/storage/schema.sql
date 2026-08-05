@@ -123,7 +123,6 @@ CREATE TABLE IF NOT EXISTS profiles (
     organisation_id UUID NOT NULL REFERENCES organisations(id),
     name            VARCHAR NOT NULL,
     selector        JSONB NOT NULL DEFAULT '{"requirements":[]}',
-    format          TEXT NOT NULL,
     document        TEXT NOT NULL,
     priority        INTEGER NOT NULL DEFAULT 0,
     created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -156,7 +155,6 @@ CREATE TABLE IF NOT EXISTS modules (
     id              UUID DEFAULT gen_random_uuid(),
     organisation_id UUID NOT NULL REFERENCES organisations(id),
     name            VARCHAR NOT NULL,
-    format          TEXT NOT NULL,
     document        TEXT NOT NULL,
     parameters      JSONB NOT NULL DEFAULT '[]',
     created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -167,6 +165,11 @@ CREATE TABLE IF NOT EXISTS modules (
 );
 
 CREATE INDEX IF NOT EXISTS modules_organisation_id_idx ON modules (organisation_id);
+
+-- HCL is the only config format, so the `format` column was dropped. Remove it
+-- from databases created before that change.
+ALTER TABLE profiles DROP COLUMN IF EXISTS format;
+ALTER TABLE modules DROP COLUMN IF EXISTS format;
 
 -- Files: the org file store. A `file` resource references an entry with
 -- source = "konfig://<name>"; the controlplane inlines the content at dispatch.

@@ -39,7 +39,6 @@ type Profile struct {
 	OrganisationId uuid.UUID `json:"-"`
 	Name           string    `json:"name"`
 	Selector       Selector  `json:"selector"`
-	Format         string    `json:"format"`
 	Document       string    `json:"document"`
 	Includes       []Include `json:"includes"`
 	Priority       int       `json:"priority"`

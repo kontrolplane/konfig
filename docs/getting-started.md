@@ -73,7 +73,30 @@ curl localhost:10720/agents/<agent-id>/tasks   # task history
 
 You should see your `motd` resource in the state, and an entry in the task history for the apply.
 
-## 3. Run a command across the fleet
+## 3. Manage the fleet from git (the real workflow)
+
+Applying to one agent by id is the taste. The way you actually run konfig is **config as code**: an org points at a git repo, and the controlplane reconciles every agent to match it. Config is reviewed in a PR, not pushed by hand — and profiles, values, and modules are managed *only* this way, so there is one source of truth.
+
+A repo has a `konfig.hcl` manifest plus a `files/` directory. There's a copyable example at [kontrolplane/konfig-state](https://github.com/kontrolplane/konfig-state):
+
+```
+konfig.hcl                    # profile / value / module blocks — what runs where
+profiles/baseline.hcl         # a profile's resources (document = "profiles/baseline.hcl")
+modules/ssh-hardening.hcl     # a reusable module
+files/traefik/traefik.yml     # file-store content (source = "konfig://traefik/traefik.yml")
+```
+
+Point your org at it and sync:
+
+```sh
+konfig git-source set https://github.com/<you>/config.git main
+konfig git-source sync        # or wait for the 2-minute poll loop
+konfig git-source             # last sha, last sync, any parse error
+```
+
+A `profile` applies its document to every agent its **selector** matches (by fact, e.g. `role = web`). Edit the repo, merge, sync — the change rolls out; remove a block and the next sync deletes it. See [Profiles, values & modules](profiles-values-modules.md) for the manifest syntax and [File store & git source](file-store.md) for how content and reconciliation work.
+
+## 4. Run a command across the fleet
 
 Instead of targeting one agent by id, you can select agents by their facts (`key=value` labels) and fan the command out over NATS:
 
@@ -85,7 +108,7 @@ This runs `uptime` on every agent whose facts include `role=web` and returns the
 
 See the [CLI reference](cli.md) for the full command set, and [Configuration & resources](configuration.md) for everything you can declare.
 
-## 4. Onboard an agent onto a host (optional)
+## 5. Onboard an agent onto a host (optional)
 
 The Compose stack ships one agent that registers itself, so you don't need this to finish the walkthrough. To bring up an agent on a real host, run the installer with your NATS URL and enrolment token. It downloads the agent binary for the host's OS/arch, installs a `konfig-agent` systemd service, and starts it. The agent opens a single outbound NATS connection and needs no inbound ports.
 

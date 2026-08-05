@@ -1,10 +1,7 @@
-import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { Database, Plus } from 'lucide-react'
-import { useAuth } from '@/lib/auth'
-import { isManager, type Value, type Requirement } from '@/lib/api/types'
+import { Database } from 'lucide-react'
+import { type Value, type Requirement } from '@/lib/api/types'
 import { valuesQuery } from '@/lib/queries/values'
-import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
@@ -29,22 +26,13 @@ function selectorSummary(value: Value): string {
 }
 
 export function View() {
-  const { account } = useAuth()
-  const manager = isManager(account?.role)
   const { data: values, isLoading } = useQuery(valuesQuery())
 
   return (
     <div>
       <div className="mb-4 flex items-center justify-between">
         <h1 className="text-xl font-semibold">values</h1>
-        {manager && (
-          <Button size="sm" asChild>
-            <Link to="/values/new">
-              <Plus />
-              create value
-            </Link>
-          </Button>
-        )}
+        <p className="text-sm text-muted-foreground">managed in your git source</p>
       </div>
 
       <div className="overflow-hidden rounded-xl border bg-card">
@@ -77,7 +65,8 @@ export function View() {
                     <div className="space-y-1">
                       <p className="font-medium">no values yet</p>
                       <p className="text-sm text-muted-foreground">
-                        create one to expose key/value data to config templates by agent facts.
+                        declare values in your config repo's konfig.hcl; the controlplane
+                        syncs them here.
                       </p>
                     </div>
                   </div>
@@ -88,15 +77,7 @@ export function View() {
             {!isLoading &&
               values?.map((p) => (
                 <TableRow key={p.id}>
-                  <TableCell className="px-4 py-3">
-                    <Link
-                      to="/values/$valueId"
-                      params={{ valueId: p.id }}
-                      className="font-medium hover:underline"
-                    >
-                      {p.name}
-                    </Link>
-                  </TableCell>
+                  <TableCell className="px-4 py-3 font-medium">{p.name}</TableCell>
                   <TableCell className="px-4 py-3 text-muted-foreground">
                     <code className="text-xs">{selectorSummary(p)}</code>
                   </TableCell>

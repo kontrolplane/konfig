@@ -49,7 +49,7 @@ Artifact names may contain slashes, so a tree of config maps cleanly: `konfig://
 
 ## Git source: config as code
 
-Point an organisation at a git repository and the controlplane polls it, syncing the repo's `files/` directory into the file store. Artifacts are then PR-reviewed rather than pushed by hand.
+Point an organisation at a git repository and the controlplane polls it, reconciling the org to match the repo. This is **the** way to manage config: [profiles, values, and modules](profiles-values-modules.md) are declared in the repo and are read-only over the API and web UI. Config is PR-reviewed, not pushed by hand.
 
 ```sh
 konfig git-source set https://github.com/acme/config.git main
@@ -57,21 +57,28 @@ konfig git-source sync        # trigger now, or wait for the poll loop
 konfig git-source             # show status (last sha, last sync, errors)
 ```
 
-Each file under `files/` becomes an artifact keyed by its path relative to `files/`:
+A repo has two parts — a `konfig.hcl` **manifest** and a `files/` directory:
 
 ```
 config.git
+├── konfig.hcl                  # profile / value / module blocks (the manifest)
+├── profiles/web.hcl            # a profile's document, referenced by document = "..."
+├── modules/motd.hcl            # a module's document
 └── files/
-    ├── traefik.yml              →  konfig://traefik.yml
+    ├── traefik.yml             →  konfig://traefik.yml
     └── traefik/
-        └── dynamic/routers.yml  →  konfig://traefik/dynamic/routers.yml
+        └── dynamic/routers.yml →  konfig://traefik/dynamic/routers.yml
 ```
+
+The `konfig.hcl` manifest declares the org's profiles, values, and modules; see [Profiles, values & modules](profiles-values-modules.md) for the block syntax. Each `file`/`module` `document = "..."` points at another `.hcl` file in the repo, kept in its own file so it stays syntax-highlighted and is rendered per agent at converge time. Everything under `files/` becomes a file-store artifact keyed by its path relative to `files/`. A copyable example repo lives at [kontrolplane/konfig-state](https://github.com/kontrolplane/konfig-state).
 
 ### Behaviour and limits
 
 - **Poll-based**: the controlplane clones and syncs on an interval; there is no webhook yet.
-- **Additive**: files removed from the repo are not pruned from the store.
-- **`files/` only**: profiles and modules are not synced from git (they carry selectors/parameters that need a manifest format).
+- **Authoritative for config**: on each sync the org's profiles/values/modules are reconciled to match `konfig.hcl` — created, updated, and **deleted** to match. Remove a block from the manifest and the next sync removes it from the org.
+- **Safe on a broken manifest**: a `konfig.hcl` that fails to parse records an error (visible in `konfig git-source`) and leaves existing config untouched — it never wipes on a parse failure.
+- **A missing `konfig.hcl` is files-only**: a repo with no manifest syncs `files/` and leaves profiles/values/modules alone (backward compatible).
+- **Additive for files**: files removed from the repo are not pruned from the store.
 - **Private repos**: supply credentials in the repository URL.
 
 ## Ceiling

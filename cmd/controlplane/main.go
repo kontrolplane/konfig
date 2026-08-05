@@ -240,27 +240,14 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/agents/{id}/teams", handlers.GetAgentTeams(db)).Methods("GET")
 	protected.HandleFunc("/agents/{id}/teams", handlers.SetAgentTeams(db)).Methods("PUT")
 
+	// Profiles, values, and modules are read-only over the API: they are managed
+	// as code in a git source (konfig.hcl) and reconciled by the controlplane.
+	// Listing is enough to inspect what synced; the git repo is the detail view.
 	protected.HandleFunc("/profiles", handlers.ListProfiles(db)).Methods("GET")
-	protected.HandleFunc("/profiles", handlers.CreateProfile(db)).Methods("POST")
-	protected.HandleFunc("/profiles/{id}", handlers.GetProfile(db)).Methods("GET")
-	protected.HandleFunc("/profiles/{id}", handlers.UpdateProfile(db)).Methods("PATCH")
-	protected.HandleFunc("/profiles/{id}", handlers.DeleteProfile(db)).Methods("DELETE")
-	protected.HandleFunc("/profiles/{id}/agents", cp.listProfileAgents).Methods("GET")
 	protected.HandleFunc("/profiles/{id}/converge", cp.convergeProfile).Methods("POST")
 	protected.HandleFunc("/profiles/{id}/test", cp.testProfile).Methods("POST")
-
 	protected.HandleFunc("/values", handlers.ListValues(db)).Methods("GET")
-	protected.HandleFunc("/values", handlers.CreateValue(db)).Methods("POST")
-	protected.HandleFunc("/values/{id}", handlers.GetValue(db)).Methods("GET")
-	protected.HandleFunc("/values/{id}", handlers.UpdateValue(db)).Methods("PATCH")
-	protected.HandleFunc("/values/{id}", handlers.DeleteValue(db)).Methods("DELETE")
-	protected.HandleFunc("/values/{id}/agents", cp.listValueAgents).Methods("GET")
-
 	protected.HandleFunc("/modules", handlers.ListModules(db)).Methods("GET")
-	protected.HandleFunc("/modules", handlers.CreateModule(db)).Methods("POST")
-	protected.HandleFunc("/modules/{id}", handlers.GetModule(db)).Methods("GET")
-	protected.HandleFunc("/modules/{id}", handlers.UpdateModule(db)).Methods("PATCH")
-	protected.HandleFunc("/modules/{id}", handlers.DeleteModule(db)).Methods("DELETE")
 
 	protected.HandleFunc("/files", handlers.ListFiles(db)).Methods("GET")
 	protected.HandleFunc("/files/{name:.+}", handlers.GetFile(db)).Methods("GET")
@@ -1409,77 +1396,6 @@ func (cp *Controlplane) getAgentProfiles(w http.ResponseWriter, r *http.Request)
 			if targeting.Matches(agent.Facts, profile.Selector) {
 				matched = append(matched, profile)
 			}
-		}
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(matched)
-}
-
-// listProfileAgents returns the agents in the caller's organisation whose facts
-// currently match the given profile's selector.
-func (cp *Controlplane) listProfileAgents(w http.ResponseWriter, r *http.Request) {
-
-	organisationID := middlewares.GetOrganisationIdentifier(r.Context())
-
-	profileID, err := uuid.Parse(mux.Vars(r)["id"])
-	if err != nil {
-		http.Error(w, "invalid profile id", http.StatusBadRequest)
-		return
-	}
-
-	profile, err := queries.GetProfile(cp.authDB, profileID, organisationID)
-	if err != nil {
-		http.Error(w, "profile not found", http.StatusNotFound)
-		return
-	}
-
-	agents, err := cp.storage.ListAgents()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	matched := []*types.Agent{}
-	for _, agent := range agents {
-		if agent.OrganisationID == organisationID && targeting.Matches(agent.Facts, profile.Selector) {
-			matched = append(matched, agent)
-		}
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(matched)
-}
-
-// listValueAgents returns the agents in the caller's organisation whose facts
-// currently match the value's selector, so the value edit page can show (and
-// link to) the agents its data reaches. Mirrors listProfileAgents.
-func (cp *Controlplane) listValueAgents(w http.ResponseWriter, r *http.Request) {
-
-	organisationID := middlewares.GetOrganisationIdentifier(r.Context())
-
-	valueID, err := uuid.Parse(mux.Vars(r)["id"])
-	if err != nil {
-		http.Error(w, "invalid value id", http.StatusBadRequest)
-		return
-	}
-
-	value, err := queries.GetValue(cp.authDB, valueID, organisationID)
-	if err != nil {
-		http.Error(w, "value not found", http.StatusNotFound)
-		return
-	}
-
-	agents, err := cp.storage.ListAgents()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	matched := []*types.Agent{}
-	for _, agent := range agents {
-		if agent.OrganisationID == organisationID && targeting.Matches(agent.Facts, value.Selector) {
-			matched = append(matched, agent)
 		}
 	}
 

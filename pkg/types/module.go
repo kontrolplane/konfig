@@ -21,7 +21,6 @@ type Module struct {
 	Id             uuid.UUID         `json:"id"`
 	OrganisationId uuid.UUID         `json:"-"`
 	Name           string            `json:"name"`
-	Format         string            `json:"format"`
 	Document       string            `json:"document"`
 	Parameters     []ModuleParameter `json:"parameters"`
 	CreatedAt      time.Time         `json:"created_at"`

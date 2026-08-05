@@ -14,7 +14,6 @@ import (
 type CreateModuleParams struct {
 	OrganisationId uuid.UUID
 	Name           string
-	Format         string
 	Document       string
 	Parameters     []types.ModuleParameter
 }
@@ -23,10 +22,9 @@ const createModuleQuery = `
 INSERT INTO modules (
 	organisation_id,
 	name,
-	format,
 	document,
 	parameters
-) VALUES ($1, $2, $3, $4, $5)
+) VALUES ($1, $2, $3, $4)
 RETURNING id;
 `
 
@@ -42,7 +40,6 @@ func CreateModule(db *sql.DB, args CreateModuleParams) (uuid.UUID, error) {
 	err = db.QueryRow(createModuleQuery,
 		args.OrganisationId,
 		args.Name,
-		args.Format,
 		args.Document,
 		parameters,
 	).Scan(&id)
@@ -62,27 +59,8 @@ func marshalParameters(parameters []types.ModuleParameter) ([]byte, error) {
 	return json.Marshal(parameters)
 }
 
-const getModuleQuery = `
-SELECT id, organisation_id, name, format, document, parameters, created_at, updated_at
-FROM modules
-WHERE id = $1 AND organisation_id = $2
-LIMIT 1;
-`
-
-// GetModule returns the module with the given id within the organisation.
-func GetModule(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.Module, error) {
-
-	row := db.QueryRow(getModuleQuery, id, organisationId)
-
-	module, err := scanModule(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return types.Module{}, fmt.Errorf("module not found")
-	}
-	return module, err
-}
-
 const getModuleByNameQuery = `
-SELECT id, organisation_id, name, format, document, parameters, created_at, updated_at
+SELECT id, organisation_id, name, document, parameters, created_at, updated_at
 FROM modules
 WHERE organisation_id = $1 AND name = $2
 LIMIT 1;
@@ -101,7 +79,7 @@ func GetModuleByName(db *sql.DB, organisationId uuid.UUID, name string) (types.M
 }
 
 const listModulesQuery = `
-SELECT id, organisation_id, name, format, document, parameters, created_at, updated_at
+SELECT id, organisation_id, name, document, parameters, created_at, updated_at
 FROM modules
 WHERE organisation_id = $1
 ORDER BY name ASC;
@@ -131,7 +109,6 @@ func ListModules(db *sql.DB, organisationId uuid.UUID) ([]types.Module, error) {
 // UpdateModuleParams carries the fields a module update can change.
 type UpdateModuleParams struct {
 	Name       string
-	Format     string
 	Document   string
 	Parameters []types.ModuleParameter
 }
@@ -139,9 +116,8 @@ type UpdateModuleParams struct {
 const updateModuleQuery = `
 UPDATE modules
 SET name = $3,
-    format = $4,
-    document = $5,
-    parameters = $6,
+    document = $4,
+    parameters = $5,
     updated_at = CURRENT_TIMESTAMP
 WHERE id = $1 AND organisation_id = $2;
 `
@@ -158,7 +134,6 @@ func UpdateModule(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args Updat
 		id,
 		organisationId,
 		args.Name,
-		args.Format,
 		args.Document,
 		parameters,
 	)
@@ -201,7 +176,6 @@ func scanModule(row rowScanner) (types.Module, error) {
 		&module.Id,
 		&module.OrganisationId,
 		&module.Name,
-		&module.Format,
 		&module.Document,
 		&parameters,
 		&module.CreatedAt,

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/types"
 
@@ -91,8 +92,156 @@ func (cp *Controlplane) syncGitSource(source types.GitSource) (string, error) {
 		}
 	}
 
-	log.Printf("git sync for org %s: %d files at %s", source.OrganisationId, len(uploads), sha[:min(7, len(sha))])
+	// Reconcile the org's profiles/values/modules to match konfig.hcl. Parsing
+	// happens before any delete, so a broken manifest records an error and
+	// leaves existing config untouched rather than wiping it.
+	manifest, found, err := config.ParseManifest(dir)
+	if err != nil {
+		return sha, fmt.Errorf("parsing %s: %w", config.ManifestFile, err)
+	}
+	if found {
+		if err := cp.reconcileManifest(source.OrganisationId, manifest); err != nil {
+			return sha, err
+		}
+	}
+
+	log.Printf("git sync for org %s: %d files, %d profiles at %s", source.OrganisationId, len(uploads), len(manifest.Profiles), sha[:min(7, len(sha))])
 	return sha, nil
+}
+
+// reconcileDeletes returns the ids of existing entries (keyed by name) that the
+// manifest no longer declares — the ones to delete so git stays authoritative.
+// This is the one dangerous step, so it is pure and unit-tested.
+func reconcileDeletes(existing map[string]uuid.UUID, declared map[string]bool) []uuid.UUID {
+	var deletes []uuid.UUID
+	for name, id := range existing {
+		if !declared[name] {
+			deletes = append(deletes, id)
+		}
+	}
+	return deletes
+}
+
+// reconcileManifest makes the org's profiles, values, and modules match the
+// manifest: upsert by name, then delete any DB entry the manifest no longer
+// declares. Git is authoritative, so this is the only writer of these objects.
+func (cp *Controlplane) reconcileManifest(org uuid.UUID, manifest config.Manifest) error {
+
+	if err := cp.reconcileProfiles(org, manifest.Profiles); err != nil {
+		return err
+	}
+	if err := cp.reconcileValues(org, manifest.Values); err != nil {
+		return err
+	}
+	return cp.reconcileModules(org, manifest.Modules)
+}
+
+func (cp *Controlplane) reconcileProfiles(org uuid.UUID, desired []types.Profile) error {
+
+	existing, err := queries.ListProfiles(cp.authDB, org)
+	if err != nil {
+		return err
+	}
+	ids := map[string]uuid.UUID{}
+	for _, p := range existing {
+		ids[p.Name] = p.Id
+	}
+
+	declared := map[string]bool{}
+	for _, p := range desired {
+		declared[p.Name] = true
+		if id, ok := ids[p.Name]; ok {
+			err = queries.UpdateProfile(cp.authDB, id, org, queries.UpdateProfileParams{
+				Name: p.Name, Selector: p.Selector, Document: p.Document, Includes: p.Includes, Priority: p.Priority,
+			})
+		} else {
+			_, err = queries.CreateProfile(cp.authDB, queries.CreateProfileParams{
+				OrganisationId: org, Name: p.Name, Selector: p.Selector, Document: p.Document, Includes: p.Includes, Priority: p.Priority,
+			})
+		}
+		if err != nil {
+			return fmt.Errorf("profile %q: %w", p.Name, err)
+		}
+	}
+
+	for _, id := range reconcileDeletes(ids, declared) {
+		if err := queries.DeleteProfile(cp.authDB, id, org); err != nil {
+			return fmt.Errorf("deleting profile %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
+func (cp *Controlplane) reconcileValues(org uuid.UUID, desired []types.Value) error {
+
+	existing, err := queries.ListValues(cp.authDB, org)
+	if err != nil {
+		return err
+	}
+	ids := map[string]uuid.UUID{}
+	for _, v := range existing {
+		ids[v.Name] = v.Id
+	}
+
+	declared := map[string]bool{}
+	for _, v := range desired {
+		declared[v.Name] = true
+		if id, ok := ids[v.Name]; ok {
+			err = queries.UpdateValue(cp.authDB, id, org, queries.UpdateValueParams{
+				Name: v.Name, Selector: v.Selector, Data: v.Data, Priority: v.Priority,
+			})
+		} else {
+			_, err = queries.CreateValue(cp.authDB, queries.CreateValueParams{
+				OrganisationId: org, Name: v.Name, Selector: v.Selector, Data: v.Data, Priority: v.Priority,
+			})
+		}
+		if err != nil {
+			return fmt.Errorf("value %q: %w", v.Name, err)
+		}
+	}
+
+	for _, id := range reconcileDeletes(ids, declared) {
+		if err := queries.DeleteValue(cp.authDB, id, org); err != nil {
+			return fmt.Errorf("deleting value %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
+func (cp *Controlplane) reconcileModules(org uuid.UUID, desired []types.Module) error {
+
+	existing, err := queries.ListModules(cp.authDB, org)
+	if err != nil {
+		return err
+	}
+	ids := map[string]uuid.UUID{}
+	for _, m := range existing {
+		ids[m.Name] = m.Id
+	}
+
+	declared := map[string]bool{}
+	for _, m := range desired {
+		declared[m.Name] = true
+		if id, ok := ids[m.Name]; ok {
+			err = queries.UpdateModule(cp.authDB, id, org, queries.UpdateModuleParams{
+				Name: m.Name, Document: m.Document, Parameters: m.Parameters,
+			})
+		} else {
+			_, err = queries.CreateModule(cp.authDB, queries.CreateModuleParams{
+				OrganisationId: org, Name: m.Name, Document: m.Document, Parameters: m.Parameters,
+			})
+		}
+		if err != nil {
+			return fmt.Errorf("module %q: %w", m.Name, err)
+		}
+	}
+
+	for _, id := range reconcileDeletes(ids, declared) {
+		if err := queries.DeleteModule(cp.authDB, id, org); err != nil {
+			return fmt.Errorf("deleting module %s: %w", id, err)
+		}
+	}
+	return nil
 }
 
 // gatherFiles walks a repo's files/ directory and returns one upload per file,

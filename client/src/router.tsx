@@ -18,12 +18,11 @@ import { View as AgentState } from '@/pages/agents/$agentId/state/View'
 import { View as AgentApply } from '@/pages/agents/$agentId/apply/View'
 import { View as AgentRun } from '@/pages/agents/$agentId/run/View'
 import { View as AgentSettings } from '@/pages/agents/$agentId/settings/View'
+// Profiles, values, and modules are read-only in the UI: they are managed as
+// code in a git source and reconciled by the controlplane. Only list views.
 import { View as ProfilesView } from '@/pages/profiles/View'
-import { View as ProfileEditView } from '@/pages/profiles/Edit'
 import { View as ValuesView } from '@/pages/values/View'
-import { View as ValueEditView } from '@/pages/values/Edit'
 import { View as ModulesView } from '@/pages/modules/View'
-import { View as ModuleEditView } from '@/pages/modules/Edit'
 import { View as ReactorsView } from '@/pages/reactors/View'
 import { View as ReactorEditView } from '@/pages/reactors/Edit'
 import { View as OrchestrationsView } from '@/pages/orchestrations/View'
@@ -139,45 +138,15 @@ const profilesRoute = createRoute({
   path: '/profiles',
   component: ProfilesView,
 })
-const profileNewRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/profiles/new',
-  component: ProfileEditView,
-})
-const profileEditRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/profiles/$profileId',
-  component: ProfileEditView,
-})
 const valuesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/values',
   component: ValuesView,
 })
-const valueNewRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/values/new',
-  component: ValueEditView,
-})
-const valueEditRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/values/$valueId',
-  component: ValueEditView,
-})
 const modulesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/modules',
   component: ModulesView,
-})
-const moduleNewRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/modules/new',
-  component: ModuleEditView,
-})
-const moduleEditRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/modules/$moduleId',
-  component: ModuleEditView,
 })
 const reactorsRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -303,14 +272,8 @@ const routeTree = rootRoute.addChildren([
       agentSettingsRoute,
     ]),
     profilesRoute,
-    profileNewRoute,
-    profileEditRoute,
     valuesRoute,
-    valueNewRoute,
-    valueEditRoute,
     modulesRoute,
-    moduleNewRoute,
-    moduleEditRoute,
     reactorsRoute,
     reactorNewRoute,
     reactorEditRoute,

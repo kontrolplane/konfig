@@ -95,13 +95,7 @@ export function View() {
           <ul>
             {profiles.map((p) => (
               <li key={p.id} className="flex items-center justify-between gap-4 px-4 py-2.5">
-                <Link
-                  to="/profiles/$profileId"
-                  params={{ profileId: p.id }}
-                  className="font-medium hover:underline"
-                >
-                  {p.name}
-                </Link>
+                <span className="font-medium">{p.name}</span>
                 <Badge variant="secondary">priority {p.priority}</Badge>
               </li>
             ))}

@@ -193,7 +193,6 @@ export interface Profile {
   id: string
   name: string
   selector: Selector
-  format: ApplyFormat
   document: string
   priority: number
   includes: Include[]
@@ -225,7 +224,6 @@ export interface ModuleParameter {
 export interface Module {
   id: string
   name: string
-  format: ApplyFormat
   document: string
   parameters: ModuleParameter[]
   created_at: string

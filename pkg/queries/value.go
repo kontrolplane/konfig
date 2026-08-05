@@ -3,7 +3,6 @@ package queries
 import (
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -56,25 +55,6 @@ func CreateValue(db *sql.DB, args CreateValueParams) (uuid.UUID, error) {
 	}
 
 	return id, nil
-}
-
-const getValueQuery = `
-SELECT id, organisation_id, name, selector, data, priority, created_at, updated_at
-FROM values
-WHERE id = $1 AND organisation_id = $2
-LIMIT 1;
-`
-
-// GetValue returns the value with the given id within the organisation.
-func GetValue(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.Value, error) {
-
-	row := db.QueryRow(getValueQuery, id, organisationId)
-
-	value, err := scanValue(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return types.Value{}, fmt.Errorf("value not found")
-	}
-	return value, err
 }
 
 const listValuesQuery = `

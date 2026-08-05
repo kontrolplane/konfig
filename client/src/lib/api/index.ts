@@ -8,8 +8,6 @@ import type {
   DesiredState,
   GitSource,
   Module,
-  ModuleParameter,
-  Include,
   Reactor,
   ReactorAction,
   Orchestration,
@@ -24,7 +22,6 @@ import type {
   Value,
   Profile,
   Role,
-  Selector,
   Task,
   Team,
   TeamRef,
@@ -159,81 +156,19 @@ export const api = {
       request<{ agent_token: string }>('/organisation/agent-token', { method: 'POST' }),
   },
 
-  // Profiles: named, org-scoped config documents applied to agents by a selector.
+  // Profiles: named, org-scoped config documents applied to agents by a
+  // selector. Read-only over the API. Managed as code in a git source.
   profiles: {
     list: () => request<Profile[]>('/profiles'),
-    get: (id: string) => request<Profile>(`/profiles/${encodeURIComponent(id)}`),
-    create: (body: {
-      name: string
-      selector: Selector
-      format: ApplyFormat
-      document: string
-      priority: number
-      includes: Include[]
-    }) => request<{ id: string }>('/profiles', { method: 'POST', body: JSON.stringify(body) }),
-    update: (
-      id: string,
-      body: {
-        name: string
-        selector: Selector
-        format: ApplyFormat
-        document: string
-        priority: number
-        includes: Include[]
-      },
-    ) =>
-      request<{ status: string }>(`/profiles/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify(body),
-      }),
-    remove: (id: string) =>
-      request<{ status: string }>(`/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    // Agents currently matching this profile (for an impact count).
-    agents: (id: string) => request<Agent[]>(`/profiles/${encodeURIComponent(id)}/agents`),
-    // Apply the profile to matching agents immediately.
-    converge: (id: string) =>
-      request<{ converged: number }>(`/profiles/${encodeURIComponent(id)}/converge`, {
-        method: 'POST',
-      }),
-    // Dry-run the profile on every matching online agent; returns a map of
-    // agent id -> the dispatched task id, each polled like any other task.
-    test: (id: string) =>
-      request<Record<string, string>>(`/profiles/${encodeURIComponent(id)}/test`, {
-        method: 'POST',
-      }),
   },
 
   // Values: org-scoped key/value data targeted at agents by a selector, merged
   // (highest priority wins) and exposed to config templates as value.<key>.
+  // Read-only over the API. Managed as code in a git source.
   values: {
     list: () => request<Value[]>('/values'),
-    get: (id: string) => request<Value>(`/values/${encodeURIComponent(id)}`),
-    create: (body: {
-      name: string
-      selector: Selector
-      data: Record<string, string>
-      priority: number
-    }) => request<{ id: string }>('/values', { method: 'POST', body: JSON.stringify(body) }),
-    update: (
-      id: string,
-      body: {
-        name: string
-        selector: Selector
-        data: Record<string, string>
-        priority: number
-      },
-    ) =>
-      request<{ status: string }>(`/values/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify(body),
-      }),
-    remove: (id: string) =>
-      request<{ status: string }>(`/values/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    // Agents currently matching this value's selector (impact list on the edit page).
-    agents: (id: string) => request<Agent[]>(`/values/${encodeURIComponent(id)}/agents`),
   },
 
-  // Modules: reusable, parameterized config bundles included into profiles.
   reactors: {
     list: () => request<Reactor[]>('/reactors'),
     get: (id: string) => request<Reactor>(`/reactors/${encodeURIComponent(id)}`),
@@ -312,30 +247,10 @@ export const api = {
       request<{ status: string }>(`/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
 
+  // Modules: reusable, parameterized config bundles included into profiles.
+  // Read-only over the API. Managed as code in a git source.
   modules: {
     list: () => request<Module[]>('/modules'),
-    get: (id: string) => request<Module>(`/modules/${encodeURIComponent(id)}`),
-    create: (body: {
-      name: string
-      format: ApplyFormat
-      document: string
-      parameters: ModuleParameter[]
-    }) => request<{ id: string }>('/modules', { method: 'POST', body: JSON.stringify(body) }),
-    update: (
-      id: string,
-      body: {
-        name: string
-        format: ApplyFormat
-        document: string
-        parameters: ModuleParameter[]
-      },
-    ) =>
-      request<{ status: string }>(`/modules/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify(body),
-      }),
-    remove: (id: string) =>
-      request<{ status: string }>(`/modules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
 
   // Files: the org file store. A `file` resource references an artifact with

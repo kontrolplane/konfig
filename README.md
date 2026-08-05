@@ -30,9 +30,10 @@ Applying this config **converges** each machine: konfig installs what is missing
 ## Highlights
 
 - **Declarative resources**. konfig converges each resource idempotently: `file`, `package`, `service`, `cmd`, `user`, `group`, `cron`, `git`, `archive`, `sysctl`, `mount`, `kernel_module`, `line_in_file`, `block_in_file`.
-- **Fact-based targeting**. [profiles](docs/profiles-values-modules.md) apply config to agents by selector. [values](docs/profiles-values-modules.md) and [modules](docs/profiles-values-modules.md) keep data and reusable bundles DRY.
+- **Config as code**. An org points at a [git repo](docs/file-store.md); the controlplane reconciles every agent to match it. [profiles, values, and modules](docs/profiles-values-modules.md) are declared in a `konfig.hcl` manifest and managed only in git — one source of truth, PR-reviewed.
+- **Fact-based targeting**. A [profile](docs/profiles-values-modules.md)'s selector applies config to agents by their facts; values and modules keep data and reusable bundles DRY.
 - **Fleet execution**. `konfig run --fact role=web command '...'` fans out over NATS with streaming results and rolling batches.
-- **File store and git source**. Ship file content by reference (`source = "konfig://..."`) and sync it from a [git repo](docs/file-store.md).
+- **File store**. Ship file content by reference (`source = "konfig://..."`); artifacts sync from the repo's `files/` directory.
 - **Requisites**. `require`, `watch`, and `onchanges` order a converge and trigger change-driven actions like service restarts.
 - **HCL config**, interpolated with the agent's facts and values (`content = "host ${hostname} in ${value.env}"`).
 - **One controlplane, three ways to use it**: a CLI, an HTTP API, and a web UI.

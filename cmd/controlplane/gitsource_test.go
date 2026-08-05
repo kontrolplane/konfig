@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestGatherFiles(t *testing.T) {
@@ -52,5 +54,28 @@ func TestGatherFilesNoDir(t *testing.T) {
 	}
 	if len(uploads) != 0 {
 		t.Fatalf("expected no uploads, got %d", len(uploads))
+	}
+}
+
+func TestReconcileDeletes(t *testing.T) {
+
+	web := uuid.New()
+	db := uuid.New()
+	existing := map[string]uuid.UUID{"web": web, "db": db}
+
+	// "web" is still declared, "db" is not: only "db" is deleted.
+	deletes := reconcileDeletes(existing, map[string]bool{"web": true})
+	if len(deletes) != 1 || deletes[0] != db {
+		t.Fatalf("expected only db (%s) deleted, got %v", db, deletes)
+	}
+
+	// Everything declared: nothing deleted.
+	if got := reconcileDeletes(existing, map[string]bool{"web": true, "db": true}); len(got) != 0 {
+		t.Fatalf("expected no deletes, got %v", got)
+	}
+
+	// Nothing declared (empty/absent manifest reconcile): all deleted.
+	if got := reconcileDeletes(existing, map[string]bool{}); len(got) != 2 {
+		t.Fatalf("expected both deleted, got %v", got)
 	}
 }

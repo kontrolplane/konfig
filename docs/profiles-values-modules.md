@@ -17,6 +17,12 @@ Two more concepts build on top:
 
 The flow in one line: you label agents with a fact (`role=web`) → a profile's selector (`role equals web`) matches those agents → the profile's config applies to each of them.
 
+## Managed in git
+
+Profiles, values, and modules are declared in a **git source**: a `konfig.hcl` manifest at the root of a repo the org points at (`konfig git-source set …`). The controlplane reconciles the org to match that repo on every sync — creating, updating, and deleting to match. They are **read-only** over the API and web UI; git is the single source of truth. See [File store & git source](file-store.md#git-source-config-as-code) for the repo layout and sync behaviour, and [kontrolplane/konfig-state](https://github.com/kontrolplane/konfig-state) for a copyable example.
+
+The blocks below show the manifest syntax. A profile's (and module's) `document` is a path to another `.hcl` file in the repo whose body is the config; `requirement`, `include`, and `parameter` are nested blocks.
+
 ## Facts
 
 A **fact** is something an agent reports about itself.
@@ -34,19 +40,22 @@ A **profile** is a named configuration document with a **selector** that targets
 
 At converge time the controlplane matches every profile's selector against each agent, renders and merges the matches in priority order, then layers the agent's manual `apply` on top.
 
-```jsonc
-// POST /profiles
-{
-  "name": "web servers",
-  "priority": 10,
-  "format": "hcl",
-  "selector": {
-    "requirements": [
-      { "fact": "role", "operator": "equals", "value": "web" }
-    ]
-  },
-  "document": "package \"traefik\" { ensure = \"present\" }"
+```hcl
+# konfig.hcl
+profile "web-servers" {
+  priority = 10
+  document = "profiles/web.hcl"        # a file in the repo; its body is the config
+  requirement {
+    fact     = "role"
+    operator = "equals"
+    value    = "web"
+  }
 }
+```
+
+```hcl
+# profiles/web.hcl — the profile's document
+package "traefik" { ensure = "present" }
 ```
 
 ### Selectors
@@ -68,13 +77,16 @@ A **value** is org-scoped data targeted at agents by a selector, exactly like a 
 
 Every value whose selector matches an agent is merged together (highest priority last). The merged result is exposed to that agent's config templates as `value.<key>`. This keeps the data a machine renders with separate from the config itself, so you don't repeat the same values across many documents.
 
-```jsonc
-// POST /values
-{
-  "name": "prod tuning",
-  "priority": 10,
-  "selector": { "requirements": [ { "fact": "env", "operator": "equals", "value": "prod" } ] },
-  "data": { "workers": "8", "env": "prod" }
+```hcl
+# konfig.hcl
+value "prod-tuning" {
+  priority = 10
+  data     = { workers = "8", env = "prod" }
+  requirement {
+    fact     = "env"
+    operator = "equals"
+    value    = "prod"
+  }
 }
 ```
 
@@ -91,25 +103,33 @@ A **module** is a reusable, parameterised configuration document: common config 
 
 A profile *includes* a module and passes it argument values. The module then renders with the agent's facts and `value`, plus a `params.<name>` map holding those arguments. Included modules expand before the profile's own document, so the profile can override what a module produced.
 
-```jsonc
-// POST /modules
-{
-  "name": "reverse-proxy",
-  "format": "hcl",
-  "parameters": [ { "name": "port", "default": "80" } ],
-  "document": "file \"traefik-entry\" { path = \"/etc/traefik/entry.yml\"; content = \"port: ${params.port}\" }"
+```hcl
+# konfig.hcl
+module "reverse-proxy" {
+  document = "modules/reverse-proxy.hcl"
+  parameter "port" {
+    default = "80"
+  }
 }
 ```
 
-A profile includes it with arguments:
+```hcl
+# modules/reverse-proxy.hcl — the module's document
+file "traefik-entry" {
+  path    = "/etc/traefik/entry.yml"
+  content = "port: ${params.port}\n"
+}
+```
 
-```jsonc
-{
-  "name": "edge",
-  "selector": { "requirements": [] },
-  "format": "hcl",
-  "document": "",
-  "includes": [ { "module": "reverse-proxy", "args": { "port": "443" } } ]
+A profile includes it with arguments (an `include` block per module):
+
+```hcl
+# konfig.hcl
+profile "edge" {
+  document = "profiles/edge.hcl"
+  include "reverse-proxy" {
+    args = { port = "443" }
+  }
 }
 ```
 
