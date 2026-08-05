@@ -2,13 +2,13 @@
 
 konfig has three pieces that fit together into one story:
 
-- an **event** is a fact the controlplane publishes about the fleet — "an agent
+- an **event** is a fact the controlplane publishes about the fleet: "an agent
   went offline", "a job returned", "a beacon fired".
 - a **beacon** is an agent-side watcher you configure. When something changes on
-  the agent — a file changed, a service went down, disk got full — it emits an
+  the agent (a file changed, a service went down, disk got full), it emits an
   event.
 - a **reactor** is a rule on the controlplane: "when an event matches this
-  pattern, do this action" — re-converge the agent, run a function, or call a
+  pattern, do this action"; re-converge the agent, run a function, or call a
   webhook.
 
 Chained together they self-heal the fleet: a beacon notices something → it
@@ -40,12 +40,12 @@ both read that endpoint.
 | Category | Name | Emitted when | Notable data |
 |----------|------|--------------|--------------|
 | `agent` | `registered` | an agent registers (first contact / reconnect) | `name`, `facts` |
-| `agent` | `online` | an offline agent resumes heartbeating | — |
-| `agent` | `offline` | an agent misses heartbeats past the liveness cutoff | — |
-| `agent` | `deregistered` | an agent is deleted from the fleet | — |
+| `agent` | `online` | an offline agent resumes heartbeating | - |
+| `agent` | `offline` | an agent misses heartbeats past the liveness cutoff | - |
+| `agent` | `deregistered` | an agent is deleted from the fleet | - |
 | `job` | `returned` | a fan-out job task returns (or an offline target is recorded) | `job_id`, `status`, `result`, `error` |
 | `state` | `result` | a state run (converge) completes on an agent | `status`, `result`, `error` |
-| `beacon` | `agent_booted` | an agent process starts | — |
+| `beacon` | `agent_booted` | an agent process starts | - |
 | `beacon` | `file_changed` | a watched file's size or mtime changed | `path`, `beacon` |
 | `beacon` | `service_down` / `service_up` | a watched service stopped / recovered | `service`, `beacon` |
 | `beacon` | `disk_high` | a watched mountpoint crossed its usage threshold | `mountpoint`, `used_percent`, `threshold`, `beacon` |
@@ -82,7 +82,7 @@ line for piping.
 ### Delivery semantics
 
 The stream is **best-effort and live-only**. It carries events that occur while
-a consumer is connected — no replay, no backlog. A consumer that falls behind
+a consumer is connected: no replay, no backlog. A consumer that falls behind
 drops events rather than blocking the controlplane.
 
 So use events for *reacting* to change, not for audit. For the
@@ -94,7 +94,7 @@ which is derived from stored tasks.
 
 ## Beacons
 
-A **beacon** is an agent-side watcher — the thing that turns a change on the
+A **beacon** is an agent-side watcher: the thing that turns a change on the
 agent into an event. You configure it through the same desired-state channel as
 resources: a `beacon` block in an HCL document (see
 [Configuration](configuration.md#beacon)).
@@ -106,11 +106,11 @@ startup.
 
 Beacon types:
 
-- **`file`** — watches a path; fires `file_changed` when its size or mtime
+- **`file`**: watches a path; fires `file_changed` when its size or mtime
   changes (including appearing or vanishing).
-- **`service`** — watches a service; fires `service_down` when it stops and
+- **`service`**: watches a service; fires `service_down` when it stops and
   `service_up` when it recovers.
-- **`disk`** — watches a mountpoint; fires `disk_high` when usage crosses
+- **`disk`**: watches a mountpoint; fires `disk_high` when usage crosses
   `threshold` percent.
 
 Each beacon polls every `interval` seconds (default 10). The automatic
@@ -130,7 +130,7 @@ the event names:
 
 | Action | Effect |
 |--------|--------|
-| `converge` | Re-converge the agent — re-apply its desired state (restores a stopped service, a changed file, …) |
+| `converge` | Re-converge the agent: re-apply its desired state (restores a stopped service, a changed file, …) |
 | `run` | Run a function (`ping`, `command`, `package`, `service`, `file`) against the agent |
 | `webhook` | POST the event JSON to a URL |
 
@@ -144,12 +144,12 @@ konfig reactors add notify --on job.returned --action webhook --webhook https://
 
 That first example is the whole self-healing loop in one line: the beacon fires
 `beacon.service_down`, the reactor matches it, and `converge` puts the service
-back — no human in the loop. See the [self-healing demonstration](demonstration.md) for the full
+back, no human in the loop. See the [self-healing demonstration](demonstration.md) for the full
 walkthrough.
 
 **Loop safety.** `converge` and `run` actions are debounced per reactor+agent
 (a 5-second cooldown). This stops a misconfigured reactor from spinning into a
-runaway loop — for example one that converges on a `state.result`, which itself
+runaway loop, for example one that converges on a `state.result`, which itself
 produces a `state.result`. Webhooks are not debounced (they do not generate
 konfig events).
 

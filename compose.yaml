@@ -29,8 +29,9 @@ services:
   # A multi-distro dev fleet: two agents each for Debian (apt/SysV), Alpine
   # (apk/OpenRC), and Fedora (dnf), on their native base images. The pair per
   # distro differ by a role fact (web/db), so you can target across distros
-  # (--fact role=web) or within one (--fact distro=alpine). All enrol into the
-  # same org so profiles match. (Standalone no-auth variant: demonstration/distros/.)
+  # (--fact role=web) or within one (--fact distro=alpine). All enrol with the
+  # global AGENT_TOKEN (unassigned, no org); set an org's agent token to make
+  # them eligible for its profiles. (Standalone no-auth variant: demonstration/distros/.)
   debian-web:
     container_name: debian-web
     build: { context: ., dockerfile: ./demonstration/distros/agent.debian.Dockerfile }
@@ -38,7 +39,7 @@ services:
       - AGENT_ID=debian-web
       - AGENT_NAME=debian-web
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=cd9c021c-3228-4010-9161-ed0c6b326922
+      - AGENT_TOKEN=${AGENT_TOKEN}
       - AGENT_FACTS=role=web
     depends_on: [messagebus]
     networks: [agent, message-bus]
@@ -50,7 +51,7 @@ services:
       - AGENT_ID=debian-db
       - AGENT_NAME=debian-db
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=cd9c021c-3228-4010-9161-ed0c6b326922
+      - AGENT_TOKEN=${AGENT_TOKEN}
       - AGENT_FACTS=role=db
     depends_on: [messagebus]
     networks: [agent, message-bus]
@@ -62,7 +63,7 @@ services:
       - AGENT_ID=alpine-web
       - AGENT_NAME=alpine-web
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=cd9c021c-3228-4010-9161-ed0c6b326922
+      - AGENT_TOKEN=${AGENT_TOKEN}
       - AGENT_FACTS=role=web
     depends_on: [messagebus]
     networks: [agent, message-bus]
@@ -74,7 +75,7 @@ services:
       - AGENT_ID=alpine-db
       - AGENT_NAME=alpine-db
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=cd9c021c-3228-4010-9161-ed0c6b326922
+      - AGENT_TOKEN=${AGENT_TOKEN}
       - AGENT_FACTS=role=db
     depends_on: [messagebus]
     networks: [agent, message-bus]
@@ -86,7 +87,7 @@ services:
       - AGENT_ID=fedora-web
       - AGENT_NAME=fedora-web
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=cd9c021c-3228-4010-9161-ed0c6b326922
+      - AGENT_TOKEN=${AGENT_TOKEN}
       - AGENT_FACTS=role=web
     depends_on: [messagebus]
     networks: [agent, message-bus]
@@ -98,7 +99,7 @@ services:
       - AGENT_ID=fedora-db
       - AGENT_NAME=fedora-db
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=cd9c021c-3228-4010-9161-ed0c6b326922
+      - AGENT_TOKEN=${AGENT_TOKEN}
       - AGENT_FACTS=role=db
     depends_on: [messagebus]
     networks: [agent, message-bus]

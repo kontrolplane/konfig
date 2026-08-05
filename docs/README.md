@@ -20,7 +20,7 @@ konfig keeps your servers configured the way you declare, and lets you run comma
 
 ## Where to start
 
-- Never used konfig? Start with [Getting started](getting-started.md) — it walks you from an empty setup to your first applied config.
+- Never used konfig? Start with [Getting started](getting-started.md): it walks you from an empty setup to your first applied config.
 - Ready to write config? Head to [Configuration & resources](configuration.md) for the HCL syntax and resource types.
 - Managing more than one machine? Read [Profiles, values & modules](profiles-values-modules.md) to target and share config across a fleet.
 - Going to production? Follow [Deployment](deployment.md) for setup, environment variables, and auth.

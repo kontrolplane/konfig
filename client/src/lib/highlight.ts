@@ -2,7 +2,7 @@ export type CodeLanguage = 'hcl' | 'bash' | 'json'
 
 // A tiny, dependency-free syntax highlighter for the documentation code samples.
 // It emits Prism-compatible `.token.*` spans, so the shared token CSS in
-// index.css themes it (light/dark) — but with no package to resolve, it behaves
+// index.css themes it (light/dark); but with no package to resolve, it behaves
 // identically in dev, prod, and any container. Good enough for HCL/shell/JSON
 // snippets; not a general-purpose parser.
 // ponytail: naive linear scan; fine for short doc samples.

@@ -2,10 +2,10 @@
 
 An **orchestration** is an ordered, multi-agent workflow: a list of steps that
 run in sequence across different slices of the fleet. It's how you express
-things a single fan-out can't — "migrate the database, *then* rolling-restart
+things a single fan-out can't: "migrate the database, *then* rolling-restart
 the web tier."
 
-Each **step** targets agents by a selector and runs one function against them —
+Each **step** targets agents by a selector and runs one function against them:
 the same execution vocabulary as [`konfig run`](cli.md#konfig-run---fact-kv-function-args)
 (`ping`, `command`, `package`, `service`, `file`, `converge`). Under the hood a
 step is just a fan-out job, so everything you know about jobs (batching, offline
@@ -32,7 +32,7 @@ offline target, or any agent whose task failed, fails the step.
 | `selector` | Which agents the step targets (same [selector](profiles-values-modules.md#selectors) as profiles). |
 | `function` | What to run: `ping`, `command`, `package`, `service`, `file`, or `converge`. |
 | `args` | Arguments for the function (e.g. `{ "command": "/opt/migrate.sh" }`). |
-| `batch` | Optional rolling batch, e.g. `"25%"` or `"5"` — dispatch a wave, wait, then the next. |
+| `batch` | Optional rolling batch, e.g. `"25%"` or `"5"`: dispatch a wave, wait, then the next. |
 | `require` | Names of steps that must succeed before this one runs. |
 | `continue_on_failure` | If `true`, a failure here does not stop the run (dependents are still skipped). |
 
@@ -93,13 +93,13 @@ profiles and reactors.
 
 A **schedule** fires a target on a cron expression. There are two kinds:
 
-- **`run`** — a fleet function against a selector, exactly like `konfig run`.
+- **`run`**: a fleet function against a selector, exactly like `konfig run`.
   Since `function: "converge"` re-applies desired state, a scheduled state apply
   is just a converge run.
-- **`orchestration`** — run a named orchestration.
+- **`orchestration`**: run a named orchestration.
 
-The cron expression is the standard five fields — `minute hour day-of-month
-month day-of-week` — supporting `*`, ranges (`1-5`), steps (`*/15`), and lists
+The cron expression is the standard five fields: `minute hour day-of-month
+month day-of-week`, supporting `*`, ranges (`1-5`), steps (`*/15`), and lists
 (`1,15,30`). Day-of-week is `0-7` (0 and 7 are both Sunday). Matching uses the
 controlplane's local time.
 
@@ -129,5 +129,5 @@ konfig schedules rm nightly-converge
 
 The scheduler dedupes per minute (a schedule fires at most once for a given
 minute, and the dedup survives a controlplane restart), so it is best-effort at
-minute granularity — it does not replay a schedule missed while the
+minute granularity; it does not replay a schedule missed while the
 controlplane was down.

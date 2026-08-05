@@ -9,7 +9,7 @@ import (
 )
 
 // Wrong or missing credentials must be rejected before the handler ever reaches
-// the database, so a nil db is safe here — the rejection is the whole point.
+// the database, so a nil db is safe here: the rejection is the whole point.
 func TestBasicLoginRejectsBadCredentials(t *testing.T) {
 
 	cfg := variables.ServerServiceConfiguration{BasicAuthUser: "admin", BasicAuthPassword: "secret"}

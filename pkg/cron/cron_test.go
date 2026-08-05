@@ -92,13 +92,13 @@ func TestMatchDomDowOr(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !schedule.Match(at(t, "2026-07-13 00:00")) { // Monday the 13th — both
+	if !schedule.Match(at(t, "2026-07-13 00:00")) { // Monday the 13th, both
 		t.Error("did not match the 13th")
 	}
 	if !schedule.Match(at(t, "2026-07-06 00:00")) { // a Monday, not the 13th
 		t.Error("did not match a Monday via the OR rule")
 	}
-	if schedule.Match(at(t, "2026-07-07 00:00")) { // Tuesday the 7th — neither
+	if schedule.Match(at(t, "2026-07-07 00:00")) { // Tuesday the 7th, neither
 		t.Error("matched a day that is neither the 13th nor a Monday")
 	}
 }

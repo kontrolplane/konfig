@@ -1,6 +1,6 @@
 # Configuration & resources
 
-A konfig configuration is an **HCL** document that lists *resources* — the things a machine should have, like a file, a package, or a running service. The agent *converges* to it: it checks each resource, then changes only what is wrong. So applying the same document twice is safe.
+A konfig configuration is an **HCL** document that lists *resources*: the things a machine should have, like a file, a package, or a running service. The agent *converges* to it: it checks each resource, then changes only what is wrong. So applying the same document twice is safe.
 
 Each block is Docker-bake-style and evaluated natively by HCL.
 
@@ -52,7 +52,7 @@ file "motd" {
 
 Operator-supplied variables can be passed alongside facts as a JSON object in the `?vars=` query parameter. They win on a name clash. Referencing a fact or value key that isn't set is an error, so target such config with a [selector](profiles-values-modules.md) that only matches agents where it applies.
 
-Because `${...}` is HCL interpolation, a **literal** `${` in file content — a shell `${VAR}`, a systemd `${X}` — must be escaped as `$${`:
+Because `${...}` is HCL interpolation, a **literal** `${` in file content (a shell `${VAR}`, a systemd `${X}`) must be escaped as `$${`:
 
 ```hcl
 file "env" {
@@ -122,7 +122,7 @@ Keep a service running or stopped via the host's init system (systemd/OpenRC/Sys
 service "traefik" { ensure = "running" }   # or "stopped"
 ```
 
-> `service` needs the host's init system (systemd, OpenRC, or the SysV `service` command) with the named service defined. A bare container usually has nothing to manage, so run the agent on a real host — or ship an init script, as the [self-healing demonstration](demonstration.md) does — to converge `service` resources. `package` and `file` need no init system.
+> `service` needs the host's init system (systemd, OpenRC, or the SysV `service` command) with the named service defined. A bare container usually has nothing to manage, so run the agent on a real host (or ship an init script, as the [self-healing demonstration](demonstration.md) does) to converge `service` resources. `package` and `file` need no init system.
 
 ### `cmd`
 
@@ -216,7 +216,7 @@ kernel_module "br_netfilter" { ensure = "present" }   # or "absent"
 
 ### `line_in_file` / `block_in_file`
 
-Manage a single line, or a marked block, inside an existing file — in place.
+Manage a single line, or a marked block, inside an existing file, in place.
 
 ```hcl
 line_in_file "forwarding" {
@@ -235,7 +235,7 @@ block_in_file "traefik-hosts" {
 
 ### `beacon`
 
-A *beacon* is an agent-side watcher that emits a [fleet event](events.md) when something changes — a file, a service, or disk usage. Beacons are not converged like resources; they configure what the agent watches. `interval` (seconds, default 10) sets the poll cadence.
+A *beacon* is an agent-side watcher that emits a [fleet event](events.md) when something changes (a file, a service, or disk usage). Beacons are not converged like resources; they configure what the agent watches. `interval` (seconds, default 10) sets the poll cadence.
 
 ```hcl
 beacon "traefik-down" {

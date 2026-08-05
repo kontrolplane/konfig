@@ -13,7 +13,7 @@ import (
 
 // BasicLogin authenticates an HTTP Basic username/password against the
 // controlplane's configured BASIC_AUTH_USER / BASIC_AUTH_PASSWORD, provisions a
-// local user (and personal org) on first login, and returns a session JWT — the
+// local user (and personal org) on first login, and returns a session JWT: the
 // same cookie the browser gets, plus a {"token": …} body the CLI can store.
 //
 // It exists so the CLI and API can authenticate without GitHub OAuth, which

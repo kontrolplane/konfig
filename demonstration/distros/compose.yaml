@@ -1,6 +1,6 @@
 # Multi-distro test harness: NATS, a memory-mode (no-auth) controlplane, and two
 # agents each for Debian, Alpine, and Fedora. The controlplane runs without a
-# database, so the CLI needs no token — target the fleet by facts:
+# database, so the CLI needs no token. Target the fleet by facts:
 #
 #   konfig run --endpoint http://localhost:8091 --fact distro=alpine ping
 #   konfig run --endpoint http://localhost:8091 --fact role=web ping

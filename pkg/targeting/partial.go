@@ -11,8 +11,8 @@ import (
 // a config change: every resource whose serialized form is new or changed since
 // oldState, plus every resource connected to a changed one through a requisite
 // (require/watch/onchanges, in either direction). Sending a whole
-// requisite-connected group keeps ordering and change propagation intact — a
-// watch still restarts its service — while groups that did not change are
+// requisite-connected group keeps ordering and change propagation intact (a
+// watch still restarts its service) while groups that did not change are
 // omitted. Beacons are always carried in full: they are agent-side watchers the
 // agent replaces wholesale from what it receives, not part of the requisite graph.
 //
@@ -84,7 +84,7 @@ type resourceInfo struct {
 }
 
 // collectResources maps every resource in the state (by its id) to its info.
-// Beacons are excluded — they carry no id and are handled separately.
+// Beacons are excluded; they carry no id and are handled separately.
 func collectResources(state types.DesiredState) map[string]resourceInfo {
 
 	info := map[string]resourceInfo{}

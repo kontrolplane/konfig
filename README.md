@@ -78,9 +78,9 @@ More in [docs/architecture.md](docs/architecture.md).
 
 ## Performance
 
-Speed is a measured number, not a slogan. `make benchmark` spins up an ephemeral NATS + controlplane and drives 100 simulated agents through the real protocol, and CI runs it with thresholds so a fan-out latency regression fails the build. On a dev laptop, a fleet-wide `konfig run` across 100 agents streams its first result in ~105 ms and completes in ~110 ms; a fleet-wide converge (100 per-agent desired states rendered and dispatched) completes in ~105 ms. Result streaming polls every 100 ms, which dominates those numbers — the fan-out itself is single-digit milliseconds.
+Speed is a measured number, not a slogan. `make benchmark` spins up an ephemeral NATS + controlplane and drives 100 simulated agents through the real protocol, and CI runs it with thresholds so a fan-out latency regression fails the build. On a dev laptop, a fleet-wide `konfig run` across 100 agents streams its first result in ~105 ms and completes in ~110 ms; a fleet-wide converge (100 per-agent desired states rendered and dispatched) completes in ~105 ms. Result streaming polls every 100 ms, which dominates those numbers. The fan-out itself is single-digit milliseconds.
 
-Re-running a config that is already applied is near-free: an agent hashes the desired state it receives and, on a redundant reconnect/heartbeat re-dispatch of the exact state it last converged clean, skips the check pass entirely. Measured on the real agent code (`go test ./cmd/agent -bench NoOpConverge`), a no-op converge of 20 already-satisfied files drops from ~800 µs (full check pass) to ~20 µs (a hash compare) — ~40× cheaper. The periodic drift check and beacons never take this path, so out-of-band drift is still caught.
+Re-running a config that is already applied is near-free: an agent hashes the desired state it receives and, on a redundant reconnect/heartbeat re-dispatch of the exact state it last converged clean, skips the check pass entirely. Measured on the real agent code (`go test ./cmd/agent -bench NoOpConverge`), a no-op converge of 20 already-satisfied files drops from ~800 µs (full check pass) to ~20 µs (a hash compare): ~40× cheaper. The periodic drift check and beacons never take this path, so out-of-band drift is still caught.
 
 ## Documentation
 

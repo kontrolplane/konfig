@@ -68,7 +68,7 @@ func Parse(spec string) (*Schedule, error) {
 
 // Match reports whether the schedule fires at the given time (to the minute).
 // When both day-of-month and day-of-week are restricted, either matching is
-// enough — the standard Vixie-cron rule.
+// enough: the standard Vixie-cron rule.
 func (s *Schedule) Match(t time.Time) bool {
 
 	if !s.minute[t.Minute()] || !s.hour[t.Hour()] || !s.month[int(t.Month())] {

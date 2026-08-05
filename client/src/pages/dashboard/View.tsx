@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { Cell, Pie, PieChart } from 'recharts'
@@ -6,18 +6,26 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  CircleDashed,
   CircleOff,
   Cpu,
   MonitorCog,
+  Radio,
+  RefreshCw,
   Server,
   Users,
 } from 'lucide-react'
-import { agentsQuery } from '@/lib/queries/agents'
+import { agentsQuery, latestStateTasksQuery } from '@/lib/queries/agents'
 import { teamsQuery } from '@/lib/queries/teams'
+import { orchestrationRunsQuery } from '@/lib/queries/orchestrations'
+import { schedulesQuery } from '@/lib/queries/schedules'
+import { api } from '@/lib/api'
+import type { FleetEvent, OrchestrationRun, Schedule } from '@/lib/api/types'
 import { cn } from '@/lib/utils'
 import { DateTooltip } from '@/components/DateTooltip'
 import { Stat } from '@/components/Stat'
 import { StatusBadge } from '@/components/StatusBadge'
+import { Badge } from '@/components/ui/badge'
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   ChartContainer,
@@ -132,6 +140,187 @@ function PieBreakdown({
   )
 }
 
+// A dashboard card with a titled header and an optional "view all" link, wrapping
+// a compact table. Shared by the runs and schedules panels.
+function SectionCard({
+  title,
+  to,
+  empty,
+  isEmpty,
+  children,
+}: {
+  title: string
+  to?: string
+  empty: ReactNode
+  isEmpty: boolean
+  children: ReactNode
+}) {
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between">
+        <CardTitle>{title}</CardTitle>
+        {to && (
+          <CardAction>
+            <Link
+              to={to}
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+            >
+              view all
+              <ArrowRight className="size-3" />
+            </Link>
+          </CardAction>
+        )}
+      </CardHeader>
+      <CardContent className={cn(isEmpty ? 'py-6 text-sm text-muted-foreground' : 'px-0')}>
+        {isEmpty ? empty : children}
+      </CardContent>
+    </Card>
+  )
+}
+
+function runStatusVariant(status: OrchestrationRun['status']): 'default' | 'secondary' | 'destructive' {
+  if (status === 'succeeded') return 'default'
+  if (status === 'running') return 'secondary'
+  return 'destructive'
+}
+
+// Recent orchestration runs: the five newest, with their outcome.
+function RecentRuns() {
+  const { data: runs } = useQuery(orchestrationRunsQuery())
+  const recent = (runs ?? []).slice(0, 5)
+
+  return (
+    <SectionCard title="orchestration runs" to="/orchestration-runs" isEmpty={recent.length === 0} empty="no runs yet.">
+      <Table>
+        <TableBody>
+          {recent.map((run) => (
+            <TableRow key={run.id}>
+              <TableCell className="px-6">
+                <Link
+                  to="/orchestration-runs/$runId"
+                  params={{ runId: run.id }}
+                  className="font-medium hover:underline"
+                >
+                  {run.name}
+                </Link>
+              </TableCell>
+              <TableCell className="px-6 text-muted-foreground">
+                <DateTooltip date={run.created_at} />
+              </TableCell>
+              <TableCell className="px-6 text-right">
+                <Badge variant={runStatusVariant(run.status)}>{run.status}</Badge>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </SectionCard>
+  )
+}
+
+// lastRun renders a schedule's last run time, or 'never' if it has not run yet.
+function lastRun(schedule: Schedule): string {
+  return schedule.last_run_at ? new Date(schedule.last_run_at).toLocaleString() : 'never'
+}
+
+// Schedules: cron-triggered runs and orchestrations, with their last fire time.
+function Schedules() {
+  const { data: schedules } = useQuery(schedulesQuery())
+  const recent = (schedules ?? []).slice(0, 5)
+
+  return (
+    <SectionCard title="schedules" to="/schedules" isEmpty={recent.length === 0} empty="no schedules yet.">
+      <Table>
+        <TableBody>
+          {recent.map((schedule) => (
+            <TableRow key={schedule.id}>
+              <TableCell className="px-6">
+                <Link
+                  to="/schedules/$scheduleId"
+                  params={{ scheduleId: schedule.id }}
+                  className="font-medium hover:underline"
+                >
+                  {schedule.name}
+                </Link>
+              </TableCell>
+              <TableCell className="px-6">
+                <code className="text-xs text-muted-foreground">{schedule.cron}</code>
+              </TableCell>
+              <TableCell className="px-6 text-right text-muted-foreground">
+                <span className="font-mono text-xs">{lastRun(schedule)}</span>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </SectionCard>
+  )
+}
+
+// A live tail of the most recent fleet events, subscribing to the same SSE stream
+// as the events page but keeping only the last few for an at-a-glance feed.
+function EventsFeed() {
+  const [events, setEvents] = useState<FleetEvent[]>([])
+  const [connected, setConnected] = useState(false)
+
+  useEffect(() => {
+    const source = new EventSource(api.events.streamUrl, { withCredentials: true })
+    source.onopen = () => setConnected(true)
+    source.onerror = () => setConnected(false)
+    source.onmessage = (message) => {
+      try {
+        const event = JSON.parse(message.data) as FleetEvent
+        setEvents((current) => [event, ...current].slice(0, 6))
+      } catch {
+        // Ignore keepalive comments and malformed frames.
+      }
+    }
+    return () => source.close()
+  }, [])
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between">
+        <CardTitle>events</CardTitle>
+        <CardAction>
+          <Link
+            to="/events"
+            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <Radio className={cn('size-3', connected ? 'text-emerald-500' : 'text-muted-foreground')} />
+            {connected ? 'live' : 'connecting…'}
+          </Link>
+        </CardAction>
+      </CardHeader>
+      <CardContent className={cn(events.length === 0 ? 'py-6 text-sm text-muted-foreground' : 'px-0')}>
+        {events.length === 0 ? (
+          'waiting for events…'
+        ) : (
+          <Table>
+            <TableBody>
+              {events.map((event) => (
+                <TableRow key={event.id}>
+                  <TableCell className="px-6 text-muted-foreground tabular-nums">
+                    {new Date(event.timestamp).toLocaleTimeString()}
+                  </TableCell>
+                  <TableCell className="px-6">
+                    <Badge variant="secondary">
+                      {event.category}.{event.name}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="px-6 text-right text-muted-foreground">
+                    {event.agent_id ?? ''}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 function Header() {
   return (
     <p className="text-[13px] text-muted-foreground">
@@ -143,6 +332,7 @@ function Header() {
 export function View() {
   const { data: agents, isLoading } = useQuery(agentsQuery())
   const { data: teams } = useQuery(teamsQuery())
+  const { data: stateTasks } = useQuery(latestStateTasksQuery())
 
   const list = agents ?? []
   const total = list.length
@@ -152,6 +342,18 @@ export function View() {
 
   const healthPct = total ? Math.round((online / total) * 100) : 0
   const teamCount = teams?.length ?? 0
+
+  // Fleet convergence, keyed off each agent's latest converge (state) task.
+  // ponytail: a completed dry-run that reported drift still counts as
+  // "converged" here: the signal is converge success/failure, not clean/dirty.
+  const stateByAgent = new Map((stateTasks ?? []).map((task) => [task.agent_id, task.status]))
+  const converged = list.filter((agent) => stateByAgent.get(agent.id) === 'completed').length
+  const convergeFailed = list.filter((agent) => stateByAgent.get(agent.id) === 'failed').length
+  const converging = list.filter((agent) => {
+    const status = stateByAgent.get(agent.id)
+    return status === 'pending' || status === 'running'
+  }).length
+  const neverConverged = total - converged - convergeFailed - converging
 
   const byStatus = countBy(list, (agent) => agent.status)
   const byOperatingSystem = countBy(list, (agent) => agent.facts?.os || 'unknown')
@@ -211,6 +413,20 @@ export function View() {
             {offline + unreachable} of {total} {total === 1 ? 'agent' : 'agents'} not reporting
           </span>
           <span className="text-destructive/70">offline or unreachable.</span>
+          <ArrowRight className="ml-auto size-4" />
+        </Link>
+      )}
+
+      {convergeFailed > 0 && (
+        <Link
+          to="/agents"
+          className="flex items-center gap-3 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive transition-colors hover:bg-destructive/10"
+        >
+          <AlertTriangle className="size-4 shrink-0" />
+          <span className="font-medium">
+            {convergeFailed} of {total} {total === 1 ? 'agent' : 'agents'} failed to converge
+          </span>
+          <span className="text-destructive/70">last converge errored.</span>
           <ArrowRight className="ml-auto size-4" />
         </Link>
       )}
@@ -275,6 +491,39 @@ export function View() {
           sub={`${online} online · ${offline + unreachable} down`}
           size="compact"
           alert={healthPct < 50}
+        />
+      </AttachedRow>
+
+      <AttachedRow cols="grid-cols-2 sm:grid-cols-4">
+        <Stat
+          label="converged"
+          value={converged}
+          icon={<CheckCircle2 className="size-4" />}
+          sub={`${converged} of ${total} agents`}
+          size="compact"
+        />
+        <Stat
+          label="failed"
+          value={convergeFailed}
+          icon={<AlertTriangle className="size-4" />}
+          sub="last converge errored"
+          size="compact"
+          alert={convergeFailed > 0}
+          to="/agents"
+        />
+        <Stat
+          label="converging"
+          value={converging}
+          icon={<RefreshCw className="size-4" />}
+          sub="in progress"
+          size="compact"
+        />
+        <Stat
+          label="never converged"
+          value={neverConverged}
+          icon={<CircleDashed className="size-4" />}
+          sub="no converge yet"
+          size="compact"
         />
       </AttachedRow>
 
@@ -344,6 +593,13 @@ export function View() {
           </Table>
         </CardContent>
       </Card>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <RecentRuns />
+        <Schedules />
+      </div>
+
+      <EventsFeed />
     </div>
   )
 }

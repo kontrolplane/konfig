@@ -4,7 +4,7 @@ To run konfig for real you need four pieces: the controlplane (the API and web c
 
 `make up` starts a dev version of this. The difference is what you configure:
 
-- **Dev mode (`make up`)**: no `DATABASE_URL`. State lives in memory and the API is open — no login required. Use it for development only.
+- **Dev mode (`make up`)**: no `DATABASE_URL`. State lives in memory and the API is open, no login required. Use it for development only.
 - **Production mode**: set `DATABASE_URL` and state persists in PostgreSQL. Setting the database is also what turns authentication on: every API route is now guarded. Add the GitHub OAuth env vars on top and login is enabled. Profiles, values, modules, the file store, and git sources exist only in this mode.
 
 So: PostgreSQL enables auth; GitHub OAuth env enables login. The bundled `compose.yaml` wires up the full production mode end to end.
@@ -54,7 +54,7 @@ Human login works like this:
 3. Sessions are HMAC-signed JWTs (`JWT_SIGNING_TOKEN`) carried in the `Authorization` cookie.
 4. Roles: owner / admin / member: gate management endpoints; the last owner cannot be removed.
 
-Alternatively, set `BASIC_AUTH_USER` and `BASIC_AUTH_PASSWORD` to enable username/password login (`POST /authentication/login`, HTTP Basic) — a first login provisions an org just like OAuth. This lets the CLI authenticate without a GitHub app (`konfig login --user … --password …`), which is handy for local stacks, CI, and testing.
+Alternatively, set `BASIC_AUTH_USER` and `BASIC_AUTH_PASSWORD` to enable username/password login (`POST /authentication/login`, HTTP Basic). A first login provisions an org just like OAuth. This lets the CLI authenticate without a GitHub app (`konfig login --user … --password …`), which is handy for local stacks, CI, and testing.
 
 Agents don't log in. They authenticate to the controlplane with an `AGENT_TOKEN`.
 

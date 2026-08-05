@@ -187,10 +187,10 @@ export function View() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="converge">
-                      converge — re-apply the agent's desired state
+                      converge: re-apply the agent's desired state
                     </SelectItem>
-                    <SelectItem value="run">run — run a function on the agent</SelectItem>
-                    <SelectItem value="webhook">webhook — POST the event to a URL</SelectItem>
+                    <SelectItem value="run">run: run a function on the agent</SelectItem>
+                    <SelectItem value="webhook">webhook: POST the event to a URL</SelectItem>
                   </SelectContent>
                 </Select>
               </div>

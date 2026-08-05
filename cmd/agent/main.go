@@ -111,7 +111,7 @@ func collectFacts() map[string]string {
 
 	// The detected package manager and init system, so config can branch on how
 	// this host installs packages and manages services (apt vs apk, systemd vs
-	// SysV) — the natural axes for cross-distro state.
+	// SysV): the natural axes for cross-distro state.
 	if manager, err := detectPackageManager(); err == nil {
 		facts["package_manager"] = manager.binary
 	}

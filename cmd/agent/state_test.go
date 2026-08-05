@@ -85,7 +85,7 @@ func TestRunStateTestModeDoesNotWrite(t *testing.T) {
 }
 
 // A "fast" re-dispatch of a state that already converged clean skips the check
-// pass entirely, so out-of-band drift is NOT corrected there — a normal (never
+// pass entirely, so out-of-band drift is NOT corrected there; a normal (never
 // fast) converge, like the periodic drift check, still catches it.
 func TestApplyStateFastPathSkipsUnchangedState(t *testing.T) {
 
@@ -130,7 +130,7 @@ func TestApplyStateFastPathSkipsUnchangedState(t *testing.T) {
 
 // benchState is a desired state of n already-satisfied plain files: converging
 // it is a no-op, so a full pass pays the check cost (stat + read per file) for
-// nothing — exactly what the fast path exists to skip.
+// nothing: exactly what the fast path exists to skip.
 func benchState(dir string, n int) types.DesiredState {
 	files := make([]types.File, n)
 	for i := range files {

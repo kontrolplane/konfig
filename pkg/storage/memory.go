@@ -158,6 +158,28 @@ func (m *Memory) ListTasksByJob(jobID string) ([]*types.Task, error) {
 	return tasks, nil
 }
 
+// LatestStateTasks returns the most recent converge (state) task per agent.
+func (m *Memory) LatestStateTasks() ([]*types.Task, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	latest := make(map[string]*types.Task)
+	for _, task := range m.tasks {
+		if task.TaskType != "state" {
+			continue
+		}
+		if current, ok := latest[task.AgentID]; !ok || task.CreatedAt.After(current.CreatedAt) {
+			latest[task.AgentID] = task
+		}
+	}
+
+	tasks := make([]*types.Task, 0, len(latest))
+	for _, task := range latest {
+		tasks = append(tasks, task)
+	}
+	return tasks, nil
+}
+
 // CreateJob stores the given job.
 func (m *Memory) CreateJob(job *types.Job) error {
 	m.mu.Lock()

@@ -98,6 +98,8 @@ export const api = {
     get: (id: string) => request<Agent>(`/agents/${encodeURIComponent(id)}`),
     // Task history, newest first.
     tasks: (id: string) => request<Task[]>(`/agents/${encodeURIComponent(id)}/tasks`),
+    // The latest converge (state) task per agent, for fleet convergence health.
+    latestStateTasks: () => request<Task[]>('/agents/tasks/latest'),
     // The desired state currently applied to the agent.
     state: (id: string) => request<DesiredState>(`/agents/${encodeURIComponent(id)}/state`),
     // Apply takes the raw config document (not JSON) and returns the tasks it

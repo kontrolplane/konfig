@@ -178,8 +178,8 @@ export function View() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="run">run — a fleet function</SelectItem>
-                    <SelectItem value="orchestration">orchestration — run a workflow</SelectItem>
+                    <SelectItem value="run">run: a fleet function</SelectItem>
+                    <SelectItem value="orchestration">orchestration: run a workflow</SelectItem>
                   </SelectContent>
                 </Select>
               </div>

@@ -305,9 +305,19 @@ func (p *Postgres) ListTasksByJob(jobID string) ([]*types.Task, error) {
 	return p.queryTasks(listTasksByJobQuery, jobID)
 }
 
-func (p *Postgres) queryTasks(query string, arg string) ([]*types.Task, error) {
+const latestStateTasksQuery = `
+SELECT DISTINCT ON (agent_id) id, agent_id, job_id, task_type, payload, status, result, error, created_at
+FROM tasks WHERE task_type = 'state' ORDER BY agent_id, created_at DESC`
 
-	rows, err := p.db.Query(query, arg)
+// LatestStateTasks returns the most recent converge (state) task per agent, so
+// the dashboard can roll up fleet convergence health without one call per agent.
+func (p *Postgres) LatestStateTasks() ([]*types.Task, error) {
+	return p.queryTasks(latestStateTasksQuery)
+}
+
+func (p *Postgres) queryTasks(query string, args ...any) ([]*types.Task, error) {
+
+	rows, err := p.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

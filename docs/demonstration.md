@@ -1,7 +1,7 @@
 # Flagship demonstration: hands-free self-healing
 
 A service crashes. Nobody is watching. konfig notices on its own and brings it
-back — in about a second, with no human in the loop.
+back, in about a second, with no human in the loop.
 
 That is the whole demonstration: watch a service die, then watch konfig heal it
 by itself. The same stack doubles as a local playground for [generic
@@ -40,7 +40,7 @@ the org, reactor, and desired state (see below), then kills traefik and watches
 it come back. Expected output ends with:
 
 ```
- KILLING traefik (simulating a crash) — nobody is watching...
+ KILLING traefik (simulating a crash), nobody is watching...
    -> traefik is DOWN
    -> watching for the self-heal loop...
 
@@ -55,14 +55,14 @@ controlplane-1  | Reactor "traefik-heal" converging demonstration-agent on beaco
 Just two things, seeded in `demonstration/seed.sql`. (Creating an org normally
 goes through GitHub login; SQL keeps the stack self-contained.)
 
-**The reactor** — when any beacon reports a service down, re-converge that agent:
+**The reactor**: when any beacon reports a service down, re-converge that agent:
 
 ```sql
 INSERT INTO reactors (organisation_id, name, category, event, action)
 VALUES (…, 'traefik-heal', 'beacon', 'service_down', 'converge');
 ```
 
-**The agent's desired state** — traefik must run, and a beacon checks it every
+**The agent's desired state**: traefik must run, and a beacon checks it every
 second:
 
 ```json
@@ -74,7 +74,7 @@ second:
 
 When the agent registers, it converges to this: traefik starts, and the beacon
 arms with a baseline of "running". Killing traefik flips the beacon on its next
-poll — and that kicks off the whole loop above.
+poll, and that kicks off the whole loop above.
 
 ## About the numbers
 
@@ -86,7 +86,7 @@ after a poll waits nearly a full interval. Measured recoveries ranged from
 polling.
 
 The "traefik" here is a stand-in daemon, so the stack stays self-contained and
-fast. Any real service managed by systemd, OpenRC, or SysV heals identically —
+fast. Any real service managed by systemd, OpenRC, or SysV heals identically;
 the agent only ever runs `service <name> status` / `start`.
 
 ## Generic testing
@@ -114,7 +114,7 @@ konfig apply -f my-config.hcl --agent demonstration-agent
 
 `login` saves the token and endpoint to `~/.config/konfig/config.json`, so
 later commands need neither flag. To point at a controlplane on a fresh org
-instead of the seeded one, log in with any other username — a first login
+instead of the seeded one, log in with any other username; a first login
 provisions its own personal org.
 
 > Basic-auth login is a controlplane feature, not demonstration-only: set
@@ -123,5 +123,5 @@ provisions its own personal org.
 > default) and only GitHub OAuth is available.
 
 For a **no-auth** fleet across Debian/Alpine/Fedora, see the
-[multi-distro harness](../demonstration/distros/README.md) instead — it runs the
+[multi-distro harness](../demonstration/distros/README.md) instead; it runs the
 controlplane in memory mode, so the CLI needs no login at all.

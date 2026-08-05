@@ -15,7 +15,7 @@ import (
 // clean, so a redundant "fast" re-dispatch of the exact same state can skip the
 // whole check pass. It is read and written only from the task-handling
 // goroutine, but is package-global, so a mutex guards it.
-// ponytail: in-memory, lost on agent restart — then the next converge full-passes.
+// ponytail: in-memory, lost on agent restart, then the next converge full-passes.
 var cleanStateHash = &stateHashCache{}
 
 type stateHashCache struct {
@@ -79,7 +79,7 @@ func applyState(payload map[string]interface{}) (string, error) {
 	stateHash := hex.EncodeToString(digest[:])
 
 	// Fast path: a reconnect/heartbeat re-dispatch of the exact state we last
-	// converged clean is a no-op — skip the check pass entirely. The 5-minute
+	// converged clean is a no-op: skip the check pass entirely. The 5-minute
 	// drift check (never fast) and beacons remain the backstop for out-of-band
 	// drift, so skipping here only defers correction to that window.
 	if fast && !test && cleanStateHash.matches(stateHash) {

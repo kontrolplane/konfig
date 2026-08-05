@@ -48,7 +48,7 @@ const (
 	// jobStreamPollInterval is how often the SSE stream re-reads a job's tasks.
 	// It bounds the first-result latency `konfig run` can show (quick pillar),
 	// so it is short; the read is one indexed query per open stream per tick.
-	// ponytail: polling, not pub/sub — revisit if streams-per-controlplane grows.
+	// ponytail: polling, not pub/sub; revisit if streams-per-controlplane grows.
 	jobStreamPollInterval = 100 * time.Millisecond
 	jobStreamMaxDuration  = taskTimeout + time.Minute
 )
@@ -303,6 +303,7 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 func (cp *Controlplane) registerAgentRoutes(router *mux.Router) {
 
 	router.HandleFunc("/agents", cp.listAgents).Methods("GET")
+	router.HandleFunc("/agents/tasks/latest", cp.listLatestStateTasks).Methods("GET")
 	router.HandleFunc("/agents/{id}", cp.getAgent).Methods("GET")
 	router.HandleFunc("/agents/{id}", cp.deleteAgent).Methods("DELETE")
 	router.HandleFunc("/agents/{id}/tasks", cp.createTask).Methods("POST")
@@ -914,7 +915,7 @@ func (cp *Controlplane) valueFor(agent *types.Agent) map[string]string {
 func (cp *Controlplane) dispatchDesiredState(agentID string, state types.DesiredState, mode dispatchMode) []*types.Task {
 
 	// Resolve konfig:// sources up front so the state we track as the baseline
-	// carries source_hash — a changed artifact then reads as a changed resource
+	// carries source_hash: a changed artifact then reads as a changed resource
 	// in the next partial diff. (dispatchStateRun resolves again; it is idempotent
 	// and a no-op when there are no sources.)
 	cp.resolveFileSources(agentID, &state)
@@ -1487,7 +1488,7 @@ func (cp *Controlplane) listValueAgents(w http.ResponseWriter, r *http.Request) 
 }
 
 // listTeamAgents returns the agents attached to a team, so the teams page can
-// show (and link to) them — the reverse of assigning teams on the agent page.
+// show (and link to) them, the reverse of assigning teams on the agent page.
 func (cp *Controlplane) listTeamAgents(w http.ResponseWriter, r *http.Request) {
 
 	organisationID := middlewares.GetOrganisationIdentifier(r.Context())
@@ -1608,6 +1609,20 @@ func (cp *Controlplane) testProfile(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(previews)
+}
+
+// listLatestStateTasks returns the most recent converge (state) task per agent,
+// letting the dashboard roll up fleet convergence health in one request.
+func (cp *Controlplane) listLatestStateTasks(w http.ResponseWriter, r *http.Request) {
+
+	tasks, err := cp.storage.LatestStateTasks()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(tasks)
 }
 
 func (cp *Controlplane) listAgentTasks(w http.ResponseWriter, r *http.Request) {

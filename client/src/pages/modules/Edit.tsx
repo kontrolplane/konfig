@@ -165,7 +165,7 @@ export function View() {
                     keyPlaceholder="name (e.g. port)"
                     valuePlaceholder="default (optional)"
                     addLabel="add parameter"
-                    emptyText="no parameters — the module renders with facts and value only."
+                    emptyText="no parameters, so the module renders with facts and value only."
                   />
                 </div>
               </div>

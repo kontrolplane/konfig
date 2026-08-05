@@ -4,10 +4,10 @@ konfig manages machine configuration declaratively and runs commands across a fl
 
 A few terms you'll meet below:
 
-- **controlplane** — the central server that stores desired state and orchestrates work.
-- **agent** — a small program running on each managed machine.
-- **resource** — one declared piece of desired state (a file, a package, etc.).
-- **converge** — make a machine match its declared state; safe to run repeatedly.
+- **controlplane**: the central server that stores desired state and orchestrates work.
+- **agent**: a small program running on each managed machine.
+- **resource**: one declared piece of desired state (a file, a package, etc.).
+- **converge**: make a machine match its declared state; safe to run repeatedly.
 
 ## Prerequisites
 
@@ -26,7 +26,7 @@ On first run this copies `.env.example` to `.env`, then starts five services wit
 | Service | Role |
 |---------|------|
 | `controlplane` | Orchestration API + NATS handler (Go) |
-| `debian-*` / `alpine-*` / `fedora-*` | Six agents — two per distro (a `web` and a `db`) — so you can target across distros or within one (Go) |
+| `debian-*` / `alpine-*` / `fedora-*` | Six agents, two per distro (a `web` and a `db`), so you can target across distros or within one (Go) |
 | `messagebus` | NATS: controlplane ↔ agent transport |
 | `database` | PostgreSQL: persisted state |
 | `client` | React web UI |
@@ -45,7 +45,7 @@ You should see `200 OK` from `/health`, the six agents listed by `/agents` after
 
 Everything an agent converges to is a declarative document. Here you'll write one resource and apply it to a single agent by id.
 
-First, create the document — this declares one `file` resource:
+First, create the document. This declares one `file` resource:
 
 ```sh
 cat > motd.hcl <<'EOF'

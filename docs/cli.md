@@ -13,10 +13,10 @@
 | Flag | Env | Config key | Default |
 |------|-----|-----------|---------|
 | `--endpoint` | `KONFIG_ENDPOINT` | `endpoint` | `http://localhost:8080` |
-| `--token` | `KONFIG_TOKEN` | `token` | — |
-| `-o json` | — | — | table output |
+| `--token` | `KONFIG_TOKEN` | `token` | none |
+| `-o json` | none | none | table output |
 
-The token is a session JWT — from the web login, or from `konfig login` (see below). It is sent as the `Authorization` cookie. Every command prints tables by default; add `-o json` to get raw JSON instead.
+The token is a session JWT, from the web login, or from `konfig login` (see below). It is sent as the `Authorization` cookie. Every command prints tables by default; add `-o json` to get raw JSON instead.
 
 In dev/no-auth mode (controlplane without `DATABASE_URL`) no token is needed at all.
 
@@ -83,7 +83,7 @@ konfig events -o json | jq 'select(.category == "beacon")'
 
 ### `konfig reactors [list | add <name> ... | rm <name>]`
 
-Manage [reactors](events.md#reactors) — event→action rules.
+Manage [reactors](events.md#reactors): event→action rules.
 
 ```sh
 konfig reactors
@@ -98,7 +98,7 @@ for a wildcard. `--action run` also needs `--function`; `--action webhook` needs
 
 ### `konfig orchestrations [list | add -f <file> | run <name> | runs [id] | rm <name>]`
 
-Manage [orchestrations](orchestration.md) — ordered multi-agent workflows.
+Manage [orchestrations](orchestration.md): ordered multi-agent workflows.
 
 ```sh
 konfig orchestrations add -f deploy.json   # create from a JSON document

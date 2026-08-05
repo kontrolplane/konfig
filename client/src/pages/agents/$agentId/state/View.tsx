@@ -31,7 +31,7 @@ interface Row {
 
 const linkClass = 'font-medium text-foreground hover:underline'
 
-// A muted label naming the layer a resource came from — the profile and/or
+// A muted label naming the layer a resource came from: the profile and/or
 // module are clickable, so the profile → module → manual-apply chain that
 // produced this resource is navigable instead of implicit.
 function SourceLabel({ source }: { source?: ResourceSource }) {

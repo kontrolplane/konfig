@@ -306,7 +306,7 @@ export function View() {
                           keyPlaceholder="arg (e.g. port)"
                           valuePlaceholder="value"
                           addLabel="add argument"
-                          emptyText="no arguments — the module's defaults are used."
+                          emptyText="no arguments, so the module's defaults are used."
                         />
                       </div>
                     </div>

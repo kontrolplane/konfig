@@ -20,6 +20,7 @@ type Storage interface {
 	GetTask(id string) (*types.Task, error)
 	ListTasksByAgent(agentID string) ([]*types.Task, error)
 	ListTasksByJob(jobID string) ([]*types.Task, error)
+	LatestStateTasks() ([]*types.Task, error)
 	FailStaleTasks(cutoff time.Time, reason string) (int, error)
 	CreateJob(job *types.Job) error
 	GetJob(id string) (*types.Job, error)

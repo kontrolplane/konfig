@@ -205,7 +205,7 @@ type BlockInFile struct {
 func (b BlockInFile) Id() string { return "block_in_file." + b.Name }
 
 // Beacon is an agent-side watcher configured through the desired-state channel.
-// The agent polls it and emits a beacon event on a state transition — a file
+// The agent polls it and emits a beacon event on a state transition: a file
 // changed, a service went down, disk crossed a threshold. Beacons are not
 // converged like resources: they configure what the agent watches.
 type Beacon struct {

@@ -21,6 +21,15 @@ export const agentsQuery = () =>
     refetchInterval: 10_000,
   })
 
+// Latest converge (state) task per agent. Polls so the dashboard's convergence
+// roll-up tracks converges as they complete.
+export const latestStateTasksQuery = () =>
+  queryOptions({
+    queryKey: [...agentKeys.all, 'latest-state'] as const,
+    queryFn: () => api.agents.latestStateTasks(),
+    refetchInterval: 10_000,
+  })
+
 export const agentDetailQuery = (id: string) =>
   queryOptions({
     queryKey: agentKeys.detail(id),

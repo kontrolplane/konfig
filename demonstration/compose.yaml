@@ -1,10 +1,10 @@
 # Self-contained stack for the self-heal demonstration: NATS, postgres, the
 # controlplane, and one agent running a SysV-managed "traefik" service. No
-# GitHub OAuth and no .env are needed — the org, reactor, desired state, and a
+# GitHub OAuth and no .env are needed: the org, reactor, desired state, and a
 # basic-auth user are seeded via SQL.
 #
 # Auth is on (postgres mode), but username/password login is enabled so the CLI
-# can authenticate without GitHub — which makes this stack a general-purpose
+# can authenticate without GitHub, which makes this stack a general-purpose
 # playground, not just the scripted demonstration:
 #
 #   konfig login --endpoint http://localhost:8080 --user admin --password admin

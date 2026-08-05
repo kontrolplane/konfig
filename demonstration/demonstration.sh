@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# konfig demonstration stack — self-heal show, and a general-purpose playground.
+# konfig demonstration stack: self-heal show, and a general-purpose playground.
 #
 # Flagship demonstration: a service dies, and konfig heals it hands-free.
 #
 #   beacon (agent) sees traefik down
 #     -> beacon.service_down event
-#       -> reactor matches, re-converges the agent
-#         -> desired state says traefik must run -> agent restarts it
+#     -> reactor matches, re-converges the agent
+#     -> desired state says traefik must run -> agent restarts it
 #
 # No human in the loop.
 #
 # Usage:
-#   ./demonstration/demonstration.sh          run the self-heal demonstration
+#   ./demonstration/demonstration.sh           run the self-heal demonstration
 #   ./demonstration/demonstration.sh up        bring the stack up and leave it running
 #   ./demonstration/demonstration.sh down      tear everything down
 #
@@ -60,7 +60,7 @@ case "${1:-heal}" in
     cat <<EOF
 
 ================================================================
- Stack is up at ${ENDPOINT} — drive it for generic testing:
+ Stack is up at ${ENDPOINT}, so drive it for generic testing:
 
    konfig login --endpoint ${ENDPOINT} --user admin --password admin
    konfig agents
@@ -87,7 +87,7 @@ $COMPOSE exec -T demonstration-agent service traefik status || true
 
 echo
 echo "================================================================"
-echo " KILLING traefik (simulating a crash) — nobody is watching..."
+echo " KILLING traefik (simulating a crash), nobody is watching..."
 echo "================================================================"
 $COMPOSE exec -T demonstration-agent sh -s <<'INNER'
 pkill -f /usr/local/bin/traefik-daemon || true

@@ -12,7 +12,7 @@ export function HclHelp({ params = false }: { params?: boolean }) {
         </>
       )}
       . a <code>command</code> re-runs on every converge unless guarded with <code>creates</code>,{' '}
-      <code>unless</code>, or <code>onlyif</code> — guard it so it runs the same every time.
+      <code>unless</code>, or <code>onlyif</code>; guard it so it runs the same every time.
     </p>
   )
 }
