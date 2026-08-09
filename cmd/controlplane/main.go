@@ -928,10 +928,11 @@ func (cp *Controlplane) templateVars(agent *types.Agent, reveal bool) map[string
 }
 
 // valueFor merges the data of every value whose selector matches the agent,
-// lowest priority first so higher priority wins a key conflict. Sealed ENC[...]
-// values are opened only when reveal is true (the dispatch path); on the
-// display path they are left as ciphertext, so the API never renders a secret's
-// plaintext into a returned document.
+// lowest priority first so higher priority wins a key conflict. Secret markers,
+// a sealed ENC[...] value or an env://NAME / file://PATH reference, are resolved
+// only when reveal is true (the dispatch path); on the display path they are
+// left as their marker, so the API never renders a secret's plaintext into a
+// returned document.
 func (cp *Controlplane) valueFor(agent *types.Agent, reveal bool) map[string]string {
 
 	merged := map[string]string{}
@@ -946,46 +947,79 @@ func (cp *Controlplane) valueFor(agent *types.Agent, reveal bool) map[string]str
 		return merged
 	}
 
-	sealed := false
+	hasSecret := false
 	for _, value := range values {
 		if !targeting.Matches(agent.Facts, value.Selector) {
 			continue
 		}
 		for key, item := range value.Data {
 			merged[key] = item
-			if secrets.IsSealed(item) {
-				sealed = true
+			if isSecretMarker(item) {
+				hasSecret = true
 			}
 		}
 	}
 
-	if reveal && sealed {
-		cp.openSealedValues(agent, merged)
+	if reveal && hasSecret {
+		cp.revealSecrets(agent, merged)
 	}
 
 	return merged
 }
 
-// openSealedValues decrypts every sealed value in place with the org keypair and
-// records the resulting plaintexts so they can be scrubbed from the agent's task
-// reports. A value that cannot be opened is left as ciphertext (never a wrong
-// or empty secret) with a logged error, so a misconfiguration is visible.
-func (cp *Controlplane) openSealedValues(agent *types.Agent, merged map[string]string) {
+// isSecretMarker reports whether a value carries a secret to resolve at render
+// time rather than a literal: a sealed box or an external reference.
+func isSecretMarker(value string) bool {
+	return secrets.IsSealed(value) ||
+		strings.HasPrefix(value, "env://") ||
+		strings.HasPrefix(value, "file://")
+}
 
-	public, private, err := queries.OrgPrivateKey(cp.authDB, agent.OrganisationID, cp.masterKey)
-	if err != nil {
-		log.Printf("cannot open sealed values for agent %s: %v", agent.ID, err)
-		return
+// revealSecrets resolves every secret marker in place: sealed ENC[...] values
+// with the org keypair, and env://NAME / file://PATH references from the
+// controlplane's own environment and filesystem (for integrating an existing
+// secret manager that populates those). A marker that cannot be resolved is left
+// as-is (never a wrong or empty secret) with a logged error, so a
+// misconfiguration is visible. Resolved plaintexts are recorded so they can be
+// scrubbed from the agent's task reports.
+func (cp *Controlplane) revealSecrets(agent *types.Agent, merged map[string]string) {
+
+	var public, private []byte
+	if cp.masterKey != nil {
+		var err error
+		public, private, err = queries.OrgPrivateKey(cp.authDB, agent.OrganisationID, cp.masterKey)
+		if err != nil {
+			log.Printf("cannot load org key to open sealed values for agent %s: %v", agent.ID, err)
+		}
 	}
 
 	plaintexts := []string{}
 	for key, item := range merged {
-		if !secrets.IsSealed(item) {
+		var plaintext string
+		var err error
+		switch {
+		case secrets.IsSealed(item):
+			if private == nil {
+				err = fmt.Errorf("secrets are not enabled (set KONFIG_MASTER_KEY)")
+			} else {
+				plaintext, err = secrets.Open(public, private, item)
+			}
+		case strings.HasPrefix(item, "env://"):
+			name := strings.TrimPrefix(item, "env://")
+			value, ok := os.LookupEnv(name)
+			if !ok {
+				err = fmt.Errorf("environment variable %q is not set", name)
+			}
+			plaintext = value
+		case strings.HasPrefix(item, "file://"):
+			var raw []byte
+			raw, err = os.ReadFile(strings.TrimPrefix(item, "file://"))
+			plaintext = strings.TrimRight(string(raw), "\n")
+		default:
 			continue
 		}
-		plaintext, err := secrets.Open(public, private, item)
 		if err != nil {
-			log.Printf("opening sealed value %q for agent %s: %v", key, agent.ID, err)
+			log.Printf("resolving secret value %q for agent %s: %v", key, agent.ID, err)
 			continue
 		}
 		merged[key] = plaintext

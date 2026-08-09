@@ -59,8 +59,28 @@ The keypair is a NaCl anonymous box (curve25519): the public key seals, the priv
 - **Fails closed.** A value that cannot be opened (wrong key, corrupt ciphertext, secrets disabled) is left as ciphertext and logged, never replaced with a wrong or empty secret, so a misconfiguration is visible rather than silent.
 - **Redaction.** The plaintext dispatched to an agent is tracked and scrubbed from that agent's task reports before they are stored or emitted as events, so a secret an agent echoes back (a failed command, a diff) does not leak into the database or the event stream.
 
+## External references
+
+If you already run a secret manager, a value can point at a secret the controlplane resolves at render time instead of carrying a sealed copy. Two schemes are built in:
+
+```hcl
+value "acme-web-secrets" {
+  data = {
+    db_password = "env://ACME_DB_PASSWORD"        # from the controlplane's environment
+    api_token   = "file:///run/secrets/api_token" # from a file on the controlplane
+  }
+  requirement {
+    fact     = "role"
+    operator = "equals"
+    value    = "application"
+  }
+}
+```
+
+These resolve on the same path as sealed values: only at dispatch, never in a returned document, redacted from task reports, and left as the literal marker (logged) if the variable is unset or the file is missing, so a misconfiguration fails closed rather than shipping an empty secret. Use them to bridge to systemd credentials, a mounted secret, or a Vault agent that writes to a file. They need no `KONFIG_MASTER_KEY`, but the secret is only as protected as the controlplane's environment and filesystem, so sealed values remain the default for secrets that live in the repo.
+
 ## Limits
 
 - An operator with `run` rights can still read a rendered file on a host via `file_read`. The auth token is a fence around who can operate the fleet, not a sandbox around what an operator can read once a secret is on disk.
 - Rotating the master key requires resealing existing secrets: seal them again against the same organisation and commit the new `ENC[...]` strings.
-- External secret stores (`env://`, `file://`, Vault, SSM) are not wired up yet; a secret lives sealed in the repo.
+- External references cover `env://` and `file://` (see above). Dedicated backends (Vault, AWS SSM) are not wired up; use a sidecar that populates an environment variable or a file, or seal the secret into the repo.

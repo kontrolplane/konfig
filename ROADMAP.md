@@ -128,7 +128,7 @@ secrets follow the same thesis as everything else: committed to the config repo,
 - [x] `konfig seal`: encrypts a secret to the org public key and prints an `ENC[...]` string that lives inside a `value` block in `konfig.hcl`: secrets are committed sealed and reviewed like any other change
 - [x] **render-time decryption only**: the controlplane opens `ENC[...]` values only while building an agent's dispatched state (`reveal=true`); the state API and web client render the sealed marker (`reveal=false`), so plaintext never leaves in a returned document. opening fails closed (leaves ciphertext, logs) so a misconfiguration is visible, never a wrong or empty secret
 - [x] **redaction**: plaintext revealed to an agent is tracked per agent and scrubbed from that agent's task reports before they are stored or emitted as events
-- [ ] **external lookup hook** (`env://`, `file://` first; vault/SSM when demand arrives): one provider interface
+- [x] **external lookup hook**: a value can reference a secret the controlplane resolves at render time instead of sealing it: `env://NAME` from its environment, `file://PATH` from its filesystem (for bridging to systemd credentials, a mounted secret, or a Vault agent). resolved on the same reveal path as sealed values (dispatch only, redacted from reports, fails closed on a missing source). dedicated vault/SSM backends still wait for demand
 - note: an operator with run rights can still read rendered files via `file_read`; the token remains a fence, not a sandbox
 
 ## phase 8: agentless ssh mode
@@ -157,10 +157,10 @@ the thesis is that a merged PR is the only write path; this phase removes every 
 - [x] **retention**: `RETENTION_DAYS` (>0) prunes tasks, jobs, and orchestration runs older than that on an hourly sweep (`queries.PruneOldRecords`), postgres mode only; 0 keeps everything
 - [x] `/metrics` (prometheus) on the controlplane: a public text-exposition endpoint (`konfig_up`, `konfig_agents{status}`), no client-library dependency. converge/fan-out latency histograms are the next metrics to add
 - [x] **partial-converge tracking survives restart**: the last source-resolved dispatched state is persisted per agent (`dispatched_state`, migration `0004`) and reloaded on startup, so a config-change converge after a controlplane restart still sends only the changed requisite closure instead of a full state to the whole fleet. best-effort writes never block a dispatch; memory mode stays full-once-after-restart
-- [ ] **agent upgrade story**: a documented converge-based pattern (or function) for rolling the agent binary itself across the fleet
+- [x] **agent upgrade story**: documented in [deployment.md](deployment.md#upgrading-the-agent). the agent upgrades through a converge like everything else: a `file` resource installs the new binary from the file store (pinned by content hash, so an unchanged binary is a no-op), a `cmd` restarts the service out of band with `systemd-run` so the triggering converge reports before systemd stops the agent, and an orchestration with a batch rolls it tier by tier. no separate push tool
 - [x] **agent footprint published**: a ~6.5 MB static binary (`CGO_ENABLED=0`, `-ldflags="-s -w"`), ~10 MB idle resident, exactly one outbound NATS connection and no listening port (verified against the NATS monitor and `/proc`). published in the README
 - [x] HA stance documented (see [deployment.md](deployment.md#high-availability)): a single controlplane; after JetStream, postgres is the only stateful piece
-- note: JetStream (durable delivery + event replay), the agent upgrade story, and the footprint numbers remain; JetStream needs JetStream-enabled NATS and is the largest of the three
+- note: JetStream (durable delivery + event replay) is the last phase-10 item; it needs a JetStream-enabled NATS server and reworks the message bus from core NATS pub/sub to durable streams, so it is the largest single piece of work left in the roadmap
 
 ## quick: the standing performance pillar (applies to every phase)
 

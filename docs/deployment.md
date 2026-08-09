@@ -72,6 +72,40 @@ Machines that cannot run an agent are declared as [`ssh_host`](file-store.md#git
 
 With that set, a `konfig run` whose function is `ping` or `command` fans out to matching SSH hosts alongside agents, and their results appear in the same job report (as `ssh:<name>`): one config tree, two transports. Applying declarative state (`package`, `service`, `file`, `converge`) over SSH needs the on-host converge code and is the next slice; those functions stay agent-only for now.
 
+## Upgrading the agent
+
+The agent upgrades itself through the same mechanism it applies everything else: a converge. Declare the desired binary in the config repo and the fleet rolls to it on the next sync, so there is no separate push tool.
+
+Upload the new binary to the file store, then declare it in a profile targeted at the fleet (or a tier). A `file` resource installs the binary; a `cmd` restarts the service only when the binary changed:
+
+```sh
+konfig files put konfig-agent-linux-amd64 -f ./konfig-agent   # the new build
+```
+
+```hcl
+# profiles/agent-upgrade.hcl, included by a profile that selects your hosts.
+file "konfig-agent" {
+  path   = "/usr/local/bin/konfig-agent"
+  mode   = "0755"
+  source = "konfig://konfig-agent-linux-${arch}"
+}
+
+# Restart out of band so the converge that triggers it can finish and report
+# before systemd stops the running agent. systemd-run schedules a one-shot timer
+# a few seconds out; a plain restart would kill the agent mid-report.
+cmd "restart-konfig-agent" {
+  run       = "systemd-run --on-active=5 systemctl restart konfig-agent"
+  onchanges = ["file.konfig-agent"]
+}
+```
+
+Two things make this safe:
+
+- **Pin the version.** `source` resolves by content hash, so an unchanged binary is a no-op converge that transfers nothing and never restarts. Publish a new binary to the file store and the next converge rolls it; nothing rolls until you do.
+- **Roll in waves.** Reference the upgrade profile from a tier and converge tiers in order with an [orchestration](orchestration.md) (`batch = "25%"`, like the example repo's `rolling-deploy`), so a bad build reaches a fraction of the fleet before you stop. Because the restart is deferred, each agent reports its converge before it bounces, so the job shows success rather than a dropped connection.
+
+Match the `konfig://` artifact name to each host's `arch` fact (`${arch}` renders it) when the fleet mixes architectures, and upload one binary per architecture.
+
 ## Observability
 
 The controlplane exposes Prometheus metrics at `GET /metrics` (public, like `/health`): `konfig_up` and `konfig_agents{status="online|offline|unreachable"}`. Point a scrape at it, or use the `node-exporter` and `observability` pieces of the [example config repo](https://github.com/kontrolplane/konfig-state) to monitor the fleet itself.
