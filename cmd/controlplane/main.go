@@ -2534,6 +2534,19 @@ func (cp *Controlplane) streamJob(w http.ResponseWriter, r *http.Request) {
 // caller's org events subject (the whole fleet when auth is off) and writes each
 // event as it arrives, with a periodic keepalive comment so idle connections and
 // proxies stay open.
+// historyLimit reads the ?history=N replay count, clamped to the stream's cap;
+// 0 (or absent/invalid) means live-only.
+func historyLimit(r *http.Request) int {
+	n, err := strconv.Atoi(r.URL.Query().Get("history"))
+	if err != nil || n < 0 {
+		return 0
+	}
+	if n > 10000 {
+		n = 10000
+	}
+	return n
+}
+
 func (cp *Controlplane) streamEvents(w http.ResponseWriter, r *http.Request) {
 
 	flusher, ok := w.(http.Flusher)
@@ -2573,6 +2586,23 @@ func (cp *Controlplane) streamEvents(w http.ResponseWriter, r *http.Request) {
 
 	fmt.Fprint(w, ": ok\n\n")
 	flusher.Flush()
+
+	// Optional replay: ?history=N sends the last N stored events (oldest first)
+	// before the live tail, so the events page opens with context. Live-only
+	// clients (the CLI) omit it. History needs JetStream; without it this is a
+	// no-op. A tiny window between history and the live subscription may drop or
+	// repeat an event, which a tail tolerates.
+	if history := historyLimit(r); history > 0 {
+		if past, err := cp.messageBus.ReplayEvents(pattern, history); err != nil {
+			log.Printf("events replay failed: %v", err)
+		} else {
+			for _, event := range past {
+				data, _ := json.Marshal(event)
+				fmt.Fprintf(w, "data: %s\n\n", data)
+			}
+			flusher.Flush()
+		}
+	}
 
 	keepalive := time.NewTicker(30 * time.Second)
 	defer keepalive.Stop()

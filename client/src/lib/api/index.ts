@@ -172,9 +172,11 @@ export const api = {
   },
 
   // The event stream is consumed with an EventSource (see the events page), so
-  // only its URL lives here.
+  // only its URL lives here. history=N replays the last N stored events before
+  // the live tail (needs JetStream on the server; a no-op without it).
   events: {
     streamUrl: `${BASE_URL}/events/stream`,
+    historyUrl: (n: number) => `${BASE_URL}/events/stream?history=${n}`,
   },
 
   // Orchestrations: multi-agent workflows. Definitions are read-only over the

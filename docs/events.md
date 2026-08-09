@@ -81,16 +81,24 @@ line for piping.
 
 ### Delivery semantics
 
-The stream is **best-effort and live-only**. It carries events that occur while
-a consumer is connected: no replay, no backlog. A consumer that falls behind
-drops events rather than blocking the controlplane.
+The live tail is **best-effort**: a consumer that falls behind drops events
+rather than blocking the controlplane. On top of that, when the NATS server has
+JetStream the controlplane keeps a bounded backlog (an `EVENTS` stream) so a new
+consumer can replay recent history before tailing live. Request it with
+`?history=N` on the stream: `GET /events/stream?history=100` sends the last 100
+matching events (oldest first) and then continues live. The web events page uses
+this to open with context; the CLI tail stays live-only. Without JetStream the
+`?history` parameter is a no-op and events are live-only, the previous
+behaviour.
 
-So use events for *reacting* to change, not for audit. For the
-system-of-record view of a fan-out, read the job report (`GET /jobs/{id}`),
-which is derived from stored tasks.
+So use events for *reacting* to change and for a recent-history view, not as the
+system of record. For the durable view of a fan-out, read the job report
+(`GET /jobs/{id}`), which is derived from stored tasks.
 
-> Bounded by NATS `max_payload` (1 MB) like every other subject. If durable
-> replay is ever needed, a JetStream stream over `events.>` is the upgrade path.
+> Bounded by NATS `max_payload` (1 MB) like every other subject. The backlog is
+> memory-backed and bounded (recent events, capped in count and age), so it
+> survives a controlplane restart but not a NATS restart; a file-backed stream
+> with a volume is the upgrade path if history must outlive the message bus.
 
 ## Beacons
 

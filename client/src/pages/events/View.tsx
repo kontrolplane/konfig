@@ -32,7 +32,7 @@ export function View() {
 
   useEffect(() => {
     // withCredentials sends the Authorization cookie so the stream is org-scoped.
-    const source = new EventSource(api.events.streamUrl, { withCredentials: true })
+    const source = new EventSource(api.events.historyUrl(MAX_EVENTS), { withCredentials: true })
     sourceRef.current = source
 
     source.onopen = () => setConnected(true)

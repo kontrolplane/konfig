@@ -135,7 +135,9 @@ services:
   messagebus:
     container_name: nats
     image: nats:latest
-    command: ["--auth", "${NATS_TOKEN}"]
+    # -js enables JetStream, which backs the events stream (replay/history on the
+    # events page); without it events are live-only.
+    command: ["-js", "--auth", "${NATS_TOKEN}"]
     ports:
       - 4222:4222
       - 8222:8222

@@ -2,6 +2,7 @@ package messagebus
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -19,14 +20,49 @@ const artifactSubject = "artifacts.get"
 
 type MessageBus struct {
 	conn *nats.Conn
+	// js is set only when the server has JetStream, in which case events are
+	// persisted to a stream for replay; otherwise events are live-only.
+	js nats.JetStreamContext
 }
+
+// eventStreamName is the JetStream stream that captures every fleet event for
+// replay (the events page history).
+const eventStreamName = "EVENTS"
 
 func NewMessageBus(url string) (*MessageBus, error) {
 	conn, err := nats.Connect(url)
 	if err != nil {
 		return nil, err
 	}
-	return &MessageBus{conn: conn}, nil
+	mb := &MessageBus{conn: conn}
+	mb.initEventStream()
+	return mb, nil
+}
+
+// initEventStream sets up the events stream so history can be replayed. When the
+// server has no JetStream (the benchmark and test servers do not), events fall
+// back to live-only pub/sub, which is the previous behaviour.
+// ponytail: memory storage, so history is per server lifetime; switch to file
+// storage with a volume if history must survive a NATS restart.
+func (mb *MessageBus) initEventStream() {
+	js, err := mb.conn.JetStream()
+	if err != nil {
+		log.Printf("JetStream unavailable, events are live-only: %v", err)
+		return
+	}
+	_, err = js.AddStream(&nats.StreamConfig{
+		Name:      eventStreamName,
+		Subjects:  []string{eventSubjectRoot + ".>"},
+		Retention: nats.LimitsPolicy,
+		Storage:   nats.MemoryStorage,
+		MaxMsgs:   10000,
+		MaxAge:    24 * time.Hour,
+	})
+	if err != nil && !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
+		log.Printf("JetStream unavailable, events are live-only: %v", err)
+		return
+	}
+	mb.js = js
 }
 
 func (mb *MessageBus) PublishToAgent(agentID string, message *types.Message) error {
@@ -136,13 +172,57 @@ func eventSubject(event *types.Event) string {
 	return fmt.Sprintf("%s.%s.%s.%s", eventSubjectRoot, eventOrgToken(event.OrgID), event.Category, event.Name)
 }
 
-// PublishEvent publishes a fleet event on events.<org>.<category>.<name>.
+// PublishEvent publishes a fleet event on events.<org>.<category>.<name>. When
+// JetStream is available the publish persists to the events stream (for replay)
+// and still reaches live subscribers; otherwise it is a plain publish.
 func (mb *MessageBus) PublishEvent(event *types.Event) error {
 	data, err := json.Marshal(event)
 	if err != nil {
 		return err
 	}
+	if mb.js != nil {
+		_, err := mb.js.Publish(eventSubject(event), data)
+		return err
+	}
 	return mb.conn.Publish(eventSubject(event), data)
+}
+
+// ReplayEvents returns up to limit of the most recent stored events matching the
+// subject pattern, oldest first, so a new subscriber can load history before
+// tailing live. It returns nothing when JetStream is unavailable or limit <= 0.
+func (mb *MessageBus) ReplayEvents(pattern string, limit int) ([]*types.Event, error) {
+	if mb.js == nil || limit <= 0 {
+		return nil, nil
+	}
+
+	sub, err := mb.js.PullSubscribe(pattern, "", nats.DeliverAll())
+	if err != nil {
+		return nil, err
+	}
+	defer sub.Unsubscribe()
+
+	events := []*types.Event{}
+	for {
+		msgs, err := sub.Fetch(256, nats.MaxWait(500*time.Millisecond))
+		if err != nil {
+			break // a timeout means the history is drained
+		}
+		for _, msg := range msgs {
+			var event types.Event
+			if err := json.Unmarshal(msg.Data, &event); err == nil {
+				events = append(events, &event)
+			}
+			msg.Ack()
+		}
+		if len(msgs) < 256 {
+			break
+		}
+	}
+
+	if len(events) > limit {
+		events = events[len(events)-limit:]
+	}
+	return events, nil
 }
 
 // SubscribeEvents delivers every event matching the subject pattern (e.g.
