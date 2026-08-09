@@ -120,7 +120,31 @@ func startAgents(bus *messagebus.MessageBus, count int) []string {
 			Timestamp: time.Now(),
 		})
 	}
+
+	// Keep the fleet online: without heartbeats agents drop offline after 30s,
+	// which a longer run at 1000 agents would hit and undercount the fan-out.
+	go heartbeat(bus, ids)
+
 	return ids
+}
+
+// heartbeat refreshes every simulated agent's last-seen on a 10-second beat, the
+// same cadence the real agent uses, so the fleet stays online for the run.
+func heartbeat(bus *messagebus.MessageBus, ids []string) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		for _, id := range ids {
+			bus.PublishToControlplane(&types.Message{
+				Type: types.MessageTypeHeartbeat, AgentID: id,
+				Payload: map[string]interface{}{
+					"name":  id,
+					"facts": map[string]interface{}{"role": benchFact, "hostname": id},
+				},
+				Timestamp: time.Now(),
+			})
+		}
+	}
 }
 
 // waitOnline polls the agent list until count bench agents are online.

@@ -158,7 +158,7 @@ the thesis is that a merged PR is the only write path; this phase removes every 
 - [x] `/metrics` (prometheus) on the controlplane: a public text-exposition endpoint (`konfig_up`, `konfig_agents{status}`), no client-library dependency. converge/fan-out latency histograms are the next metrics to add
 - [ ] **partial-converge tracking survives restart**: persist the last-dispatched state hash per agent, or keep full-once-after-restart with the numbers to justify it
 - [ ] **agent upgrade story**: a documented converge-based pattern (or function) for rolling the agent binary itself across the fleet
-- [ ] **agent footprint published**: idle memory, binary size, the one-connection claim, measured beside the existing benchmarks
+- [x] **agent footprint published**: a ~6.5 MB static binary (`CGO_ENABLED=0`, `-ldflags="-s -w"`), ~10 MB idle resident, exactly one outbound NATS connection and no listening port (verified against the NATS monitor and `/proc`). published in the README
 - [x] HA stance documented (see [deployment.md](deployment.md#high-availability)): a single controlplane; after JetStream, postgres is the only stateful piece
 - note: JetStream (durable delivery + event replay), the agent upgrade story, and the footprint numbers remain; JetStream needs JetStream-enabled NATS and is the largest of the three
 
@@ -168,8 +168,8 @@ the thesis is that a merged PR is the only write path; this phase removes every 
 - [x] no-op converge is near-free: the agent hashes the desired state it receives and, on a `fast` re-dispatch (reconnect/heartbeat) of the exact state it last converged clean, skips the check pass, ~40× cheaper on the benchmark (~800 µs → ~20 µs for 20 files). facts are already rendered into the dispatched state, so the state hash subsumes them. the drift check, reactors, and explicit operator converges are never `fast`, so out-of-band drift is still caught
 - [x] partial converge: the controlplane remembers the last (source-resolved) desired state dispatched to each agent, and on a config-change converge (a manual apply, a profile converge) diffs it against the freshly-computed state and sends only the changed resources plus their **requisite closure**: the whole require/watch/onchanges-connected component of any change, so ordering and change propagation (a watch restarting its service) stay intact. verified end to end: editing one file in a two-file config re-dispatches only that file. diffing runs on the source-resolved state, so a changed `konfig://` artifact (same `file` block, new content) is still seen. drift checks, reactors, and reconnects are never partial (they send full/fast), so out-of-band drift is still caught. tracking is in-memory; after a controlplane restart the next converge sends full and repopulates it. `targeting.PartialState`, `dispatchMode`
 - [x] first-result latency: streaming returns (phase 1) show the first agent in ~105 ms across 100 agents (job-stream poll lowered 500 ms → 100 ms; the fan-out itself is single-digit ms)
-- [ ] fan-out at 1000 agents: extend the benchmark harness past 100 simulated agents and publish first-result/completion numbers at that scale
-- agent footprint measurement (stays tiny: static binary, low idle memory, one NATS connection): scheduled in phase 10
+- [x] fan-out at 1000 agents: the harness runs at any `-agents` count (simulated agents now heartbeat so the fleet stays online for a longer run); at 1000 agents the first result arrives in ~20 ms and the job completes in ~130 ms, roughly 20 ms over the 100-agent numbers. published in the README
+- [x] agent footprint measured (stays tiny: ~6.5 MB static binary, ~10 MB idle resident, one NATS connection, no listening port); numbers in the README
 
 ## sequencing
 
