@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -100,6 +102,12 @@ type Controlplane struct {
 	// sshConfig is the controlplane's SSH identity for agentless hosts. When it
 	// is unset, ssh_host inventory is not dispatched to.
 	sshConfig sshexec.Config
+
+	// applierBinaryPath (KONFIG_APPLIER_BINARY) is the agent binary the
+	// controlplane copies to an ssh_host to converge it agentlessly. Empty
+	// disables ssh converge (ping/command still work); the host must match the
+	// binary's OS and architecture.
+	applierBinaryPath string
 
 	// masterKey (KONFIG_MASTER_KEY, base64 32 bytes) encrypts each org's sealing
 	// private key at rest. When nil, secrets are disabled: ENC[...] values are
@@ -1955,7 +1963,11 @@ func (cp *Controlplane) prepareJob(organisationID uuid.UUID, selector types.Sele
 	}
 
 	for _, host := range sshHosts {
-		go cp.runSSHHost(host, job.ID, organisationID, function, args)
+		if function == "converge" {
+			go cp.convergeSSHHost(host, job.ID, organisationID)
+		} else {
+			go cp.runSSHHost(host, job.ID, organisationID, function, args)
+		}
 	}
 
 	// Record an offline agent's failure up front so the job reports it without
@@ -1989,10 +2001,12 @@ func (cp *Controlplane) prepareJob(organisationID uuid.UUID, selector types.Sele
 	return job, online, dispatch, batchSize, nil
 }
 
-// sshRunnable reports whether a function can run over SSH today. ping and
-// command are pure remote execution; the rest need the on-host converge code.
+// sshRunnable reports whether a function can run over SSH. ping and command are
+// pure remote execution; converge copies the applier binary to the host and runs
+// it there. The declarative single-resource functions still route through a
+// converge, so they are not listed here.
 func sshRunnable(function string) bool {
-	return function == "ping" || function == "command"
+	return function == "ping" || function == "command" || function == "converge"
 }
 
 // matchingSSHHosts returns the org's ssh inventory hosts whose facts match the
@@ -2002,6 +2016,12 @@ func sshRunnable(function string) bool {
 func (cp *Controlplane) matchingSSHHosts(organisationID uuid.UUID, selector types.Selector, function string) []types.SSHHost {
 
 	if cp.authDB == nil || organisationID == uuid.Nil || !sshRunnable(function) || !cp.sshConfig.Enabled() {
+		return nil
+	}
+
+	// Converge needs the applier binary to copy to the host; without it, ssh
+	// hosts sit out a converge rather than failing it.
+	if function == "converge" && cp.applierBinaryPath == "" {
 		return nil
 	}
 
@@ -2056,6 +2076,158 @@ func (cp *Controlplane) runSSHHost(host types.SSHHost, jobID string, organisatio
 	cp.emitEvent("job", "returned", task.AgentID, organisationID, map[string]interface{}{
 		"job_id": jobID, "status": string(task.Status), "error": task.Error,
 	})
+}
+
+// Where the applier binary and the pushed state live on an ssh_host. The applier
+// needs root to converge system state, so the ssh user is root or equivalent and
+// can write here.
+const (
+	remoteApplierPath = "/opt/konfig/konfig-agent"
+	remoteStatePath   = "/opt/konfig/state.json"
+)
+
+// convergeSSHHost converges one inventory host by copying the applier binary and
+// the host's rendered desired state over SSH and running the applier there. The
+// outcome records as a "state" task under the job (agent id "ssh:<name>"), so an
+// agentless converge aggregates identically to an agent's.
+func (cp *Controlplane) convergeSSHHost(host types.SSHHost, jobID string, organisationID uuid.UUID) {
+
+	task := &types.Task{
+		ID:        uuid.New().String(),
+		AgentID:   "ssh:" + host.Name,
+		JobID:     jobID,
+		TaskType:  "state",
+		Status:    types.TaskStatusRunning,
+		CreatedAt: time.Now(),
+	}
+	cp.storage.CreateTask(task)
+
+	result, err := cp.runSSHConverge(host, organisationID)
+	task.Result = cp.scrubSecrets(task.AgentID, strings.TrimRight(result, "\n"))
+	if err != nil {
+		task.Status = types.TaskStatusFailed
+		task.Error = cp.scrubSecrets(task.AgentID, err.Error())
+	} else {
+		task.Status = types.TaskStatusCompleted
+	}
+	cp.storage.UpdateTask(task)
+
+	cp.emitEvent("job", "returned", task.AgentID, organisationID, map[string]interface{}{
+		"job_id": jobID, "status": string(task.Status), "error": task.Error,
+	})
+}
+
+// runSSHConverge dials the host, gathers its facts to refine targeting, renders
+// its desired state, and applies it with the pushed applier over a single
+// connection.
+func (cp *Controlplane) runSSHConverge(host types.SSHHost, organisationID uuid.UUID) (string, error) {
+
+	client, err := sshexec.Dial(cp.sshConfig, host)
+	if err != nil {
+		return "", err
+	}
+	defer client.Close()
+
+	if err := cp.ensureApplier(client); err != nil {
+		return "", err
+	}
+
+	// Facts on first connect: the host's reported os/arch/distro refine the
+	// operator-declared facts (which carry role/environment), so the same
+	// selectors that target agents target this host on what it actually is.
+	facts := host.Facts
+	if reported, err := client.Run(remoteApplierPath + " facts"); err == nil {
+		facts = mergeFacts(host.Facts, reported)
+	} else {
+		log.Printf("ssh converge %s: gathering facts failed, using declared facts: %v", host.Name, err)
+	}
+
+	target := &types.Agent{ID: "ssh:" + host.Name, Name: host.Name, Facts: facts, OrganisationID: organisationID}
+	state := cp.computeDesiredState(target)
+	cp.inlineFileSources(organisationID, &state)
+
+	payload, err := json.Marshal(map[string]interface{}{"state": state, "test": false})
+	if err != nil {
+		return "", err
+	}
+	if err := client.PushFile(remoteStatePath, payload, "0600"); err != nil {
+		return "", err
+	}
+
+	return client.Run(fmt.Sprintf("%s apply %s", remoteApplierPath, remoteStatePath))
+}
+
+// ensureApplier copies the applier binary to the host, skipping the copy when
+// the host already holds this exact build (a sha marker beside it), so a repeat
+// converge does not resend the binary.
+func (cp *Controlplane) ensureApplier(client *sshexec.Client) error {
+
+	binary, err := os.ReadFile(cp.applierBinaryPath)
+	if err != nil {
+		return fmt.Errorf("applier binary unavailable (%s): %w", cp.applierBinaryPath, err)
+	}
+	digest := sha256.Sum256(binary)
+	sum := hex.EncodeToString(digest[:])
+
+	if _, err := client.Run("mkdir -p /opt/konfig"); err != nil {
+		return fmt.Errorf("preparing /opt/konfig: %w", err)
+	}
+
+	if current, err := client.Run("cat " + remoteApplierPath + ".sha 2>/dev/null"); err == nil && strings.TrimSpace(current) == sum {
+		return nil
+	}
+
+	if err := client.PushFile(remoteApplierPath, binary, "0755"); err != nil {
+		return err
+	}
+	return client.PushFile(remoteApplierPath+".sha", []byte(sum+"\n"), "0644")
+}
+
+// mergeFacts overlays the host's reported facts (JSON from the applier's facts
+// mode) onto the operator-declared facts, so built-in facts the host reports win
+// while declared role/environment facts remain.
+func mergeFacts(declared map[string]string, reportedJSON string) map[string]string {
+	merged := map[string]string{}
+	for key, value := range declared {
+		merged[key] = value
+	}
+	var reported map[string]string
+	if err := json.Unmarshal([]byte(reportedJSON), &reported); err == nil {
+		for key, value := range reported {
+			merged[key] = value
+		}
+	}
+	return merged
+}
+
+// inlineFileSources replaces each konfig:// file source with the artifact's
+// actual content, since an ssh_host has no NATS connection to fetch it by hash.
+// A source that cannot be resolved drops the file (logged) rather than applying
+// empty content.
+func (cp *Controlplane) inlineFileSources(organisationID uuid.UUID, state *types.DesiredState) {
+
+	resolved := make([]types.File, 0, len(state.Files))
+	for _, file := range state.Files {
+		if file.Source == "" {
+			resolved = append(resolved, file)
+			continue
+		}
+		name, ok := strings.CutPrefix(file.Source, "konfig://")
+		if !ok {
+			log.Printf("file %q has unsupported source %q, dropping", file.Name, file.Source)
+			continue
+		}
+		artifact, err := queries.GetFileByName(cp.authDB, organisationID, name)
+		if err != nil {
+			log.Printf("file %q source %q unresolved: %v, dropping", file.Name, file.Source, err)
+			continue
+		}
+		file.Content = string(artifact.Content)
+		file.Source = ""
+		file.SourceHash = ""
+		resolved = append(resolved, file)
+	}
+	state.Files = resolved
 }
 
 // run fans a function out over NATS to every online agent whose facts match the
@@ -2491,6 +2663,7 @@ func main() {
 		PrivateKeyPath: os.Getenv("KONFIG_SSH_KEY"),
 		KnownHostsPath: os.Getenv("KONFIG_SSH_KNOWN_HOSTS"),
 	}
+	controlplane.applierBinaryPath = os.Getenv("KONFIG_APPLIER_BINARY")
 	masterKey, err := secrets.ParseMasterKey(os.Getenv("KONFIG_MASTER_KEY"))
 	if err != nil {
 		log.Fatalf("KONFIG_MASTER_KEY: %v", err)

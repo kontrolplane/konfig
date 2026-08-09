@@ -299,6 +299,17 @@ func (a *Agent) runShellCommand(command string) (string, error) {
 
 func main() {
 
+	// One-shot subcommands: converge a pushed state (the agentless applier) or
+	// print facts, then exit without ever connecting to NATS.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "apply":
+			os.Exit(runApply(os.Args[2:]))
+		case "facts":
+			os.Exit(runFacts())
+		}
+	}
+
 	hostname, _ := os.Hostname()
 
 	// The agent ID defaults to the hostname so an agent keeps its identity:

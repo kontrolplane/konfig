@@ -29,6 +29,7 @@ Set on the controlplane process.
 | `RETENTION_DAYS` | If > 0, prune task, job, and orchestration-run history older than this many days (hourly sweep). Unset or 0 keeps everything |
 | `KONFIG_SSH_KEY` / `KONFIG_SSH_KNOWN_HOSTS` | Paths to the controlplane's SSH private key and a `known_hosts` file. Both enable agentless execution on `ssh_host` inventory; unset means SSH hosts are never dispatched to |
 | `KONFIG_MASTER_KEY` | Base64 32-byte key that enables [sealed secrets](secrets.md), encrypting each org's sealing private key at rest. Unset disables secrets (`ENC[...]` values are never opened) |
+| `KONFIG_APPLIER_BINARY` | Path to an agent binary the controlplane copies to `ssh_host` inventory to converge it agentlessly (`/usr/local/lib/konfig/konfig-agent` in the image). Unset means SSH hosts sit out a converge; ping and command still run |
 
 The controlplane runs its migrations on startup (`pkg/storage/migrations/*.sql`, applied in order and recorded in `schema_migrations`), so a fresh PostgreSQL database needs no separate migration step and an existing one upgrades in place.
 
@@ -70,7 +71,9 @@ Each organisation has its own **agent token** (org page → agent token, or `GET
 
 Machines that cannot run an agent are declared as [`ssh_host`](file-store.md#git-source-config-as-code) blocks in the config repo, with facts like any other target. To let the controlplane reach them, set `KONFIG_SSH_KEY` (a private key it authenticates with) and `KONFIG_SSH_KNOWN_HOSTS` (host keys it verifies against). Both are required: an unconfigured controlplane never connects, so it fails closed rather than trusting an unknown host.
 
-With that set, a `konfig run` whose function is `ping` or `command` fans out to matching SSH hosts alongside agents, and their results appear in the same job report (as `ssh:<name>`): one config tree, two transports. Applying declarative state (`package`, `service`, `file`, `converge`) over SSH needs the on-host converge code and is the next slice; those functions stay agent-only for now.
+With that set, a `konfig run` whose function is `ping` or `command` fans out to matching SSH hosts alongside agents, and their results appear in the same job report (as `ssh:<name>`): one config tree, two transports.
+
+`converge` also runs over SSH once you point `KONFIG_APPLIER_BINARY` at an agent binary (baked into the controlplane image at `/usr/local/lib/konfig/konfig-agent`). To converge an SSH host the controlplane copies that binary to `/opt/konfig` on the host (once per build, cached by content hash), gathers the host's facts to refine targeting, renders the host's desired state (the same profiles and values that target agents), and runs the binary there as a one-shot applier. So `package`, `service`, `file`, and a full `converge` apply agentlessly, reusing the exact resource logic an agent runs. The applier converges system state, so the SSH user must be root or equivalent; the host must match the applier's OS and architecture. Without `KONFIG_APPLIER_BINARY`, SSH hosts sit out a converge (ping and command still run).
 
 ## Upgrading the agent
 

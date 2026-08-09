@@ -5,6 +5,7 @@
 package sshexec
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"time"
@@ -32,27 +33,31 @@ func (c Config) Enabled() bool {
 	return c.PrivateKeyPath != "" && c.KnownHostsPath != ""
 }
 
-// Run connects to the host and runs command, returning its combined output. A
-// non-zero exit or any connection failure is returned as an error (with the
-// output preserved), which the caller records as a failed task.
-func Run(config Config, host types.SSHHost, command string) (string, error) {
+// Client is a live connection to one host, so a converge can push the applier
+// and the state and run it over a single dial rather than three.
+type Client struct {
+	client *ssh.Client
+}
+
+// Dial opens a verified connection to the host with the controlplane identity.
+func Dial(config Config, host types.SSHHost) (*Client, error) {
 
 	if !config.Enabled() {
-		return "", fmt.Errorf("ssh not configured (set KONFIG_SSH_KEY and KONFIG_SSH_KNOWN_HOSTS)")
+		return nil, fmt.Errorf("ssh not configured (set KONFIG_SSH_KEY and KONFIG_SSH_KNOWN_HOSTS)")
 	}
 
 	keyBytes, err := os.ReadFile(config.PrivateKeyPath)
 	if err != nil {
-		return "", fmt.Errorf("reading ssh key: %w", err)
+		return nil, fmt.Errorf("reading ssh key: %w", err)
 	}
 	signer, err := ssh.ParsePrivateKey(keyBytes)
 	if err != nil {
-		return "", fmt.Errorf("parsing ssh key: %w", err)
+		return nil, fmt.Errorf("parsing ssh key: %w", err)
 	}
 
 	hostKeyCallback, err := knownhosts.New(config.KnownHostsPath)
 	if err != nil {
-		return "", fmt.Errorf("reading known_hosts: %w", err)
+		return nil, fmt.Errorf("reading known_hosts: %w", err)
 	}
 
 	clientConfig := &ssh.ClientConfig{
@@ -65,16 +70,51 @@ func Run(config Config, host types.SSHHost, command string) (string, error) {
 	address := fmt.Sprintf("%s:%d", host.Address, host.Port)
 	client, err := ssh.Dial("tcp", address, clientConfig)
 	if err != nil {
-		return "", fmt.Errorf("connecting to %s: %w", address, err)
+		return nil, fmt.Errorf("connecting to %s: %w", address, err)
 	}
-	defer client.Close()
+	return &Client{client: client}, nil
+}
 
-	session, err := client.NewSession()
+func (c *Client) Close() error { return c.client.Close() }
+
+// Run runs command and returns its combined output. A non-zero exit is an error
+// with the output preserved.
+func (c *Client) Run(command string) (string, error) {
+	session, err := c.client.NewSession()
 	if err != nil {
 		return "", fmt.Errorf("opening ssh session: %w", err)
 	}
 	defer session.Close()
-
 	output, err := session.CombinedOutput(command)
 	return string(output), err
+}
+
+// PushFile writes content to remotePath with the given chmod mode (octal, e.g.
+// "0755"). It streams to a temp path and moves it into place, so a half-written
+// file never runs, and quotes the path with single quotes (paths are
+// controlplane-controlled, not user input).
+func (c *Client) PushFile(remotePath string, content []byte, mode string) error {
+	session, err := c.client.NewSession()
+	if err != nil {
+		return fmt.Errorf("opening ssh session: %w", err)
+	}
+	defer session.Close()
+
+	session.Stdin = bytes.NewReader(content)
+	command := fmt.Sprintf(`tmp="$(mktemp)" && cat > "$tmp" && chmod %s "$tmp" && mv "$tmp" '%s'`, mode, remotePath)
+	if output, err := session.CombinedOutput(command); err != nil {
+		return fmt.Errorf("writing %s: %w: %s", remotePath, err, output)
+	}
+	return nil
+}
+
+// Run connects to the host, runs command, and closes the connection. Kept for
+// the ping/command path, which needs only one round trip.
+func Run(config Config, host types.SSHHost, command string) (string, error) {
+	client, err := Dial(config, host)
+	if err != nil {
+		return "", err
+	}
+	defer client.Close()
+	return client.Run(command)
 }
