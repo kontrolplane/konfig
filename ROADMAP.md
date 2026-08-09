@@ -58,7 +58,7 @@ konfig aims to cover the remote-execution and configuration-management workflows
 - [x] agent run tab (shell), settings tab (team assignment + deregister), task-detail dialog
 
 ### 7. operational hardening (as it earns its place)
-- NATS JetStream for delivery to offline agents: scheduled in phase 10
+- [x] NATS JetStream backs the events stream for replay (phase 10); durable per-agent task delivery is deliberately left to reconnect re-dispatch (see phase 10 for the rationale)
 - [x] task start ack: tasks are created `pending` (dispatched); the agent acks pickup, flipping them to `running`; the timeout sweep fails both
 - [x] task timeouts: running tasks older than 5 min are swept to `failed` (no result from agent)
 - [x] CI: GitHub Actions: backend build/vet/test/gofmt, client typecheck/build/lint, compose e2e smoke (health + auth boundary + client up)
@@ -158,9 +158,9 @@ the thesis is that a merged PR is the only write path; this phase removes every 
 - [x] **retention**: `RETENTION_DAYS` (>0) prunes tasks, jobs, and orchestration runs older than that on an hourly sweep (`queries.PruneOldRecords`), postgres mode only; 0 keeps everything
 - [x] `/metrics` (prometheus) on the controlplane: a public text-exposition endpoint (`konfig_up`, `konfig_agents{status}`), no client-library dependency. converge/fan-out latency histograms are the next metrics to add
 - [x] **partial-converge tracking survives restart**: the last source-resolved dispatched state is persisted per agent (`dispatched_state`, migration `0004`) and reloaded on startup, so a config-change converge after a controlplane restart still sends only the changed requisite closure instead of a full state to the whole fleet. best-effort writes never block a dispatch; memory mode stays full-once-after-restart
-- [x] **agent upgrade story**: documented in [deployment.md](deployment.md#upgrading-the-agent). the agent upgrades through a converge like everything else: a `file` resource installs the new binary from the file store (pinned by content hash, so an unchanged binary is a no-op), a `cmd` restarts the service out of band with `systemd-run` so the triggering converge reports before systemd stops the agent, and an orchestration with a batch rolls it tier by tier. no separate push tool
+- [x] **agent upgrade story**: documented in [deployment.md](docs/deployment.md#upgrading-the-agent). the agent upgrades through a converge like everything else: a `file` resource installs the new binary from the file store (pinned by content hash, so an unchanged binary is a no-op), a `cmd` restarts the service out of band with `systemd-run` so the triggering converge reports before systemd stops the agent, and an orchestration with a batch rolls it tier by tier. no separate push tool
 - [x] **agent footprint published**: a ~6.5 MB static binary (`CGO_ENABLED=0`, `-ldflags="-s -w"`), ~10 MB idle resident, exactly one outbound NATS connection and no listening port (verified against the NATS monitor and `/proc`). published in the README
-- [x] HA stance documented (see [deployment.md](deployment.md#high-availability)): a single controlplane; after JetStream, postgres is the only stateful piece
+- [x] HA stance documented (see [deployment.md](docs/deployment.md#high-availability)): a single controlplane; after JetStream, postgres is the only stateful piece
 - note: JetStream (durable delivery + event replay) is the last phase-10 item; it needs a JetStream-enabled NATS server and reworks the message bus from core NATS pub/sub to durable streams, so it is the largest single piece of work left in the roadmap
 
 ## quick: the standing performance pillar (applies to every phase)
@@ -174,7 +174,7 @@ the thesis is that a merged PR is the only write path; this phase removes every 
 
 ## sequencing
 
-phases 1 to 6 are built. what remains, in order: **9 first** (complete the GitOps loop): its items are small, independently shippable, and finish the product's thesis, and sealed secrets depend on the manifest path it completes. **7 second** (secrets): the biggest unlock for real production fleets, and the gap the example repo works around today. **10 third** (production operations): durability, migrations, metrics: what running konfig for real demands. **8 last** (agentless ssh): reach expands after depth. quick is not a phase; each phase lands with its benchmark.
+phases 1 to 10 are built, in the order **9** (complete the GitOps loop), **7** (secrets sealed in git), **10** (production operations), **8** (agentless ssh converge): reach expanded after depth, and each landed with its benchmark. what remains is intentionally deferred, not sequenced work: durable per-agent task delivery (reconnect re-dispatch covers it, see phase 10), dedicated secret backends beyond `env://`/`file://` (phase 7), and the `ssh converge` wiring into the drift check and converge-on-sync (phase 8). quick is not a phase; it applies to every one.
 
 ## the 1.0 gate
 

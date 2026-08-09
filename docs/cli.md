@@ -16,6 +16,8 @@
 | `--token` | `KONFIG_TOKEN` | `token` | none |
 | `-o json` | none | none | table output |
 
+The endpoint default is the controlplane binary's own default port (`8080`). The Compose stack publishes the controlplane on `SERVER_PORT` (`10720`), so against it set `--endpoint http://localhost:10720` or `KONFIG_ENDPOINT`.
+
 The token is a session JWT, from the web login, or from `konfig login` (see below). It is sent as the `Authorization` cookie. Every command prints tables by default; add `-o json` to get raw JSON instead.
 
 In dev/no-auth mode (controlplane without `DATABASE_URL`) no token is needed at all.
@@ -51,9 +53,9 @@ konfig run --fact role=web --fact env=prod package traefik
 
 Functions: `ping`, `command <cmd>`, `package <name> [absent]`, `service <name> [stopped]`, `file <path>` (read), `converge`. Add `-batch 10%` (or a count) for a rolling fan-out.
 
-`ping` and `command` also fan out to matching [SSH inventory](deployment.md#agentless-ssh-hosts) hosts (shown as `ssh:<name>` in the report) when the controlplane has an SSH identity configured, so one `run` spans agents and agentless hosts alike.
+Matching [SSH inventory](deployment.md#agentless-ssh-hosts) hosts join the same fan-out (shown as `ssh:<name>` in the report) when the controlplane has an SSH identity configured: `ping` and `command` always, and `converge` once an applier binary is configured (the controlplane copies it to the host and runs it there). So one `run` spans agents and agentless hosts alike.
 
-### `konfig apply -f <file> [--agent <id> | --profile <name>]`
+### `konfig apply (-f <file> --agent <id> | --profile <name>)`
 
 Push a config document to the fleet.
 

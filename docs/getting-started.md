@@ -41,7 +41,7 @@ curl localhost:10720/agents          # the four agents register within a few sec
 open http://localhost:5173           # web UI: dashboard, agents, apply
 ```
 
-You should see `200 OK` from `/health`, the four agents listed by `/agents` after a few seconds (once you're authenticated), and the web UI open in your browser. The controlplane clones the mounted konfig-state and reconciles its profiles onto the matching agents within the two-minute poll. Because these are plain containers with no init system, the systemd, sysctl, and firewall steps report failures; the file, user, and download steps apply. Log in with `konfig login --user admin --password admin`.
+You should see `200 OK` from `/health`, the four agents listed by `/agents` after a few seconds (once you're authenticated), and the web UI open in your browser. The controlplane clones the mounted konfig-state and reconciles its profiles onto the matching agents within the two-minute poll. Because these are plain containers with no init system, the `service` and `sysctl` steps report failures; the `file`, `user`, `group`, and `archive` steps apply. Log in with `konfig login --user admin --password admin`.
 
 ## 2. Apply your first config
 
@@ -144,8 +144,8 @@ Prefer to skip Docker? Build the binaries and run them against your own NATS and
 ```sh
 make build            # → bin/controlplane, bin/agent, bin/konfig
 
-NATS_URL=nats://localhost:4222 ./bin/controlplane   # in-memory storage, auth off
+PORT=10720 NATS_URL=nats://localhost:4222 ./bin/controlplane   # in-memory storage, auth off
 NATS_URL=nats://localhost:4222 ./bin/agent
 ```
 
-Without `DATABASE_URL` the controlplane uses in-memory storage and disables authentication: convenient for development. See [Deployment](deployment.md) for the production configuration.
+The standalone binary listens on `8080` unless `PORT` is set; the example sets `PORT=10720` so the `curl` commands earlier on this page work unchanged. Without `DATABASE_URL` the controlplane uses in-memory storage and disables authentication: convenient for development. See [Deployment](deployment.md) for the production configuration.

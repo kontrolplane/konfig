@@ -17,7 +17,7 @@ file "traefik-config" {
 
 ### How resolution works
 
-The content moves by reference, not by value. At converge time the controlplane resolves the source and sends the agent a content **hash** instead of the bytes. The agent fetches the actual content from the controlplane, verifies its sha256, and caches it under `~/.cache/konfig/artifacts`. If nothing changed, the next converge is a cache hit and transfers nothing.
+The content moves by reference, not by value. At converge time the controlplane resolves the source and sends the agent a content **hash** instead of the bytes. The agent fetches the actual content from the controlplane, verifies its sha256, and caches it under the OS user cache directory (`~/.cache/konfig/artifacts` on Linux; override with `KONFIG_CACHE_DIR`). If nothing changed, the next converge is a cache hit and transfers nothing.
 
 The fetch rides the NATS connection the agent already holds (request/reply), so there is no extra port. This mirrors Salt's file server, which ships content over the minion's existing connection with hash-based caching: one transport, one credential.
 

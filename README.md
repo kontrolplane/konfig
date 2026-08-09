@@ -32,8 +32,10 @@ Applying this config **converges** each machine: konfig installs what is missing
 - **Declarative resources**. konfig converges each resource idempotently: `file`, `package`, `service`, `cmd`, `user`, `group`, `cron`, `git`, `archive`, `sysctl`, `mount`, `kernel_module`, `line_in_file`, `block_in_file`.
 - **Config as code**. An org points at a [git repo](docs/file-store.md); the controlplane reconciles every agent to match it. [profiles, values, and modules](docs/profiles-values-modules.md) — and [reactors, orchestrations, and schedules](docs/orchestration.md) — are declared in a `konfig.hcl` manifest and managed only in git — one source of truth, PR-reviewed.
 - **Fact-based targeting**. A [profile](docs/profiles-values-modules.md)'s selector applies config to agents by their facts; values and modules keep data and reusable bundles DRY.
-- **Fleet execution**. `konfig run --fact role=edge command '...'` fans out over NATS with streaming results and rolling batches.
+- **Fleet execution**. `konfig run --fact role=edge command '...'` fans out over NATS with streaming results and rolling batches; agentless [SSH hosts](docs/deployment.md#agentless-ssh-hosts) join the same fan-out and converge with no resident agent.
+- **Secrets sealed in git**. [`konfig seal`](docs/secrets.md) encrypts a value to your org's key and prints an `ENC[...]` string safe to commit; the controlplane opens it only while rendering an agent's state, never over the API. External `env://` and `file://` references work too.
 - **File store**. Ship file content by reference (`source = "konfig://..."`); artifacts sync from the repo's `files/` directory.
+- **Events**. A live [event stream](docs/events.md) of fleet activity with optional history replay; beacons and reactors turn a service going down into an automatic re-converge.
 - **Requisites**. `require`, `watch`, and `onchanges` order a converge and trigger change-driven actions like service restarts.
 - **HCL config**, interpolated with the agent's facts and values (`content = "host ${hostname} in ${value.env}"`).
 - **One controlplane, three ways to use it**: a CLI, an HTTP API, and a web UI.
@@ -94,6 +96,9 @@ Re-running a config that is already applied is near-free: an agent hashes the de
 | [Configuration & resources](docs/configuration.md) | HCL, every resource type, requisites |
 | [Profiles, values & modules](docs/profiles-values-modules.md) | Fleet targeting by facts |
 | [File store & git source](docs/file-store.md) | Content by reference, config as code |
+| [Secrets](docs/secrets.md) | Seal a secret into git, opened only at render time |
+| [Events](docs/events.md) | The fleet event stream, beacons, and reactors |
+| [Self-healing demo](docs/demonstration.md) | Beacon to reactor to converge, hands-free |
 | [CLI reference](docs/cli.md) | The `konfig` command |
 | [HTTP API reference](docs/api.md) | Every endpoint |
 | [Deployment](docs/deployment.md) | Production setup, environment, auth |

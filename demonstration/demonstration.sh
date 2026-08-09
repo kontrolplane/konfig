@@ -20,7 +20,7 @@
 #
 #   konfig login --endpoint http://localhost:8080 --user admin --password admin
 #   konfig agents
-#   konfig run --agent demonstration-agent ping
+#   konfig run --fact os=linux ping
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -64,7 +64,7 @@ case "${1:-heal}" in
 
    konfig login --endpoint ${ENDPOINT} --user admin --password admin
    konfig agents
-   konfig run --agent demonstration-agent ping
+   konfig run --fact os=linux ping
 
  Tear down with: ./demonstration/demonstration.sh down
 ================================================================

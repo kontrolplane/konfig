@@ -9,7 +9,7 @@ By participating you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md)
 konfig is a Go workspace with a React client.
 
 - **Go 1.25+** for the controlplane, agent, and CLI.
-- **Node 20+** for the web client (`client/`).
+- **Node 22** for the web client (`client/`), matching CI.
 - **Docker** with Compose for the full stack and the e2e smoke test.
 
 ```sh

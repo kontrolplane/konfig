@@ -44,7 +44,7 @@ Set on each agent process.
 | `AGENT_NAME` | Display name; defaults to the hostname |
 | `AGENT_TOKEN` | Enrolment token: an **org** token joins that org; the global token leaves the agent unassigned |
 | `AGENT_FACTS` | Custom facts, `key=value` comma/newline separated (also `/etc/konfig/facts`) |
-| `KONFIG_CACHE_DIR` | Where `konfig://` artifacts are cached (default `~/.cache/konfig/artifacts`) |
+| `KONFIG_CACHE_DIR` | Where `konfig://` artifacts are cached (default: the OS user cache dir, e.g. `~/.cache/konfig/artifacts` on Linux) |
 
 The agent holds a single outbound NATS connection. It needs no inbound ports and no HTTP path back to the controlplane.
 
@@ -115,7 +115,7 @@ The controlplane exposes Prometheus metrics at `GET /metrics` (public, like `/he
 
 ## High availability
 
-konfig runs as a single controlplane today; scaling it horizontally is deliberately deferred until demand. PostgreSQL is the only stateful component (agents re-register and re-receive their desired state on reconnect), so the durable piece to make HA is your database, run it however you already run Postgres for HA. Message delivery is best-effort over NATS; JetStream (durable delivery to offline agents, event replay) is the planned upgrade path.
+konfig runs as a single controlplane today; scaling it horizontally is deliberately deferred until demand. PostgreSQL is the only stateful component (agents re-register and re-receive their desired state on reconnect), so the durable piece to make HA is your database, run it however you already run Postgres for HA. The live event tail is best-effort over NATS, with a bounded [replay backlog](events.md#delivery-semantics) when the server has JetStream; durable desired-state delivery to offline agents is the remaining planned upgrade (agents already catch up through reconnect re-dispatch).
 
 ## Security notes
 
@@ -125,7 +125,7 @@ konfig runs as a single controlplane today; scaling it horizontally is deliberat
 
 ## Continuous integration
 
-The repository's GitHub Actions workflow builds, vets, tests, and `gofmt`-checks the Go code; type-checks, lints, and builds the client; and runs a Compose smoke test (health, the auth boundary, and the client serving). Match it locally:
+The repository's GitHub Actions workflow builds, vets, tests, and `gofmt`-checks the Go code (against a Postgres service, so the database-gated tests, including the n-1 to n migration upgrade, run); type-checks, lints, and builds the client; and runs a Compose smoke test (health, the auth boundary, the client serving, the `/metrics` endpoint, and that a sealing key is issued). Match it locally:
 
 ```sh
 go build ./... && go vet ./... && go test ./... && test -z "$(gofmt -l pkg cmd)"

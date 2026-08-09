@@ -13,6 +13,8 @@ Liveness check and the GitHub OAuth sign-in flow.
 | Method | Path | Notes |
 |--------|------|-------|
 | `GET` | `/health` | Liveness. **Public.** |
+| `GET` | `/metrics` | Prometheus metrics (`konfig_up`, `konfig_agents{status}`). **Public.** |
+| `POST` | `/authentication/login` | HTTP Basic sign-in, returns a token. **Public.** Registered only when `BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD` are set. |
 | `GET` | `/authentication/github` | Start GitHub OAuth. **Public.** |
 | `GET` | `/authentication/github/callback` | OAuth callback. **Public.** |
 | `POST` | `/authentication/logout` | Clear the session. **Public.** |
@@ -27,7 +29,8 @@ Inspect registered agents and run one-off tasks against them.
 | `GET` | `/agents/{id}` | Agent detail |
 | `DELETE` | `/agents/{id}` | Deregister (cascades tasks + state) |
 | `GET` | `/agents/{id}/tasks` | Task history |
-| `POST` | `/agents/{id}/tasks` | Dispatch a one-off task (`shell`) |
+| `POST` | `/agents/{id}/tasks` | Dispatch a one-off task (JSON `{task_type, payload}`: `ping`, `shell`, `package`, `service`, `file`, `file_read`, `state`) |
+| `GET` | `/agents/tasks/latest` | Latest state task per agent |
 | `POST` | `/agents/{id}/apply` | Apply an HCL config document (raw body) |
 | `POST` | `/agents/{id}/test` | Dry-run the agent's desired state |
 | `GET` | `/agents/{id}/state` | Effective desired state + `sources` (per-resource origin: manual/profile/module) |
@@ -52,7 +55,7 @@ Live stream of fleet activity.
 
 | Method | Path | Notes |
 |--------|------|-------|
-| `GET` | `/events/stream` | Server-sent events: a live tail of fleet [events](events.md), scoped to the caller's org (whole fleet when auth is off) |
+| `GET` | `/events/stream` | Server-sent events: a tail of fleet [events](events.md), scoped to the caller's org (whole fleet when auth is off). `?history=N` replays the last N stored events (oldest first) before the live tail, when the NATS server has JetStream |
 
 ## Reactors (org-scoped)
 
@@ -129,9 +132,13 @@ Manage the caller's account, org members, teams, invitations, and agent tokens.
 | `GET`/`PATCH` | `/user` |
 | `GET` | `/organisation/members` |
 | `PATCH`/`DELETE` | `/organisation/members/{user_id}` |
-| `GET`/`POST` | `/teams`, `/teams/{team_id}/members` |
-| `GET` | `/teams/{team_id}/agents` |
+| `GET`/`POST` | `/teams` |
 | `PATCH`/`DELETE` | `/teams/{team_id}` |
+| `GET`/`POST` | `/teams/{team_id}/members` |
+| `DELETE` | `/teams/{team_id}/members/{user_id}` |
+| `GET` | `/teams/{team_id}/agents` |
 | `GET`/`POST` | `/invitations` |
+| `DELETE` | `/invitations/{invitation_id}` (revoke) |
+| `GET`/`POST` | `/invitations/{token}`, `/invitations/{token}/accept` (**public**: view and accept an invitation by token) |
 | `GET`/`POST` | `/organisation/agent-token` |
 | `GET` | `/organisation/sealing-key` (public key for [`konfig seal`](secrets.md); generates the org keypair on first call) |

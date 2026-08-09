@@ -108,7 +108,7 @@ seeded org with the demonstration agent already enrolled:
 ```sh
 konfig login --endpoint http://localhost:8080 --user admin --password admin
 konfig agents
-konfig run --agent demonstration-agent ping
+konfig run --fact os=linux ping
 konfig apply -f my-config.hcl --agent demonstration-agent
 ```
 
