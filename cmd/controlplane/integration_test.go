@@ -8,6 +8,7 @@ import (
 
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/queries"
+	"github.com/kontrolplane/konfig/pkg/secrets"
 	"github.com/kontrolplane/konfig/pkg/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 
@@ -103,6 +104,51 @@ func TestReconcileFullManifest(t *testing.T) {
 	sshHosts, _ = queries.ListSSHHosts(db, org)
 	if len(reactors) != 0 || len(sshHosts) != 0 {
 		t.Fatalf("wipe left %d reactors, %d ssh hosts", len(reactors), len(sshHosts))
+	}
+}
+
+// TestOrgKeypairRoundTrip generates an org keypair, seals a secret to its
+// public key, and opens it with the private key the controlplane decrypts at
+// render time. EnsureOrgKeypair is idempotent, so a second call returns the
+// same public key.
+func TestOrgKeypairRoundTrip(t *testing.T) {
+
+	db := openTestDB(t)
+
+	var org uuid.UUID
+	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('secrets-org') RETURNING id`).Scan(&org); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Exec(`DELETE FROM org_keys WHERE organisation_id = $1`, org)
+		db.Exec(`DELETE FROM organisations WHERE id = $1`, org)
+	})
+
+	master := make([]byte, 32)
+	for i := range master {
+		master[i] = byte(i)
+	}
+
+	public, err := queries.EnsureOrgKeypair(db, org, master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := queries.EnsureOrgKeypair(db, org, master)
+	if err != nil || string(again) != string(public) {
+		t.Fatalf("EnsureOrgKeypair not idempotent: err=%v equal=%v", err, string(again) == string(public))
+	}
+
+	sealed, err := secrets.Seal(public, "s3cret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPublic, private, err := queries.OrgPrivateKey(db, org, master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := secrets.Open(gotPublic, private, sealed)
+	if err != nil || opened != "s3cret" {
+		t.Fatalf("render-time open: got %q err=%v", opened, err)
 	}
 }
 

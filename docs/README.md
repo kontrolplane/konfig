@@ -11,6 +11,7 @@ konfig keeps your servers configured the way you declare, and lets you run comma
 | [Configuration & resources](configuration.md) | HCL documents, every resource type, requisites, variables |
 | [Profiles, values & modules](profiles-values-modules.md) | Fleet-wide targeting by facts, shared data, reusable bundles |
 | [File store & git source](file-store.md) | Ship file content by reference, sync it from a git repo |
+| [Secrets](secrets.md) | Seal a password into git and open it only at render time |
 | [Events](events.md) | The fleet event stream, beacons, and reactors |
 | [Orchestration](orchestration.md) | Ordered multi-agent workflows (migrate, then rolling-restart) |
 | [Self-healing demo](demonstration.md) | Beacon → reactor → converge: a service crash healed hands-free |

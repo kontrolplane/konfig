@@ -100,6 +100,12 @@ jobs:
           echo "git source did not sync cleanly (last_error: $err)" && docker compose logs controlplane && exit 1
       - name: metrics endpoint serves
         run: curl -sf http://localhost:10720/metrics | grep -q konfig_up || { echo "metrics missing"; exit 1; }
+      - name: sealing key endpoint serves (secrets enabled)
+        run: |
+          token=$(curl -s -u admin:admin -X POST http://localhost:10720/authentication/login | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+          key=$(curl -s http://localhost:10720/organisation/sealing-key -H "Cookie: Authorization=$token" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("public_key",""))')
+          test -n "$key" || { echo "sealing key not issued"; docker compose logs controlplane; exit 1; }
+          echo "org sealing key issued (${key:0:12}...)"
       - name: tear down
         if: always()
         run: docker compose down -v

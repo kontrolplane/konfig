@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"github.com/kontrolplane/konfig/pkg/messagebus"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
 	"github.com/kontrolplane/konfig/pkg/queries"
+	"github.com/kontrolplane/konfig/pkg/secrets"
 	"github.com/kontrolplane/konfig/pkg/sshexec"
 	"github.com/kontrolplane/konfig/pkg/storage"
 	"github.com/kontrolplane/konfig/pkg/targeting"
@@ -97,6 +99,16 @@ type Controlplane struct {
 	// sshConfig is the controlplane's SSH identity for agentless hosts. When it
 	// is unset, ssh_host inventory is not dispatched to.
 	sshConfig sshexec.Config
+
+	// masterKey (KONFIG_MASTER_KEY, base64 32 bytes) encrypts each org's sealing
+	// private key at rest. When nil, secrets are disabled: ENC[...] values are
+	// dispatched as-is and never open.
+	masterKey []byte
+
+	// dispatchedSecrets holds the plaintext secrets last revealed to each agent,
+	// so their values can be scrubbed from that agent's task reports and logs.
+	secretsMu         sync.Mutex
+	dispatchedSecrets map[string][]string
 }
 
 // dispatchMode selects how much of an agent's desired state a converge sends and
@@ -309,6 +321,8 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 
 	protected.HandleFunc("/organisation/agent-token", handlers.GetAgentToken(db)).Methods("GET")
 	protected.HandleFunc("/organisation/agent-token", handlers.RegenerateAgentToken(db)).Methods("POST")
+
+	protected.HandleFunc("/organisation/sealing-key", cp.getSealingKey).Methods("GET")
 
 	return router
 }
@@ -740,12 +754,12 @@ type stateSource struct {
 // include) followed by the per-agent manual apply, which therefore wins a
 // conflict. Both computeDesiredState and the state API derive from this so the
 // merged state and its per-resource attribution never drift apart.
-func (cp *Controlplane) orderedStates(agent *types.Agent) []stateSource {
+func (cp *Controlplane) orderedStates(agent *types.Agent, reveal bool) []stateSource {
 
 	ordered := []stateSource{}
 
 	if cp.authDB != nil && agent.OrganisationID != uuid.Nil {
-		ordered = append(ordered, cp.matchedProfileStates(agent)...)
+		ordered = append(ordered, cp.matchedProfileStates(agent, reveal)...)
 	}
 
 	manual, err := cp.storage.GetDesiredState(agent.ID)
@@ -785,13 +799,20 @@ func stateProvenance(sources []stateSource) map[string]types.ResourceSource {
 // those facts), merged in priority order, with the per-agent manual apply
 // layered last so it wins a conflict.
 func (cp *Controlplane) computeDesiredState(agent *types.Agent) types.DesiredState {
-	return mergeStates(cp.orderedStates(agent))
+	return cp.computeDesiredStateMode(agent, true)
+}
+
+// computeDesiredStateMode computes an agent's effective state, revealing (dispatch)
+// or leaving sealed (display) its secret values. computeDesiredState is the
+// reveal=true dispatch path; the state API uses reveal=false.
+func (cp *Controlplane) computeDesiredStateMode(agent *types.Agent, reveal bool) types.DesiredState {
+	return mergeStates(cp.orderedStates(agent, reveal))
 }
 
 // matchedProfileStates renders each matching profile's document (and its
 // included modules) into desired-state layers, in the organisation's priority
 // order, each tagged with its source.
-func (cp *Controlplane) matchedProfileStates(agent *types.Agent) []stateSource {
+func (cp *Controlplane) matchedProfileStates(agent *types.Agent, reveal bool) []stateSource {
 
 	profiles, err := queries.ListProfiles(cp.authDB, agent.OrganisationID)
 	if err != nil {
@@ -799,7 +820,7 @@ func (cp *Controlplane) matchedProfileStates(agent *types.Agent) []stateSource {
 		return nil
 	}
 
-	vars := cp.templateVars(agent)
+	vars := cp.templateVars(agent, reveal)
 
 	sources := []stateSource{}
 	for _, profile := range profiles {
@@ -877,7 +898,7 @@ func (cp *Controlplane) renderInclude(agent *types.Agent, include types.Include,
 
 // templateVars is the variable context for an agent's HCL documents: its facts plus its id
 // and name, and the merged `value` data targeted at it.
-func (cp *Controlplane) templateVars(agent *types.Agent) map[string]any {
+func (cp *Controlplane) templateVars(agent *types.Agent, reveal bool) map[string]any {
 
 	vars := map[string]any{
 		"agent_id": agent.ID,
@@ -888,14 +909,17 @@ func (cp *Controlplane) templateVars(agent *types.Agent) map[string]any {
 		vars[key] = value
 	}
 
-	vars["value"] = cp.valueFor(agent)
+	vars["value"] = cp.valueFor(agent, reveal)
 
 	return vars
 }
 
 // valueFor merges the data of every value whose selector matches the agent,
-// lowest priority first so higher priority wins a key conflict.
-func (cp *Controlplane) valueFor(agent *types.Agent) map[string]string {
+// lowest priority first so higher priority wins a key conflict. Sealed ENC[...]
+// values are opened only when reveal is true (the dispatch path); on the
+// display path they are left as ciphertext, so the API never renders a secret's
+// plaintext into a returned document.
+func (cp *Controlplane) valueFor(agent *types.Agent, reveal bool) map[string]string {
 
 	merged := map[string]string{}
 
@@ -909,16 +933,85 @@ func (cp *Controlplane) valueFor(agent *types.Agent) map[string]string {
 		return merged
 	}
 
+	sealed := false
 	for _, value := range values {
 		if !targeting.Matches(agent.Facts, value.Selector) {
 			continue
 		}
-		for key, value := range value.Data {
-			merged[key] = value
+		for key, item := range value.Data {
+			merged[key] = item
+			if secrets.IsSealed(item) {
+				sealed = true
+			}
 		}
 	}
 
+	if reveal && sealed {
+		cp.openSealedValues(agent, merged)
+	}
+
 	return merged
+}
+
+// openSealedValues decrypts every sealed value in place with the org keypair and
+// records the resulting plaintexts so they can be scrubbed from the agent's task
+// reports. A value that cannot be opened is left as ciphertext (never a wrong
+// or empty secret) with a logged error, so a misconfiguration is visible.
+func (cp *Controlplane) openSealedValues(agent *types.Agent, merged map[string]string) {
+
+	public, private, err := queries.OrgPrivateKey(cp.authDB, agent.OrganisationID, cp.masterKey)
+	if err != nil {
+		log.Printf("cannot open sealed values for agent %s: %v", agent.ID, err)
+		return
+	}
+
+	plaintexts := []string{}
+	for key, item := range merged {
+		if !secrets.IsSealed(item) {
+			continue
+		}
+		plaintext, err := secrets.Open(public, private, item)
+		if err != nil {
+			log.Printf("opening sealed value %q for agent %s: %v", key, agent.ID, err)
+			continue
+		}
+		merged[key] = plaintext
+		plaintexts = append(plaintexts, plaintext)
+	}
+
+	cp.rememberSecrets(agent.ID, plaintexts)
+}
+
+// rememberSecrets records the plaintext secrets last revealed to an agent so a
+// later task report from that agent can be scrubbed of them. Each reveal
+// replaces the set, so a removed secret stops being tracked.
+func (cp *Controlplane) rememberSecrets(agentID string, plaintexts []string) {
+	cp.secretsMu.Lock()
+	defer cp.secretsMu.Unlock()
+	if cp.dispatchedSecrets == nil {
+		cp.dispatchedSecrets = map[string][]string{}
+	}
+	if len(plaintexts) == 0 {
+		delete(cp.dispatchedSecrets, agentID)
+		return
+	}
+	cp.dispatchedSecrets[agentID] = plaintexts
+}
+
+// scrubSecrets replaces any known plaintext secret for an agent with a redaction
+// marker before its task output is stored, so a secret an agent echoes back
+// (a failed command, a diff) never lands in the database or the events log.
+// ponytail: substring replace over the tracked set; enough for the report path.
+func (cp *Controlplane) scrubSecrets(agentID, text string) string {
+	cp.secretsMu.Lock()
+	plaintexts := cp.dispatchedSecrets[agentID]
+	cp.secretsMu.Unlock()
+	for _, plaintext := range plaintexts {
+		if plaintext != "" {
+			text = strings.ReplaceAll(text, plaintext, "[redacted]")
+		}
+	}
+	return text
 }
 
 // dispatchDesiredState sends an agent's desired state as a single state run, so
@@ -1151,11 +1244,11 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 	errorMessage, hasError := payload["error"].(string)
 	if hasError {
 		task.Status = types.TaskStatusFailed
-		task.Error = errorMessage
+		task.Error = cp.scrubSecrets(task.AgentID, errorMessage)
 	} else {
 		task.Status = types.TaskStatusCompleted
 		if result, ok := payload["result"].(string); ok {
-			task.Result = result
+			task.Result = cp.scrubSecrets(task.AgentID, result)
 		}
 	}
 
@@ -1236,7 +1329,7 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 	// The template context is the agent's own facts, overlaid with any
 	// operator-supplied vars passed as a JSON object in the ?vars= query
 	// parameter (value-style); operator vars win on a name clash.
-	templateVars := cp.templateVars(agent)
+	templateVars := cp.templateVars(agent, true)
 
 	operatorVars, err := parseOperatorVars(r.URL.Query().Get("vars"))
 	if err != nil {
@@ -1320,6 +1413,34 @@ func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// getSealingKey returns the organisation's public sealing key (base64),
+// generating the keypair on first request. `konfig seal` fetches it to encrypt
+// a secret into an ENC[...] value committed to the config repo.
+func (cp *Controlplane) getSealingKey(w http.ResponseWriter, r *http.Request) {
+
+	organisationID := middlewares.GetOrganisationIdentifier(r.Context())
+	if organisationID == uuid.Nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	if cp.masterKey == nil {
+		http.Error(w, "secrets are not enabled on this controlplane (set KONFIG_MASTER_KEY)", http.StatusNotImplemented)
+		return
+	}
+
+	public, err := queries.EnsureOrgKeypair(cp.authDB, organisationID, cp.masterKey)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{
+		"public_key": base64.StdEncoding.EncodeToString(public),
+	})
+}
+
 func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 
 	vars := mux.Vars(r)
@@ -1334,7 +1455,8 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 	// The effective state the agent converges to: matched profiles merged with
 	// the per-agent override, not just the manually-applied layer. Deriving the
 	// merged state and its attribution from the same layers keeps them in sync.
-	sources := cp.orderedStates(agent)
+	// reveal=false: the API returns sealed ENC[...] markers, never plaintext.
+	sources := cp.orderedStates(agent, false)
 	state := mergeStates(sources)
 
 	// The client expects arrays, so serialise empty (nil) resource lists as [].
@@ -2307,6 +2429,14 @@ func main() {
 	controlplane.sshConfig = sshexec.Config{
 		PrivateKeyPath: os.Getenv("KONFIG_SSH_KEY"),
 		KnownHostsPath: os.Getenv("KONFIG_SSH_KNOWN_HOSTS"),
+	}
+	masterKey, err := secrets.ParseMasterKey(os.Getenv("KONFIG_MASTER_KEY"))
+	if err != nil {
+		log.Fatalf("KONFIG_MASTER_KEY: %v", err)
+	}
+	controlplane.masterKey = masterKey
+	if masterKey == nil {
+		log.Println("secrets disabled (set KONFIG_MASTER_KEY to enable sealed values)")
 	}
 
 	// Authentication is only available with postgres storage; in-memory mode

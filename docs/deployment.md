@@ -28,6 +28,7 @@ Set on the controlplane process.
 | `CONVERGE_ON_SYNC` | `false` disables converging agents right after a git sync that changed config; the drift check then applies changes |
 | `RETENTION_DAYS` | If > 0, prune task, job, and orchestration-run history older than this many days (hourly sweep). Unset or 0 keeps everything |
 | `KONFIG_SSH_KEY` / `KONFIG_SSH_KNOWN_HOSTS` | Paths to the controlplane's SSH private key and a `known_hosts` file. Both enable agentless execution on `ssh_host` inventory; unset means SSH hosts are never dispatched to |
+| `KONFIG_MASTER_KEY` | Base64 32-byte key that enables [sealed secrets](secrets.md), encrypting each org's sealing private key at rest. Unset disables secrets (`ENC[...]` values are never opened) |
 
 The controlplane runs its migrations on startup (`pkg/storage/migrations/*.sql`, applied in order and recorded in `schema_migrations`), so a fresh PostgreSQL database needs no separate migration step and an existing one upgrades in place.
 

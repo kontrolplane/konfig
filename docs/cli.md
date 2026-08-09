@@ -152,6 +152,15 @@ List the org's SSH inventory: hosts managed over SSH rather than with an agent. 
 konfig ssh-hosts   # name, address, user, facts
 ```
 
+### `konfig seal [--value <secret>]`
+
+Encrypt a secret to the organisation's public key and print an `ENC[...]` string safe to commit inside a `value` block. The controlplane opens it only while rendering an agent's state. Reads the secret from `--value` or, if omitted, from stdin. See [Secrets](secrets.md).
+
+```sh
+konfig seal --value 'super-secret-password'
+printf '%s' "$password" | konfig seal
+```
+
 ### `konfig validate [-d <dir>]`
 
 Validate a config repo locally — no controlplane needed, so it runs in CI on config-repo pull requests. Parses the manifest and every document (with placeholder variables standing in for facts, values, and params), and checks include references, duplicate names, and that every `konfig://` source has a matching file under `files/`. Exits non-zero listing the problems, or prints a summary:

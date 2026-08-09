@@ -134,3 +134,4 @@ Manage the caller's account, org members, teams, invitations, and agent tokens.
 | `PATCH`/`DELETE` | `/teams/{team_id}` |
 | `GET`/`POST` | `/invitations` |
 | `GET`/`POST` | `/organisation/agent-token` |
+| `GET` | `/organisation/sealing-key` (public key for [`konfig seal`](secrets.md); generates the org keypair on first call) |

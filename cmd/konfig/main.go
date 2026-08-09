@@ -58,6 +58,8 @@ func main() {
 		err = cmdGitSource(args)
 	case "ssh-hosts":
 		err = cmdSSHHosts(args)
+	case "seal":
+		err = cmdSeal(args)
 	case "validate":
 		err = cmdValidate(args)
 	case "completion":
@@ -106,6 +108,7 @@ functions: ping | command <cmd> | package <name> [absent] | service <name> [stop
   konfig git-source sync                        sync the git source now
   konfig git-source rm                          remove the git source
   konfig ssh-hosts                              list the SSH inventory (declared in the config repo)
+  konfig seal [--value <secret>]                seal a secret to an ENC[...] value (stdin if no --value)
   konfig validate [-d <dir>]                    validate a config repo locally (no controlplane)
   konfig completion bash                        print bash completion
 

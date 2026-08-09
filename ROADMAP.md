@@ -122,12 +122,12 @@ each idempotent check-then-apply like the existing three; ordered by how often t
 
 ## phase 7: secrets (sealed in git)
 
-secrets follow the same thesis as everything else: committed to the config repo, PR-reviewed, sealed. lands after phase 9 so sealed values ride the manifest path. today the example repo works around this gap with an out-of-band environment file the systemd unit loads.
+secrets follow the same thesis as everything else: committed to the config repo, PR-reviewed, sealed. sealed values ride the same manifest path as any other value block. before this, the example repo worked around the gap with an out-of-band environment file the systemd unit loads.
 
-- [ ] **org keypair**: generated per organisation; the private key at rest is encrypted with a controlplane master key (`KONFIG_MASTER_KEY`)
-- [ ] `konfig seal`: encrypts a secret to the org public key and prints an `ENC[...]` string that lives inside a `value` block in `konfig.hcl`: secrets are committed sealed and reviewed like any other change
-- [ ] **render-time decryption only**: the controlplane decrypts while building an agent's dispatched state; the API and web client never return plaintext (values show the sealed marker)
-- [ ] **redaction**: rendered secret strings are tracked per dispatch and scrubbed from task reports, logs, and `GET /agents/{id}/state` at the report layer
+- [x] **org keypair**: generated per organisation on first use (`GET /organisation/sealing-key`); the private key at rest is encrypted with a controlplane master key (`KONFIG_MASTER_KEY`, base64 32 bytes; unset disables secrets). NaCl anonymous box for sealing, secretbox for the key at rest (`pkg/secrets`), stored in `org_keys` via migration `0003_org_keys.sql`
+- [x] `konfig seal`: encrypts a secret to the org public key and prints an `ENC[...]` string that lives inside a `value` block in `konfig.hcl`: secrets are committed sealed and reviewed like any other change
+- [x] **render-time decryption only**: the controlplane opens `ENC[...]` values only while building an agent's dispatched state (`reveal=true`); the state API and web client render the sealed marker (`reveal=false`), so plaintext never leaves in a returned document. opening fails closed (leaves ciphertext, logs) so a misconfiguration is visible, never a wrong or empty secret
+- [x] **redaction**: plaintext revealed to an agent is tracked per agent and scrubbed from that agent's task reports before they are stored or emitted as events
 - [ ] **external lookup hook** (`env://`, `file://` first; vault/SSM when demand arrives): one provider interface
 - note: an operator with run rights can still read rendered files via `file_read`; the token remains a fence, not a sandbox
 
