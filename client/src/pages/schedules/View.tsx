@@ -1,11 +1,8 @@
-import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { CalendarClock, Plus } from 'lucide-react'
-import { useAuth } from '@/lib/auth'
-import { isManager, type Schedule } from '@/lib/api/types'
+import { CalendarClock } from 'lucide-react'
+import { type Schedule } from '@/lib/api/types'
 import { schedulesQuery } from '@/lib/queries/schedules'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
@@ -22,22 +19,13 @@ function lastRun(schedule: Schedule): string {
 }
 
 export function View() {
-  const { account } = useAuth()
-  const manager = isManager(account?.role)
   const { data: schedules, isLoading } = useQuery(schedulesQuery())
 
   return (
     <div>
       <div className="mb-4 flex items-center justify-between">
         <h1 className="text-xl font-semibold">schedules</h1>
-        {manager && (
-          <Button size="sm" asChild>
-            <Link to="/schedules/new">
-              <Plus />
-              create schedule
-            </Link>
-          </Button>
-        )}
+        <p className="text-sm text-muted-foreground">managed in your git source</p>
       </div>
 
       <div className="overflow-hidden rounded-xl border bg-card">
@@ -70,7 +58,8 @@ export function View() {
                     <div className="space-y-1">
                       <p className="font-medium">no schedules yet</p>
                       <p className="text-sm text-muted-foreground">
-                        schedule a run or an orchestration on a cron.
+                        declare schedules in your config repo's konfig.hcl; the controlplane
+                        syncs them here.
                       </p>
                     </div>
                   </div>
@@ -81,15 +70,7 @@ export function View() {
             {!isLoading &&
               schedules?.map((schedule) => (
                 <TableRow key={schedule.id}>
-                  <TableCell className="px-4 py-3">
-                    <Link
-                      to="/schedules/$scheduleId"
-                      params={{ scheduleId: schedule.id }}
-                      className="font-medium hover:underline"
-                    >
-                      {schedule.name}
-                    </Link>
-                  </TableCell>
+                  <TableCell className="px-4 py-3 font-medium">{schedule.name}</TableCell>
                   <TableCell className="px-4 py-3">
                     <code className="text-xs text-muted-foreground">{schedule.cron}</code>
                   </TableCell>

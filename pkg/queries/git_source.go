@@ -10,20 +10,27 @@ import (
 )
 
 const putGitSourceQuery = `
-INSERT INTO git_sources (organisation_id, repo, branch)
-VALUES ($1, $2, $3)
+INSERT INTO git_sources (organisation_id, repo, branch, webhook_secret)
+VALUES ($1, $2, $3, $4)
 ON CONFLICT (organisation_id)
 DO UPDATE SET repo = $2, branch = $3, updated_at = CURRENT_TIMESTAMP;
 `
 
-// PutGitSource sets (or replaces) the organisation's git source.
+// PutGitSource sets (or replaces) the organisation's git source. A webhook
+// secret is generated on first insert and kept on update, so the webhook URL
+// stays stable when the repo or branch changes.
 func PutGitSource(db *sql.DB, organisationId uuid.UUID, repo, branch string) error {
 
 	if branch == "" {
 		branch = "main"
 	}
 
-	_, err := db.Exec(putGitSourceQuery, organisationId, repo, branch)
+	secret, err := randomToken()
+	if err != nil {
+		return err
+	}
+
+	_, err = db.Exec(putGitSourceQuery, organisationId, repo, branch, secret)
 	if err != nil {
 		return fmt.Errorf("storing git source: %w", err)
 	}
@@ -31,7 +38,23 @@ func PutGitSource(db *sql.DB, organisationId uuid.UUID, repo, branch string) err
 	return nil
 }
 
-const gitSourceColumns = `id, organisation_id, repo, branch, last_sha, last_synced_at, last_error, created_at, updated_at`
+const gitSourceColumns = `id, organisation_id, repo, branch, webhook_secret, last_sha, last_synced_at, last_error, created_at, updated_at`
+
+// GitSourceByWebhookSecret resolves a webhook capability URL to its git source.
+func GitSourceByWebhookSecret(db *sql.DB, secret string) (types.GitSource, error) {
+
+	if secret == "" {
+		return types.GitSource{}, fmt.Errorf("no git source for webhook")
+	}
+
+	row := db.QueryRow(`SELECT `+gitSourceColumns+` FROM git_sources WHERE webhook_secret = $1 LIMIT 1;`, secret)
+
+	source, err := scanGitSource(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return types.GitSource{}, fmt.Errorf("no git source for webhook")
+	}
+	return source, err
+}
 
 // GetGitSource returns the organisation's git source.
 func GetGitSource(db *sql.DB, organisationId uuid.UUID) (types.GitSource, error) {
@@ -107,6 +130,7 @@ func scanGitSource(row rowScanner) (types.GitSource, error) {
 		&source.OrganisationId,
 		&source.Repo,
 		&source.Branch,
+		&source.WebhookSecret,
 		&source.LastSha,
 		&source.LastSyncedAt,
 		&source.LastError,

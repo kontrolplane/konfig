@@ -110,6 +110,11 @@ func applyPlainFile(file types.File, test bool) (bool, string, error) {
 	}
 
 	if test {
+		// Include a content diff when the body differs, so a dry run shows what
+		// would actually change, not just that something would.
+		if diff := unifiedDiff(string(current), file.Content); diff != "" {
+			return true, "would change\n" + diff, nil
+		}
 		return true, "would change", nil
 	}
 

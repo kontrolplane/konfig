@@ -17,6 +17,13 @@ services:
       - JWT_SIGNING_TOKEN=${JWT_SIGNING_TOKEN}
       - JWT_TOKEN_EXPIRY=${JWT_TOKEN_EXPIRY}
       - AGENT_TOKEN=${AGENT_TOKEN}
+      # Username/password login for the CLI and web client (seeded owner).
+      - BASIC_AUTH_USER=admin
+      - BASIC_AUTH_PASSWORD=admin
+    volumes:
+      # The konfig-state example, cloned by the seeded git source. Expects it
+      # checked out as a sibling of this repository.
+      - ../konfig-state:/konfig-state:ro
     depends_on:
       messagebus:
         condition: service_started
@@ -26,81 +33,81 @@ services:
       - controlplane
       - message-bus
 
-  # A multi-distro dev fleet: two agents each for Debian (apt/SysV), Alpine
-  # (apk/OpenRC), and Fedora (dnf), on their native base images. The pair per
-  # distro differ by a role fact (web/db), so you can target across distros
-  # (--fact role=web) or within one (--fact distro=alpine). All enrol with the
-  # global AGENT_TOKEN (unassigned, no org); set an org's agent token to make
-  # them eligible for its profiles. (Standalone no-auth variant: demonstration/distros/.)
-  debian-web:
-    container_name: debian-web
+  # One-shot: once the controlplane has created the schema, seed the "example"
+  # organisation, a basic-auth owner (admin / admin), and its git source pointing
+  # at the mounted konfig-state. Exits when done.
+  seed:
+    image: postgres:17.6
+    environment:
+      - PGPASSWORD=${DATABASE_PASSWORD}
+    volumes:
+      - ./seed.sql:/seed.sql:ro
+    command:
+      - sh
+      - -c
+      - >
+        until psql -h database -U ${DATABASE_USER} -d ${DATABASE_NAME} -c 'SELECT 1 FROM git_sources' >/dev/null 2>&1; do
+        echo 'waiting for the konfig schema...'; sleep 2; done;
+        psql -h database -U ${DATABASE_USER} -d ${DATABASE_NAME} -v ON_ERROR_STOP=1 -f /seed.sql
+        && echo 'seeded example organisation and git source'
+    depends_on:
+      database:
+        condition: service_healthy
+      controlplane:
+        condition: service_started
+    networks:
+      - controlplane
+
+  # A Debian fleet matching konfig-state's tiers (role plus environment). All
+  # enrol into the example organisation with its agent token, so the profiles
+  # konfig-state defines converge onto them. Package and systemd steps only
+  # partly apply inside plain containers; the point is to exercise the git sync,
+  # reconcile, targeting, and dispatch pipeline against the real example.
+  edge:
+    container_name: edge
     build: { context: ., dockerfile: ./demonstration/distros/agent.debian.Dockerfile }
     environment:
-      - AGENT_ID=debian-web
-      - AGENT_NAME=debian-web
+      - AGENT_ID=edge
+      - AGENT_NAME=edge
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=${AGENT_TOKEN}
-      - AGENT_FACTS=role=web
+      - AGENT_TOKEN=example-agent-token
+      - AGENT_FACTS=role=edge,environment=production
     depends_on: [messagebus]
     networks: [agent, message-bus]
 
-  debian-db:
-    container_name: debian-db
+  application:
+    container_name: application
     build: { context: ., dockerfile: ./demonstration/distros/agent.debian.Dockerfile }
     environment:
-      - AGENT_ID=debian-db
-      - AGENT_NAME=debian-db
+      - AGENT_ID=application
+      - AGENT_NAME=application
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=${AGENT_TOKEN}
-      - AGENT_FACTS=role=db
+      - AGENT_TOKEN=example-agent-token
+      - AGENT_FACTS=role=application,environment=production
     depends_on: [messagebus]
     networks: [agent, message-bus]
 
-  alpine-web:
-    container_name: alpine-web
-    build: { context: ., dockerfile: ./demonstration/distros/agent.alpine.Dockerfile }
+  database-host:
+    container_name: database-host
+    build: { context: ., dockerfile: ./demonstration/distros/agent.debian.Dockerfile }
     environment:
-      - AGENT_ID=alpine-web
-      - AGENT_NAME=alpine-web
+      - AGENT_ID=database-host
+      - AGENT_NAME=database-host
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=${AGENT_TOKEN}
-      - AGENT_FACTS=role=web
+      - AGENT_TOKEN=example-agent-token
+      - AGENT_FACTS=role=database,environment=production
     depends_on: [messagebus]
     networks: [agent, message-bus]
 
-  alpine-db:
-    container_name: alpine-db
-    build: { context: ., dockerfile: ./demonstration/distros/agent.alpine.Dockerfile }
+  cache:
+    container_name: cache
+    build: { context: ., dockerfile: ./demonstration/distros/agent.debian.Dockerfile }
     environment:
-      - AGENT_ID=alpine-db
-      - AGENT_NAME=alpine-db
+      - AGENT_ID=cache
+      - AGENT_NAME=cache
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=${AGENT_TOKEN}
-      - AGENT_FACTS=role=db
-    depends_on: [messagebus]
-    networks: [agent, message-bus]
-
-  fedora-web:
-    container_name: fedora-web
-    build: { context: ., dockerfile: ./demonstration/distros/agent.fedora.Dockerfile }
-    environment:
-      - AGENT_ID=fedora-web
-      - AGENT_NAME=fedora-web
-      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=${AGENT_TOKEN}
-      - AGENT_FACTS=role=web
-    depends_on: [messagebus]
-    networks: [agent, message-bus]
-
-  fedora-db:
-    container_name: fedora-db
-    build: { context: ., dockerfile: ./demonstration/distros/agent.fedora.Dockerfile }
-    environment:
-      - AGENT_ID=fedora-db
-      - AGENT_NAME=fedora-db
-      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=${AGENT_TOKEN}
-      - AGENT_FACTS=role=db
+      - AGENT_TOKEN=example-agent-token
+      - AGENT_FACTS=role=cache,environment=production
     depends_on: [messagebus]
     networks: [agent, message-bus]
 

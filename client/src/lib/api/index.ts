@@ -9,13 +9,9 @@ import type {
   GitSource,
   Module,
   Reactor,
-  ReactorAction,
   Orchestration,
   OrchestrationRun,
-  Step,
   Schedule,
-  ScheduleKind,
-  ScheduleTarget,
   Invitation,
   Member,
   Page,
@@ -169,36 +165,10 @@ export const api = {
     list: () => request<Value[]>('/values'),
   },
 
+  // Reactors: event-to-action rules. Read-only over the API. Managed as code
+  // in a git source.
   reactors: {
     list: () => request<Reactor[]>('/reactors'),
-    get: (id: string) => request<Reactor>(`/reactors/${encodeURIComponent(id)}`),
-    create: (body: {
-      name: string
-      category: string
-      event: string
-      action: ReactorAction
-      function?: string
-      args?: Record<string, unknown>
-      webhook_url?: string
-    }) => request<{ id: string }>('/reactors', { method: 'POST', body: JSON.stringify(body) }),
-    update: (
-      id: string,
-      body: {
-        name: string
-        category: string
-        event: string
-        action: ReactorAction
-        function?: string
-        args?: Record<string, unknown>
-        webhook_url?: string
-      },
-    ) =>
-      request<{ status: string }>(`/reactors/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify(body),
-      }),
-    remove: (id: string) =>
-      request<{ status: string }>(`/reactors/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
 
   // The event stream is consumed with an EventSource (see the events page), so
@@ -207,20 +177,10 @@ export const api = {
     streamUrl: `${BASE_URL}/events/stream`,
   },
 
+  // Orchestrations: multi-agent workflows. Definitions are read-only over the
+  // API (managed as code in a git source); running one remains an API action.
   orchestrations: {
     list: () => request<Orchestration[]>('/orchestrations'),
-    get: (id: string) => request<Orchestration>(`/orchestrations/${encodeURIComponent(id)}`),
-    create: (body: { name: string; steps: Step[] }) =>
-      request<{ id: string }>('/orchestrations', { method: 'POST', body: JSON.stringify(body) }),
-    update: (id: string, body: { name: string; steps: Step[] }) =>
-      request<{ status: string }>(`/orchestrations/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify(body),
-      }),
-    remove: (id: string) =>
-      request<{ status: string }>(`/orchestrations/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      }),
     run: (id: string) =>
       request<OrchestrationRun>(`/orchestrations/${encodeURIComponent(id)}/run`, {
         method: 'POST',
@@ -230,21 +190,10 @@ export const api = {
       request<OrchestrationRun>(`/orchestration-runs/${encodeURIComponent(id)}`),
   },
 
+  // Schedules: cron-triggered runs. Read-only over the API. Managed as code in
+  // a git source.
   schedules: {
     list: () => request<Schedule[]>('/schedules'),
-    get: (id: string) => request<Schedule>(`/schedules/${encodeURIComponent(id)}`),
-    create: (body: { name: string; cron: string; kind: ScheduleKind; target: ScheduleTarget }) =>
-      request<{ id: string }>('/schedules', { method: 'POST', body: JSON.stringify(body) }),
-    update: (
-      id: string,
-      body: { name: string; cron: string; kind: ScheduleKind; target: ScheduleTarget },
-    ) =>
-      request<{ status: string }>(`/schedules/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify(body),
-      }),
-    remove: (id: string) =>
-      request<{ status: string }>(`/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
 
   // Modules: reusable, parameterized config bundles included into profiles.

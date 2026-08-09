@@ -12,6 +12,7 @@ A few terms you'll meet below:
 ## Prerequisites
 
 - [Docker](https://docs.docker.com/get-docker/) with Compose, **or** Go 1.25+ to run the binaries directly.
+- The [konfig-state](https://github.com/kontrolplane/konfig-state) example, checked out next to this repository, which `make up` mounts as the fleet's config: `git clone https://github.com/kontrolplane/konfig-state ../konfig-state`.
 
 ## 1. Run the stack
 
@@ -21,12 +22,13 @@ Start everything with one command:
 make up
 ```
 
-On first run this copies `.env.example` to `.env`, then starts five services with Docker Compose:
+On first run this copies `.env.example` to `.env`, then starts the stack with Docker Compose:
 
 | Service | Role |
 |---------|------|
 | `controlplane` | Orchestration API + NATS handler (Go) |
-| `debian-*` / `alpine-*` / `fedora-*` | Six agents, two per distro (a `web` and a `db`), so you can target across distros or within one (Go) |
+| `edge` / `application` / `database-host` / `cache` | Four agents, one per [konfig-state](https://github.com/kontrolplane/konfig-state) tier, enrolled into the seeded `example` organisation (Go) |
+| `seed` | One-shot: seeds the `example` org and points its git source at the mounted konfig-state |
 | `messagebus` | NATS: controlplane ↔ agent transport |
 | `database` | PostgreSQL: persisted state |
 | `client` | React web UI |
@@ -35,11 +37,11 @@ Once it's up, check that each piece is reachable:
 
 ```sh
 curl localhost:10720/health          # 200 OK
-curl localhost:10720/agents          # the six agents register within a few seconds
+curl localhost:10720/agents          # the four agents register within a few seconds
 open http://localhost:5173           # web UI: dashboard, agents, apply
 ```
 
-You should see `200 OK` from `/health`, the six agents listed by `/agents` after a few seconds (once you're authenticated), and the web UI open in your browser.
+You should see `200 OK` from `/health`, the four agents listed by `/agents` after a few seconds (once you're authenticated), and the web UI open in your browser. The controlplane clones the mounted konfig-state and reconciles its profiles onto the matching agents within the two-minute poll. Because these are plain containers with no init system, the systemd, sysctl, and firewall steps report failures; the file, user, and download steps apply. Log in with `konfig login --user admin --password admin`.
 
 ## 2. Apply your first config
 
@@ -75,7 +77,7 @@ You should see your `motd` resource in the state, and an entry in the task histo
 
 ## 3. Manage the fleet from git (the real workflow)
 
-Applying to one agent by id is the taste. The way you actually run konfig is **config as code**: an org points at a git repo, and the controlplane reconciles every agent to match it. Config is reviewed in a PR, not pushed by hand — and profiles, values, and modules are managed *only* this way, so there is one source of truth.
+Applying to one agent by id is the taste. The way you actually run konfig is **config as code**: an org points at a git repo, and the controlplane reconciles every agent to match it. Config is reviewed in a PR, not pushed by hand — and profiles, values, modules, reactors, orchestrations, and schedules are managed *only* this way, so there is one source of truth.
 
 A repo has a `konfig.hcl` manifest plus a `files/` directory. There's a copyable example at [kontrolplane/konfig-state](https://github.com/kontrolplane/konfig-state):
 
@@ -101,10 +103,10 @@ A `profile` applies its document to every agent its **selector** matches (by fac
 Instead of targeting one agent by id, you can select agents by their facts (`key=value` labels) and fan the command out over NATS:
 
 ```sh
-konfig run --fact role=web command 'uptime'
+konfig run --fact role=edge command 'uptime'
 ```
 
-This runs `uptime` on every agent whose facts include `role=web` and returns their output.
+This runs `uptime` on every agent whose facts include `role=edge` and returns their output.
 
 See the [CLI reference](cli.md) for the full command set, and [Configuration & resources](configuration.md) for everything you can declare.
 
@@ -120,7 +122,7 @@ The Compose stack ships one agent that registers itself, so you don't need this 
    curl -fsSL https://raw.githubusercontent.com/kontrolplane/konfig/main/install.sh | \
      KONFIG_NATS_URL=nats://<token>@<controlplane-host>:4222 \
      KONFIG_AGENT_TOKEN=<org-agent-token> \
-     KONFIG_AGENT_FACTS='role=web,env=prod' sh
+     KONFIG_AGENT_FACTS='role=edge,environment=production' sh
    ```
 
    `KONFIG_AGENT_ID` and `KONFIG_AGENT_NAME` default to the hostname; `KONFIG_AGENT_FACTS` are the `key=value` facts used to target the agent. Omit the token/URL to only install the binary. Without systemd the installer prints the manual run command instead.

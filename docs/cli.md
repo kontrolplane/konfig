@@ -51,6 +51,8 @@ konfig run --fact role=web --fact env=prod package traefik
 
 Functions: `ping`, `command <cmd>`, `package <name> [absent]`, `service <name> [stopped]`, `file <path>` (read), `converge`. Add `-batch 10%` (or a count) for a rolling fan-out.
 
+`ping` and `command` also fan out to matching [SSH inventory](deployment.md#agentless-ssh-hosts) hosts (shown as `ssh:<name>` in the report) when the controlplane has an SSH identity configured, so one `run` spans agents and agentless hosts alike.
+
 ### `konfig apply -f <file> [--agent <id> | --profile <name>]`
 
 Push a config document to the fleet.
@@ -64,7 +66,14 @@ konfig apply --profile "web servers"
 
 ### `konfig test [--agent <id> | --profile <name>]`
 
-Preview an apply without changing anything. Polls the task and prints the per-resource "would change" report.
+Preview an apply without changing anything. Polls the task and prints the per-resource "would change" report; for a `file` whose body differs, the report includes a unified diff of the change.
+
+```
+web-marker: would change
+  @@ -1 +1 @@
+  -web host old
+  +web host new
+```
 
 ### `konfig jobs [id]`
 
@@ -81,44 +90,38 @@ konfig events
 konfig events -o json | jq 'select(.category == "beacon")'
 ```
 
-### `konfig reactors [list | add <name> ... | rm <name>]`
+### `konfig reactors`
 
-Manage [reactors](events.md#reactors): event→action rules.
+List [reactors](events.md#reactors): event→action rules. Reactors are declared
+as `reactor` blocks in the config repo's `konfig.hcl` and reconciled on sync,
+so there is no add/rm.
 
 ```sh
 konfig reactors
-konfig reactors add traefik-heal --on beacon.service_down --action converge
-konfig reactors add notify --on job.returned --action webhook --webhook https://example.com/hook
-konfig reactors rm traefik-heal
 ```
 
-`--on <category.event>` matches an event; either side may be `*` (or omitted)
-for a wildcard. `--action run` also needs `--function`; `--action webhook` needs
-`--webhook`.
+### `konfig orchestrations [list | run <name> | runs [id]]`
 
-### `konfig orchestrations [list | add -f <file> | run <name> | runs [id] | rm <name>]`
-
-Manage [orchestrations](orchestration.md): ordered multi-agent workflows.
+List and run [orchestrations](orchestration.md): ordered multi-agent workflows.
+Orchestrations are declared as `orchestration` blocks in the config repo's
+`konfig.hcl`; running one remains a CLI action.
 
 ```sh
-konfig orchestrations add -f deploy.json   # create from a JSON document
-konfig orchestrations run deploy           # run it and follow each step live
+konfig orchestrations                      # list
+konfig orchestrations run rolling-deploy   # run it and follow each step live
 konfig orchestrations runs                 # run history
-konfig orchestrations rm deploy
 ```
 
 `run` follows the run, printing each step as it resolves; it exits non-zero if
 the run fails.
 
-### `konfig schedules [list | add -f <file> | rm <name>]`
+### `konfig schedules`
 
-Manage cron [schedules](orchestration.md#scheduling) that fire a run or an
-orchestration.
+List cron [schedules](orchestration.md#scheduling). Schedules are declared as
+`schedule` blocks in the config repo's `konfig.hcl`.
 
 ```sh
-konfig schedules add -f nightly.json
 konfig schedules
-konfig schedules rm nightly-converge
 ```
 
 ### `konfig files [list | put <name> [-f <path>] | get <name> | rm <name>]`
@@ -134,11 +137,28 @@ konfig files rm traefik.yml
 
 ### `konfig git-source [show | set <repo> [branch] | sync | rm]`
 
-Configure and trigger the org [git source](file-store.md#git-source-config-as-code).
+Configure and trigger the org [git source](file-store.md#git-source-config-as-code). `show` includes the `webhook_secret` for the push-triggered sync URL (`POST /git-source/webhook/{secret}`).
 
 ```sh
 konfig git-source set https://github.com/acme/config.git main
 konfig git-source sync
+```
+
+### `konfig ssh-hosts`
+
+List the org's SSH inventory: hosts managed over SSH rather than with an agent. Declared as `ssh_host` blocks in the config repo's `konfig.hcl` and reconciled on sync, so this is read-only.
+
+```sh
+konfig ssh-hosts   # name, address, user, facts
+```
+
+### `konfig validate [-d <dir>]`
+
+Validate a config repo locally — no controlplane needed, so it runs in CI on config-repo pull requests. Parses the manifest and every document (with placeholder variables standing in for facts, values, and params), and checks include references, duplicate names, and that every `konfig://` source has a matching file under `files/`. Exits non-zero listing the problems, or prints a summary:
+
+```sh
+konfig validate -d .
+valid: 5 profiles, 3 values, 4 modules
 ```
 
 ### `konfig completion bash`

@@ -2,7 +2,6 @@ package storage
 
 import (
 	"database/sql"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +12,6 @@ import (
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
-
-//go:embed schema.sql
-var schemaSQL string
 
 var _ Storage = (*Postgres)(nil)
 
@@ -36,11 +32,8 @@ func NewPostgres(url string) (*Postgres, error) {
 		return nil, err
 	}
 
-	// ponytail: schema is applied on startup via CREATE TABLE IF NOT EXISTS;
-	// switch to a migration tool once there is a second migration.
-	_, err = db.Exec(schemaSQL)
-	if err != nil {
-		return nil, fmt.Errorf("applying schema: %w", err)
+	if err := Migrate(db); err != nil {
+		return nil, err
 	}
 
 	return &Postgres{db: db}, nil

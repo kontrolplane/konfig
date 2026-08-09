@@ -7,6 +7,7 @@ import (
 
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/queries"
+	"github.com/kontrolplane/konfig/pkg/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 
 	"github.com/google/uuid"
@@ -30,12 +31,8 @@ func TestReconcileManifestRoundTrip(t *testing.T) {
 	}
 	defer db.Close()
 
-	schema, err := os.ReadFile("../../pkg/storage/schema.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(string(schema)); err != nil {
-		t.Fatalf("loading schema: %v", err)
+	if err := storage.Migrate(db); err != nil {
+		t.Fatalf("applying migrations: %v", err)
 	}
 
 	var org uuid.UUID
@@ -58,14 +55,31 @@ func TestReconcileManifestRoundTrip(t *testing.T) {
 	}
 
 	// 1. Create everything.
-	if err := cp.reconcileManifest(org, full); err != nil {
+	changed, err := cp.reconcileManifest(org, full)
+	if err != nil {
 		t.Fatalf("reconcile (create): %v", err)
+	}
+	if !changed {
+		t.Fatal("creating reconcile should report changed")
 	}
 	assertCounts(t, db, org, 1, 1, 1)
 
-	// 2. Re-declare only the profile: the value and module are deleted.
-	if err := cp.reconcileManifest(org, config.Manifest{Profiles: full.Profiles}); err != nil {
+	// 2. Reconciling the identical manifest is a no-op and reports unchanged.
+	changed, err = cp.reconcileManifest(org, full)
+	if err != nil {
+		t.Fatalf("reconcile (no-op): %v", err)
+	}
+	if changed {
+		t.Fatal("identical reconcile should report unchanged")
+	}
+
+	// 3. Re-declare only the profile: the value and module are deleted.
+	changed, err = cp.reconcileManifest(org, config.Manifest{Profiles: full.Profiles})
+	if err != nil {
 		t.Fatalf("reconcile (partial): %v", err)
+	}
+	if !changed {
+		t.Fatal("deleting reconcile should report changed")
 	}
 	assertCounts(t, db, org, 1, 0, 0)
 
@@ -75,9 +89,13 @@ func TestReconcileManifestRoundTrip(t *testing.T) {
 		t.Fatalf("expected the web profile to survive, got %+v", profiles)
 	}
 
-	// 3. Empty manifest: everything is wiped.
-	if err := cp.reconcileManifest(org, config.Manifest{}); err != nil {
+	// 4. Empty manifest: everything is wiped.
+	changed, err = cp.reconcileManifest(org, config.Manifest{})
+	if err != nil {
 		t.Fatalf("reconcile (wipe): %v", err)
+	}
+	if !changed {
+		t.Fatal("wiping reconcile should report changed")
 	}
 	assertCounts(t, db, org, 0, 0, 0)
 }

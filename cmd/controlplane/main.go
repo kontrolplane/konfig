@@ -19,6 +19,7 @@ import (
 	"github.com/kontrolplane/konfig/pkg/messagebus"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
 	"github.com/kontrolplane/konfig/pkg/queries"
+	"github.com/kontrolplane/konfig/pkg/sshexec"
 	"github.com/kontrolplane/konfig/pkg/storage"
 	"github.com/kontrolplane/konfig/pkg/targeting"
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -78,6 +79,24 @@ type Controlplane struct {
 	// next converge sends the full state and repopulates it.
 	dispatchMu     sync.Mutex
 	lastDispatched map[string]types.DesiredState
+
+	// syncLocks serialises git syncs per organisation, so a webhook-triggered
+	// sync cannot interleave with the poll loop's (two concurrent reconciles
+	// could otherwise double-create objects).
+	syncLocks sync.Map
+
+	// convergeOnSync, when true, converges an org's online agents after a git
+	// sync that changed anything, so a merged change rolls out immediately.
+	// CONVERGE_ON_SYNC=false disables it; the drift check then applies changes.
+	convergeOnSync bool
+
+	// retentionDays, when > 0 (RETENTION_DAYS), prunes task/job/orchestration-run
+	// history older than that many days on an hourly sweep. 0 keeps everything.
+	retentionDays int
+
+	// sshConfig is the controlplane's SSH identity for agentless hosts. When it
+	// is unset, ssh_host inventory is not dispatched to.
+	sshConfig sshexec.Config
 }
 
 // dispatchMode selects how much of an agent's desired state a converge sends and
@@ -166,6 +185,9 @@ func (cp *Controlplane) Start(port string) error {
 	if cp.authDB != nil {
 		go cp.watchGitSources()
 		go cp.watchSchedules()
+		if cp.retentionDays > 0 {
+			go cp.watchRetention()
+		}
 		if err := cp.startReactorEngine(); err != nil {
 			return err
 		}
@@ -189,6 +211,9 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 		w.WriteHeader(http.StatusOK)
 	}).Methods("GET")
 
+	// Prometheus scrape target (public, like /health).
+	router.HandleFunc("/metrics", cp.metricsHandler).Methods("GET")
+
 	if cp.authDB == nil {
 		cp.registerAgentRoutes(router)
 		return router
@@ -210,6 +235,10 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	// Public invitation endpoints, addressed by token.
 	router.HandleFunc("/invitations/{token}", handlers.GetInvitation(db)).Methods("GET")
 	router.HandleFunc("/invitations/{token}/accept", handlers.AcceptInvitation(cfg, db)).Methods("POST")
+
+	// Public git-source webhook: the URL carries the org's webhook secret
+	// (a capability URL), so a forge push can trigger a sync without a session.
+	router.HandleFunc("/git-source/webhook/{secret}", cp.gitSourceWebhook).Methods("POST")
 
 	// Protected routes: everything below requires a valid session.
 	protected := router.NewRoute().Subrouter()
@@ -259,26 +288,24 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/git-source", handlers.DeleteGitSource(db)).Methods("DELETE")
 	protected.HandleFunc("/git-source/sync", cp.syncGitSourceNow).Methods("POST")
 
+	// Reactors, orchestrations, and schedules are read-only over the API: they
+	// are declared in the git source's konfig.hcl and reconciled on sync, like
+	// profiles. Running an orchestration remains an API action (a trigger, not
+	// a definition).
 	protected.HandleFunc("/reactors", handlers.ListReactors(db)).Methods("GET")
-	protected.HandleFunc("/reactors", handlers.CreateReactor(db)).Methods("POST")
 	protected.HandleFunc("/reactors/{id}", handlers.GetReactor(db)).Methods("GET")
-	protected.HandleFunc("/reactors/{id}", handlers.UpdateReactor(db)).Methods("PATCH")
-	protected.HandleFunc("/reactors/{id}", handlers.DeleteReactor(db)).Methods("DELETE")
 
 	protected.HandleFunc("/orchestrations", handlers.ListOrchestrations(db)).Methods("GET")
-	protected.HandleFunc("/orchestrations", handlers.CreateOrchestration(db)).Methods("POST")
 	protected.HandleFunc("/orchestrations/{id}", handlers.GetOrchestration(db)).Methods("GET")
-	protected.HandleFunc("/orchestrations/{id}", handlers.UpdateOrchestration(db)).Methods("PATCH")
-	protected.HandleFunc("/orchestrations/{id}", handlers.DeleteOrchestration(db)).Methods("DELETE")
 	protected.HandleFunc("/orchestrations/{id}/run", cp.runOrchestration).Methods("POST")
 	protected.HandleFunc("/orchestration-runs", cp.listOrchestrationRuns).Methods("GET")
 	protected.HandleFunc("/orchestration-runs/{id}", cp.getOrchestrationRun).Methods("GET")
 
 	protected.HandleFunc("/schedules", handlers.ListSchedules(db)).Methods("GET")
-	protected.HandleFunc("/schedules", handlers.CreateSchedule(db)).Methods("POST")
 	protected.HandleFunc("/schedules/{id}", handlers.GetSchedule(db)).Methods("GET")
-	protected.HandleFunc("/schedules/{id}", handlers.UpdateSchedule(db)).Methods("PATCH")
-	protected.HandleFunc("/schedules/{id}", handlers.DeleteSchedule(db)).Methods("DELETE")
+
+	// SSH inventory, declared in konfig.hcl and reconciled on sync (read-only).
+	protected.HandleFunc("/ssh-hosts", handlers.ListSSHHosts(db)).Methods("GET")
 
 	protected.HandleFunc("/organisation/agent-token", handlers.GetAgentToken(db)).Methods("GET")
 	protected.HandleFunc("/organisation/agent-token", handlers.RegenerateAgentToken(db)).Methods("POST")
@@ -1046,6 +1073,26 @@ func (cp *Controlplane) handleArtifactRequest(request *types.ArtifactRequest) *t
 	return &types.ArtifactReply{Content: artifact.Content}
 }
 
+// watchRetention prunes task/job/orchestration-run history older than
+// retentionDays on an hourly sweep. Enabled only when RETENTION_DAYS > 0.
+func (cp *Controlplane) watchRetention() {
+
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		cutoff := time.Now().AddDate(0, 0, -cp.retentionDays)
+		pruned, err := queries.PruneOldRecords(cp.authDB, cutoff)
+		if err != nil {
+			log.Printf("retention sweep failed: %v", err)
+			continue
+		}
+		if pruned > 0 {
+			log.Printf("retention: pruned %d records older than %d days", pruned, cp.retentionDays)
+		}
+	}
+}
+
 func (cp *Controlplane) watchDrift() {
 
 	ticker := time.NewTicker(driftCheckInterval)
@@ -1708,15 +1755,24 @@ func (cp *Controlplane) prepareJob(organisationID uuid.UUID, selector types.Sele
 		return nil, nil, nil, 0, err
 	}
 
+	// Agentless hosts (ssh inventory) participate in remote execution: the same
+	// selector matches them, and ping/command run over SSH. Other functions
+	// need the on-host converge code (a later slice), so they stay agent-only.
+	sshHosts := cp.matchingSSHHosts(organisationID, selector, function)
+
 	job := &types.Job{
 		ID:        uuid.New().String(),
 		Function:  function,
 		Args:      args,
-		Targets:   len(online) + len(offlineAgents),
+		Targets:   len(online) + len(offlineAgents) + len(sshHosts),
 		CreatedAt: time.Now(),
 	}
 	if err := cp.storage.CreateJob(job); err != nil {
 		return nil, nil, nil, 0, err
+	}
+
+	for _, host := range sshHosts {
+		go cp.runSSHHost(host, job.ID, organisationID, function, args)
 	}
 
 	// Record an offline agent's failure up front so the job reports it without
@@ -1748,6 +1804,75 @@ func (cp *Controlplane) prepareJob(organisationID uuid.UUID, selector types.Sele
 	}
 
 	return job, online, dispatch, batchSize, nil
+}
+
+// sshRunnable reports whether a function can run over SSH today. ping and
+// command are pure remote execution; the rest need the on-host converge code.
+func sshRunnable(function string) bool {
+	return function == "ping" || function == "command"
+}
+
+// matchingSSHHosts returns the org's ssh inventory hosts whose facts match the
+// selector, but only when the function is SSH-runnable and SSH is configured.
+// Otherwise it returns nothing, so ssh hosts silently sit out functions they
+// cannot serve rather than reporting spurious failures.
+func (cp *Controlplane) matchingSSHHosts(organisationID uuid.UUID, selector types.Selector, function string) []types.SSHHost {
+
+	if cp.authDB == nil || organisationID == uuid.Nil || !sshRunnable(function) || !cp.sshConfig.Enabled() {
+		return nil
+	}
+
+	hosts, err := queries.ListSSHHosts(cp.authDB, organisationID)
+	if err != nil {
+		log.Printf("listing ssh hosts for run failed: %v", err)
+		return nil
+	}
+
+	matched := []types.SSHHost{}
+	for _, host := range hosts {
+		if targeting.Matches(host.Facts, selector) {
+			matched = append(matched, host)
+		}
+	}
+	return matched
+}
+
+// runSSHHost executes an SSH-runnable function on one inventory host and records
+// the outcome as a task under the job, so agentless and agent results aggregate
+// identically. The task's agent id is "ssh:<name>" so the two transports are
+// distinguishable in a job report.
+func (cp *Controlplane) runSSHHost(host types.SSHHost, jobID string, organisationID uuid.UUID, function string, args map[string]interface{}) {
+
+	command := "true" // ping: a no-op that succeeds when the connection does.
+	taskType := "ping"
+	if function == "command" {
+		command, _ = args["command"].(string)
+		taskType = "shell"
+	}
+
+	task := &types.Task{
+		ID:        uuid.New().String(),
+		AgentID:   "ssh:" + host.Name,
+		JobID:     jobID,
+		TaskType:  taskType,
+		Status:    types.TaskStatusRunning,
+		CreatedAt: time.Now(),
+	}
+	cp.storage.CreateTask(task)
+
+	output, err := sshexec.Run(cp.sshConfig, host, command)
+	task.Result = strings.TrimRight(output, "\n")
+	if err != nil {
+		task.Status = types.TaskStatusFailed
+		task.Error = err.Error()
+	} else {
+		task.Status = types.TaskStatusCompleted
+	}
+	cp.storage.UpdateTask(task)
+
+	cp.emitEvent("job", "returned", task.AgentID, organisationID, map[string]interface{}{
+		"job_id": jobID, "status": string(task.Status), "error": task.Error,
+	})
 }
 
 // run fans a function out over NATS to every online agent whose facts match the
@@ -2175,6 +2300,14 @@ func main() {
 
 	controlplane := NewControlplane(store, messageBus)
 	controlplane.SetAgentToken(os.Getenv("AGENT_TOKEN"))
+	controlplane.convergeOnSync = os.Getenv("CONVERGE_ON_SYNC") != "false"
+	if days, err := strconv.Atoi(os.Getenv("RETENTION_DAYS")); err == nil {
+		controlplane.retentionDays = days
+	}
+	controlplane.sshConfig = sshexec.Config{
+		PrivateKeyPath: os.Getenv("KONFIG_SSH_KEY"),
+		KnownHostsPath: os.Getenv("KONFIG_SSH_KNOWN_HOSTS"),
+	}
 
 	// Authentication is only available with postgres storage; in-memory mode
 	// keeps the fully-open behaviour used for development.

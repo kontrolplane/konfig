@@ -10,13 +10,16 @@ import (
 // it and syncs the repo's files/ directory into the org file store, so config
 // artifacts are managed as code (PR-reviewed) rather than pushed via the API.
 type GitSource struct {
-	Id             uuid.UUID  `json:"id"`
-	OrganisationId uuid.UUID  `json:"-"`
-	Repo           string     `json:"repo"`
-	Branch         string     `json:"branch"`
-	LastSha        string     `json:"last_sha"`
-	LastSyncedAt   *time.Time `json:"last_synced_at"`
-	LastError      string     `json:"last_error"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	Id             uuid.UUID `json:"id"`
+	OrganisationId uuid.UUID `json:"-"`
+	Repo           string    `json:"repo"`
+	Branch         string    `json:"branch"`
+	// WebhookSecret is the capability token in the org's webhook URL
+	// (POST /git-source/webhook/{secret}); a forge push triggers a sync.
+	WebhookSecret string     `json:"webhook_secret,omitempty"`
+	LastSha       string     `json:"last_sha"`
+	LastSyncedAt  *time.Time `json:"last_synced_at"`
+	LastError     string     `json:"last_error"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }

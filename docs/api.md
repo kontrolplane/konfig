@@ -56,36 +56,41 @@ Live stream of fleet activity.
 
 ## Reactors (org-scoped)
 
-Event→action rules. See [Reactors](events.md#reactors).
+Event→action rules. See [Reactors](events.md#reactors). **Read-only**: reactors are declared as `reactor` blocks in the git source's `konfig.hcl` and reconciled on sync.
 
 | Method | Path | Notes |
 |--------|------|-------|
 | `GET` | `/reactors` | List reactors |
-| `POST` | `/reactors` | Create a reactor (manager-only) |
 | `GET` | `/reactors/{id}` | One reactor |
-| `PATCH` | `/reactors/{id}` | Update a reactor (manager-only) |
-| `DELETE` | `/reactors/{id}` | Delete a reactor (manager-only) |
 
 ## Orchestration (org-scoped)
 
-Ordered multi-agent workflows and their runs. See [Orchestration](orchestration.md).
+Ordered multi-agent workflows and their runs. See [Orchestration](orchestration.md). Definitions are **read-only**: orchestrations are declared as `orchestration` blocks in the git source's `konfig.hcl`. Running one remains an API action (a trigger, not a definition).
 
 | Method | Path | Notes |
 |--------|------|-------|
-| `GET`/`POST` | `/orchestrations` | List / create orchestrations |
-| `GET`/`PATCH`/`DELETE` | `/orchestrations/{id}` | One orchestration |
+| `GET` | `/orchestrations` | List orchestrations |
+| `GET` | `/orchestrations/{id}` | One orchestration |
 | `POST` | `/orchestrations/{id}/run` | Start a run (returns the run; steps execute in the background) |
 | `GET` | `/orchestration-runs` | List runs |
 | `GET` | `/orchestration-runs/{id}` | One run, with per-step results |
 
 ## Schedules (org-scoped)
 
-Cron-triggered runs and orchestrations. See [Scheduling](orchestration.md#scheduling).
+Cron-triggered runs and orchestrations. See [Scheduling](orchestration.md#scheduling). **Read-only**: schedules are declared as `schedule` blocks in the git source's `konfig.hcl`.
 
 | Method | Path | Notes |
 |--------|------|-------|
-| `GET`/`POST` | `/schedules` | List / create schedules |
-| `GET`/`PATCH`/`DELETE` | `/schedules/{id}` | One schedule |
+| `GET` | `/schedules` | List schedules |
+| `GET` | `/schedules/{id}` | One schedule |
+
+## SSH inventory (org-scoped)
+
+Hosts managed over SSH instead of with an agent. **Read-only**: declared as `ssh_host` blocks in the git source's `konfig.hcl` and reconciled on sync.
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `GET` | `/ssh-hosts` | List the SSH inventory |
 
 ## Configuration (org-scoped)
 
@@ -111,6 +116,7 @@ Store artifacts and point the org at a git source.
 | `DELETE` | `/files/{name}` | Remove |
 | `GET`/`PUT`/`DELETE` | `/git-source` | Configure the org git source |
 | `POST` | `/git-source/sync` | Trigger a sync now |
+| `POST` | `/git-source/webhook/{secret}` | Push-triggered sync; a public capability URL (no session), the secret comes from `GET /git-source` |
 
 Agents fetch `konfig://` content over NATS (`artifacts.get` request/reply), not HTTP: see [File store](file-store.md).
 

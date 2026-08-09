@@ -56,6 +56,10 @@ func main() {
 		err = cmdFiles(args)
 	case "git-source":
 		err = cmdGitSource(args)
+	case "ssh-hosts":
+		err = cmdSSHHosts(args)
+	case "validate":
+		err = cmdValidate(args)
 	case "completion":
 		err = cmdCompletion(args)
 	case "-h", "--help", "help":
@@ -83,17 +87,11 @@ usage:
   konfig run --fact role=web <function> [args]  targeted execution
   konfig jobs [id]                              list jobs, or show one
   konfig events                                 tail fleet events (Ctrl-C to stop)
-  konfig reactors                               list event→action rules
-  konfig reactors add <name> --on <cat.event> --action <converge|run|webhook> [--function <fn>] [--webhook <url>]
-  konfig reactors rm <name>                     delete a reactor
-  konfig orchestrations                         list orchestrations
-  konfig orchestrations add -f <file.json>      create an orchestration
+  konfig reactors                               list event→action rules (declared in the config repo)
+  konfig orchestrations                         list orchestrations (declared in the config repo)
   konfig orchestrations run <name>              run one and follow its steps
   konfig orchestrations runs [id]               list runs, or show one
-  konfig orchestrations rm <name>               delete an orchestration
-  konfig schedules                              list cron schedules
-  konfig schedules add -f <file.json>           create a schedule
-  konfig schedules rm <name>                    delete a schedule
+  konfig schedules                              list cron schedules (declared in the config repo)
 
 functions: ping | command <cmd> | package <name> [absent] | service <name> [stopped] | file <path> | converge
   konfig apply -f <file> --agent <id>           push a config document
@@ -107,6 +105,8 @@ functions: ping | command <cmd> | package <name> [absent] | service <name> [stop
   konfig git-source set <repo> [branch]         point the org at a git repo
   konfig git-source sync                        sync the git source now
   konfig git-source rm                          remove the git source
+  konfig ssh-hosts                              list the SSH inventory (declared in the config repo)
+  konfig validate [-d <dir>]                    validate a config repo locally (no controlplane)
   konfig completion bash                        print bash completion
 
 common flags: --endpoint, --token, -o json
@@ -699,7 +699,8 @@ func formatEvent(event eventLine) string {
 	return line
 }
 
-// cmdReactors manages event→action rules: list, add, rm.
+// cmdReactors lists event→action rules. Reactors are declared in the config
+// repo's konfig.hcl and reconciled by the controlplane, so there is no add/rm.
 func cmdReactors(args []string) error {
 
 	action := "list"
@@ -712,12 +713,8 @@ func cmdReactors(args []string) error {
 	switch action {
 	case "list":
 		return cmdReactorsList(rest)
-	case "add":
-		return cmdReactorsAdd(rest)
-	case "rm":
-		return cmdReactorsRemove(rest)
 	default:
-		return fmt.Errorf("unknown reactors action %q (list, add, rm)", action)
+		return fmt.Errorf("unknown reactors action %q (list; reactors are declared in the config repo)", action)
 	}
 }
 
@@ -773,88 +770,9 @@ func reactorTarget(reactor types.Reactor) string {
 	return ""
 }
 
-func cmdReactorsAdd(args []string) error {
-
-	fs := flag.NewFlagSet("reactors add", flag.ExitOnError)
-	o := bindCommon(fs)
-	on := fs.String("on", "", "event pattern to match: category.event (either side may be * or omitted for any)")
-	actionKind := fs.String("action", "", "action: converge | run | webhook")
-	function := fs.String("function", "", "function to run (for --action run)")
-	webhook := fs.String("webhook", "", "webhook URL (for --action webhook)")
-	fs.Parse(args)
-
-	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: konfig reactors add <name> --on <category.event> --action <converge|run|webhook> [--function <fn>] [--webhook <url>]")
-	}
-
-	category, event := parseReactorPattern(*on)
-	body := types.Reactor{
-		Name:       fs.Arg(0),
-		Category:   category,
-		Event:      event,
-		Action:     *actionKind,
-		Function:   *function,
-		WebhookURL: *webhook,
-	}
-	payload, _ := json.Marshal(body)
-
-	data, err := o.do("POST", "/reactors", payload)
-	if err != nil {
-		return err
-	}
-	printJSON(data)
-	return nil
-}
-
-// parseReactorPattern splits a "category.event" pattern; a "*" or empty side is
-// a wildcard (empty string on the wire).
-func parseReactorPattern(pattern string) (string, string) {
-	if pattern == "" || pattern == "*" {
-		return "", ""
-	}
-	category, event, found := strings.Cut(pattern, ".")
-	if !found {
-		category, event = pattern, ""
-	}
-	if category == "*" {
-		category = ""
-	}
-	if event == "*" {
-		event = ""
-	}
-	return category, event
-}
-
-func cmdReactorsRemove(args []string) error {
-
-	fs := flag.NewFlagSet("reactors rm", flag.ExitOnError)
-	o := bindCommon(fs)
-	fs.Parse(args)
-
-	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: konfig reactors rm <name|id>")
-	}
-	target := fs.Arg(0)
-
-	// Reactors are unique by name within an org, so accept a name and resolve it
-	// to an id; a value that is already an id passes straight through.
-	if data, err := o.do("GET", "/reactors", nil); err == nil {
-		var reactors []types.Reactor
-		if json.Unmarshal(data, &reactors) == nil {
-			for _, reactor := range reactors {
-				if reactor.Name == target {
-					target = reactor.Id.String()
-					break
-				}
-			}
-		}
-	}
-
-	_, err := o.do("DELETE", "/reactors/"+target, nil)
-	return err
-}
-
-// cmdOrchestrations manages multi-agent workflows: list, add, run, rm, runs.
+// cmdOrchestrations lists and runs multi-agent workflows. Orchestrations are
+// declared in the config repo's konfig.hcl and reconciled by the controlplane;
+// running one remains a CLI action (a trigger, not a definition).
 func cmdOrchestrations(args []string) error {
 
 	action := "list"
@@ -867,16 +785,12 @@ func cmdOrchestrations(args []string) error {
 	switch action {
 	case "list":
 		return cmdOrchestrationsList(rest)
-	case "add":
-		return cmdOrchestrationsAdd(rest)
 	case "run":
 		return cmdOrchestrationsRun(rest)
-	case "rm":
-		return cmdOrchestrationsRemove(rest)
 	case "runs":
 		return cmdOrchestrationRuns(rest)
 	default:
-		return fmt.Errorf("unknown orchestrations action %q (list, add, run, rm, runs)", action)
+		return fmt.Errorf("unknown orchestrations action %q (list, run, runs; orchestrations are declared in the config repo)", action)
 	}
 }
 
@@ -906,48 +820,6 @@ func cmdOrchestrationsList(args []string) error {
 		fmt.Fprintf(writer, "%s\t%d\n", orchestration.Name, len(orchestration.Steps))
 	}
 	return writer.Flush()
-}
-
-func cmdOrchestrationsAdd(args []string) error {
-
-	fs := flag.NewFlagSet("orchestrations add", flag.ExitOnError)
-	o := bindCommon(fs)
-	file := fs.String("f", "", "path to a JSON orchestration document ({\"name\":..., \"steps\":[...]})")
-	fs.Parse(args)
-
-	if *file == "" {
-		return fmt.Errorf("usage: konfig orchestrations add -f <file.json>")
-	}
-
-	body, err := os.ReadFile(*file)
-	if err != nil {
-		return err
-	}
-
-	data, err := o.do("POST", "/orchestrations", body)
-	if err != nil {
-		return err
-	}
-	printJSON(data)
-	return nil
-}
-
-func cmdOrchestrationsRemove(args []string) error {
-
-	fs := flag.NewFlagSet("orchestrations rm", flag.ExitOnError)
-	o := bindCommon(fs)
-	fs.Parse(args)
-
-	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: konfig orchestrations rm <name|id>")
-	}
-
-	id, err := o.orchestrationID(fs.Arg(0))
-	if err != nil {
-		return err
-	}
-	_, err = o.do("DELETE", "/orchestrations/"+id, nil)
-	return err
 }
 
 // cmdOrchestrationsRun triggers a run and follows it: it polls the run and prints
@@ -1068,7 +940,8 @@ func (o *opts) orchestrationID(target string) (string, error) {
 	return target, nil
 }
 
-// cmdSchedules manages cron-triggered runs: list, add, rm.
+// cmdSchedules lists cron-triggered runs. Schedules are declared in the config
+// repo's konfig.hcl and reconciled by the controlplane, so there is no add/rm.
 func cmdSchedules(args []string) error {
 
 	action := "list"
@@ -1081,12 +954,8 @@ func cmdSchedules(args []string) error {
 	switch action {
 	case "list":
 		return cmdSchedulesList(rest)
-	case "add":
-		return cmdSchedulesAdd(rest)
-	case "rm":
-		return cmdSchedulesRemove(rest)
 	default:
-		return fmt.Errorf("unknown schedules action %q (list, add, rm)", action)
+		return fmt.Errorf("unknown schedules action %q (list; schedules are declared in the config repo)", action)
 	}
 }
 
@@ -1120,57 +989,6 @@ func cmdSchedulesList(args []string) error {
 		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\n", schedule.Name, schedule.Cron, schedule.Kind, lastRun)
 	}
 	return writer.Flush()
-}
-
-func cmdSchedulesAdd(args []string) error {
-
-	fs := flag.NewFlagSet("schedules add", flag.ExitOnError)
-	o := bindCommon(fs)
-	file := fs.String("f", "", "path to a JSON schedule document ({\"name\":..., \"cron\":..., \"kind\":..., \"target\":{...}})")
-	fs.Parse(args)
-
-	if *file == "" {
-		return fmt.Errorf("usage: konfig schedules add -f <file.json>")
-	}
-
-	body, err := os.ReadFile(*file)
-	if err != nil {
-		return err
-	}
-
-	data, err := o.do("POST", "/schedules", body)
-	if err != nil {
-		return err
-	}
-	printJSON(data)
-	return nil
-}
-
-func cmdSchedulesRemove(args []string) error {
-
-	fs := flag.NewFlagSet("schedules rm", flag.ExitOnError)
-	o := bindCommon(fs)
-	fs.Parse(args)
-
-	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: konfig schedules rm <name|id>")
-	}
-	target := fs.Arg(0)
-
-	if data, err := o.do("GET", "/schedules", nil); err == nil {
-		var schedules []types.Schedule
-		if json.Unmarshal(data, &schedules) == nil {
-			for _, schedule := range schedules {
-				if schedule.Name == target {
-					target = schedule.Id.String()
-					break
-				}
-			}
-		}
-	}
-
-	_, err := o.do("DELETE", "/schedules/"+target, nil)
-	return err
 }
 
 func cmdApply(args []string) error {
@@ -1457,6 +1275,43 @@ func short(hash string) string {
 	return hash
 }
 
+// cmdSSHHosts lists the org's SSH inventory. Hosts are declared in the config
+// repo's konfig.hcl and reconciled by the controlplane, so this is read-only.
+func cmdSSHHosts(args []string) error {
+
+	fs := flag.NewFlagSet("ssh-hosts", flag.ExitOnError)
+	o := bindCommon(fs)
+	fs.Parse(args)
+
+	data, err := o.do("GET", "/ssh-hosts", nil)
+	if err != nil {
+		return err
+	}
+	if o.output == "json" {
+		printJSON(data)
+		return nil
+	}
+
+	var hosts []types.SSHHost
+	if err := json.Unmarshal(data, &hosts); err != nil {
+		return err
+	}
+
+	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(writer, "NAME\tADDRESS\tUSER\tFACTS")
+	for _, host := range hosts {
+		facts := ""
+		for key, value := range host.Facts {
+			if facts != "" {
+				facts += ","
+			}
+			facts += key + "=" + value
+		}
+		fmt.Fprintf(writer, "%s\t%s:%d\t%s\t%s\n", host.Name, host.Address, host.Port, host.User, facts)
+	}
+	return writer.Flush()
+}
+
 func cmdCompletion(args []string) error {
 	if len(args) < 1 || args[0] != "bash" {
 		return fmt.Errorf("usage: konfig completion bash")
@@ -1468,7 +1323,7 @@ func cmdCompletion(args []string) error {
 const bashCompletion = `# konfig bash completion: source this or add to ~/.bashrc:
 #   source <(konfig completion bash)
 _konfig() {
-  local commands="agents state run jobs events reactors orchestrations schedules apply test files git-source completion help"
+  local commands="agents state run jobs events reactors orchestrations schedules apply test files git-source ssh-hosts validate completion help"
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=( $(compgen -W "$commands" -- "${COMP_WORDS[1]}") )
   fi

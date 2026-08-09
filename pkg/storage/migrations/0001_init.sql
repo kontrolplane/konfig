@@ -208,6 +208,10 @@ CREATE TABLE IF NOT EXISTS git_sources (
     PRIMARY KEY (id)
 );
 
+-- Webhook capability token for git sources (POST /git-source/webhook/{secret}).
+-- Empty for sources set before the column existed; re-set the source to get one.
+ALTER TABLE git_sources ADD COLUMN IF NOT EXISTS webhook_secret TEXT NOT NULL DEFAULT '';
+
 -- Profiles can include modules (with argument values).
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS includes JSONB NOT NULL DEFAULT '[]';
 

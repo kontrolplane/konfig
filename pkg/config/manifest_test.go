@@ -82,6 +82,179 @@ module "traefik" {
 	}
 }
 
+func TestParseManifestRuntimeObjects(t *testing.T) {
+
+	dir := t.TempDir()
+	write(t, dir, ManifestFile, `
+reactor "self-heal" {
+  category = "beacon"
+  event    = "service_down"
+  action   = "converge"
+}
+
+orchestration "rolling-deploy" {
+  step "migrate" {
+    function = "converge"
+    requirement {
+      fact     = "role"
+      operator = "equals"
+      value    = "database"
+    }
+  }
+  step "restart" {
+    function = "converge"
+    batch    = "25%"
+    require  = ["migrate"]
+  }
+}
+
+schedule "nightly-converge" {
+  cron     = "0 3 * * *"
+  function = "converge"
+}
+
+schedule "weekly-deploy" {
+  cron          = "0 4 * * 0"
+  orchestration = "rolling-deploy"
+}
+
+ssh_host "legacy-db" {
+  address = "10.0.0.9"
+  user    = "admin"
+  port    = 2222
+  facts   = { role = "database", environment = "production" }
+}
+
+ssh_host "appliance" {
+  address = "10.0.0.10"
+}
+`)
+
+	manifest, found, err := ParseManifest(dir)
+	if err != nil || !found {
+		t.Fatalf("ParseManifest: found=%v err=%v", found, err)
+	}
+
+	if len(manifest.Reactors) != 1 {
+		t.Fatalf("got %d reactors, want 1", len(manifest.Reactors))
+	}
+	reactor := manifest.Reactors[0]
+	if reactor.Name != "self-heal" || reactor.Category != "beacon" || reactor.Event != "service_down" || reactor.Action != "converge" {
+		t.Errorf("unexpected reactor: %+v", reactor)
+	}
+	if reactor.Args == nil {
+		t.Error("reactor args should normalise to an empty map, not nil")
+	}
+
+	if len(manifest.Orchestrations) != 1 {
+		t.Fatalf("got %d orchestrations, want 1", len(manifest.Orchestrations))
+	}
+	steps := manifest.Orchestrations[0].Steps
+	if len(steps) != 2 || steps[0].Name != "migrate" || steps[1].Batch != "25%" || steps[1].Require[0] != "migrate" {
+		t.Errorf("unexpected steps: %+v", steps)
+	}
+	if steps[0].Args != nil {
+		t.Error("absent step args should stay nil")
+	}
+	if len(steps[0].Selector.Requirements) != 1 || steps[0].Selector.Requirements[0].Value != "database" {
+		t.Errorf("unexpected step selector: %+v", steps[0].Selector)
+	}
+
+	if len(manifest.Schedules) != 2 {
+		t.Fatalf("got %d schedules, want 2", len(manifest.Schedules))
+	}
+	run := manifest.Schedules[0]
+	if run.Schedule.Kind != "run" || run.Schedule.Target.Function != "converge" || run.Orchestration != "" {
+		t.Errorf("unexpected run schedule: %+v", run)
+	}
+	byName := manifest.Schedules[1]
+	if byName.Schedule.Kind != "orchestration" || byName.Orchestration != "rolling-deploy" {
+		t.Errorf("unexpected orchestration schedule: %+v", byName)
+	}
+
+	if len(manifest.SSHHosts) != 2 {
+		t.Fatalf("got %d ssh hosts, want 2", len(manifest.SSHHosts))
+	}
+	legacy := manifest.SSHHosts[0]
+	if legacy.Name != "legacy-db" || legacy.Address != "10.0.0.9" || legacy.User != "admin" || legacy.Port != 2222 {
+		t.Errorf("unexpected ssh host: %+v", legacy)
+	}
+	if legacy.Facts["role"] != "database" || legacy.Facts["environment"] != "production" {
+		t.Errorf("unexpected ssh host facts: %+v", legacy.Facts)
+	}
+	// Defaults fill in when address is the only field.
+	appliance := manifest.SSHHosts[1]
+	if appliance.User != "root" || appliance.Port != 22 {
+		t.Errorf("ssh host defaults not applied: %+v", appliance)
+	}
+}
+
+func TestParseManifestRejects(t *testing.T) {
+
+	cases := map[string]string{
+		"bad reactor action": `
+reactor "r" {
+  action = "explode"
+}
+`,
+		"webhook without url": `
+reactor "r" {
+  action = "webhook"
+}
+`,
+		"schedule with both targets": `
+orchestration "o" {
+  step "s" {
+    function = "converge"
+  }
+}
+
+schedule "s" {
+  cron          = "0 3 * * *"
+  function      = "converge"
+  orchestration = "o"
+}
+`,
+		"schedule with bad cron": `
+schedule "s" {
+  cron     = "often"
+  function = "converge"
+}
+`,
+		"schedule with unknown orchestration": `
+schedule "s" {
+  cron          = "0 3 * * *"
+  orchestration = "missing"
+}
+`,
+		"step requiring unknown step": `
+orchestration "o" {
+  step "s" {
+    function = "converge"
+    require  = ["missing"]
+  }
+}
+`,
+		"duplicate reactor names": `
+reactor "r" {
+  action = "converge"
+}
+
+reactor "r" {
+  action = "converge"
+}
+`,
+	}
+
+	for name, manifest := range cases {
+		dir := t.TempDir()
+		write(t, dir, ManifestFile, manifest)
+		if _, _, err := ParseManifest(dir); err == nil {
+			t.Errorf("%s: expected a parse error", name)
+		}
+	}
+}
+
 func TestParseManifestMissing(t *testing.T) {
 	_, found, err := ParseManifest(t.TempDir())
 	if err != nil {

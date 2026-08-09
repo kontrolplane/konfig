@@ -119,9 +119,11 @@ Each beacon polls every `interval` seconds (default 10). The automatic
 ## Reactors
 
 A **reactor** is the automated other half of the stream: an org-scoped rule
-that runs an action when an event matches its pattern. Reactors are managed via
-the API (`/reactors`), the CLI (`konfig reactors`), and the web client. They run
-on the controlplane and exist only in auth mode.
+that runs an action when an event matches its pattern. Reactors are declared as
+`reactor` blocks in the config repo's `konfig.hcl` and reconciled on sync (see
+[git source](file-store.md#git-source-config-as-code)); `konfig reactors`, the
+API, and the web client list them. They run on the controlplane and exist only
+in auth mode.
 
 A reactor matches on `category` and `event`. An empty field is a wildcard, so a
 reactor can target one specific event (`beacon.service_down`) or a whole
@@ -134,12 +136,23 @@ the event names:
 | `run` | Run a function (`ping`, `command`, `package`, `service`, `file`) against the agent |
 | `webhook` | POST the event JSON to a URL |
 
-```sh
-# traefik dies anywhere → re-converge that agent → traefik restarted, hands-free
-konfig reactors add traefik-heal --on beacon.service_down --action converge
+```hcl
+# konfig.hcl
 
-# forward every job failure to an external endpoint
-konfig reactors add notify --on job.returned --action webhook --webhook https://example.com/hook
+# traefik dies anywhere → re-converge that agent → traefik restarted, hands-free
+reactor "traefik-heal" {
+  category = "beacon"
+  event    = "service_down"
+  action   = "converge"
+}
+
+# forward every job return to an external endpoint
+reactor "notify" {
+  category    = "job"
+  event       = "returned"
+  action      = "webhook"
+  webhook_url = "https://example.com/hook"
+}
 ```
 
 That first example is the whole self-healing loop in one line: the beacon fires

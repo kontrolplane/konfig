@@ -234,15 +234,7 @@ function Schedules() {
         <TableBody>
           {recent.map((schedule) => (
             <TableRow key={schedule.id}>
-              <TableCell className="px-6">
-                <Link
-                  to="/schedules/$scheduleId"
-                  params={{ scheduleId: schedule.id }}
-                  className="font-medium hover:underline"
-                >
-                  {schedule.name}
-                </Link>
-              </TableCell>
+              <TableCell className="px-6 font-medium">{schedule.name}</TableCell>
               <TableCell className="px-6">
                 <code className="text-xs text-muted-foreground">{schedule.cron}</code>
               </TableCell>

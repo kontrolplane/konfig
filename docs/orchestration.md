@@ -38,36 +38,42 @@ offline target, or any agent whose task failed, fails the step.
 
 ## Example
 
+Orchestrations are declared as `orchestration` blocks in the config repo's
+`konfig.hcl`, reconciled on sync like profiles ([git source](file-store.md#git-source-config-as-code)).
 The classic deploy: migrate on the database hosts, then rolling-restart the web
 tier a quarter at a time. `restart-web` requires `migrate-db`, so it only runs
 once the migration succeeded fleet-wide.
 
-```json
-{
-  "name": "deploy",
-  "steps": [
-    {
-      "name": "migrate-db",
-      "selector": { "requirements": [{ "fact": "role", "operator": "equals", "value": "db" }] },
-      "function": "command",
-      "args": { "command": "/opt/migrate.sh" }
-    },
-    {
-      "name": "restart-web",
-      "selector": { "requirements": [{ "fact": "role", "operator": "equals", "value": "web" }] },
-      "function": "service",
-      "args": { "name": "traefik", "ensure": "running" },
-      "batch": "25%",
-      "require": ["migrate-db"]
+```hcl
+# konfig.hcl
+orchestration "deploy" {
+  step "migrate-db" {
+    function = "command"
+    args     = { command = "/opt/migrate.sh" }
+    requirement {
+      fact     = "role"
+      operator = "equals"
+      value    = "db"
     }
-  ]
+  }
+
+  step "restart-web" {
+    function = "service"
+    args     = { name = "traefik", ensure = "running" }
+    batch    = "25%"
+    require  = ["migrate-db"]
+    requirement {
+      fact     = "role"
+      operator = "equals"
+      value    = "web"
+    }
+  }
 }
 ```
 
 ## Running one
 
 ```sh
-konfig orchestrations add -f deploy.json    # create from a JSON document
 konfig orchestrations run deploy            # run it and follow each step live
 konfig orchestrations runs                  # run history
 konfig orchestrations runs <id>             # one run, with per-step results
@@ -91,40 +97,35 @@ profiles and reactors.
 
 ## Scheduling
 
-A **schedule** fires a target on a cron expression. There are two kinds:
+A **schedule** fires a target on a cron expression, declared as a `schedule`
+block in `konfig.hcl`. There are two kinds, chosen by which attribute is set:
 
-- **`run`**: a fleet function against a selector, exactly like `konfig run`.
-  Since `function: "converge"` re-applies desired state, a scheduled state apply
-  is just a converge run.
-- **`orchestration`**: run a named orchestration.
+- **`function`**: a fleet function against a selector (`requirement` blocks),
+  exactly like `konfig run`. Since `converge` re-applies desired state, a
+  scheduled state apply is just a converge run.
+- **`orchestration`**: run an orchestration declared in the same manifest, by
+  name.
 
 The cron expression is the standard five fields: `minute hour day-of-month
 month day-of-week`, supporting `*`, ranges (`1-5`), steps (`*/15`), and lists
 (`1,15,30`). Day-of-week is `0-7` (0 and 7 are both Sunday). Matching uses the
 controlplane's local time.
 
-```json
-{
-  "name": "nightly-converge",
-  "cron": "0 3 * * *",
-  "kind": "run",
-  "target": { "function": "converge", "selector": { "requirements": [] } }
+```hcl
+# konfig.hcl
+schedule "nightly-converge" {
+  cron     = "0 3 * * *"
+  function = "converge"
 }
-```
 
-```json
-{
-  "name": "hourly-deploy",
-  "cron": "0 * * * *",
-  "kind": "orchestration",
-  "target": { "orchestration_id": "…" }
+schedule "hourly-deploy" {
+  cron          = "0 * * * *"
+  orchestration = "deploy"
 }
 ```
 
 ```sh
-konfig schedules add -f nightly.json
 konfig schedules              # name, cron, kind, last run
-konfig schedules rm nightly-converge
 ```
 
 The scheduler dedupes per minute (a schedule fires at most once for a given

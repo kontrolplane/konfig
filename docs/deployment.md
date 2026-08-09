@@ -25,8 +25,11 @@ Set on the controlplane process.
 | `GITHUB_CALLBACK_URL` | OAuth redirect, `<controlplane>/authentication/github/callback` |
 | `FRONTEND_URL` | Web client origin (post-login redirect + CORS) |
 | `BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD` | Both set ⇒ username/password login via `POST /authentication/login` (for the CLI/API without OAuth) |
+| `CONVERGE_ON_SYNC` | `false` disables converging agents right after a git sync that changed config; the drift check then applies changes |
+| `RETENTION_DAYS` | If > 0, prune task, job, and orchestration-run history older than this many days (hourly sweep). Unset or 0 keeps everything |
+| `KONFIG_SSH_KEY` / `KONFIG_SSH_KNOWN_HOSTS` | Paths to the controlplane's SSH private key and a `known_hosts` file. Both enable agentless execution on `ssh_host` inventory; unset means SSH hosts are never dispatched to |
 
-The controlplane applies its schema on startup, so a fresh PostgreSQL database needs no migration step.
+The controlplane runs its migrations on startup (`pkg/storage/migrations/*.sql`, applied in order and recorded in `schema_migrations`), so a fresh PostgreSQL database needs no separate migration step and an existing one upgrades in place.
 
 ## Agent environment
 
@@ -61,6 +64,20 @@ Agents don't log in. They authenticate to the controlplane with an `AGENT_TOKEN`
 ## Enrolling agents into an organisation
 
 Each organisation has its own **agent token** (org page → agent token, or `GET /organisation/agent-token`). Set `AGENT_TOKEN` to that value on the agent and it registers into that organisation, becoming eligible for its profiles, values, and file store. The global `AGENT_TOKEN` (on the controlplane) admits agents but leaves them unassigned.
+
+## Agentless SSH hosts
+
+Machines that cannot run an agent are declared as [`ssh_host`](file-store.md#git-source-config-as-code) blocks in the config repo, with facts like any other target. To let the controlplane reach them, set `KONFIG_SSH_KEY` (a private key it authenticates with) and `KONFIG_SSH_KNOWN_HOSTS` (host keys it verifies against). Both are required: an unconfigured controlplane never connects, so it fails closed rather than trusting an unknown host.
+
+With that set, a `konfig run` whose function is `ping` or `command` fans out to matching SSH hosts alongside agents, and their results appear in the same job report (as `ssh:<name>`): one config tree, two transports. Applying declarative state (`package`, `service`, `file`, `converge`) over SSH needs the on-host converge code and is the next slice; those functions stay agent-only for now.
+
+## Observability
+
+The controlplane exposes Prometheus metrics at `GET /metrics` (public, like `/health`): `konfig_up` and `konfig_agents{status="online|offline|unreachable"}`. Point a scrape at it, or use the `node-exporter` and `observability` pieces of the [example config repo](https://github.com/kontrolplane/konfig-state) to monitor the fleet itself.
+
+## High availability
+
+konfig runs as a single controlplane today; scaling it horizontally is deliberately deferred until demand. PostgreSQL is the only stateful component (agents re-register and re-receive their desired state on reconnect), so the durable piece to make HA is your database, run it however you already run Postgres for HA. Message delivery is best-effort over NATS; JetStream (durable delivery to offline agents, event replay) is the planned upgrade path.
 
 ## Security notes
 

@@ -30,7 +30,7 @@ konfig aims to cover the remote-execution and configuration-management workflows
 ### 2. auth
 - [x] NATS token auth in the compose setup (`NATS_TOKEN`)
 - [x] controlplane verifies a shared secret on agent register + heartbeat (`AGENT_TOKEN`); empty disables the check
-- [ ] agents still execute arbitrary shell as root; treat the token as a fence, not a sandbox
+- note: agents execute arbitrary shell as root; treat the token as a fence, not a sandbox
 
 ### 3. template variables (facts)
 - [x] agents report facts (hostname, os, arch) with registration/heartbeat
@@ -43,7 +43,7 @@ konfig aims to cover the remote-execution and configuration-management workflows
 - [x] users, organisations, teams, team_members, invitations tables; first login provisions a personal org + default team (owner)
 - [x] `/user`, `/organisation/members`, `/teams`, `/invitations` API: role guards (owner/admin managers), last-owner protection, org-scoped queries
 - [x] agents linked to teams (`agent_teams`), `GET`/`PUT /agents/{id}/teams`
-- [ ] operator supplies `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` to enable login (see `.env.example`)
+- note: operator supplies `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` to enable GitHub login (see `.env.example`); basic auth (`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`) covers CLI and dev login without it
 
 ### 5. more resource types
 - [x] `package` (present/absent): detects apk/apt/dnf/yum, idempotent check-then-apply
@@ -58,7 +58,7 @@ konfig aims to cover the remote-execution and configuration-management workflows
 - [x] agent run tab (shell), settings tab (team assignment + deregister), task-detail dialog
 
 ### 7. operational hardening (as it earns its place)
-- [ ] NATS JetStream for delivery to offline agents
+- NATS JetStream for delivery to offline agents: scheduled in phase 10
 - [x] task start ack: tasks are created `pending` (dispatched); the agent acks pickup, flipping them to `running`; the timeout sweep fails both
 - [x] task timeouts: running tasks older than 5 min are swept to `failed` (no result from agent)
 - [x] CI: GitHub Actions: backend build/vet/test/gofmt, client typecheck/build/lint, compose e2e smoke (health + auth boundary + client up)
@@ -82,7 +82,7 @@ today one-off commands go to a single agent by id. the daily driver is one comma
 - [x] `konfig run --fact role=web package traefik`: targeted execution; `--fact key=value` (repeatable, ANDs; glob → matches, else equals), `-batch`, and live results streamed from the job's SSE endpoint
 - [x] `konfig apply -f config.hcl --agent <id>` / `--profile <name>`: push state (profile resolved by name, converged now)
 - [x] `konfig state <agent>`, `konfig agents`, `konfig jobs [id]`: inspect
-- [x] `konfig test --agent <id> | --profile <name>`: dry-run; polls the task and prints the agent's per-resource "would change" report (not yet a unified diff)
+- [x] `konfig test --agent <id> | --profile <name>`: dry-run; polls the task and prints the agent's per-resource "would change" report, with a unified diff for a `file` whose body differs
 - [x] shell completion (`konfig completion bash`) + `-o json` on every command
 
 ## phase 3: more state modules (breadth = adoption)
@@ -120,17 +120,47 @@ each idempotent check-then-apply like the existing three; ordered by how often t
 - [x] step gates: a step is skipped when a step it requires did not succeed; the run fails fast on the first failed step unless it is `continue_on_failure`
 - [x] scheduled runs: a `schedule` fires a `run` (function `converge` = state apply) or an `orchestration` on a standard 5-field cron (in-tree parser in `pkg/cron`, no deps). 30s sweep, deduped per minute via `last_run_at` (restart-safe). `/schedules` CRUD; `konfig schedules {list,add,rm}`
 
-## phase 7: secrets
+## phase 7: secrets (sealed in git)
 
-- [ ] encrypted values: sealed with an org key at rest, decrypted only at render time; API never returns plaintext
-- [ ] secrets never land in task history or logs: redaction at the report layer
-- [ ] external lookup hook (`value from env/file`, later vault/SSM): one interface, providers as demand arrives
+secrets follow the same thesis as everything else: committed to the config repo, PR-reviewed, sealed. lands after phase 9 so sealed values ride the manifest path. today the example repo works around this gap with an out-of-band environment file the systemd unit loads.
+
+- [ ] **org keypair**: generated per organisation; the private key at rest is encrypted with a controlplane master key (`KONFIG_MASTER_KEY`)
+- [ ] `konfig seal`: encrypts a secret to the org public key and prints an `ENC[...]` string that lives inside a `value` block in `konfig.hcl`: secrets are committed sealed and reviewed like any other change
+- [ ] **render-time decryption only**: the controlplane decrypts while building an agent's dispatched state; the API and web client never return plaintext (values show the sealed marker)
+- [ ] **redaction**: rendered secret strings are tracked per dispatch and scrubbed from task reports, logs, and `GET /agents/{id}/state` at the report layer
+- [ ] **external lookup hook** (`env://`, `file://` first; vault/SSM when demand arrives): one provider interface
+- note: an operator with run rights can still read rendered files via `file_read`; the token remains a fence, not a sandbox
 
 ## phase 8: agentless ssh mode
 
-- [ ] ssh executor in the controlplane: for hosts without an agent, connect over ssh, push a static thin-applier binary (the agent's converge code compiled standalone), run the state, collect the report
-- [ ] ssh inventory: hosts + keys stored per org, facts gathered on first connect, same selectors/profiles/values apply: one config tree, two transports
-- [ ] `konfig run`/`apply` transparently mix agent and ssh targets
+- [x] **ssh inventory**: `ssh_host` blocks in `konfig.hcl` (address, user, port, facts), reconciled by name like every other object and read-only over the API (`GET /ssh-hosts`, `konfig ssh-hosts`). facts are operator-declared for now, so the same selectors/profiles/values that target agents target these hosts too: one config tree. table via migration `0002_ssh_hosts.sql`
+- [x] **ssh remote execution**: the controlplane's SSH executor (`pkg/sshexec`, `golang.org/x/crypto/ssh`, key auth + known_hosts verification, fail-closed when unconfigured via `KONFIG_SSH_KEY`/`KONFIG_SSH_KNOWN_HOSTS`) runs `ping` and `command` on matching inventory hosts. results record as tasks (`ssh:<name>`) under the same job, so a `konfig run` fans out across agents and agentless hosts in one report. live SSH was not exercised in the build environment; the transport is unit-tested (config, fail-closed, key errors) and the fan-out integration is covered
+- [ ] **ssh converge**: apply declarative state over ssh via a static thin-applier binary (the agent's converge code compiled standalone), pushed and run per host, gathering facts on first connect. this is what makes `package`/`service`/`file`/`converge` and `konfig apply` work over ssh; the executor above is the transport it builds on
+- note: the thin applier reuses the agent's converge code, so phases 7, 9, and 10 land here for free
+
+## phase 9: complete the GitOps loop
+
+the thesis is that a merged PR is the only write path; this phase removes every remaining exception.
+
+- [x] **git-synced reactors and schedules**: `reactor` and `schedule` blocks in `konfig.hcl`, reconciled by name like profiles (parse-before-delete, no-op detection, the `reconcileManifest` pattern); imperative add/rm removed from the CLI, API, and web client (list stays). schedules infer their kind: `function` (a run against `requirement` blocks) or `orchestration` (by manifest name, resolved to an id at reconcile). the manifest parser validates reactor actions, cron expressions, schedule references, step requires, and duplicate names, so a bad manifest fails the sync before any write. [konfig-state](https://github.com/kontrolplane/konfig-state)'s `reference/` directory folded into the manifest
+- [x] **git-synced orchestrations**: `orchestration` blocks with nested `step` blocks (the `types.Step` shape, selectors as `requirement` blocks); `konfig orchestrations run` remains the trigger. every org-scoped object is now declared in git
+- [x] **webhook sync**: `POST /git-source/webhook/{secret}`: a public capability URL (the secret is generated by `PUT /git-source` and shown by `konfig git-source`), so a forge push syncs in seconds; the 2-minute poll stays as fallback. syncs are serialised per org so a webhook cannot interleave with the poll loop
+- [x] **converge on sync**: a sync that changed anything (detected against the stored state, so identical re-syncs are no-ops) dispatches a partial converge to the org's online agents; agents whose effective state did not change receive nothing. `CONVERGE_ON_SYNC=false` falls back to the drift check
+- [x] **authoritative `files/`**: new/changed artifacts uploaded by hash compare, artifacts the repo no longer carries pruned, with the same parse-before-delete safety: remove it from git and it is gone
+- [x] `konfig validate -d <dir>`: parses the manifest and every document locally (placeholder variables collected from the documents themselves via `config.CollectVariables`), checks include references, duplicate names, and `konfig://` sources against `files/`; no controlplane needed: the CI check for config-repo pull requests
+- [x] **unified diff in dry-run**: `konfig test` shows a per-file content diff (the agent's dry-run pass emits a unified diff for a `file` whose body differs; `cmd/agent/diff.go`, common-prefix/suffix with bounded context, no deps). enables a documented GitHub Action for config-repo PRs: validate, dry-run, comment the diff
+
+## phase 10: production operations
+
+- [ ] **JetStream**: durable per-agent delivery for state runs and tasks (offline agents catch up on reconnect) and an events stream with replay (events page history); both already named as the upgrade path in [docs/events.md](docs/events.md) and [docs/file-store.md](docs/file-store.md)
+- [x] **schema migrations**: numbered `pkg/storage/migrations/*.sql` applied in order, each in a transaction, recorded in `schema_migrations`; `storage.Migrate` runs on startup. the old `schema.sql` became `0001_init.sql` (idempotent, so existing databases baseline cleanly) and the ssh-hosts table is the first real second migration (`0002`)
+- [x] **retention**: `RETENTION_DAYS` (>0) prunes tasks, jobs, and orchestration runs older than that on an hourly sweep (`queries.PruneOldRecords`), postgres mode only; 0 keeps everything
+- [x] `/metrics` (prometheus) on the controlplane: a public text-exposition endpoint (`konfig_up`, `konfig_agents{status}`), no client-library dependency. converge/fan-out latency histograms are the next metrics to add
+- [ ] **partial-converge tracking survives restart**: persist the last-dispatched state hash per agent, or keep full-once-after-restart with the numbers to justify it
+- [ ] **agent upgrade story**: a documented converge-based pattern (or function) for rolling the agent binary itself across the fleet
+- [ ] **agent footprint published**: idle memory, binary size, the one-connection claim, measured beside the existing benchmarks
+- [x] HA stance documented (see [deployment.md](deployment.md#high-availability)): a single controlplane; after JetStream, postgres is the only stateful piece
+- note: JetStream (durable delivery + event replay), the agent upgrade story, and the footprint numbers remain; JetStream needs JetStream-enabled NATS and is the largest of the three
 
 ## quick: the standing performance pillar (applies to every phase)
 
@@ -138,12 +168,23 @@ each idempotent check-then-apply like the existing three; ordered by how often t
 - [x] no-op converge is near-free: the agent hashes the desired state it receives and, on a `fast` re-dispatch (reconnect/heartbeat) of the exact state it last converged clean, skips the check pass, ~40× cheaper on the benchmark (~800 µs → ~20 µs for 20 files). facts are already rendered into the dispatched state, so the state hash subsumes them. the drift check, reactors, and explicit operator converges are never `fast`, so out-of-band drift is still caught
 - [x] partial converge: the controlplane remembers the last (source-resolved) desired state dispatched to each agent, and on a config-change converge (a manual apply, a profile converge) diffs it against the freshly-computed state and sends only the changed resources plus their **requisite closure**: the whole require/watch/onchanges-connected component of any change, so ordering and change propagation (a watch restarting its service) stay intact. verified end to end: editing one file in a two-file config re-dispatches only that file. diffing runs on the source-resolved state, so a changed `konfig://` artifact (same `file` block, new content) is still seen. drift checks, reactors, and reconnects are never partial (they send full/fast), so out-of-band drift is still caught. tracking is in-memory; after a controlplane restart the next converge sends full and repopulates it. `targeting.PartialState`, `dispatchMode`
 - [x] first-result latency: streaming returns (phase 1) show the first agent in ~105 ms across 100 agents (job-stream poll lowered 500 ms → 100 ms; the fan-out itself is single-digit ms)
-- [ ] agent stays tiny: single static binary, low idle memory, one NATS connection; publish the numbers alongside a baseline
+- [ ] fan-out at 1000 agents: extend the benchmark harness past 100 simulated agents and publish first-result/completion numbers at that scale
+- agent footprint measurement (stays tiny: static binary, low idle memory, one NATS connection): scheduled in phase 10
 
 ## sequencing
 
-phases 1 to 2 first (remote execution + CLI): they make konfig *usable* day to day, and everything later (orchestration steps, reactor actions, ssh transport) reuses the job/fan-out machinery built there. 3 to 4 next for breadth, 5 to 6 for the event-driven and orchestration features, 7 to 8 to reach hosts that run no agent. quick is not a phase; each phase lands with its benchmark.
+phases 1 to 6 are built. what remains, in order: **9 first** (complete the GitOps loop): its items are small, independently shippable, and finish the product's thesis, and sealed secrets depend on the manifest path it completes. **7 second** (secrets): the biggest unlock for real production fleets, and the gap the example repo works around today. **10 third** (production operations): durability, migrations, metrics: what running konfig for real demands. **8 last** (agentless ssh): reach expands after depth. quick is not a phase; each phase lands with its benchmark.
+
+## the 1.0 gate
+
+1.0 is a promise, not a feature:
+
+- config format stability: the manifest and resource HCL are versioned and additive-only until 2.0
+- migrations exist and an n-1 → n upgrade is tested in CI
+- phases 9 and 7 complete: the GitOps loop closed, secrets sealed in git
+- published numbers: fan-out at 100 and 1000 agents, no-op converge cost, agent footprint
+- getting started converges [konfig-state](https://github.com/kontrolplane/konfig-state) end to end on real hosts
 
 ## deliberately skipped (until demand)
 
-RBAC beyond org roles, HA controlplane, state-module *source* compatibility with other tools (we match concepts, not their YAML), windows agents, migration tooling (single schema file suffices until a second migration), a plugin system (in-tree resources until a third party actually asks)
+RBAC beyond org roles, HA controlplane, state-module *source* compatibility with other tools (we match concepts, not their YAML), windows agents, multiple git sources per org (repo-per-team splits until demand), a plugin system (in-tree resources until a third party actually asks)
