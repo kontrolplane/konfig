@@ -77,8 +77,9 @@ type Controlplane struct {
 
 	// lastDispatched remembers the last source-resolved desired state sent to
 	// each agent, so a partial converge can diff against it and dispatch only the
-	// changed requisite closure. In-memory only: on restart it is empty, so the
-	// next converge sends the full state and repopulates it.
+	// changed requisite closure. Persisted to dispatched_state (postgres mode)
+	// and reloaded on startup, so the diff survives a controlplane restart; in
+	// memory mode it is in-memory only and a restart sends the full state once.
 	dispatchMu     sync.Mutex
 	lastDispatched map[string]types.DesiredState
 
@@ -176,6 +177,18 @@ func (cp *Controlplane) authorizeAgent(payload map[string]interface{}) (uuid.UUI
 func (cp *Controlplane) EnableAuthentication(db *sql.DB, cfg variables.ServerServiceConfiguration) {
 	cp.authDB = db
 	cp.authConfig = cfg
+
+	// Seed the partial-converge baseline from the last dispatch persisted before
+	// the restart, so the next config-change converge sends only what changed
+	// rather than a full state to the whole fleet.
+	if states, err := queries.LoadDispatchedStates(db); err != nil {
+		log.Printf("loading dispatched state baseline: %v", err)
+	} else if len(states) > 0 {
+		cp.dispatchMu.Lock()
+		cp.lastDispatched = states
+		cp.dispatchMu.Unlock()
+		log.Printf("restored partial-converge baseline for %d agents", len(states))
+	}
 }
 
 // Start subscribes to agent messages and serves the HTTP API until the server stops.
@@ -1060,14 +1073,28 @@ func (cp *Controlplane) getLastDispatched(agentID string) (types.DesiredState, b
 
 func (cp *Controlplane) setLastDispatched(agentID string, state types.DesiredState) {
 	cp.dispatchMu.Lock()
-	defer cp.dispatchMu.Unlock()
 	cp.lastDispatched[agentID] = state
+	cp.dispatchMu.Unlock()
+
+	// Persist so the diff survives a restart. Best effort: a write failure only
+	// costs a full converge next time, so it must never block a dispatch.
+	if cp.authDB != nil {
+		if err := queries.SaveDispatchedState(cp.authDB, agentID, state); err != nil {
+			log.Printf("persisting dispatched state for agent %s: %v", agentID, err)
+		}
+	}
 }
 
 func (cp *Controlplane) forgetLastDispatched(agentID string) {
 	cp.dispatchMu.Lock()
-	defer cp.dispatchMu.Unlock()
 	delete(cp.lastDispatched, agentID)
+	cp.dispatchMu.Unlock()
+
+	if cp.authDB != nil {
+		if err := queries.DeleteDispatchedState(cp.authDB, agentID); err != nil {
+			log.Printf("forgetting dispatched state for agent %s: %v", agentID, err)
+		}
+	}
 }
 
 // dispatchStateRun sends a state task carrying the whole desired state. When

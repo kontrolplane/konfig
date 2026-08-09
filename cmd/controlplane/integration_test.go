@@ -152,6 +152,38 @@ func TestOrgKeypairRoundTrip(t *testing.T) {
 	}
 }
 
+// TestDispatchedStatePersistence saves an agent's dispatched state, reloads it
+// the way a restart would, and confirms delete removes it: the partial-converge
+// baseline survives a controlplane restart.
+func TestDispatchedStatePersistence(t *testing.T) {
+
+	db := openTestDB(t)
+
+	agentID := "dispatch-persist"
+	t.Cleanup(func() { db.Exec(`DELETE FROM dispatched_state WHERE agent_id = $1`, agentID) })
+
+	state := types.DesiredState{Files: []types.File{{Path: "/tmp/x", Content: "y"}}}
+	if err := queries.SaveDispatchedState(db, agentID, state); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := queries.LoadDispatchedStates(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded[agentID]; len(got.Files) != 1 || got.Files[0].Path != "/tmp/x" {
+		t.Fatalf("reloaded baseline lost the state: %+v", got)
+	}
+
+	if err := queries.DeleteDispatchedState(db, agentID); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _ = queries.LoadDispatchedStates(db)
+	if _, ok := loaded[agentID]; ok {
+		t.Fatal("delete should have removed the baseline")
+	}
+}
+
 // TestPruneOldRecords verifies the retention sweep removes rows past the cutoff
 // and keeps newer ones.
 func TestPruneOldRecords(t *testing.T) {
