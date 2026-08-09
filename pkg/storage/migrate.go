@@ -17,6 +17,13 @@ var migrationsFS embed.FS
 // baselined cleanly: 0001 is a no-op that records the version, and later
 // migrations apply the real deltas. It is safe to run on every startup.
 func Migrate(db *sql.DB) error {
+	return migrate(db, "")
+}
+
+// migrate applies unapplied migrations in order. When upTo is non-empty it stops
+// after applying that version, so the upgrade test can bring a database to n-1
+// before applying n on top of it.
+func migrate(db *sql.DB, upTo string) error {
 
 	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    TEXT PRIMARY KEY,
@@ -76,7 +83,26 @@ func Migrate(db *sql.DB) error {
 		if err := transaction.Commit(); err != nil {
 			return fmt.Errorf("committing migration %s: %w", version, err)
 		}
+
+		if upTo != "" && version == upTo {
+			break
+		}
 	}
 
 	return nil
+}
+
+// migrationVersions returns the migration filenames in apply order, for the
+// upgrade test to find n-1 and n.
+func migrationVersions() ([]string, error) {
+	entries, err := migrationsFS.ReadDir("migrations")
+	if err != nil {
+		return nil, err
+	}
+	versions := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		versions = append(versions, entry.Name())
+	}
+	sort.Strings(versions)
+	return versions, nil
 }

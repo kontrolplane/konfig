@@ -8,6 +8,24 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    # A postgres service so the database-gated tests actually run in CI, most
+    # importantly the n-1 -> n migration upgrade gate (pkg/storage). Tests skip
+    # this cleanly when KONFIG_TEST_DATABASE_URL is unset (local runs).
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: konfig
+          POSTGRES_DB: konfig
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      KONFIG_TEST_DATABASE_URL: postgres://postgres:konfig@localhost:5432/konfig?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

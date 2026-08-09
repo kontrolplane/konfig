@@ -181,9 +181,9 @@ phases 1 to 6 are built. what remains, in order: **9 first** (complete the GitOp
 1.0 is a promise, not a feature:
 
 - config format stability: the manifest and resource HCL are versioned and additive-only until 2.0
-- migrations exist and an n-1 → n upgrade is tested in CI
-- phases 9 and 7 complete: the GitOps loop closed, secrets sealed in git
-- published numbers: fan-out at 100 and 1000 agents, no-op converge cost, agent footprint
+- [x] migrations exist and an n-1 → n upgrade is tested in CI: numbered migrations with a version table (`pkg/storage`), and `TestMigrateUpgradeFromPrevious` brings a database to n-1, seeds a row, applies n on top, and asserts the data survives. CI runs it against a postgres service
+- [x] phases 9 and 7 complete: the GitOps loop closed, secrets sealed in git
+- [x] published numbers: fan-out at 100 and 1000 agents, no-op converge cost, agent footprint (all in the README)
 - getting started converges [konfig-state](https://github.com/kontrolplane/konfig-state) end to end on real hosts
 
 ## deliberately skipped (until demand)
