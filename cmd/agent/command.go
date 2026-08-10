@@ -18,17 +18,19 @@ func applyCommandResource(command types.Command, test bool) (bool, string, error
 		return false, "", fmt.Errorf("cmd resource %q is missing a run command", command.Name)
 	}
 
-	// Guards decide whether the command needs to run at all.
+	// Guards decide whether the command needs to run at all. A satisfied guard
+	// means the desired state already holds, so this is an unchanged no-op (not a
+	// skip, which is reserved for a resource blocked by a failed requisite).
 	if command.Creates != "" {
 		if _, err := os.Stat(command.Creates); err == nil {
-			return false, "skipped (creates exists)", nil
+			return false, "unchanged (creates exists)", nil
 		}
 	}
 	if command.Unless != "" && runGuard(command.Unless) {
-		return false, "skipped (unless)", nil
+		return false, "unchanged (unless)", nil
 	}
 	if command.Onlyif != "" && !runGuard(command.Onlyif) {
-		return false, "skipped (onlyif)", nil
+		return false, "unchanged (onlyif)", nil
 	}
 
 	if test {
