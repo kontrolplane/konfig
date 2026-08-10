@@ -1,12 +1,19 @@
 import { Link, Outlet } from '@tanstack/react-router'
-import { useIsFetching, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, RefreshCw } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, Copy, RefreshCw } from 'lucide-react'
+import { cn, copyToClipboard } from '@/lib/utils'
+import { convergeSummaryQuery } from '@/lib/queries/agents'
 import { DateTooltip } from '@/components/DateTooltip'
 import { StatusBadge } from '@/components/StatusBadge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAgent, useAgentId } from './agent'
+
+// The operator-defined facts worth surfacing in the header for at-a-glance
+// context on every tab; whichever are present are shown as chips.
+const HEADER_FACTS = ['role', 'environment'] as const
 
 const tabs = [
   { label: 'overview', to: '/agents/$agentId', exact: true },
@@ -18,8 +25,13 @@ const tabs = [
 export function Layout() {
   const agentId = useAgentId()
   const { data: agent, isLoading } = useAgent()
+  const { data: summaries } = useQuery(convergeSummaryQuery())
   const queryClient = useQueryClient()
   const fetching = useIsFetching() > 0
+
+  // Resources not in their desired state on this agent's last converge; shown as
+  // a red count on the state tab so drift or failures are visible from the nav.
+  const notApplied = summaries?.[agentId]?.not_applied ?? 0
 
   return (
     <div>
@@ -32,14 +44,32 @@ export function Layout() {
       </Link>
 
       {isLoading ? (
-        <Skeleton className="mb-4 h-7 w-48" />
+        <div className="mb-6 space-y-2">
+          <Skeleton className="h-7 w-56" />
+          <Skeleton className="h-4 w-72" />
+        </div>
       ) : !agent ? (
-        <h1 className="mb-4 text-xl font-semibold">agent not found</h1>
+        <Card className="flex flex-col items-center gap-2 py-16 text-center">
+          <p className="font-medium">agent not found</p>
+          <p className="text-sm text-muted-foreground">
+            it may have been deregistered.{' '}
+            <Link to="/agents" className="underline underline-offset-4">
+              back to agents
+            </Link>
+          </p>
+        </Card>
       ) : (
         <>
-          <div className="mb-1 flex items-center gap-3">
+          <div className="mb-1 flex flex-wrap items-center gap-2">
             <h1 className="text-xl font-semibold">{agent.name}</h1>
             <StatusBadge status={agent.status} />
+            {HEADER_FACTS.map((key) =>
+              agent.facts?.[key] ? (
+                <Badge key={key} variant="secondary" className="font-mono font-normal">
+                  {key}={agent.facts[key]}
+                </Badge>
+              ) : null,
+            )}
             <Button
               variant="ghost"
               size="icon-sm"
@@ -52,8 +82,15 @@ export function Layout() {
             </Button>
           </div>
           <p className="mb-4 text-sm text-muted-foreground">
-            <code className="text-[13px]">{agent.id}</code> &middot; last seen{' '}
-            <DateTooltip date={agent.last_seen} />
+            <button
+              type="button"
+              onClick={() => copyToClipboard(agent.id, 'agent id copied')}
+              className="inline-flex items-center gap-1.5 align-middle hover:text-foreground"
+            >
+              <code className="text-[13px]">{agent.id}</code>
+              <Copy className="size-3 shrink-0" />
+            </button>{' '}
+            &middot; last seen <DateTooltip date={agent.last_seen} />
           </p>
 
           <nav className="mb-6 flex gap-1 border-b border-border">
@@ -63,10 +100,15 @@ export function Layout() {
                 to={t.to}
                 params={{ agentId }}
                 activeOptions={{ exact: t.exact }}
-                className="-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
+                className="-mb-px inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
                 activeProps={{ className: 'border-foreground text-foreground' }}
               >
                 {t.label}
+                {t.label === 'state' && notApplied > 0 && (
+                  <span className="rounded-full bg-destructive/10 px-1.5 text-xs font-medium tabular-nums text-destructive">
+                    {notApplied}
+                  </span>
+                )}
               </Link>
             ))}
           </nav>
