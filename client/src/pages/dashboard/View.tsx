@@ -229,7 +229,7 @@ function Schedules() {
   const recent = (schedules ?? []).slice(0, 5)
 
   return (
-    <SectionCard title="schedules" to="/schedules" isEmpty={recent.length === 0} empty="no schedules yet.">
+    <SectionCard title="schedules" to="/automation/schedules" isEmpty={recent.length === 0} empty="no schedules yet.">
       <Table>
         <TableBody>
           {recent.map((schedule) => (

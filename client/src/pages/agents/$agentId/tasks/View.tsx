@@ -115,6 +115,9 @@ export function View() {
 
   return (
     <>
+      <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        task history
+      </h2>
       <div className="overflow-hidden rounded-xl border bg-card">
         <Table>
           <TableHeader>

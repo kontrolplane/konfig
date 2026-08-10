@@ -5,7 +5,6 @@ import {
   BookOpenIcon,
   Building2Icon,
   DatabaseIcon,
-  CalendarClockIcon,
   FilesIcon,
   LayoutPanelLeftIcon,
   RadioIcon,
@@ -16,7 +15,6 @@ import {
   UserIcon,
   UsersRoundIcon,
   WorkflowIcon,
-  ZapIcon,
 } from 'lucide-react'
 
 import { Logo } from '@/components/Logo'
@@ -43,10 +41,8 @@ const configuration = [
   { title: 'profiles', to: '/profiles', icon: ScrollTextIcon },
   { title: 'values', to: '/values', icon: DatabaseIcon },
   { title: 'modules', to: '/modules', icon: BlocksIcon },
-  { title: 'reactors', to: '/reactors', icon: ZapIcon },
-  { title: 'orchestrations', to: '/orchestrations', icon: WorkflowIcon },
-  { title: 'schedules', to: '/schedules', icon: CalendarClockIcon },
   { title: 'files', to: '/files', icon: FilesIcon },
+  { title: 'automation', to: '/automation', icon: WorkflowIcon },
 ] as const
 const access = [
   { title: 'organisation', to: '/access/organisation', icon: Building2Icon },

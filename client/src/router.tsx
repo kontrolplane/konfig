@@ -23,6 +23,7 @@ import { View as AgentSettings } from '@/pages/agents/$agentId/settings/View'
 import { View as ProfilesView } from '@/pages/profiles/View'
 import { View as ValuesView } from '@/pages/values/View'
 import { View as ModulesView } from '@/pages/modules/View'
+import { Layout as AutomationLayout } from '@/pages/automation/Layout'
 import { View as ReactorsView } from '@/pages/reactors/View'
 import { View as OrchestrationsView } from '@/pages/orchestrations/View'
 import { View as OrchestrationRunsView } from '@/pages/orchestration-runs/View'
@@ -145,20 +146,32 @@ const modulesRoute = createRoute({
   path: '/modules',
   component: ModulesView,
 })
-const reactorsRoute = createRoute({
+// Reactors, orchestrations, and schedules share one "automation" hub with tabs,
+// mirroring that they are one runtime-behaviour section declared in git.
+const automationRoute = createRoute({
   getParentRoute: () => appRoute,
-  path: '/reactors',
+  path: '/automation',
+  component: AutomationLayout,
+})
+const automationReactorsRoute = createRoute({
+  getParentRoute: () => automationRoute,
+  path: '/',
   component: ReactorsView,
+})
+const automationOrchestrationsRoute = createRoute({
+  getParentRoute: () => automationRoute,
+  path: 'orchestrations',
+  component: OrchestrationsView,
+})
+const automationSchedulesRoute = createRoute({
+  getParentRoute: () => automationRoute,
+  path: 'schedules',
+  component: SchedulesView,
 })
 const eventsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/events',
   component: EventsView,
-})
-const orchestrationsRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/orchestrations',
-  component: OrchestrationsView,
 })
 const orchestrationRunsRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -169,11 +182,6 @@ const orchestrationRunDetailRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/orchestration-runs/$runId',
   component: OrchestrationRunDetailView,
-})
-const schedulesRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/schedules',
-  component: SchedulesView,
 })
 const filesRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -241,11 +249,13 @@ const routeTree = rootRoute.addChildren([
     profilesRoute,
     valuesRoute,
     modulesRoute,
-    reactorsRoute,
-    orchestrationsRoute,
+    automationRoute.addChildren([
+      automationReactorsRoute,
+      automationOrchestrationsRoute,
+      automationSchedulesRoute,
+    ]),
     orchestrationRunsRoute,
     orchestrationRunDetailRoute,
-    schedulesRoute,
     eventsRoute,
     filesRoute,
     accessOrganisationRoute,

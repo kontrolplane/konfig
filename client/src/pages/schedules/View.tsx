@@ -23,11 +23,6 @@ export function View() {
 
   return (
     <div>
-      <div className="mb-4 flex items-center justify-between">
-        <h1 className="text-xl font-semibold">schedules</h1>
-        <p className="text-sm text-muted-foreground">managed in your git source</p>
-      </div>
-
       <div className="overflow-hidden rounded-xl border bg-card">
         <Table>
           <TableHeader>

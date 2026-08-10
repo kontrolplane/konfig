@@ -5,21 +5,24 @@ import { Copy } from 'lucide-react'
 import { copyToClipboard } from '@/lib/utils'
 import { agentProfilesQuery } from '@/lib/queries/profiles'
 import { Badge } from '@/components/ui/badge'
+import { Card } from '@/components/ui/card'
 import { DateTooltip } from '@/components/DateTooltip'
 import { StatusBadge } from '@/components/StatusBadge'
 import { useAgent, useAgentId, useAgentTeams } from './agent'
 
-function GroupHeader({ children }: { children: ReactNode }) {
+// A section label, shared across the agent panes for a consistent look.
+function SectionLabel({ children }: { children: ReactNode }) {
   return (
-    <div className="px-4 pt-3 text-[11px] uppercase tracking-wider text-muted-foreground">
+    <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
       {children}
-    </div>
+    </h2>
   )
 }
 
+// One label/value row in a detail card.
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-4 px-4 py-2.5">
+    <div className="flex items-center justify-between gap-4 px-4 py-2.5 text-sm">
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="text-right font-medium">{children}</dd>
     </div>
@@ -38,79 +41,78 @@ export function View() {
   const facts = Object.entries(agent.facts ?? {}).sort(([a], [b]) => a.localeCompare(b))
 
   return (
-    <div className="space-y-4">
-    <div className="overflow-hidden rounded-xl border bg-card text-sm">
-      <GroupHeader>facts</GroupHeader>
-      <dl className="pb-1">
-        {facts.length === 0 && (
-          <div className="px-4 py-2.5 text-muted-foreground">no facts reported yet.</div>
-        )}
-        {facts.map(([key, value]) => (
-          <Row key={key} label={key}>
-            <code className="text-[13px]">{value}</code>
-          </Row>
-        ))}
-      </dl>
-
-      <div className="border-t border-border" />
-      <GroupHeader>agent</GroupHeader>
-      <dl className="pb-1">
-        <Row label="agent id">
-          <button
-            onClick={() => copyToClipboard(agent.id, 'agent id copied')}
-            className="inline-flex items-center gap-1.5 text-muted-foreground hover:text-foreground"
-          >
-            <code className="text-[13px]">{agent.id}</code>
-            <Copy className="size-3 shrink-0" />
-          </button>
-        </Row>
-        <Row label="status">
-          <StatusBadge status={agent.status} />
-        </Row>
-        <Row label="last seen">
-          <DateTooltip date={agent.last_seen} />
-        </Row>
-        <Row label="teams">
-          {teams && teams.length > 0 ? (
-            <div className="flex flex-wrap justify-end gap-1">
-              {teams.map((t) => (
-                <Link key={t.id} to="/access/teams" search={{ team: t.id }}>
-                  <Badge variant="secondary" className="hover:bg-secondary/70">
-                    {t.name}
-                  </Badge>
-                </Link>
-              ))}
-            </div>
-          ) : (
-            <span className="text-muted-foreground">none</span>
+    <div className="space-y-6">
+      <section>
+        <SectionLabel>facts</SectionLabel>
+        <Card className="gap-0 divide-y divide-border p-0">
+          {facts.length === 0 && (
+            <div className="px-4 py-2.5 text-sm text-muted-foreground">no facts reported yet.</div>
           )}
-        </Row>
-      </dl>
-    </div>
+          {facts.map(([key, value]) => (
+            <Row key={key} label={key}>
+              <code className="text-[13px]">{value}</code>
+            </Row>
+          ))}
+        </Card>
+      </section>
 
-    <div className="overflow-hidden rounded-xl border bg-card text-sm">
-      <GroupHeader>applied profiles</GroupHeader>
-      <div className="pb-1">
-        {profiles && profiles.length > 0 ? (
-          <ul>
-            {profiles.map((p) => (
-              <li key={p.id} className="flex items-center justify-between gap-4 px-4 py-2.5">
+      <section>
+        <SectionLabel>agent</SectionLabel>
+        <Card className="gap-0 divide-y divide-border p-0">
+          <Row label="agent id">
+            <button
+              onClick={() => copyToClipboard(agent.id, 'agent id copied')}
+              className="inline-flex items-center gap-1.5 text-muted-foreground hover:text-foreground"
+            >
+              <code className="text-[13px]">{agent.id}</code>
+              <Copy className="size-3 shrink-0" />
+            </button>
+          </Row>
+          <Row label="status">
+            <StatusBadge status={agent.status} />
+          </Row>
+          <Row label="last seen">
+            <DateTooltip date={agent.last_seen} />
+          </Row>
+          <Row label="teams">
+            {teams && teams.length > 0 ? (
+              <div className="flex flex-wrap justify-end gap-1">
+                {teams.map((t) => (
+                  <Link key={t.id} to="/access/teams" search={{ team: t.id }}>
+                    <Badge variant="secondary" className="hover:bg-secondary/70">
+                      {t.name}
+                    </Badge>
+                  </Link>
+                ))}
+              </div>
+            ) : (
+              <span className="text-muted-foreground">none</span>
+            )}
+          </Row>
+        </Card>
+      </section>
+
+      <section>
+        <SectionLabel>applied profiles</SectionLabel>
+        <Card className="gap-0 divide-y divide-border p-0">
+          {profiles && profiles.length > 0 ? (
+            profiles.map((p) => (
+              <div key={p.id} className="flex items-center justify-between gap-4 px-4 py-2.5 text-sm">
                 <span className="font-medium">{p.name}</span>
                 <Badge variant="secondary">priority {p.priority}</Badge>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <div className="space-y-1 px-4 py-2.5">
-            <div className="text-muted-foreground">no profiles apply to this agent.</div>
-            <div className="text-xs text-muted-foreground">
-              an agent only receives profiles if it enrolled with its organisation's agent token; a
-              dev/global token leaves it outside any organisation.
+              </div>
+            ))
+          ) : (
+            <div className="space-y-1 px-4 py-3">
+              <div className="text-sm text-muted-foreground">no profiles apply to this agent.</div>
+              <div className="text-xs text-muted-foreground">
+                an agent only receives profiles if it enrolled with its organisation's agent token;
+                a dev/global token leaves it outside any organisation.
+              </div>
             </div>
-          </div>
-        )}
-      </div>
-    </div>
+          )}
+        </Card>
+      </section>
     </div>
   )
 }
