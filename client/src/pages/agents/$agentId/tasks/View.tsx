@@ -34,7 +34,10 @@ function Outcome({ task }: { task: Task }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span tabIndex={0} className={cn('block max-w-md truncate', task.error && 'text-destructive')}>
+        <span
+          tabIndex={0}
+          className={cn('block max-w-md truncate', task.error && 'text-destructive')}
+        >
           {display}
         </span>
       </TooltipTrigger>
@@ -73,42 +76,30 @@ function TaskDetail({ task }: { task: Task }) {
         </DialogDescription>
       </DialogHeader>
 
-      <div className="space-y-4">
-        {body && (
-          <Block label={failed ? 'error' : 'result'}>
-            {isState ? (
-              <StateReport text={body} tone={failed ? 'failed' : 'muted'} className="max-h-96" />
-            ) : (
-              <pre
-                className={cn(
-                  'max-h-96 overflow-auto rounded-lg border p-3 font-mono text-xs',
-                  failed
-                    ? 'border-destructive/30 bg-destructive/10 text-destructive'
-                    : 'border-border bg-muted/40',
-                )}
-              >
-                {body}
-              </pre>
-            )}
-          </Block>
-        )}
+      {/* Result on the left, the dispatched payload on the right. */}
+      <div className="grid items-start gap-4 md:grid-cols-2">
+        <Block label={failed ? 'error' : 'result'}>
+          {isState && body ? (
+            <StateReport text={body} tone={failed ? 'failed' : 'muted'} className="max-h-[28rem]" />
+          ) : (
+            <pre
+              className={cn(
+                'max-h-[28rem] overflow-auto rounded-lg border p-3 font-mono text-xs',
+                failed
+                  ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                  : 'border-border bg-muted/40',
+              )}
+            >
+              {body || 'no result'}
+            </pre>
+          )}
+        </Block>
 
-        {isState ? (
-          <details className="rounded-lg border border-border">
-            <summary className="cursor-pointer select-none px-3 py-2 text-[11px] uppercase tracking-wider text-muted-foreground">
-              payload
-            </summary>
-            <pre className="max-h-96 overflow-auto border-t border-border bg-muted/40 p-3 font-mono text-xs">
-              {JSON.stringify(task.payload, null, 2)}
-            </pre>
-          </details>
-        ) : (
-          <Block label="payload">
-            <pre className="max-h-96 overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs">
-              {JSON.stringify(task.payload, null, 2)}
-            </pre>
-          </Block>
-        )}
+        <Block label="payload">
+          <pre className="max-h-[28rem] overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs">
+            {JSON.stringify(task.payload, null, 2)}
+          </pre>
+        </Block>
       </div>
     </>
   )
@@ -117,7 +108,7 @@ function TaskDetail({ task }: { task: Task }) {
 function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void }) {
   return (
     <Dialog open={!!task} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-3xl">{task && <TaskDetail task={task} />}</DialogContent>
+      <DialogContent className="sm:max-w-5xl">{task && <TaskDetail task={task} />}</DialogContent>
     </Dialog>
   )
 }
