@@ -1,14 +1,13 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { AppWindow, ChevronRight, Cpu, Database, Search, Server } from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+import { ChevronRight, Cpu, Search, Server } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import { agentsQuery, convergeSummaryQuery } from '@/lib/queries/agents'
 import type { Agent, AgentStatus, ConvergeSummary } from '@/lib/api/types'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { ConvergeCounts } from '@/components/ConvergeCounts'
 import { DateTooltip } from '@/components/DateTooltip'
-import { StatusBadge } from '@/components/StatusBadge'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -23,66 +22,35 @@ import { Skeleton } from '@/components/ui/skeleton'
 
 const STATUSES: AgentStatus[] = ['online', 'offline', 'unreachable']
 
-// Built-in facts every agent reports; the rest (role, environment, ...) are the
-// operator-defined ones worth surfacing on the card.
-const BUILTIN_FACTS = new Set([
-  'os',
-  'arch',
-  'hostname',
-  'cpus',
-  'distro',
-  'distro_version',
-  'kernel',
-  'package_manager',
-  'init',
-])
-
-// A leading icon that hints at the agent's tier, so the rows are scannable by
-// shape as well as by name.
-function roleIcon(role: string | undefined): LucideIcon {
-  if (role === 'database') return Database
-  if (role === 'application') return AppWindow
-  return Server
+// The leading status light: a coloured dot (with a soft ring) that reads the
+// agent's liveness at a glance in place of a tier icon or a text badge.
+const STATUS_DOT: Record<AgentStatus, string> = {
+  online: 'bg-green-500 ring-green-500/20',
+  offline: 'bg-muted-foreground/40 ring-muted-foreground/10',
+  unreachable: 'bg-amber-500 ring-amber-500/20',
 }
 
 function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary }) {
   const facts = agent.facts ?? {}
   const osArch = facts.os && facts.arch ? `${facts.os}/${facts.arch}` : null
-  const extra = Object.entries(facts)
-    .filter(([key]) => !BUILTIN_FACTS.has(key))
-    .sort(([a], [b]) => a.localeCompare(b))
-    .slice(0, 4)
-  const Icon = roleIcon(facts.role)
 
   return (
     <Link to="/agents/$agentId" params={{ agentId: agent.id }} className="group block">
       <Card className="p-0 transition-all hover:bg-muted/30 hover:shadow-sm hover:ring-foreground/25">
-        <div className="flex items-center gap-4 px-4 py-3.5">
-          <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-            <Icon className="size-5" />
-          </div>
+        <div className="flex items-center gap-3 px-4 py-3.5">
+          <span
+            className={cn('size-2.5 shrink-0 rounded-full ring-4', STATUS_DOT[agent.status])}
+            title={agent.status}
+          />
 
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="truncate font-medium">{agent.name}</span>
-              <StatusBadge status={agent.status} />
-            </div>
-            <code className="block truncate text-xs text-muted-foreground">{agent.id}</code>
-          </div>
+          <span className="min-w-0 truncate font-medium">{agent.name}</span>
 
-          <div className="ml-2 hidden flex-wrap items-center gap-1.5 md:flex">
-            {osArch && (
-              <Badge variant="secondary" className="gap-1 font-mono font-normal">
-                <Cpu />
-                {osArch}
-              </Badge>
-            )}
-            {extra.map(([key, value]) => (
-              <Badge key={key} variant="outline" className="font-mono font-normal">
-                {key}={value}
-              </Badge>
-            ))}
-          </div>
+          {osArch && (
+            <Badge variant="secondary" className="hidden gap-1 font-mono font-normal sm:inline-flex">
+              <Cpu />
+              {osArch}
+            </Badge>
+          )}
 
           <div className="ml-auto flex shrink-0 items-center gap-4">
             <div className="text-right">
