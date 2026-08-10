@@ -1572,15 +1572,90 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 		state.Blocks = []types.BlockInFile{}
 	}
 
+	provenance := stateProvenance(sources)
+
+	// Join in the outcome of the last converge, per resource, so the UI can show
+	// what actually applied and what did not, not just what should be.
+	outcomes, convergedAt := cp.latestConvergeOutcomes(agentID, provenance)
+
 	// Emit the merged state plus a resource-id → source map so the UI can show
 	// where each resource comes from. `sources` is always an object, never null.
 	response := struct {
 		types.DesiredState
-		Sources map[string]types.ResourceSource `json:"sources"`
-	}{DesiredState: state, Sources: stateProvenance(sources)}
+		Sources     map[string]types.ResourceSource `json:"sources"`
+		Outcomes    map[string]string               `json:"outcomes"`
+		ConvergedAt *time.Time                      `json:"converged_at,omitempty"`
+	}{DesiredState: state, Sources: provenance, Outcomes: outcomes, ConvergedAt: convergedAt}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(response)
+}
+
+// latestConvergeOutcomes reads an agent's most recent state task and maps each
+// resource id to the outcome of that converge: applied, unchanged, failed, or
+// skipped. It returns an empty map (and nil time) when the agent has not
+// converged yet. Only ids in known are kept, so the report's summary and beacon
+// lines are ignored.
+func (cp *Controlplane) latestConvergeOutcomes(agentID string, known map[string]types.ResourceSource) (map[string]string, *time.Time) {
+
+	tasks, err := cp.storage.ListTasksByAgent(agentID)
+	if err != nil {
+		return map[string]string{}, nil
+	}
+	for _, task := range tasks { // newest first
+		if task.TaskType != "state" {
+			continue
+		}
+		// Skip a dry-run (konfig test): it reports what would change, not what did.
+		if test, _ := task.Payload["test"].(bool); test {
+			continue
+		}
+		// The per-resource report is in Result on success and in Error when the
+		// converge had a failure; one of them carries it.
+		report := task.Result
+		if report == "" {
+			report = task.Error
+		}
+		outcomes := parseConvergeOutcomes(report, known)
+		// A reconnect fast-path re-dispatch reports a no-op with no per-resource
+		// lines; skip past it to the last converge that actually did work.
+		if len(outcomes) == 0 {
+			continue
+		}
+		convergedAt := task.CreatedAt
+		return outcomes, &convergedAt
+	}
+	return map[string]string{}, nil
+}
+
+// parseConvergeOutcomes classifies each resource line of a converge report into
+// applied / unchanged / failed / skipped. The report grammar is "<id>: <rest>"
+// per resource, so unchanged always renders as the literal "unchanged", failures
+// as "failed (...)", and skips as "skipped (...)"; anything else changed.
+func parseConvergeOutcomes(report string, known map[string]types.ResourceSource) map[string]string {
+
+	outcomes := map[string]string{}
+	for _, line := range strings.Split(report, "\n") {
+		id, rest, ok := strings.Cut(line, ": ")
+		if !ok {
+			continue
+		}
+		id = strings.TrimSpace(id)
+		if _, isResource := known[id]; !isResource {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(rest, "failed"):
+			outcomes[id] = "failed"
+		case strings.HasPrefix(rest, "skipped"):
+			outcomes[id] = "skipped"
+		case rest == "unchanged" || strings.HasPrefix(rest, "unchanged "):
+			outcomes[id] = "unchanged"
+		default:
+			outcomes[id] = "applied"
+		}
+	}
+	return outcomes
 }
 
 // testAgent dispatches a dry-run of the agent's current effective desired state:

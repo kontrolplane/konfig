@@ -16,19 +16,39 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { AgentDryRunDialog } from '@/components/AgentDryRunDialog'
-import type { ResourceSource } from '@/lib/api/types'
+import { DateTooltip } from '@/components/DateTooltip'
+import type { ResourceOutcome, ResourceSource } from '@/lib/api/types'
 import { useAgentId, useAgentState } from '../agent'
 
-// One item in a compact resource list: a name, its source layer, a set of
-// summary chips, and an optional code body (a command, a managed block, …).
+// One item in a compact resource list: a name, its source layer, the outcome of
+// the last converge, a set of summary chips, and an optional code body.
 interface Row {
   name: string
   source?: ResourceSource
+  outcome?: ResourceOutcome
   badges: string[]
   body?: string
 }
 
 const nameClass = 'font-medium text-foreground'
+
+// How each converge outcome is labelled and coloured. "ready" is the wire value
+// "unchanged": the resource was already in its desired state, which is a good
+// outcome, so it reads as ready rather than as a neutral non-event.
+const OUTCOME: Record<ResourceOutcome, { label: string; variant: 'success' | 'outline' | 'error' | 'warning' }> = {
+  applied: { label: 'applied', variant: 'success' },
+  unchanged: { label: 'ready', variant: 'outline' },
+  failed: { label: 'failed', variant: 'error' },
+  skipped: { label: 'skipped', variant: 'warning' },
+}
+
+// A badge showing whether the resource applied, was already in place (ready),
+// failed, or was skipped on the last converge. Nothing until the agent converges.
+function OutcomeBadge({ outcome }: { outcome?: ResourceOutcome }) {
+  if (!outcome) return null
+  const o = OUTCOME[outcome]
+  return <Badge variant={o.variant}>{o.label}</Badge>
+}
 
 // A muted label naming the layer a resource came from: the profile → module →
 // manual-apply chain that produced this resource. Profiles and modules are
@@ -69,6 +89,7 @@ function RowSection({ icon, label, rows }: { icon: ReactNode; label: string; row
               <span className="font-mono text-sm">{row.name}</span>
               <SourceLabel source={row.source} />
               <div className="ml-auto flex flex-wrap items-center gap-2">
+                <OutcomeBadge outcome={row.outcome} />
                 {row.badges.map((b) => (
                   <Badge key={b} variant="secondary" className="font-mono">
                     {b}
@@ -164,9 +185,36 @@ export function View() {
   // The layer that contributed a resource, keyed by its "<type>.<name>" id.
   const sourceOf = (id: string) => state.sources?.[id]
 
+  // The outcome of the last converge for a resource, same id.
+  const outcomeOf = (id: string) => state.outcomes?.[id]
+
+  // Per-outcome counts for the summary line, in report order.
+  const outcomeValues = Object.values(state.outcomes ?? {})
+  const summary = (['failed', 'skipped', 'applied', 'unchanged'] as ResourceOutcome[])
+    .map((o) => ({ outcome: o, count: outcomeValues.filter((v) => v === o).length }))
+    .filter((entry) => entry.count > 0)
+
   return (
     <div>
       {header}
+      <Card className="mb-4 p-0">
+        <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+          {state.converged_at ? (
+            <span className="text-xs text-muted-foreground">
+              last converged <DateTooltip date={state.converged_at} className="text-foreground" />
+            </span>
+          ) : (
+            <span className="text-xs text-muted-foreground">not converged yet</span>
+          )}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {summary.map(({ outcome, count }) => (
+              <Badge key={outcome} variant={OUTCOME[outcome].variant}>
+                {count} {OUTCOME[outcome].label}
+              </Badge>
+            ))}
+          </div>
+        </div>
+      </Card>
       <div className="space-y-6">
         {state.files.length > 0 && (
           <section className="space-y-3">
@@ -180,6 +228,7 @@ export function View() {
                   <code className="text-xs text-muted-foreground">{f.path}</code>
                   <SourceLabel source={sourceOf(`file.${f.name}`)} />
                   <div className="ml-auto flex items-center gap-2">
+                    <OutcomeBadge outcome={outcomeOf(`file.${f.name}`)} />
                     {(f.owner || f.group) && (
                       <Badge variant="secondary" className="font-mono">
                         {[f.owner, f.group].filter(Boolean).join(':')}
@@ -209,6 +258,7 @@ export function View() {
             rows={state.packages.map((p) => ({
               name: p.name,
               source: sourceOf(`package.${p.name}`),
+              outcome: outcomeOf(`package.${p.name}`),
               badges: [p.ensure],
             }))}
           />
@@ -221,6 +271,7 @@ export function View() {
             rows={state.services.map((s) => ({
               name: s.name,
               source: sourceOf(`service.${s.name}`),
+              outcome: outcomeOf(`service.${s.name}`),
               badges: [s.ensure],
             }))}
           />
@@ -233,6 +284,7 @@ export function View() {
             rows={state.commands.map((c) => ({
               name: c.name,
               source: sourceOf(`cmd.${c.name}`),
+              outcome: outcomeOf(`cmd.${c.name}`),
               badges: chips(
                 c.creates && `creates ${c.creates}`,
                 c.unless && 'unless',
@@ -250,6 +302,7 @@ export function View() {
             rows={state.users.map((u) => ({
               name: u.name,
               source: sourceOf(`user.${u.name}`),
+              outcome: outcomeOf(`user.${u.name}`),
               badges: chips(u.ensure, u.uid && `uid ${u.uid}`, u.shell),
             }))}
           />
@@ -262,6 +315,7 @@ export function View() {
             rows={state.groups.map((g) => ({
               name: g.name,
               source: sourceOf(`group.${g.name}`),
+              outcome: outcomeOf(`group.${g.name}`),
               badges: chips(g.ensure, g.gid && `gid ${g.gid}`),
             }))}
           />
@@ -274,6 +328,7 @@ export function View() {
             rows={state.crons.map((c) => ({
               name: c.name,
               source: sourceOf(`cron.${c.name}`),
+              outcome: outcomeOf(`cron.${c.name}`),
               badges: chips(c.ensure, c.schedule, c.user),
               body: c.command,
             }))}
@@ -287,6 +342,7 @@ export function View() {
             rows={state.gits.map((g) => ({
               name: g.name,
               source: sourceOf(`git.${g.name}`),
+              outcome: outcomeOf(`git.${g.name}`),
               badges: chips(g.path, g.rev),
               body: g.repo,
             }))}
@@ -300,6 +356,7 @@ export function View() {
             rows={state.archives.map((a) => ({
               name: a.name,
               source: sourceOf(`archive.${a.name}`),
+              outcome: outcomeOf(`archive.${a.name}`),
               badges: chips(a.path),
               body: a.source,
             }))}
@@ -313,6 +370,7 @@ export function View() {
             rows={state.sysctls.map((s) => ({
               name: s.name,
               source: sourceOf(`sysctl.${s.name}`),
+              outcome: outcomeOf(`sysctl.${s.name}`),
               badges: [s.value],
             }))}
           />
@@ -325,6 +383,7 @@ export function View() {
             rows={state.mounts.map((m) => ({
               name: m.name,
               source: sourceOf(`mount.${m.name}`),
+              outcome: outcomeOf(`mount.${m.name}`),
               badges: chips(m.ensure, m.device, m.fstype),
             }))}
           />
@@ -337,6 +396,7 @@ export function View() {
             rows={state.kernel_modules.map((k) => ({
               name: k.name,
               source: sourceOf(`kernel_module.${k.name}`),
+              outcome: outcomeOf(`kernel_module.${k.name}`),
               badges: [k.ensure],
             }))}
           />
@@ -349,6 +409,7 @@ export function View() {
             rows={state.lines.map((l) => ({
               name: l.name,
               source: sourceOf(`line_in_file.${l.name}`),
+              outcome: outcomeOf(`line_in_file.${l.name}`),
               badges: chips(l.ensure, l.path),
               body: l.line,
             }))}
@@ -362,6 +423,7 @@ export function View() {
             rows={state.blocks.map((b) => ({
               name: b.name,
               source: sourceOf(`block_in_file.${b.name}`),
+              outcome: outcomeOf(`block_in_file.${b.name}`),
               badges: chips(b.ensure, b.path),
               body: b.block,
             }))}

@@ -149,7 +149,14 @@ export interface DesiredState {
   // the layer that contributed it, so the UI can link back to the profile or
   // module responsible.
   sources: Record<string, ResourceSource>
+  // Maps the same resource id to the outcome of the last converge: 'applied',
+  // 'unchanged', 'failed', or 'skipped'. Empty until the agent has converged.
+  outcomes: Record<string, ResourceOutcome>
+  // When that converge ran; absent until the agent has converged once.
+  converged_at?: string
 }
+
+export type ResourceOutcome = 'applied' | 'unchanged' | 'failed' | 'skipped'
 
 // Where a merged resource came from. `origin` is 'manual' (a per-agent apply),
 // 'profile' (a matching profile's own document), or 'module' (a module a
