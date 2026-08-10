@@ -1,4 +1,6 @@
 import { Link, Outlet } from '@tanstack/react-router'
+import { History } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 
 // The runtime-behaviour section: reactors, orchestrations, and schedules. All
 // three are declared in the git source and reconciled on sync, so they share
@@ -12,7 +14,15 @@ const tabs = [
 export function Layout() {
   return (
     <div>
-      <h1 className="mb-1 text-xl font-semibold">automation</h1>
+      <div className="mb-1 flex items-center gap-3">
+        <h1 className="text-xl font-semibold">automation</h1>
+        <Button size="sm" variant="outline" asChild className="ml-auto">
+          <Link to="/orchestration-runs">
+            <History />
+            runs
+          </Link>
+        </Button>
+      </div>
       <p className="mb-4 text-sm text-muted-foreground">
         reactors, orchestrations, and schedules, all declared in your git source and reconciled on
         sync.

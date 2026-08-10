@@ -1,8 +1,6 @@
-import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { Workflow, History } from 'lucide-react'
+import { Workflow } from 'lucide-react'
 import { orchestrationsQuery } from '@/lib/queries/orchestrations'
-import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
@@ -18,15 +16,6 @@ export function View() {
 
   return (
     <div>
-      <div className="mb-4 flex justify-end">
-        <Button size="sm" variant="outline" asChild>
-          <Link to="/orchestration-runs">
-            <History />
-            runs
-          </Link>
-        </Button>
-      </div>
-
       <div className="overflow-hidden rounded-xl border bg-card">
         <Table>
           <TableHeader>
