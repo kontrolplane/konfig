@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ListChecks } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import type { Task } from '@/lib/api/types'
 import { DateTooltip } from '@/components/DateTooltip'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -23,21 +24,18 @@ import {
 } from '@/components/ui/table'
 import { useAgentTasks } from '../agent'
 
-// A failed task's error outranks its result; either is truncated in the row
-// with the full text on hover.
+// A failed task's error outranks its result. The row shows the first line (for
+// a state run, the "summary:" counts) truncated, with the full text on hover.
 function Outcome({ task }: { task: Task }) {
   const text = task.error || task.result
   if (!text) return <span className="text-muted-foreground">-</span>
+  const firstLine = text.split('\n').find((l) => l.trim() !== '') ?? text
+  const display = firstLine.replace(/^summary:\s*/i, '')
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span
-          tabIndex={0}
-          className={
-            task.error ? 'block max-w-md truncate text-destructive' : 'block max-w-md truncate'
-          }
-        >
-          {text}
+        <span tabIndex={0} className={cn('block max-w-md truncate', task.error && 'text-destructive')}>
+          {display}
         </span>
       </TooltipTrigger>
       <TooltipContent className="max-w-sm whitespace-pre-wrap break-words">{text}</TooltipContent>
@@ -54,57 +52,72 @@ function Block({ label, children }: { label: string; children: React.ReactNode }
   )
 }
 
-// Full detail for a single task: pretty-printed payload plus the complete
-// result / error text, which the row truncates.
+// Full detail for a single task: the complete result / error report (structured
+// for a state run), plus the payload, which is collapsed for a state task since
+// it carries the whole desired state.
+function TaskDetail({ task }: { task: Task }) {
+  const body = task.error || task.result
+  const failed = Boolean(task.error)
+  const isState = task.task_type === 'state'
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle className="flex items-center gap-2">
+          <code className="text-sm">{task.task_type}</code>
+          <StatusBadge status={task.status} />
+        </DialogTitle>
+        <DialogDescription>
+          <code className="text-xs">{task.id}</code> &middot; created{' '}
+          <DateTooltip date={task.created_at} />
+        </DialogDescription>
+      </DialogHeader>
+
+      <div className="space-y-4">
+        {body && (
+          <Block label={failed ? 'error' : 'result'}>
+            {isState ? (
+              <StateReport text={body} tone={failed ? 'failed' : 'muted'} className="max-h-96" />
+            ) : (
+              <pre
+                className={cn(
+                  'max-h-96 overflow-auto rounded-lg border p-3 font-mono text-xs',
+                  failed
+                    ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                    : 'border-border bg-muted/40',
+                )}
+              >
+                {body}
+              </pre>
+            )}
+          </Block>
+        )}
+
+        {isState ? (
+          <details className="rounded-lg border border-border">
+            <summary className="cursor-pointer select-none px-3 py-2 text-[11px] uppercase tracking-wider text-muted-foreground">
+              payload
+            </summary>
+            <pre className="max-h-96 overflow-auto border-t border-border bg-muted/40 p-3 font-mono text-xs">
+              {JSON.stringify(task.payload, null, 2)}
+            </pre>
+          </details>
+        ) : (
+          <Block label="payload">
+            <pre className="max-h-96 overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs">
+              {JSON.stringify(task.payload, null, 2)}
+            </pre>
+          </Block>
+        )}
+      </div>
+    </>
+  )
+}
+
 function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void }) {
   return (
     <Dialog open={!!task} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-3xl">
-        {task && (
-          <>
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <code className="text-sm">{task.task_type}</code>
-                <StatusBadge status={task.status} />
-              </DialogTitle>
-              <DialogDescription>
-                <code className="text-xs">{task.id}</code> &middot; created{' '}
-                <DateTooltip date={task.created_at} />
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="space-y-4">
-              <Block label="payload">
-                <pre className="max-h-96 overflow-auto rounded-lg bg-muted/50 p-3 font-mono text-xs">
-                  {JSON.stringify(task.payload, null, 2)}
-                </pre>
-              </Block>
-              {task.result && (
-                <Block label="result">
-                  {task.task_type === 'state' ? (
-                    <StateReport text={task.result} className="max-h-96" />
-                  ) : (
-                    <pre className="max-h-96 overflow-auto rounded-lg bg-muted/50 p-3 font-mono text-xs">
-                      {task.result}
-                    </pre>
-                  )}
-                </Block>
-              )}
-              {task.error && (
-                <Block label="error">
-                  {task.task_type === 'state' ? (
-                    <StateReport text={task.error} tone="failed" className="max-h-96" />
-                  ) : (
-                    <pre className="max-h-96 overflow-auto rounded-lg bg-destructive/10 p-3 font-mono text-xs text-destructive">
-                      {task.error}
-                    </pre>
-                  )}
-                </Block>
-              )}
-            </div>
-          </>
-        )}
-      </DialogContent>
+      <DialogContent className="sm:max-w-3xl">{task && <TaskDetail task={task} />}</DialogContent>
     </Dialog>
   )
 }
