@@ -353,6 +353,7 @@ func (cp *Controlplane) registerAgentRoutes(router *mux.Router) {
 
 	router.HandleFunc("/agents", cp.listAgents).Methods("GET")
 	router.HandleFunc("/agents/tasks/latest", cp.listLatestStateTasks).Methods("GET")
+	router.HandleFunc("/agents/converge-summary", cp.agentsConvergeSummary).Methods("GET")
 	router.HandleFunc("/agents/{id}", cp.getAgent).Methods("GET")
 	router.HandleFunc("/agents/{id}", cp.deleteAgent).Methods("DELETE")
 	router.HandleFunc("/agents/{id}/tasks", cp.createTask).Methods("POST")
@@ -1597,35 +1598,99 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 // converged yet. Only ids in known are kept, so the report's summary and beacon
 // lines are ignored.
 func (cp *Controlplane) latestConvergeOutcomes(agentID string, known map[string]types.ResourceSource) (map[string]string, *time.Time) {
+	task := cp.latestRealStateTask(agentID)
+	if task == nil {
+		return map[string]string{}, nil
+	}
+	convergedAt := task.CreatedAt
+	return parseConvergeOutcomes(stateTaskReport(task), known), &convergedAt
+}
 
+// stateTaskReport is the per-resource report a state task carries: in Result on
+// success, in Error when the converge failed.
+func stateTaskReport(task *types.Task) string {
+	if task.Result != "" {
+		return task.Result
+	}
+	return task.Error
+}
+
+// latestRealStateTask returns an agent's most recent converge that actually did
+// work: not a dry-run (konfig test), and not a reconnect fast-path no-op (whose
+// report carries no per-resource lines). Nil when the agent has not converged.
+func (cp *Controlplane) latestRealStateTask(agentID string) *types.Task {
 	tasks, err := cp.storage.ListTasksByAgent(agentID)
 	if err != nil {
-		return map[string]string{}, nil
+		return nil
 	}
 	for _, task := range tasks { // newest first
 		if task.TaskType != "state" {
 			continue
 		}
-		// Skip a dry-run (konfig test): it reports what would change, not what did.
 		if test, _ := task.Payload["test"].(bool); test {
 			continue
 		}
-		// The per-resource report is in Result on success and in Error when the
-		// converge had a failure; one of them carries it.
-		report := task.Result
-		if report == "" {
-			report = task.Error
-		}
-		outcomes := parseConvergeOutcomes(report, known)
-		// A reconnect fast-path re-dispatch reports a no-op with no per-resource
-		// lines; skip past it to the last converge that actually did work.
-		if len(outcomes) == 0 {
+		applied, notApplied := convergeCounts(stateTaskReport(task))
+		if applied+notApplied == 0 {
 			continue
 		}
-		convergedAt := task.CreatedAt
-		return outcomes, &convergedAt
+		return task
 	}
-	return map[string]string{}, nil
+	return nil
+}
+
+// convergeCounts counts resources in their desired state (applied or already
+// managed) versus not (failed or skipped) from a converge report, ignoring the
+// summary and note lines.
+func convergeCounts(report string) (applied, notApplied int) {
+	for _, line := range strings.Split(report, "\n") {
+		idx := strings.Index(line, ": ")
+		if idx == -1 {
+			continue
+		}
+		id := line[:idx]
+		if !strings.Contains(id, ".") {
+			continue
+		}
+		rest := line[idx+2:]
+		if strings.HasPrefix(rest, "failed") || strings.HasPrefix(rest, "skipped") {
+			notApplied++
+		} else {
+			applied++
+		}
+	}
+	return applied, notApplied
+}
+
+// agentsConvergeSummary returns each agent's applied/not-applied resource counts
+// from its last real converge, so the fleet list and overview can show at a
+// glance how much of each agent is in its desired state.
+func (cp *Controlplane) agentsConvergeSummary(w http.ResponseWriter, r *http.Request) {
+
+	agents, err := cp.storage.ListAgents()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	type summary struct {
+		Applied     int        `json:"applied"`
+		NotApplied  int        `json:"not_applied"`
+		ConvergedAt *time.Time `json:"converged_at"`
+	}
+	out := map[string]summary{}
+	for _, agent := range agents {
+		task := cp.latestRealStateTask(agent.ID)
+		if task == nil {
+			continue
+		}
+		applied, notApplied := convergeCounts(stateTaskReport(task))
+		convergedAt := task.CreatedAt
+		out[agent.ID] = summary{Applied: applied, NotApplied: notApplied, ConvergedAt: &convergedAt}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(out)
 }
 
 // parseConvergeOutcomes classifies each resource line of a converge report into

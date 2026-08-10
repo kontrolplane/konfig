@@ -48,3 +48,24 @@ func TestParseConvergeOutcomes(t *testing.T) {
 		t.Error("an id not in the desired state should be ignored")
 	}
 }
+
+// TestConvergeCounts counts applied (changed/managed) vs not-applied
+// (failed/skipped) resources, ignoring summary and note lines.
+func TestConvergeCounts(t *testing.T) {
+	report := "summary: 1 changed, 2 failed, 1 unchanged\n" +
+		"file.a: changed\n" +
+		"package.b: unchanged\n" +
+		"service.c: failed (boom)\n" +
+		"file.d: skipped (requisite service.c failed)\n" +
+		"beacons: 1 configured"
+
+	applied, notApplied := convergeCounts(report)
+	if applied != 2 || notApplied != 2 {
+		t.Fatalf("got applied=%d not_applied=%d, want 2 and 2", applied, notApplied)
+	}
+
+	// A fast no-op report has no per-resource lines: both counts are zero.
+	if a, n := convergeCounts("no-op: desired state unchanged since last converge (fast path)"); a != 0 || n != 0 {
+		t.Fatalf("no-op report should count 0/0, got %d/%d", a, n)
+	}
+}

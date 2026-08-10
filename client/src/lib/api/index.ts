@@ -4,6 +4,7 @@
 import type {
   Agent,
   Artifact,
+  ConvergeSummary,
   DesiredState,
   GitSource,
   Module,
@@ -92,6 +93,10 @@ export const api = {
     tasks: (id: string) => request<Task[]>(`/agents/${encodeURIComponent(id)}/tasks`),
     // The latest converge (state) task per agent, for fleet convergence health.
     latestStateTasks: () => request<Task[]>('/agents/tasks/latest'),
+    // Per-agent applied/not-applied resource counts from each agent's last real
+    // converge, keyed by agent id.
+    convergeSummary: () =>
+      request<Record<string, ConvergeSummary>>('/agents/converge-summary'),
     // The desired state currently applied to the agent.
     state: (id: string) => request<DesiredState>(`/agents/${encodeURIComponent(id)}/state`),
     // Dry-run the agent's current effective desired state; returns a task whose

@@ -158,6 +158,13 @@ export interface DesiredState {
 
 export type ResourceOutcome = 'applied' | 'unchanged' | 'failed' | 'skipped'
 
+// An agent's applied vs not-applied resource counts from its last real converge.
+export interface ConvergeSummary {
+  applied: number
+  not_applied: number
+  converged_at: string | null
+}
+
 // Where a merged resource came from. `origin` is 'manual' (a per-agent apply),
 // 'profile' (a matching profile's own document), or 'module' (a module a
 // matching profile includes); the profile/module fields are set accordingly.

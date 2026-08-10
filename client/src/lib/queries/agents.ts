@@ -30,6 +30,15 @@ export const latestStateTasksQuery = () =>
     refetchInterval: 10_000,
   })
 
+// Per-agent applied/not-applied resource counts, for the fleet list and the
+// agent overview.
+export const convergeSummaryQuery = () =>
+  queryOptions({
+    queryKey: [...agentKeys.all, 'converge-summary'] as const,
+    queryFn: () => api.agents.convergeSummary(),
+    refetchInterval: 10_000,
+  })
+
 export const agentDetailQuery = (id: string) =>
   queryOptions({
     queryKey: agentKeys.detail(id),

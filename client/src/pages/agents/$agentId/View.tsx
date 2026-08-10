@@ -3,9 +3,11 @@ import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { Copy } from 'lucide-react'
 import { copyToClipboard } from '@/lib/utils'
+import { convergeSummaryQuery } from '@/lib/queries/agents'
 import { agentProfilesQuery } from '@/lib/queries/profiles'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
+import { ConvergeCounts } from '@/components/ConvergeCounts'
 import { DateTooltip } from '@/components/DateTooltip'
 import { StatusBadge } from '@/components/StatusBadge'
 import { useAgent, useAgentId, useAgentTeams } from './agent'
@@ -44,7 +46,10 @@ export function View() {
   const { data: agent } = useAgent()
   const { data: teams } = useAgentTeams()
   const { data: profiles } = useQuery(agentProfilesQuery(agentId))
+  const { data: summaries } = useQuery(convergeSummaryQuery())
   if (!agent) return null
+
+  const summary = summaries?.[agentId]
 
   // Facts are free-form key/value pairs reported by the agent (hostname, os,
   // arch, ...); render whatever it sent, sorted for stable reading.
@@ -52,7 +57,7 @@ export function View() {
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <Tile label="status">
           <StatusBadge status={agent.status} />
         </Tile>
@@ -76,6 +81,9 @@ export function View() {
           <span className="font-normal">
             <DateTooltip date={agent.last_seen} />
           </span>
+        </Tile>
+        <Tile label="converge">
+          <ConvergeCounts summary={summary} className="font-normal" />
         </Tile>
       </div>
 

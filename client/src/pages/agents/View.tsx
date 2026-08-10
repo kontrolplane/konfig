@@ -2,9 +2,10 @@ import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { Cpu, Search, Server } from 'lucide-react'
-import { agentsQuery } from '@/lib/queries/agents'
-import type { Agent, AgentStatus } from '@/lib/api/types'
+import { agentsQuery, convergeSummaryQuery } from '@/lib/queries/agents'
+import type { Agent, AgentStatus, ConvergeSummary } from '@/lib/api/types'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
+import { ConvergeCounts } from '@/components/ConvergeCounts'
 import { DateTooltip } from '@/components/DateTooltip'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Badge } from '@/components/ui/badge'
@@ -35,7 +36,7 @@ const BUILTIN_FACTS = new Set([
   'init',
 ])
 
-function AgentCard({ agent }: { agent: Agent }) {
+function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary }) {
   const facts = agent.facts ?? {}
   const osArch = facts.os && facts.arch ? `${facts.os}/${facts.arch}` : null
   const extra = Object.entries(facts)
@@ -68,8 +69,11 @@ function AgentCard({ agent }: { agent: Agent }) {
           ))}
         </div>
 
-        <div className="text-xs text-muted-foreground">
-          last seen <DateTooltip date={agent.last_seen} />
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground">
+            last seen <DateTooltip date={agent.last_seen} />
+          </span>
+          <ConvergeCounts summary={summary} />
         </div>
       </Card>
     </Link>
@@ -82,6 +86,7 @@ export function View() {
   const query = useDebouncedValue(searchInput.trim().toLowerCase(), 300)
 
   const { data, isLoading } = useQuery(agentsQuery())
+  const { data: summaries } = useQuery(convergeSummaryQuery())
 
   // The server has no pagination or filters; the whole fleet is small enough
   // to filter here.
@@ -159,7 +164,7 @@ export function View() {
       {agents.length > 0 && (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {agents.map((a) => (
-            <AgentCard key={a.id} agent={a} />
+            <AgentCard key={a.id} agent={a} summary={summaries?.[a.id]} />
           ))}
         </div>
       )}
