@@ -1,11 +1,17 @@
 import {
   Archive,
   Boxes,
+  CircleCheck,
+  CircleDot,
+  CircleSlash,
+  CircleX,
   Clock,
   FileText,
   FolderGit2,
   HardDrive,
   Layers,
+  type LucideIcon,
+  Pencil,
   Puzzle,
   SlidersHorizontal,
   Terminal,
@@ -15,86 +21,110 @@ import type { ReactNode } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { AgentDryRunDialog } from '@/components/AgentDryRunDialog'
 import { DateTooltip } from '@/components/DateTooltip'
+import { cn } from '@/lib/utils'
 import type { ResourceOutcome, ResourceSource } from '@/lib/api/types'
 import { useAgentId, useAgentState } from '../agent'
 
-// One item in a compact resource list: a name, its source layer, the outcome of
-// the last converge, a set of summary chips, and an optional code body.
+// One item in a compact resource list: a name, an optional detail (a path), the
+// layer it was inherited from, the outcome of the last converge, summary chips,
+// and an optional code body.
 interface Row {
   name: string
+  detail?: string
   source?: ResourceSource
   outcome?: ResourceOutcome
   badges: string[]
   body?: string
 }
 
-const nameClass = 'font-medium text-foreground'
-
-// How each converge outcome is labelled and coloured. "ready" is the wire value
-// "unchanged": the resource was already in its desired state, which is a good
-// outcome, so it reads as ready rather than as a neutral non-event.
-const OUTCOME: Record<ResourceOutcome, { label: string; variant: 'success' | 'outline' | 'error' | 'warning' }> = {
-  applied: { label: 'applied', variant: 'success' },
-  unchanged: { label: 'ready', variant: 'outline' },
-  failed: { label: 'failed', variant: 'error' },
-  skipped: { label: 'skipped', variant: 'warning' },
+// How each converge outcome is labelled and coloured. "managed" is the wire
+// value "unchanged": the resource was already in its desired state, the healthy
+// steady state, so it is green. "applied" (a change this run) is blue to stand
+// out as activity; failures red, skips amber.
+const OUTCOME: Record<ResourceOutcome, { label: string; className: string; Icon: LucideIcon }> = {
+  unchanged: { label: 'managed', className: 'bg-green-500/10 text-green-600 dark:text-green-500', Icon: CircleCheck },
+  applied: { label: 'applied', className: 'bg-blue-500/10 text-blue-600 dark:text-blue-500', Icon: CircleDot },
+  failed: { label: 'failed', className: 'bg-destructive/10 text-destructive', Icon: CircleX },
+  skipped: { label: 'skipped', className: 'bg-amber-500/10 text-amber-600 dark:text-amber-500', Icon: CircleSlash },
 }
 
-// A badge showing whether the resource applied, was already in place (ready),
-// failed, or was skipped on the last converge. Nothing until the agent converges.
-function OutcomeBadge({ outcome }: { outcome?: ResourceOutcome }) {
+// A coloured badge for a resource's converge outcome. With a count it reads
+// "3 managed" for the header summary; without, just the label.
+function OutcomeBadge({ outcome, count }: { outcome?: ResourceOutcome; count?: number }) {
   if (!outcome) return null
-  const o = OUTCOME[outcome]
-  return <Badge variant={o.variant}>{o.label}</Badge>
+  const { label, className, Icon } = OUTCOME[outcome]
+  return (
+    <Badge variant="outline" className={cn('gap-1 border-transparent', className)}>
+      <Icon />
+      {count !== undefined ? `${count} ${label}` : label}
+    </Badge>
+  )
 }
 
-// A muted label naming the layer a resource came from: the profile → module →
-// manual-apply chain that produced this resource. Profiles and modules are
-// managed in the git source, so the names are shown but not linked.
-function SourceLabel({ source }: { source?: ResourceSource }) {
+// A pill naming the layer a resource was inherited from: a matching profile, a
+// module a profile includes (with the profile in the tooltip), or the per-agent
+// manual apply. The icon carries the layer type so it scans at a glance.
+function SourcePill({ source }: { source?: ResourceSource }) {
   if (!source) return null
 
-  if (source.origin === 'module' && source.module_id) {
+  if (source.origin === 'module') {
     return (
-      <span className="text-xs text-muted-foreground">
-        from module <span className={nameClass}>{source.module_name}</span> via profile{' '}
-        <span className={nameClass}>{source.profile_name}</span>
-      </span>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Badge variant="outline" className="gap-1 font-normal" tabIndex={0}>
+            <Puzzle />
+            {source.module_name}
+          </Badge>
+        </TooltipTrigger>
+        <TooltipContent>
+          module, included by profile <span className="font-medium">{source.profile_name}</span>
+        </TooltipContent>
+      </Tooltip>
     )
   }
 
-  if (source.origin === 'profile' && source.profile_id) {
+  if (source.origin === 'profile') {
     return (
-      <span className="text-xs text-muted-foreground">
-        from profile <span className={nameClass}>{source.profile_name}</span>
-      </span>
+      <Badge variant="outline" className="gap-1 font-normal">
+        <Layers />
+        {source.profile_name}
+      </Badge>
     )
   }
 
-  return <span className="text-xs text-muted-foreground">from manual apply</span>
+  return (
+    <Badge variant="outline" className="gap-1 font-normal">
+      <Pencil />
+      manual
+    </Badge>
+  )
 }
 
 function RowSection({ icon, label, rows }: { icon: ReactNode; label: string; rows: Row[] }) {
+  if (rows.length === 0) return null
   return (
-    <section className="space-y-3">
-      <h2 className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+    <section className="space-y-2">
+      <h2 className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
         {icon} {label}
+        <span className="text-muted-foreground/60">{rows.length}</span>
       </h2>
-      <Card className="gap-0 divide-y divide-border p-0">
+      <Card className="gap-0 divide-y divide-border overflow-hidden p-0">
         {rows.map((row) => (
           <div key={row.name}>
-            <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-              <span className="font-mono text-sm">{row.name}</span>
-              <SourceLabel source={row.source} />
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3">
+              <span className="font-mono text-sm font-medium">{row.name}</span>
+              {row.detail && <code className="text-xs text-muted-foreground">{row.detail}</code>}
               <div className="ml-auto flex flex-wrap items-center gap-2">
-                <OutcomeBadge outcome={row.outcome} />
                 {row.badges.map((b) => (
-                  <Badge key={b} variant="secondary" className="font-mono">
+                  <Badge key={b} variant="secondary" className="font-mono font-normal">
                     {b}
                   </Badge>
                 ))}
+                <SourcePill source={row.source} />
+                <OutcomeBadge outcome={row.outcome} />
               </div>
             </div>
             {row.body && (
@@ -182,22 +212,77 @@ export function View() {
   // Only truthy values become chips, so optional fields stay out of the way.
   const chips = (...values: (string | undefined)[]) => values.filter((v): v is string => !!v)
 
-  // The layer that contributed a resource, keyed by its "<type>.<name>" id.
   const sourceOf = (id: string) => state.sources?.[id]
-
-  // The outcome of the last converge for a resource, same id.
   const outcomeOf = (id: string) => state.outcomes?.[id]
 
-  // Per-outcome counts for the summary line, in report order.
+  // The layers this state is composed from, for the "inherited from" overview:
+  // each matching profile, the modules it includes, and whether a manual apply
+  // contributed. Derived from the per-resource provenance.
+  const profiles: Record<string, Set<string>> = {}
+  let hasManual = false
+  for (const source of Object.values(state.sources ?? {})) {
+    if (source.origin === 'manual') {
+      hasManual = true
+      continue
+    }
+    const profile = source.profile_name ?? 'profile'
+    profiles[profile] ??= new Set<string>()
+    if (source.origin === 'module' && source.module_name) {
+      profiles[profile].add(source.module_name)
+    }
+  }
+  const profileEntries = Object.entries(profiles)
+
+  // Per-outcome counts for the converge summary, most urgent first.
   const outcomeValues = Object.values(state.outcomes ?? {})
   const summary = (['failed', 'skipped', 'applied', 'unchanged'] as ResourceOutcome[])
-    .map((o) => ({ outcome: o, count: outcomeValues.filter((v) => v === o).length }))
+    .map((outcome) => ({ outcome, count: outcomeValues.filter((v) => v === outcome).length }))
     .filter((entry) => entry.count > 0)
 
   return (
     <div>
       {header}
-      <Card className="mb-4 p-0">
+
+      <Card className="mb-6 gap-0 divide-y divide-border p-0">
+        {(profileEntries.length > 0 || hasManual) && (
+          <div className="space-y-2 px-4 py-3">
+            <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              inherited from
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {profileEntries.map(([name, modules]) => (
+                <div
+                  key={name}
+                  className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5"
+                >
+                  <Layers className="size-3.5 text-muted-foreground" />
+                  <span className="text-sm font-medium">{name}</span>
+                  {modules.size > 0 && (
+                    <>
+                      <span className="text-xs text-muted-foreground">includes</span>
+                      {[...modules].map((module) => (
+                        <span
+                          key={module}
+                          className="flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs"
+                        >
+                          <Puzzle className="size-3" />
+                          {module}
+                        </span>
+                      ))}
+                    </>
+                  )}
+                </div>
+              ))}
+              {hasManual && (
+                <div className="flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5">
+                  <Pencil className="size-3.5 text-muted-foreground" />
+                  <span className="text-sm font-medium">manual apply</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-2 px-4 py-3">
           {state.converged_at ? (
             <span className="text-xs text-muted-foreground">
@@ -208,227 +293,177 @@ export function View() {
           )}
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {summary.map(({ outcome, count }) => (
-              <Badge key={outcome} variant={OUTCOME[outcome].variant}>
-                {count} {OUTCOME[outcome].label}
-              </Badge>
+              <OutcomeBadge key={outcome} outcome={outcome} count={count} />
             ))}
           </div>
         </div>
       </Card>
+
       <div className="space-y-6">
-        {state.files.length > 0 && (
-          <section className="space-y-3">
-            <h2 className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
-              <FileText className="size-4" /> files
-            </h2>
-            {state.files.map((f) => (
-              <Card key={f.name} className="gap-0 overflow-hidden p-0">
-                <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-                  <span className="text-sm font-medium">{f.name}</span>
-                  <code className="text-xs text-muted-foreground">{f.path}</code>
-                  <SourceLabel source={sourceOf(`file.${f.name}`)} />
-                  <div className="ml-auto flex items-center gap-2">
-                    <OutcomeBadge outcome={outcomeOf(`file.${f.name}`)} />
-                    {(f.owner || f.group) && (
-                      <Badge variant="secondary" className="font-mono">
-                        {[f.owner, f.group].filter(Boolean).join(':')}
-                      </Badge>
-                    )}
-                    {f.mode && (
-                      <Badge variant="secondary" className="font-mono">
-                        {f.mode}
-                      </Badge>
-                    )}
-                  </div>
-                </div>
-                {f.content && (
-                  <pre className="overflow-x-auto border-t border-border bg-muted/30 px-4 py-3 font-mono text-xs">
-                    {f.content}
-                  </pre>
-                )}
-              </Card>
-            ))}
-          </section>
-        )}
+        <RowSection
+          icon={<FileText className="size-4" />}
+          label="files"
+          rows={state.files.map((f) => ({
+            name: f.name,
+            detail: f.path,
+            source: sourceOf(`file.${f.name}`),
+            outcome: outcomeOf(`file.${f.name}`),
+            badges: chips([f.owner, f.group].filter(Boolean).join(':') || undefined, f.mode),
+            body: f.content || undefined,
+          }))}
+        />
 
-        {state.packages.length > 0 && (
-          <RowSection
-            icon={<Boxes className="size-4" />}
-            label="packages"
-            rows={state.packages.map((p) => ({
-              name: p.name,
-              source: sourceOf(`package.${p.name}`),
-              outcome: outcomeOf(`package.${p.name}`),
-              badges: [p.ensure],
-            }))}
-          />
-        )}
+        <RowSection
+          icon={<Boxes className="size-4" />}
+          label="packages"
+          rows={state.packages.map((p) => ({
+            name: p.name,
+            source: sourceOf(`package.${p.name}`),
+            outcome: outcomeOf(`package.${p.name}`),
+            badges: [p.ensure],
+          }))}
+        />
 
-        {state.services.length > 0 && (
-          <RowSection
-            icon={<Layers className="size-4" />}
-            label="services"
-            rows={state.services.map((s) => ({
-              name: s.name,
-              source: sourceOf(`service.${s.name}`),
-              outcome: outcomeOf(`service.${s.name}`),
-              badges: [s.ensure],
-            }))}
-          />
-        )}
+        <RowSection
+          icon={<Layers className="size-4" />}
+          label="services"
+          rows={state.services.map((s) => ({
+            name: s.name,
+            source: sourceOf(`service.${s.name}`),
+            outcome: outcomeOf(`service.${s.name}`),
+            badges: [s.ensure],
+          }))}
+        />
 
-        {state.commands.length > 0 && (
-          <RowSection
-            icon={<Terminal className="size-4" />}
-            label="commands"
-            rows={state.commands.map((c) => ({
-              name: c.name,
-              source: sourceOf(`cmd.${c.name}`),
-              outcome: outcomeOf(`cmd.${c.name}`),
-              badges: chips(
-                c.creates && `creates ${c.creates}`,
-                c.unless && 'unless',
-                c.onlyif && 'onlyif',
-              ),
-              body: c.run,
-            }))}
-          />
-        )}
+        <RowSection
+          icon={<Terminal className="size-4" />}
+          label="commands"
+          rows={state.commands.map((c) => ({
+            name: c.name,
+            source: sourceOf(`cmd.${c.name}`),
+            outcome: outcomeOf(`cmd.${c.name}`),
+            badges: chips(c.creates && `creates ${c.creates}`, c.unless && 'unless', c.onlyif && 'onlyif'),
+            body: c.run,
+          }))}
+        />
 
-        {state.users.length > 0 && (
-          <RowSection
-            icon={<Users className="size-4" />}
-            label="users"
-            rows={state.users.map((u) => ({
-              name: u.name,
-              source: sourceOf(`user.${u.name}`),
-              outcome: outcomeOf(`user.${u.name}`),
-              badges: chips(u.ensure, u.uid && `uid ${u.uid}`, u.shell),
-            }))}
-          />
-        )}
+        <RowSection
+          icon={<Users className="size-4" />}
+          label="users"
+          rows={state.users.map((u) => ({
+            name: u.name,
+            source: sourceOf(`user.${u.name}`),
+            outcome: outcomeOf(`user.${u.name}`),
+            badges: chips(u.ensure, u.uid && `uid ${u.uid}`, u.shell),
+          }))}
+        />
 
-        {state.groups.length > 0 && (
-          <RowSection
-            icon={<Users className="size-4" />}
-            label="groups"
-            rows={state.groups.map((g) => ({
-              name: g.name,
-              source: sourceOf(`group.${g.name}`),
-              outcome: outcomeOf(`group.${g.name}`),
-              badges: chips(g.ensure, g.gid && `gid ${g.gid}`),
-            }))}
-          />
-        )}
+        <RowSection
+          icon={<Users className="size-4" />}
+          label="groups"
+          rows={state.groups.map((g) => ({
+            name: g.name,
+            source: sourceOf(`group.${g.name}`),
+            outcome: outcomeOf(`group.${g.name}`),
+            badges: chips(g.ensure, g.gid && `gid ${g.gid}`),
+          }))}
+        />
 
-        {state.crons.length > 0 && (
-          <RowSection
-            icon={<Clock className="size-4" />}
-            label="crons"
-            rows={state.crons.map((c) => ({
-              name: c.name,
-              source: sourceOf(`cron.${c.name}`),
-              outcome: outcomeOf(`cron.${c.name}`),
-              badges: chips(c.ensure, c.schedule, c.user),
-              body: c.command,
-            }))}
-          />
-        )}
+        <RowSection
+          icon={<Clock className="size-4" />}
+          label="crons"
+          rows={state.crons.map((c) => ({
+            name: c.name,
+            source: sourceOf(`cron.${c.name}`),
+            outcome: outcomeOf(`cron.${c.name}`),
+            badges: chips(c.ensure, c.schedule, c.user),
+            body: c.command,
+          }))}
+        />
 
-        {state.gits.length > 0 && (
-          <RowSection
-            icon={<FolderGit2 className="size-4" />}
-            label="git"
-            rows={state.gits.map((g) => ({
-              name: g.name,
-              source: sourceOf(`git.${g.name}`),
-              outcome: outcomeOf(`git.${g.name}`),
-              badges: chips(g.path, g.rev),
-              body: g.repo,
-            }))}
-          />
-        )}
+        <RowSection
+          icon={<FolderGit2 className="size-4" />}
+          label="git"
+          rows={state.gits.map((g) => ({
+            name: g.name,
+            source: sourceOf(`git.${g.name}`),
+            outcome: outcomeOf(`git.${g.name}`),
+            badges: chips(g.path, g.rev),
+            body: g.repo,
+          }))}
+        />
 
-        {state.archives.length > 0 && (
-          <RowSection
-            icon={<Archive className="size-4" />}
-            label="archives"
-            rows={state.archives.map((a) => ({
-              name: a.name,
-              source: sourceOf(`archive.${a.name}`),
-              outcome: outcomeOf(`archive.${a.name}`),
-              badges: chips(a.path),
-              body: a.source,
-            }))}
-          />
-        )}
+        <RowSection
+          icon={<Archive className="size-4" />}
+          label="archives"
+          rows={state.archives.map((a) => ({
+            name: a.name,
+            detail: a.path,
+            source: sourceOf(`archive.${a.name}`),
+            outcome: outcomeOf(`archive.${a.name}`),
+            badges: chips(),
+            body: a.source,
+          }))}
+        />
 
-        {state.sysctls.length > 0 && (
-          <RowSection
-            icon={<SlidersHorizontal className="size-4" />}
-            label="sysctls"
-            rows={state.sysctls.map((s) => ({
-              name: s.name,
-              source: sourceOf(`sysctl.${s.name}`),
-              outcome: outcomeOf(`sysctl.${s.name}`),
-              badges: [s.value],
-            }))}
-          />
-        )}
+        <RowSection
+          icon={<SlidersHorizontal className="size-4" />}
+          label="sysctls"
+          rows={state.sysctls.map((s) => ({
+            name: s.name,
+            source: sourceOf(`sysctl.${s.name}`),
+            outcome: outcomeOf(`sysctl.${s.name}`),
+            badges: [s.value],
+          }))}
+        />
 
-        {state.mounts.length > 0 && (
-          <RowSection
-            icon={<HardDrive className="size-4" />}
-            label="mounts"
-            rows={state.mounts.map((m) => ({
-              name: m.name,
-              source: sourceOf(`mount.${m.name}`),
-              outcome: outcomeOf(`mount.${m.name}`),
-              badges: chips(m.ensure, m.device, m.fstype),
-            }))}
-          />
-        )}
+        <RowSection
+          icon={<HardDrive className="size-4" />}
+          label="mounts"
+          rows={state.mounts.map((m) => ({
+            name: m.name,
+            source: sourceOf(`mount.${m.name}`),
+            outcome: outcomeOf(`mount.${m.name}`),
+            badges: chips(m.ensure, m.device, m.fstype),
+          }))}
+        />
 
-        {state.kernel_modules.length > 0 && (
-          <RowSection
-            icon={<Puzzle className="size-4" />}
-            label="kernel modules"
-            rows={state.kernel_modules.map((k) => ({
-              name: k.name,
-              source: sourceOf(`kernel_module.${k.name}`),
-              outcome: outcomeOf(`kernel_module.${k.name}`),
-              badges: [k.ensure],
-            }))}
-          />
-        )}
+        <RowSection
+          icon={<Puzzle className="size-4" />}
+          label="kernel modules"
+          rows={state.kernel_modules.map((k) => ({
+            name: k.name,
+            source: sourceOf(`kernel_module.${k.name}`),
+            outcome: outcomeOf(`kernel_module.${k.name}`),
+            badges: [k.ensure],
+          }))}
+        />
 
-        {state.lines.length > 0 && (
-          <RowSection
-            icon={<FileText className="size-4" />}
-            label="lines in file"
-            rows={state.lines.map((l) => ({
-              name: l.name,
-              source: sourceOf(`line_in_file.${l.name}`),
-              outcome: outcomeOf(`line_in_file.${l.name}`),
-              badges: chips(l.ensure, l.path),
-              body: l.line,
-            }))}
-          />
-        )}
+        <RowSection
+          icon={<FileText className="size-4" />}
+          label="lines in file"
+          rows={state.lines.map((l) => ({
+            name: l.name,
+            detail: l.path,
+            source: sourceOf(`line_in_file.${l.name}`),
+            outcome: outcomeOf(`line_in_file.${l.name}`),
+            badges: chips(l.ensure),
+            body: l.line,
+          }))}
+        />
 
-        {state.blocks.length > 0 && (
-          <RowSection
-            icon={<FileText className="size-4" />}
-            label="blocks in file"
-            rows={state.blocks.map((b) => ({
-              name: b.name,
-              source: sourceOf(`block_in_file.${b.name}`),
-              outcome: outcomeOf(`block_in_file.${b.name}`),
-              badges: chips(b.ensure, b.path),
-              body: b.block,
-            }))}
-          />
-        )}
+        <RowSection
+          icon={<FileText className="size-4" />}
+          label="blocks in file"
+          rows={state.blocks.map((b) => ({
+            name: b.name,
+            detail: b.path,
+            source: sourceOf(`block_in_file.${b.name}`),
+            outcome: outcomeOf(`block_in_file.${b.name}`),
+            badges: chips(b.ensure),
+            body: b.block,
+          }))}
+        />
       </div>
     </div>
   )
