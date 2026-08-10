@@ -1,3 +1,18 @@
+# Shared config for the demonstration agents: each runs under systemd, as a real
+# host does, so service and sysctl resources drive the live init instead of
+# failing in an initless container. That needs a privileged container with a
+# tmpfs on /run.
+x-agent: &agent
+  build:
+    context: .
+    dockerfile: ./demonstration/distros/agent.debian.Dockerfile
+  privileged: true
+  tmpfs:
+    - /run
+    - /run/lock
+  depends_on: [messagebus]
+  networks: [agent, message-bus]
+
 services:
   controlplane:
     container_name: controlplane
@@ -64,56 +79,47 @@ services:
 
   # A Debian fleet matching konfig-state's tiers (role plus environment). All
   # enrol into the example organisation with its agent token, so the profiles
-  # konfig-state defines converge onto them. Package and systemd steps only
-  # partly apply inside plain containers; the point is to exercise the git sync,
-  # reconcile, targeting, and dispatch pipeline against the real example.
+  # konfig-state defines converge onto them. Each runs systemd (see the x-agent
+  # anchor), so service, sysctl, and timedatectl resources apply for real.
   edge:
+    <<: *agent
     container_name: edge
-    build: { context: ., dockerfile: ./demonstration/distros/agent.debian.Dockerfile }
     environment:
       - AGENT_ID=edge
       - AGENT_NAME=edge
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
       - AGENT_TOKEN=example-agent-token
       - AGENT_FACTS=role=edge,environment=production
-    depends_on: [messagebus]
-    networks: [agent, message-bus]
 
   application:
+    <<: *agent
     container_name: application
-    build: { context: ., dockerfile: ./demonstration/distros/agent.debian.Dockerfile }
     environment:
       - AGENT_ID=application
       - AGENT_NAME=application
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
       - AGENT_TOKEN=example-agent-token
       - AGENT_FACTS=role=application,environment=production
-    depends_on: [messagebus]
-    networks: [agent, message-bus]
 
   database-host:
+    <<: *agent
     container_name: database-host
-    build: { context: ., dockerfile: ./demonstration/distros/agent.debian.Dockerfile }
     environment:
       - AGENT_ID=database-host
       - AGENT_NAME=database-host
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
       - AGENT_TOKEN=example-agent-token
       - AGENT_FACTS=role=database,environment=production
-    depends_on: [messagebus]
-    networks: [agent, message-bus]
 
   cache:
+    <<: *agent
     container_name: cache
-    build: { context: ., dockerfile: ./demonstration/distros/agent.debian.Dockerfile }
     environment:
       - AGENT_ID=cache
       - AGENT_NAME=cache
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
       - AGENT_TOKEN=example-agent-token
       - AGENT_FACTS=role=cache,environment=production
-    depends_on: [messagebus]
-    networks: [agent, message-bus]
 
   client:
     container_name: client

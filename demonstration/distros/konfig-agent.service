@@ -1,0 +1,14 @@
+[Unit]
+Description=konfig agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/konfig-agent
+Restart=on-failure
+# Forward the container environment (set by compose) into the unit, so the
+# agent's id, token, and facts reach it even though systemd is PID 1.
+PassEnvironment=NATS_URL AGENT_ID AGENT_NAME AGENT_TOKEN AGENT_FACTS
+
+[Install]
+WantedBy=multi-user.target
