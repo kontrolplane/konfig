@@ -52,18 +52,9 @@ export function View() {
   return (
     <div className="space-y-6">
       <Card className="overflow-hidden p-0">
-        <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-3 lg:grid-cols-5">
+        <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-4">
           <Cell label="status">
             <StatusBadge status={agent.status} />
-          </Cell>
-          <Cell label="os / arch">
-            {agent.facts?.os && agent.facts?.arch ? (
-              <span className="font-mono">
-                {agent.facts.os}/{agent.facts.arch}
-              </span>
-            ) : (
-              <span className="text-muted-foreground">unknown</span>
-            )}
           </Cell>
           <Cell label="cpus">
             {agent.facts?.cpus ? (
