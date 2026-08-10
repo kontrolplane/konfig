@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"runtime"
@@ -96,6 +97,9 @@ func collectFacts() map[string]string {
 	facts["os"] = runtime.GOOS
 	facts["arch"] = runtime.GOARCH
 	facts["cpus"] = strconv.Itoa(runtime.NumCPU())
+	if ip := primaryIP(); ip != "" {
+		facts["ip"] = ip
+	}
 
 	// Distro identity, so config can target agents by their Linux flavour
 	// (`selector { fact = "distro" operator = "equals" value = "debian" }`).
@@ -120,6 +124,21 @@ func collectFacts() map[string]string {
 	}
 
 	return facts
+}
+
+// primaryIP returns the host's primary IPv4 address: the source address the
+// kernel would use to reach a public host. The UDP "dial" sends nothing, it
+// only resolves the route, so this works offline. Empty when unavailable.
+func primaryIP() string {
+	conn, err := net.Dial("udp", "8.8.8.8:80")
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+	if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+		return addr.IP.String()
+	}
+	return ""
 }
 
 // osRelease reads the distro ID and version from /etc/os-release (empty when it

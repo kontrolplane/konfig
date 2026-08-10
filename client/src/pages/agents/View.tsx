@@ -44,6 +44,9 @@ function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary
           />
 
           <span className="min-w-0 truncate font-medium">{agent.name}</span>
+          {facts.ip && (
+            <code className="shrink-0 text-xs text-muted-foreground">{facts.ip}</code>
+          )}
 
           {osArch && (
             <Badge variant="secondary" className="hidden gap-1 font-mono font-normal sm:inline-flex">
