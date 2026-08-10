@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -115,21 +116,51 @@ const (
 // systems here when a target needs one.
 var serviceManagers = []serviceManager{serviceManagerSystemd, serviceManagerOpenRC, serviceManagerSysV}
 
-// detectServiceManager returns the first supported service manager found on the
-// host's PATH.
+// detectServiceManager returns the supported service manager to drive on this
+// host: the first one on PATH, skipping systemd when it is installed but not the
+// running init.
 func detectServiceManager() (serviceManager, error) {
+
+	onPath := func(m serviceManager) bool {
+		_, err := exec.LookPath(string(m))
+		return err == nil
+	}
+	if manager, ok := selectServiceManager(onPath, systemdBooted()); ok {
+		return manager, nil
+	}
 
 	names := make([]string, len(serviceManagers))
 	for i, manager := range serviceManagers {
-		if _, err := exec.LookPath(string(manager)); err == nil {
-			return manager, nil
-		}
 		names[i] = string(manager)
 	}
-
 	// Name what was looked for: the usual cause is a container or macOS host with
 	// no init system, where `service` resources cannot converge.
-	return "", fmt.Errorf("no init system on PATH (looked for %s)", strings.Join(names, ", "))
+	return "", fmt.Errorf("no usable init system (looked for %s)", strings.Join(names, ", "))
+}
+
+// selectServiceManager picks the first available manager, skipping systemd when
+// it is not the booted init: systemctl is often present in a container where
+// systemd is not PID 1, and using it there fails with "System has not been
+// booted with systemd". In that case the SysV `service` fallback is what works.
+func selectServiceManager(onPath func(serviceManager) bool, systemdBooted bool) (serviceManager, bool) {
+	for _, manager := range serviceManagers {
+		if !onPath(manager) {
+			continue
+		}
+		if manager == serviceManagerSystemd && !systemdBooted {
+			continue
+		}
+		return manager, true
+	}
+	return "", false
+}
+
+// systemdBooted reports whether systemd is the running init. This is the
+// standard sd_booted check: /run/systemd/system exists only when systemd booted
+// the host, so it is false in a plain container even with systemctl installed.
+func systemdBooted() bool {
+	info, err := os.Stat("/run/systemd/system")
+	return err == nil && info.IsDir()
 }
 
 // serviceRunning reports whether the named service is currently active.
