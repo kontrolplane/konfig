@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { Search, Server } from 'lucide-react'
+import { Cpu, Search, Server } from 'lucide-react'
 import { agentsQuery } from '@/lib/queries/agents'
-import type { AgentStatus } from '@/lib/api/types'
+import type { Agent, AgentStatus } from '@/lib/api/types'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { DateTooltip } from '@/components/DateTooltip'
 import { StatusBadge } from '@/components/StatusBadge'
+import { Badge } from '@/components/ui/badge'
+import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import {
   Select,
@@ -16,16 +18,63 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 
 const STATUSES: AgentStatus[] = ['online', 'offline', 'unreachable']
+
+// Built-in facts every agent reports; the rest (role, environment, ...) are the
+// operator-defined ones worth surfacing on the card.
+const BUILTIN_FACTS = new Set([
+  'os',
+  'arch',
+  'hostname',
+  'cpus',
+  'distro',
+  'distro_version',
+  'kernel',
+  'package_manager',
+  'init',
+])
+
+function AgentCard({ agent }: { agent: Agent }) {
+  const facts = agent.facts ?? {}
+  const osArch = facts.os && facts.arch ? `${facts.os}/${facts.arch}` : null
+  const extra = Object.entries(facts)
+    .filter(([key]) => !BUILTIN_FACTS.has(key))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(0, 4)
+
+  return (
+    <Link to="/agents/$agentId" params={{ agentId: agent.id }} className="block">
+      <Card className="h-full gap-3 p-4 transition-colors hover:border-foreground/20 hover:bg-muted/30">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="truncate font-medium">{agent.name}</div>
+            <code className="block truncate text-xs text-muted-foreground">{agent.id}</code>
+          </div>
+          <StatusBadge status={agent.status} />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {osArch && (
+            <Badge variant="secondary" className="gap-1 font-mono font-normal">
+              <Cpu />
+              {osArch}
+            </Badge>
+          )}
+          {extra.map(([key, value]) => (
+            <Badge key={key} variant="outline" className="font-mono font-normal">
+              {key}={value}
+            </Badge>
+          ))}
+        </div>
+
+        <div className="text-xs text-muted-foreground">
+          last seen <DateTooltip date={agent.last_seen} />
+        </div>
+      </Card>
+    </Link>
+  )
+}
 
 export function View() {
   const [searchInput, setSearchInput] = useState('')
@@ -47,8 +96,9 @@ export function View() {
 
   return (
     <div>
-      <div className="mb-4 flex items-center justify-between">
+      <div className="mb-4 flex items-center gap-3">
         <h1 className="text-xl font-semibold">agents</h1>
+        {all.length > 0 && <span className="text-sm text-muted-foreground">{all.length}</span>}
       </div>
 
       {showToolbar && (
@@ -78,81 +128,41 @@ export function View() {
         </div>
       )}
 
-      <div className="overflow-hidden rounded-xl border bg-card">
-        <Table>
-          <TableHeader>
-            <TableRow className="hover:bg-transparent border-b border-border">
-              <TableHead>name</TableHead>
-              <TableHead>id</TableHead>
-              <TableHead>status</TableHead>
-              <TableHead>os / arch</TableHead>
-              <TableHead>last seen</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {isLoading &&
-              Array.from({ length: 3 }).map((_, i) => (
-                <TableRow key={i} className="hover:bg-transparent">
-                  <TableCell colSpan={5} className="px-4">
-                    <Skeleton className="h-5 w-full" />
-                  </TableCell>
-                </TableRow>
-              ))}
+      {isLoading && (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <Skeleton key={i} className="h-32 rounded-xl" />
+          ))}
+        </div>
+      )}
 
-            {!isLoading && agents.length === 0 && !hasFilter && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={5} className="px-4 py-12">
-                  <div className="flex flex-col items-center gap-3 text-center">
-                    <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                      <Server className="size-5" />
-                    </div>
-                    <div className="space-y-1">
-                      <p className="font-medium">no agents yet</p>
-                      <p className="text-sm text-muted-foreground">
-                        start one with <code>make up</code> and it will register itself here.
-                      </p>
-                    </div>
-                  </div>
-                </TableCell>
-              </TableRow>
-            )}
+      {!isLoading && agents.length === 0 && !hasFilter && (
+        <Card className="flex flex-col items-center gap-3 py-16 text-center">
+          <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+            <Server className="size-5" />
+          </div>
+          <div className="space-y-1">
+            <p className="font-medium">no agents yet</p>
+            <p className="text-sm text-muted-foreground">
+              start one with <code>make up</code> and it will register itself here.
+            </p>
+          </div>
+        </Card>
+      )}
 
-            {!isLoading && agents.length === 0 && hasFilter && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={5} className="px-4 py-6 text-center text-muted-foreground">
-                  no agents match your filters.
-                </TableCell>
-              </TableRow>
-            )}
+      {!isLoading && agents.length === 0 && hasFilter && (
+        <Card className="py-10 text-center text-sm text-muted-foreground">
+          no agents match your filters.
+        </Card>
+      )}
 
-            {agents.map((a) => (
-              <TableRow key={a.id}>
-                <TableCell className="px-4 py-3">
-                  <Link
-                    to="/agents/$agentId"
-                    params={{ agentId: a.id }}
-                    className="font-medium hover:underline"
-                  >
-                    {a.name}
-                  </Link>
-                </TableCell>
-                <TableCell className="px-4 py-3 text-muted-foreground">
-                  <code className="text-xs">{a.id}</code>
-                </TableCell>
-                <TableCell className="px-4 py-3">
-                  <StatusBadge status={a.status} />
-                </TableCell>
-                <TableCell className="px-4 py-3 text-muted-foreground">
-                  {a.facts?.os && a.facts?.arch ? `${a.facts.os} / ${a.facts.arch}` : '-'}
-                </TableCell>
-                <TableCell className="px-4 py-3 text-muted-foreground">
-                  <DateTooltip date={a.last_seen} />
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
+      {agents.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {agents.map((a) => (
+            <AgentCard key={a.id} agent={a} />
+          ))}
+        </div>
+      )}
     </div>
   )
 }

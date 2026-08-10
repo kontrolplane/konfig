@@ -29,6 +29,16 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
+// A compact summary tile for the at-a-glance row at the top of the overview.
+function Tile({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Card className="gap-1 p-4">
+      <div className="text-xs uppercase tracking-wide text-muted-foreground">{label}</div>
+      <div className="text-sm font-medium">{children}</div>
+    </Card>
+  )
+}
+
 export function View() {
   const agentId = useAgentId()
   const { data: agent } = useAgent()
@@ -42,6 +52,33 @@ export function View() {
 
   return (
     <div className="space-y-6">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Tile label="status">
+          <StatusBadge status={agent.status} />
+        </Tile>
+        <Tile label="os / arch">
+          {agent.facts?.os && agent.facts?.arch ? (
+            <span className="font-mono">
+              {agent.facts.os}/{agent.facts.arch}
+            </span>
+          ) : (
+            <span className="text-muted-foreground">unknown</span>
+          )}
+        </Tile>
+        <Tile label="cpus">
+          {agent.facts?.cpus ? (
+            <span className="font-mono">{agent.facts.cpus}</span>
+          ) : (
+            <span className="text-muted-foreground">unknown</span>
+          )}
+        </Tile>
+        <Tile label="last seen">
+          <span className="font-normal">
+            <DateTooltip date={agent.last_seen} />
+          </span>
+        </Tile>
+      </div>
+
       <section>
         <SectionLabel>facts</SectionLabel>
         <Card className="gap-0 divide-y divide-border p-0">
@@ -67,12 +104,6 @@ export function View() {
               <code className="text-[13px]">{agent.id}</code>
               <Copy className="size-3 shrink-0" />
             </button>
-          </Row>
-          <Row label="status">
-            <StatusBadge status={agent.status} />
-          </Row>
-          <Row label="last seen">
-            <DateTooltip date={agent.last_seen} />
           </Row>
           <Row label="teams">
             {teams && teams.length > 0 ? (
