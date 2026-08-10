@@ -46,34 +46,36 @@ function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary
 
   return (
     <Link to="/agents/$agentId" params={{ agentId: agent.id }} className="block">
-      <Card className="h-full gap-3 p-4 transition-all hover:bg-muted/30 hover:shadow-sm hover:ring-foreground/25">
-        <div className="flex items-start justify-between gap-2">
+      <Card className="p-4 transition-all hover:bg-muted/30 hover:shadow-sm hover:ring-foreground/25">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
           <div className="min-w-0">
-            <div className="truncate font-medium">{agent.name}</div>
+            <div className="flex items-center gap-2">
+              <span className="truncate font-medium">{agent.name}</span>
+              <StatusBadge status={agent.status} />
+            </div>
             <code className="block truncate text-xs text-muted-foreground">{agent.id}</code>
           </div>
-          <StatusBadge status={agent.status} />
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {osArch && (
-            <Badge variant="secondary" className="gap-1 font-mono font-normal">
-              <Cpu />
-              {osArch}
-            </Badge>
-          )}
-          {extra.map(([key, value]) => (
-            <Badge key={key} variant="outline" className="font-mono font-normal">
-              {key}={value}
-            </Badge>
-          ))}
-        </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {osArch && (
+              <Badge variant="secondary" className="gap-1 font-mono font-normal">
+                <Cpu />
+                {osArch}
+              </Badge>
+            )}
+            {extra.map(([key, value]) => (
+              <Badge key={key} variant="outline" className="font-mono font-normal">
+                {key}={value}
+              </Badge>
+            ))}
+          </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">
-            last seen <DateTooltip date={agent.last_seen} />
-          </span>
-          <ConvergeCounts summary={summary} />
+          <div className="ml-auto flex items-center gap-5">
+            <ConvergeCounts summary={summary} />
+            <span className="whitespace-nowrap text-xs text-muted-foreground">
+              last seen <DateTooltip date={agent.last_seen} />
+            </span>
+          </div>
         </div>
       </Card>
     </Link>
@@ -143,9 +145,9 @@ export function View() {
       )}
 
       {isLoading && (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <Skeleton key={i} className="h-32 rounded-xl" />
+        <div className="space-y-3">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <Skeleton key={i} className="h-20 rounded-xl" />
           ))}
         </div>
       )}
@@ -171,7 +173,7 @@ export function View() {
       )}
 
       {agents.length > 0 && (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="space-y-3">
           {agents.map((a) => (
             <AgentCard key={a.id} agent={a} summary={summaries?.[a.id]} />
           ))}
