@@ -100,12 +100,15 @@ func applyState(payload map[string]interface{}) (string, error) {
 		cleanStateHash.set(stateHash)
 	}
 
+	// Append the beacon note after the resource report (not before), so the
+	// report leads with the converge summary and a task's first line stays
+	// meaningful rather than always reading "beacons: N configured".
 	if err == nil && len(desired.Beacons) > 0 {
-		summary := fmt.Sprintf("beacons: %d configured", len(desired.Beacons))
+		line := fmt.Sprintf("beacons: %d configured", len(desired.Beacons))
 		if report == "" {
-			report = summary
+			report = line
 		} else {
-			report = summary + "\n" + report
+			report = report + "\n" + line
 		}
 	}
 	return report, err

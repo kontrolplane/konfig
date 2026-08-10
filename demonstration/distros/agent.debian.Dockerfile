@@ -21,7 +21,7 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends \
      systemd systemd-sysv dbus \
      ca-certificates git procps \
-     openssh-server chrony nftables fail2ban unattended-upgrades cron curl vim htop \
+     openssh-server chrony nftables fail2ban python3-systemd unattended-upgrades cron curl vim htop \
      postgresql awscli
 # Drop units that cannot work in a container, so boot is quick and quiet.
 RUN rm -f /lib/systemd/system/systemd-udevd* \
