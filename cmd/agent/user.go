@@ -47,20 +47,11 @@ func applyUserPresent(account types.UserAccount, existing *user.User, exists, te
 		if test {
 			return true, "would create", nil
 		}
-		args := []string{}
-		if account.UID != "" {
-			args = append(args, "-u", account.UID)
-		}
-		if account.GID != "" {
-			args = append(args, "-g", account.GID)
-		}
-		if account.Shell != "" {
-			args = append(args, "-s", account.Shell)
-		}
-		if account.Home != "" {
-			args = append(args, "-d", account.Home, "-m")
-		}
-		args = append(args, account.Name)
+		// If a group with the user's name already exists (the common "declare a
+		// group, then a same-named user in it" pattern), useradd would fail
+		// trying to recreate it, so make it the primary group explicitly.
+		_, sameNameGroupErr := user.LookupGroup(account.Name)
+		args := useraddArgs(account, sameNameGroupErr == nil)
 		if err := runCommand("useradd", args...); err != nil {
 			return false, "", err
 		}
@@ -102,6 +93,30 @@ func applyUserPresent(account types.UserAccount, existing *user.User, exists, te
 	}
 
 	return changed || keysChanged, "", nil
+}
+
+// useraddArgs builds the useradd argument list. When no gid is given but a
+// group with the user's name already exists, it is used as the primary group
+// with -g, so useradd does not fail trying to create a group that is there.
+func useraddArgs(account types.UserAccount, sameNameGroupExists bool) []string {
+	args := []string{}
+	if account.UID != "" {
+		args = append(args, "-u", account.UID)
+	}
+	switch {
+	case account.GID != "":
+		args = append(args, "-g", account.GID)
+	case sameNameGroupExists:
+		args = append(args, "-g", account.Name)
+	}
+	if account.Shell != "" {
+		args = append(args, "-s", account.Shell)
+	}
+	if account.Home != "" {
+		args = append(args, "-d", account.Home, "-m")
+	}
+	args = append(args, account.Name)
+	return args
 }
 
 // currentShell reads the login shell for a user from /etc/passwd.
