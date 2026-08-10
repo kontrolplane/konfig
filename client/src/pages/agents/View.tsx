@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { Cpu, Search, Server } from 'lucide-react'
+import { AppWindow, ChevronRight, Cpu, Database, Search, Server } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { agentsQuery, convergeSummaryQuery } from '@/lib/queries/agents'
 import type { Agent, AgentStatus, ConvergeSummary } from '@/lib/api/types'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
@@ -36,6 +37,14 @@ const BUILTIN_FACTS = new Set([
   'init',
 ])
 
+// A leading icon that hints at the agent's tier, so the rows are scannable by
+// shape as well as by name.
+function roleIcon(role: string | undefined): LucideIcon {
+  if (role === 'database') return Database
+  if (role === 'application') return AppWindow
+  return Server
+}
+
 function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary }) {
   const facts = agent.facts ?? {}
   const osArch = facts.os && facts.arch ? `${facts.os}/${facts.arch}` : null
@@ -43,11 +52,16 @@ function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary
     .filter(([key]) => !BUILTIN_FACTS.has(key))
     .sort(([a], [b]) => a.localeCompare(b))
     .slice(0, 4)
+  const Icon = roleIcon(facts.role)
 
   return (
-    <Link to="/agents/$agentId" params={{ agentId: agent.id }} className="block">
-      <Card className="p-4 transition-all hover:bg-muted/30 hover:shadow-sm hover:ring-foreground/25">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+    <Link to="/agents/$agentId" params={{ agentId: agent.id }} className="group block">
+      <Card className="p-0 transition-all hover:bg-muted/30 hover:shadow-sm hover:ring-foreground/25">
+        <div className="flex items-center gap-4 px-4 py-3.5">
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+            <Icon className="size-5" />
+          </div>
+
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="truncate font-medium">{agent.name}</span>
@@ -56,7 +70,7 @@ function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary
             <code className="block truncate text-xs text-muted-foreground">{agent.id}</code>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="ml-2 hidden flex-wrap items-center gap-1.5 md:flex">
             {osArch && (
               <Badge variant="secondary" className="gap-1 font-mono font-normal">
                 <Cpu />
@@ -70,11 +84,14 @@ function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary
             ))}
           </div>
 
-          <div className="ml-auto flex items-center gap-5">
-            <ConvergeCounts summary={summary} />
-            <span className="whitespace-nowrap text-xs text-muted-foreground">
-              last seen <DateTooltip date={agent.last_seen} />
-            </span>
+          <div className="ml-auto flex shrink-0 items-center gap-4">
+            <div className="text-right">
+              <ConvergeCounts summary={summary} className="justify-end" />
+              <div className="mt-0.5 whitespace-nowrap text-xs text-muted-foreground">
+                last seen <DateTooltip date={agent.last_seen} />
+              </div>
+            </div>
+            <ChevronRight className="size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground" />
           </div>
         </div>
       </Card>
