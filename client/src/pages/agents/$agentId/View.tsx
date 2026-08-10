@@ -12,11 +12,13 @@ import { DateTooltip } from '@/components/DateTooltip'
 import { StatusBadge } from '@/components/StatusBadge'
 import { useAgent, useAgentId, useAgentTeams } from './agent'
 
-// A section label, shared across the agent panes for a consistent look.
-function SectionLabel({ children }: { children: ReactNode }) {
+// A section label, shared across the agent panes for a consistent look. An
+// optional count sits alongside it, matching the state pane's header style.
+function SectionLabel({ children, count }: { children: ReactNode; count?: number }) {
   return (
-    <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+    <h2 className="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
       {children}
+      {count !== undefined && count > 0 && <span className="text-muted-foreground/60">{count}</span>}
     </h2>
   )
 }
@@ -31,13 +33,16 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-// A compact summary tile for the at-a-glance row at the top of the overview.
-function Tile({ label, children }: { label: string; children: ReactNode }) {
+// One cell of the identity band. The cells share a single connected surface
+// (see the Card wrapper below) split by a hairline grid, so the row reads as one
+// instrument panel rather than a strip of floating tiles — matching the
+// dashboard's attached-stat pattern.
+function Cell({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <Card className="gap-1 p-4">
-      <div className="text-xs uppercase tracking-wide text-muted-foreground">{label}</div>
+    <div className="flex flex-col gap-1.5 bg-card px-5 py-4">
+      <div className="text-[11px] uppercase tracking-wider text-muted-foreground">{label}</div>
       <div className="text-sm font-medium">{children}</div>
-    </Card>
+    </div>
   )
 }
 
@@ -57,38 +62,40 @@ export function View() {
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        <Tile label="status">
-          <StatusBadge status={agent.status} />
-        </Tile>
-        <Tile label="os / arch">
-          {agent.facts?.os && agent.facts?.arch ? (
-            <span className="font-mono">
-              {agent.facts.os}/{agent.facts.arch}
+      <Card className="overflow-hidden p-0">
+        <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-3 lg:grid-cols-5">
+          <Cell label="status">
+            <StatusBadge status={agent.status} />
+          </Cell>
+          <Cell label="os / arch">
+            {agent.facts?.os && agent.facts?.arch ? (
+              <span className="font-mono">
+                {agent.facts.os}/{agent.facts.arch}
+              </span>
+            ) : (
+              <span className="text-muted-foreground">unknown</span>
+            )}
+          </Cell>
+          <Cell label="cpus">
+            {agent.facts?.cpus ? (
+              <span className="font-mono">{agent.facts.cpus}</span>
+            ) : (
+              <span className="text-muted-foreground">unknown</span>
+            )}
+          </Cell>
+          <Cell label="last seen">
+            <span className="font-normal">
+              <DateTooltip date={agent.last_seen} />
             </span>
-          ) : (
-            <span className="text-muted-foreground">unknown</span>
-          )}
-        </Tile>
-        <Tile label="cpus">
-          {agent.facts?.cpus ? (
-            <span className="font-mono">{agent.facts.cpus}</span>
-          ) : (
-            <span className="text-muted-foreground">unknown</span>
-          )}
-        </Tile>
-        <Tile label="last seen">
-          <span className="font-normal">
-            <DateTooltip date={agent.last_seen} />
-          </span>
-        </Tile>
-        <Tile label="converge">
-          <ConvergeCounts summary={summary} className="font-normal" />
-        </Tile>
-      </div>
+          </Cell>
+          <Cell label="converge">
+            <ConvergeCounts summary={summary} className="font-normal" />
+          </Cell>
+        </div>
+      </Card>
 
       <section>
-        <SectionLabel>facts</SectionLabel>
+        <SectionLabel count={facts.length}>facts</SectionLabel>
         <Card className="gap-0 divide-y divide-border p-0">
           {facts.length === 0 && (
             <div className="px-4 py-2.5 text-sm text-muted-foreground">no facts reported yet.</div>
@@ -132,7 +139,7 @@ export function View() {
       </section>
 
       <section>
-        <SectionLabel>applied profiles</SectionLabel>
+        <SectionLabel count={profiles?.length}>applied profiles</SectionLabel>
         <Card className="gap-0 divide-y divide-border p-0">
           {profiles && profiles.length > 0 ? (
             profiles.map((p) => (

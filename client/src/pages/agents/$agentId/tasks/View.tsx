@@ -128,10 +128,13 @@ export function View() {
 
   return (
     <>
-      <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+      <h2 className="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
         task history
+        {(tasks ?? []).length > 0 && (
+          <span className="text-muted-foreground/60">{(tasks ?? []).length}</span>
+        )}
       </h2>
-      <div className="overflow-hidden rounded-xl border bg-card">
+      <div className="overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent border-b border-border">

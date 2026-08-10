@@ -46,7 +46,7 @@ function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary
 
   return (
     <Link to="/agents/$agentId" params={{ agentId: agent.id }} className="block">
-      <Card className="h-full gap-3 p-4 transition-colors hover:border-foreground/20 hover:bg-muted/30">
+      <Card className="h-full gap-3 p-4 transition-all hover:bg-muted/30 hover:shadow-sm hover:ring-foreground/25">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="truncate font-medium">{agent.name}</div>
@@ -101,9 +101,18 @@ export function View() {
 
   return (
     <div>
-      <div className="mb-4 flex items-center gap-3">
-        <h1 className="text-xl font-semibold">agents</h1>
-        {all.length > 0 && <span className="text-sm text-muted-foreground">{all.length}</span>}
+      <div className="mb-4">
+        <div className="flex items-center gap-2.5">
+          <h1 className="text-xl font-semibold">agents</h1>
+          {all.length > 0 && (
+            <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
+              {all.length}
+            </span>
+          )}
+        </div>
+        <p className="mt-1 text-[13px] text-muted-foreground">
+          every machine registered with the control plane.
+        </p>
       </div>
 
       {showToolbar && (
