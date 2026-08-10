@@ -77,49 +77,60 @@ services:
     networks:
       - controlplane
 
-  # A Debian fleet matching konfig-state's tiers (role plus environment). All
-  # enrol into the example organisation with its agent token, so the profiles
-  # konfig-state defines converge onto them. Each runs systemd (see the x-agent
-  # anchor), so service, sysctl, and timedatectl resources apply for real.
-  edge:
+  # The fleet konfig-state describes: one application node in front of a
+  # three-node Patroni PostgreSQL cluster. All enrol into the example
+  # organisation with its agent token, so the profiles converge onto them. Each
+  # runs systemd (see the x-agent anchor), so service, sysctl, and timedatectl
+  # resources apply for real. Each db node's hostname (kontrolplane-postgresql-0N)
+  # is both the agent's ${hostname} fact and how the cluster members address each
+  # other over the network.
+  kontrolplane-application-01:
     <<: *agent
-    container_name: edge
+    container_name: kontrolplane-application-01
+    hostname: kontrolplane-application-01
     environment:
-      - AGENT_ID=edge
-      - AGENT_NAME=edge
-      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=example-agent-token
-      - AGENT_FACTS=role=edge,environment=production
-
-  application:
-    <<: *agent
-    container_name: application
-    environment:
-      - AGENT_ID=application
-      - AGENT_NAME=application
+      - AGENT_ID=kontrolplane-application-01
+      - AGENT_NAME=kontrolplane-application-01
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
       - AGENT_TOKEN=example-agent-token
       - AGENT_FACTS=role=application,environment=production
 
-  database-host:
+  kontrolplane-postgresql-01:
     <<: *agent
-    container_name: database-host
+    container_name: kontrolplane-postgresql-01
+    hostname: kontrolplane-postgresql-01
     environment:
-      - AGENT_ID=database-host
-      - AGENT_NAME=database-host
+      - AGENT_ID=kontrolplane-postgresql-01
+      - AGENT_NAME=kontrolplane-postgresql-01
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
       - AGENT_TOKEN=example-agent-token
       - AGENT_FACTS=role=database,environment=production
 
-  cache:
-    <<: *agent
-    container_name: cache
+  # S3-compatible object store (MinIO) the database node ships backups to. Not a
+  # konfig agent, just the backup destination, reachable on the agent network.
+  kontrolplane-s3-01:
+    container_name: kontrolplane-s3-01
+    image: minio/minio
+    command: server /data --console-address ":9001"
     environment:
-      - AGENT_ID=cache
-      - AGENT_NAME=cache
-      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
-      - AGENT_TOKEN=example-agent-token
-      - AGENT_FACTS=role=cache,environment=production
+      - MINIO_ROOT_USER=konfig
+      - MINIO_ROOT_PASSWORD=konfig-secret
+    ports:
+      - "9001:9001"
+    networks: [agent]
+
+  # One-shot: create the backups bucket once MinIO is up, then exit.
+  s3-init:
+    image: minio/mc
+    depends_on: [kontrolplane-s3-01]
+    entrypoint:
+      - sh
+      - -c
+      - >
+        until mc alias set s3 http://kontrolplane-s3-01:9000 konfig konfig-secret >/dev/null 2>&1;
+        do echo 'waiting for the s3 store...'; sleep 2; done;
+        mc mb --ignore-existing s3/backups && echo 'backups bucket ready'
+    networks: [agent]
 
   client:
     container_name: client
