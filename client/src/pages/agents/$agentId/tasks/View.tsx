@@ -161,7 +161,7 @@ export function View() {
                     <div className="space-y-1">
                       <p className="font-medium">no tasks yet</p>
                       <p className="text-sm text-muted-foreground">
-                        apply a config to dispatch tasks to this agent.
+                        tasks appear here when this agent converges or runs a command.
                       </p>
                     </div>
                   </div>

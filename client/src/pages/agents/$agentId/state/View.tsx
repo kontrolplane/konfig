@@ -198,9 +198,9 @@ export function View() {
               <FileText className="size-6" />
             </div>
             <div className="space-y-1">
-              <p className="text-sm font-medium text-foreground">no desired state applied yet</p>
+              <p className="text-sm font-medium text-foreground">no desired state yet</p>
               <p className="text-sm text-muted-foreground">
-                apply a config from the apply tab and its resources will show up here.
+                once a profile in your config repo matches this agent, its resources show up here.
               </p>
             </div>
           </CardContent>

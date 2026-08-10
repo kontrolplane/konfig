@@ -169,8 +169,6 @@ export interface ResourceSource {
   module_name?: string
 }
 
-export type ApplyFormat = 'hcl'
-
 // A profile is a named, org-scoped config document with a selector that targets
 // agents by their facts. Field names track the Go JSON tags.
 export type SelectorOperator = 'equals' | 'not_equals' | 'matches' | 'in' | 'exists'

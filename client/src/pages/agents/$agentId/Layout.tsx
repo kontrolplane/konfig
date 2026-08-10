@@ -12,8 +12,6 @@ const tabs = [
   { label: 'overview', to: '/agents/$agentId', exact: true },
   { label: 'tasks', to: '/agents/$agentId/tasks', exact: false },
   { label: 'state', to: '/agents/$agentId/state', exact: false },
-  { label: 'apply', to: '/agents/$agentId/apply', exact: false },
-  { label: 'run', to: '/agents/$agentId/run', exact: false },
   { label: 'settings', to: '/agents/$agentId/settings', exact: false },
 ] as const
 

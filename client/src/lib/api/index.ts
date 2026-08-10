@@ -3,7 +3,6 @@
 
 import type {
   Agent,
-  ApplyFormat,
   Artifact,
   DesiredState,
   GitSource,
@@ -95,20 +94,6 @@ export const api = {
     latestStateTasks: () => request<Task[]>('/agents/tasks/latest'),
     // The desired state currently applied to the agent.
     state: (id: string) => request<DesiredState>(`/agents/${encodeURIComponent(id)}/state`),
-    // Apply takes the raw config document (not JSON) and returns the tasks it
-    // dispatched; a 400 carries the parser's plain-text error.
-    apply: (id: string, format: ApplyFormat, config: string) =>
-      request<Task[]>(`/agents/${encodeURIComponent(id)}/apply?format=${format}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
-        body: config,
-      }),
-    // Dispatch a one-off shell task; returns the created task.
-    createTask: (id: string, command: string) =>
-      request<Task>(`/agents/${encodeURIComponent(id)}/tasks`, {
-        method: 'POST',
-        body: JSON.stringify({ task_type: 'shell', payload: { command } }),
-      }),
     // Dry-run the agent's current effective desired state; returns a task whose
     // result/error is a per-resource "would change"/"unchanged" report.
     test: (id: string) =>

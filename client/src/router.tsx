@@ -15,8 +15,6 @@ import { Layout as AgentLayout } from '@/pages/agents/$agentId/Layout'
 import { View as AgentOverview } from '@/pages/agents/$agentId/View'
 import { View as AgentTasks } from '@/pages/agents/$agentId/tasks/View'
 import { View as AgentState } from '@/pages/agents/$agentId/state/View'
-import { View as AgentApply } from '@/pages/agents/$agentId/apply/View'
-import { View as AgentRun } from '@/pages/agents/$agentId/run/View'
 import { View as AgentSettings } from '@/pages/agents/$agentId/settings/View'
 // Profiles, values, and modules are read-only in the UI: they are managed as
 // code in a git source and reconciled by the controlplane. Only list views.
@@ -115,16 +113,6 @@ const agentStateRoute = createRoute({
   getParentRoute: () => agentDetailRoute,
   path: 'state',
   component: AgentState,
-})
-const agentApplyRoute = createRoute({
-  getParentRoute: () => agentDetailRoute,
-  path: 'apply',
-  component: AgentApply,
-})
-const agentRunRoute = createRoute({
-  getParentRoute: () => agentDetailRoute,
-  path: 'run',
-  component: AgentRun,
 })
 const agentSettingsRoute = createRoute({
   getParentRoute: () => agentDetailRoute,
@@ -242,8 +230,6 @@ const routeTree = rootRoute.addChildren([
       agentOverviewRoute,
       agentTasksRoute,
       agentStateRoute,
-      agentApplyRoute,
-      agentRunRoute,
       agentSettingsRoute,
     ]),
     profilesRoute,
