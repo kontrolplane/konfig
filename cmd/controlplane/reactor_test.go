@@ -42,7 +42,7 @@ func TestReactorWebhookFires(t *testing.T) {
 
 	cp := &Controlplane{}
 	reactor := types.Reactor{Name: "hook", Action: types.ReactorActionWebhook, WebhookURL: server.URL}
-	event := &types.Event{Category: "beacon", Name: "service_down", AgentID: "web-1"}
+	event := &types.Event{Category: "beacon", Name: "service_down", AgentId: "web-1"}
 
 	cp.postReactorWebhook(reactor, event)
 
@@ -52,7 +52,7 @@ func TestReactorWebhookFires(t *testing.T) {
 		if err := json.Unmarshal(body, &got); err != nil {
 			t.Fatalf("webhook body not an event: %v", err)
 		}
-		if got.Name != "service_down" || got.AgentID != "web-1" {
+		if got.Name != "service_down" || got.AgentId != "web-1" {
 			t.Errorf("webhook received %+v, want the service_down event for web-1", got)
 		}
 	case <-time.After(2 * time.Second):

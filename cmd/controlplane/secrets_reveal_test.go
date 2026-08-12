@@ -20,7 +20,7 @@ func TestRevealExternalSecrets(t *testing.T) {
 	}
 
 	cp := &Controlplane{}
-	agent := &types.Agent{ID: "a1"}
+	agent := &types.Agent{Id: "a1"}
 	merged := map[string]string{
 		"from_env":  "env://KONFIG_TEST_SECRET",
 		"from_file": "file://" + path,

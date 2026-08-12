@@ -15,10 +15,10 @@ const (
 )
 
 type Agent struct {
-	ID             string            `json:"id"`
+	Id             string            `json:"id"`
 	Name           string            `json:"name"`
 	Status         AgentStatus       `json:"status"`
 	LastSeen       time.Time         `json:"last_seen"`
 	Facts          map[string]string `json:"facts,omitempty"`
-	OrganisationID uuid.UUID         `json:"organisation_id,omitempty"`
+	OrganisationId uuid.UUID         `json:"organisation_id,omitempty"`
 }

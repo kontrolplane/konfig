@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"database/sql"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/kontrolplane/konfig/pkg/queries"
@@ -20,7 +20,7 @@ func ListProfiles(db *sql.DB) http.HandlerFunc {
 
 		profiles, err := queries.ListProfiles(db, user.OrganisationId)
 		if err != nil {
-			log.Printf("fetching profiles unsuccessful: %v", err)
+			slog.Error("fetching profiles unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -41,7 +41,7 @@ func GetAgentToken(db *sql.DB) http.HandlerFunc {
 
 		token, err := queries.GetAgentToken(db, user.OrganisationId)
 		if err != nil {
-			log.Printf("fetching agent token unsuccessful: %v", err)
+			slog.Error("fetching agent token unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -61,7 +61,7 @@ func RegenerateAgentToken(db *sql.DB) http.HandlerFunc {
 
 		token, err := queries.RegenerateAgentToken(db, actor.OrganisationId)
 		if err != nil {
-			log.Printf("regenerating agent token failed: %v", err)
+			slog.Error("regenerating agent token failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}

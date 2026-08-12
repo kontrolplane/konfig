@@ -33,7 +33,7 @@ func NewMemory() *Memory {
 func (m *Memory) CreateAgent(agent *types.Agent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.agents[agent.ID] = agent
+	m.agents[agent.Id] = agent
 	return nil
 }
 
@@ -55,9 +55,9 @@ func (m *Memory) DeleteAgent(id string) error {
 
 	delete(m.agents, id)
 	delete(m.desired, id)
-	for taskID, task := range m.tasks {
-		if task.AgentID == id {
-			delete(m.tasks, taskID)
+	for taskId, task := range m.tasks {
+		if task.AgentId == id {
+			delete(m.tasks, taskId)
 		}
 	}
 	return nil
@@ -103,7 +103,7 @@ func (m *Memory) ListAgents() ([]*types.Agent, error) {
 func (m *Memory) CreateTask(task *types.Task) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.tasks[task.ID] = task
+	m.tasks[task.Id] = task
 	return nil
 }
 
@@ -111,7 +111,7 @@ func (m *Memory) CreateTask(task *types.Task) error {
 func (m *Memory) UpdateTask(task *types.Task) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.tasks[task.ID] = task
+	m.tasks[task.Id] = task
 	return nil
 }
 
@@ -127,13 +127,13 @@ func (m *Memory) GetTask(id string) (*types.Task, error) {
 }
 
 // ListTasksByAgent returns the tasks dispatched to the given agent, newest first.
-func (m *Memory) ListTasksByAgent(agentID string) ([]*types.Task, error) {
+func (m *Memory) ListTasksByAgent(agentId string) ([]*types.Task, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	tasks := make([]*types.Task, 0)
 	for _, task := range m.tasks {
-		if task.AgentID == agentID {
+		if task.AgentId == agentId {
 			tasks = append(tasks, task)
 		}
 	}
@@ -143,13 +143,13 @@ func (m *Memory) ListTasksByAgent(agentID string) ([]*types.Task, error) {
 }
 
 // ListTasksByJob returns the tasks belonging to the given job, newest first.
-func (m *Memory) ListTasksByJob(jobID string) ([]*types.Task, error) {
+func (m *Memory) ListTasksByJob(jobId string) ([]*types.Task, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	tasks := make([]*types.Task, 0)
 	for _, task := range m.tasks {
-		if task.JobID == jobID {
+		if task.JobId == jobId {
 			tasks = append(tasks, task)
 		}
 	}
@@ -168,8 +168,8 @@ func (m *Memory) LatestStateTasks() ([]*types.Task, error) {
 		if task.TaskType != "state" {
 			continue
 		}
-		if current, ok := latest[task.AgentID]; !ok || task.CreatedAt.After(current.CreatedAt) {
-			latest[task.AgentID] = task
+		if current, ok := latest[task.AgentId]; !ok || task.CreatedAt.After(current.CreatedAt) {
+			latest[task.AgentId] = task
 		}
 	}
 
@@ -184,7 +184,7 @@ func (m *Memory) LatestStateTasks() ([]*types.Task, error) {
 func (m *Memory) CreateJob(job *types.Job) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.jobs[job.ID] = job
+	m.jobs[job.Id] = job
 	return nil
 }
 
@@ -231,17 +231,17 @@ func (m *Memory) FailStaleTasks(cutoff time.Time, reason string) (int, error) {
 }
 
 // SetDesiredState replaces the desired resources for the given agent.
-func (m *Memory) SetDesiredState(agentID string, state types.DesiredState) error {
+func (m *Memory) SetDesiredState(agentId string, state types.DesiredState) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.desired[agentID] = state
+	m.desired[agentId] = state
 	return nil
 }
 
 // GetDesiredState returns the desired resources for the given agent; an agent
 // without desired state yields an empty state.
-func (m *Memory) GetDesiredState(agentID string) (types.DesiredState, error) {
+func (m *Memory) GetDesiredState(agentId string) (types.DesiredState, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.desired[agentID], nil
+	return m.desired[agentId], nil
 }

@@ -4,12 +4,12 @@ package types
 // their id ("<type>.<name>", e.g. "package.nginx"). Require orders this
 // resource after the named ones (and skips it if they fail). Watch also orders,
 // and additionally triggers a refresh: a service is restarted: when a watched
-// resource changed. Onchanges runs this resource only when a named resource
+// resource changed. OnChanges runs this resource only when a named resource
 // changed. Every resource kind embeds these.
 type Requisites struct {
 	Require   []string `json:"require,omitempty"`
 	Watch     []string `json:"watch,omitempty"`
-	Onchanges []string `json:"onchanges,omitempty"`
+	OnChanges []string `json:"on_changes,omitempty"`
 }
 
 // File is a declarative file resource. Ensure selects what the resource manages:
@@ -25,6 +25,10 @@ type File struct {
 	// artifact: the agent fetches the content by this sha256 and caches it, so an
 	// unchanged converge transfers nothing.
 	SourceHash string `json:"source_hash,omitempty"`
+	// Render templates the sourced content with the agent's facts/value before
+	// writing (Go text/template). The controlplane renders and inlines it, so the
+	// agent still receives plain Content.
+	Render bool `json:"render,omitempty"`
 
 	Ensure  string `json:"ensure,omitempty"` // file | directory | symlink | absent
 	Mode    string `json:"mode,omitempty"`
@@ -62,19 +66,19 @@ func (s Service) Id() string { return "service." + s.Name }
 // Command is a declarative command resource: the escape hatch for actions no
 // other resource covers. Run is the command; the guards make it idempotent.
 // Creates skips the command when its path already exists; Unless skips it when a
-// guard command succeeds (exit 0); Onlyif runs it only when a guard command
+// guard command succeeds (exit 0); OnlyIf runs it only when a guard command
 // succeeds. Without a guard the command runs on every converge.
 type Command struct {
 	Name    string `json:"name"`
 	Run     string `json:"run"`
 	Creates string `json:"creates,omitempty"`
 	Unless  string `json:"unless,omitempty"`
-	Onlyif  string `json:"onlyif,omitempty"`
+	OnlyIf  string `json:"only_if,omitempty"`
 	Requisites
 }
 
 // Id returns the resource identifier used in requisite references.
-func (c Command) Id() string { return "cmd." + c.Name }
+func (c Command) Id() string { return "command." + c.Name }
 
 // UserAccount is a declarative user account resource, managed with the host's
 // useradd/usermod/userdel tools. (Named UserAccount to avoid colliding with the
@@ -118,13 +122,13 @@ type Cron struct {
 // Id returns the resource identifier used in requisite references.
 func (c Cron) Id() string { return "cron." + c.Name }
 
-// Git clones a repository to Path and checks out Rev, keeping the working tree
+// Git clones a repository to Path and checks out Revision, keeping the working tree
 // at that revision on subsequent converges.
 type Git struct {
-	Name string `json:"name"`
-	Repo string `json:"repo"`
-	Path string `json:"path"`
-	Rev  string `json:"rev,omitempty"` // branch, tag, or sha; default remote HEAD
+	Name       string `json:"name"`
+	Repository string `json:"repository"`
+	Path       string `json:"path"`
+	Revision   string `json:"revision,omitempty"` // branch, tag, or sha; default remote HEAD
 	Requisites
 }
 
@@ -159,7 +163,7 @@ func (s Sysctl) Id() string { return "sysctl." + s.Name }
 type Mount struct {
 	Name    string `json:"name"` // mount point
 	Device  string `json:"device"`
-	Fstype  string `json:"fstype,omitempty"`
+	FsType  string `json:"fs_type,omitempty"`
 	Options string `json:"options,omitempty"`
 	Ensure  string `json:"ensure"` // mounted | unmounted
 	Requisites
@@ -210,12 +214,12 @@ func (b BlockInFile) Id() string { return "block_in_file." + b.Name }
 // converged like resources: they configure what the agent watches.
 type Beacon struct {
 	Name       string `json:"name"`
-	Type       string `json:"type"`                 // file | service | disk
-	Path       string `json:"path,omitempty"`       // file: the watched path
-	Service    string `json:"service,omitempty"`    // service: the watched service
-	Mountpoint string `json:"mountpoint,omitempty"` // disk: the watched mountpoint
-	Threshold  int    `json:"threshold,omitempty"`  // disk: percent-used that fires the beacon
-	Interval   int    `json:"interval,omitempty"`   // seconds between polls (default 10)
+	Type       string `json:"type"`                  // file | service | disk
+	Path       string `json:"path,omitempty"`        // file: the watched path
+	Service    string `json:"service,omitempty"`     // service: the watched service
+	MountPoint string `json:"mount_point,omitempty"` // disk: the watched mountpoint
+	Threshold  int    `json:"threshold,omitempty"`   // disk: percent-used that fires the beacon
+	Interval   int    `json:"interval,omitempty"`    // seconds between polls (default 10)
 }
 
 // DesiredState is the full set of resources an agent should converge to.
@@ -243,16 +247,16 @@ type DesiredState struct {
 // a matching profile includes); the profile/module fields are set accordingly.
 type ResourceSource struct {
 	Origin      string `json:"origin"`
-	ProfileID   string `json:"profile_id,omitempty"`
+	ProfileId   string `json:"profile_id,omitempty"`
 	ProfileName string `json:"profile_name,omitempty"`
-	ModuleID    string `json:"module_id,omitempty"`
+	ModuleId    string `json:"module_id,omitempty"`
 	ModuleName  string `json:"module_name,omitempty"`
 }
 
-// ResourceIDs returns the id ("<type>.<name>") of every resource in the state,
+// ResourceIds returns the id ("<type>.<name>") of every resource in the state,
 // in a stable per-kind order. Used to attribute each merged resource to the
 // layer (manual apply, profile, module) that contributed it.
-func (d DesiredState) ResourceIDs() []string {
+func (d DesiredState) ResourceIds() []string {
 	ids := []string{}
 	for _, f := range d.Files {
 		ids = append(ids, f.Id())

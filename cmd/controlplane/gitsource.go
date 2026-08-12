@@ -5,12 +5,14 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,15 +29,138 @@ import (
 const gitSyncInterval = 2 * time.Minute
 
 // watchGitSources periodically syncs every org's git source into its file store.
+// applyGitSourceEnv makes every org's git source match GIT_SOURCE_URL, so a
+// self-hosted deployment is pointed at its config repo through the environment
+// rather than a manual `git-source set`. It enforces the value: an org with no
+// source gets one, and a stale or hand-edited repo/branch is corrected back to
+// the env (a connected app installation and the webhook secret are preserved). It
+// writes only when something differs, and is a no-op when GIT_SOURCE_URL is unset.
+// Returns how many org sources changed. Single-fleet assumption: every org gets
+// the same repo, so this suits a self-hosted deployment, not a multi-tenant one.
+func (cp *Controlplane) applyGitSourceEnv() (int64, error) {
+
+	repo := strings.TrimSpace(cp.authConfig.GitSourceURL)
+	if repo == "" {
+		return 0, nil
+	}
+	branch := cp.authConfig.GitSourceBranch
+	if branch == "" {
+		branch = "main"
+	}
+
+	// A non-zero installation id is enforced too; a zero one leaves whatever the
+	// UI connect flow set in place, so env and manual connection can coexist.
+	install := cp.authConfig.GitSourceInstallationId
+
+	res, err := cp.authDB.Exec(`
+INSERT INTO git_sources (organisation_id, repo, branch, webhook_secret, github_installation_id)
+SELECT o.id, $1, $2, gen_random_uuid()::text, $3
+FROM organisations o
+ON CONFLICT (organisation_id) DO UPDATE
+   SET repo = EXCLUDED.repo,
+       branch = EXCLUDED.branch,
+       github_installation_id = CASE WHEN EXCLUDED.github_installation_id <> 0
+                                     THEN EXCLUDED.github_installation_id
+                                     ELSE git_sources.github_installation_id END,
+       updated_at = CURRENT_TIMESTAMP
+   WHERE git_sources.repo IS DISTINCT FROM EXCLUDED.repo
+      OR git_sources.branch IS DISTINCT FROM EXCLUDED.branch
+      OR (EXCLUDED.github_installation_id <> 0
+          AND git_sources.github_installation_id IS DISTINCT FROM EXCLUDED.github_installation_id)`,
+		repo, branch, install)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// bootstrapGitSource applies GIT_SOURCE_URL once at startup, waiting for the first
+// org to be seeded so the source is set promptly rather than only on the first
+// sync poll. watchGitSources re-applies it every tick to cover orgs created after
+// startup (a GitHub login mints a personal org).
+func (cp *Controlplane) bootstrapGitSource() {
+
+	if strings.TrimSpace(cp.authConfig.GitSourceURL) == "" {
+		return
+	}
+
+	for attempt := 0; attempt < 30; attempt++ {
+		var orgs int
+		if err := cp.authDB.QueryRow(`SELECT COUNT(*) FROM organisations`).Scan(&orgs); err != nil {
+			slog.Error("bootstrap git source: counting organisations failed", slog.Any("error", err))
+			return
+		}
+		if orgs == 0 {
+			time.Sleep(2 * time.Second) // wait for the org to be seeded
+			continue
+		}
+		if n, err := cp.applyGitSourceEnv(); err != nil {
+			slog.Error("bootstrap git source failed", slog.Any("error", err))
+		} else if n > 0 {
+			slog.Info("pointed org(s) at GIT_SOURCE_URL", slog.Int64("orgs", n))
+		}
+		return
+	}
+	slog.Warn("GIT_SOURCE_URL is set but no organisation appeared to bind it to")
+}
+
+// bootstrapAgentToken hands AGENT_ENROLMENT_TOKEN to an organisation that has no
+// token of its own, so a stack whose agents carry that value out of the same
+// .env enrol into this deployment's organisation with no console step. Agents
+// re-resolve their organisation on every heartbeat, so one claimed later moves
+// them within a beat — no restart. A no-op when the token is unset or already
+// held by an organisation; retried for a while because the organisation may be
+// created after startup (a first login mints one).
+func (cp *Controlplane) bootstrapAgentToken() {
+
+	token := strings.TrimSpace(cp.authConfig.AgentEnrolmentToken)
+	if token == "" {
+		return
+	}
+
+	for attempt := 0; attempt < 30; attempt++ {
+		organisation, claimed, err := queries.ClaimAgentEnrolmentToken(cp.authDB, token)
+		if err != nil {
+			slog.Error("bootstrap agent token failed", slog.Any("error", err))
+			return
+		}
+		if claimed {
+			slog.Info("organisation claimed AGENT_ENROLMENT_TOKEN", slog.String("organisation", organisation))
+			return
+		}
+		// Not claimed: either an organisation already holds the token (done, the
+		// common case) or none exists yet to hold it.
+		var holders int
+		if err := cp.authDB.QueryRow(`SELECT COUNT(*) FROM organisations WHERE agent_token = $1`, token).Scan(&holders); err != nil {
+			slog.Error("bootstrap agent token: counting holders failed", slog.Any("error", err))
+			return
+		}
+		if holders > 0 {
+			return
+		}
+		time.Sleep(2 * time.Second) // wait for an organisation to appear
+	}
+	// Not an error: on a fresh deployment nobody has signed in yet, and the
+	// organisation minted by that first login claims the token as it is created.
+	slog.Info("AGENT_ENROLMENT_TOKEN is set; waiting for a first login to bind it to an organisation")
+}
+
 func (cp *Controlplane) watchGitSources() {
 
 	ticker := time.NewTicker(gitSyncInterval)
 	defer ticker.Stop()
 
 	for range ticker.C {
+		if n, err := cp.applyGitSourceEnv(); err != nil {
+			slog.Error("applying GIT_SOURCE_URL failed", slog.Any("error", err))
+		} else if n > 0 {
+			slog.Info("pointed org(s) at GIT_SOURCE_URL", slog.Int64("orgs", n))
+		}
+
 		sources, err := queries.ListGitSources(cp.authDB)
 		if err != nil {
-			log.Printf("git sync: listing sources failed: %v", err)
+			slog.Error("listing git sources failed", slog.Any("error", err))
 			continue
 		}
 
@@ -55,11 +180,11 @@ func (cp *Controlplane) runGitSync(source types.GitSource) {
 	syncError := ""
 	if err != nil {
 		syncError = err.Error()
-		log.Printf("git sync for org %s failed: %v", source.OrganisationId, err)
+		slog.Error("git sync failed", slog.Any("organisation_id", source.OrganisationId), slog.Any("error", err))
 	}
 
 	if updateErr := queries.UpdateGitSourceStatus(cp.authDB, source.OrganisationId, sha, syncError); updateErr != nil {
-		log.Printf("git sync: recording status failed: %v", updateErr)
+		slog.Error("recording git sync status failed", slog.Any("error", updateErr))
 	}
 
 	if err == nil && changed && cp.convergeOnSync {
@@ -74,16 +199,67 @@ func (cp *Controlplane) convergeOrganisation(org uuid.UUID) {
 
 	agents, err := cp.storage.ListAgents()
 	if err != nil {
-		log.Printf("converge on sync: listing agents failed: %v", err)
+		slog.Error("listing agents for converge on sync failed", slog.Any("error", err))
 		return
 	}
 
 	for _, agent := range agents {
-		if agent.OrganisationID != org || agent.Status != types.AgentStatusOnline {
+		if agent.OrganisationId != org || agent.Status != types.AgentStatusOnline {
 			continue
 		}
-		cp.converge(agent.ID, dispatchPartial)
+		cp.converge(agent.Id, dispatchPartial)
 	}
+}
+
+// redirectToSource bounces the operator back to the source page with a status
+// query param (connected=1 or error=<message>) that the UI surfaces as a toast,
+// so a GitHub round-trip never lands them on a bare error page.
+func (cp *Controlplane) redirectToSource(w http.ResponseWriter, r *http.Request, key, value string) {
+	http.Redirect(w, r, cp.authConfig.FrontendURL+"/source?"+url.Values{key: {value}}.Encode(), http.StatusFound)
+}
+
+// githubAppInstall redirects the operator to install the GitHub App on their
+// account. After install, GitHub returns them to githubAppSetup (the app's
+// configured setup URL) with the new installation id.
+func (cp *Controlplane) githubAppInstall(w http.ResponseWriter, r *http.Request) {
+
+	if !cp.appConfigured() {
+		cp.redirectToSource(w, r, "error", "no github app is configured on this controlplane (set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY)")
+		return
+	}
+
+	installURL, err := cp.appInstallURL()
+	if err != nil {
+		cp.redirectToSource(w, r, "error", "could not resolve the github app install url")
+		return
+	}
+	http.Redirect(w, r, installURL, http.StatusFound)
+}
+
+// githubAppSetup is GitHub's post-install redirect. It records the installation
+// on the caller's git source so private syncs can clone with it, then returns
+// the operator to the source page. Uninstalling (or any non-install action)
+// clears the installation.
+func (cp *Controlplane) githubAppSetup(w http.ResponseWriter, r *http.Request) {
+
+	organisationId := middlewares.GetOrganisationIdentifier(r.Context())
+
+	installationId, err := strconv.ParseInt(r.URL.Query().Get("installation_id"), 10, 64)
+	if err != nil {
+		cp.redirectToSource(w, r, "error", "github did not return an installation id")
+		return
+	}
+
+	if action := r.URL.Query().Get("setup_action"); action != "install" && action != "update" {
+		installationId = 0
+	}
+
+	if err := queries.SetGitSourceInstallation(cp.authDB, organisationId, installationId); err != nil {
+		cp.redirectToSource(w, r, "error", "configure a git source before connecting the github app")
+		return
+	}
+
+	cp.redirectToSource(w, r, "connected", "1")
 }
 
 // syncGitSource shallow-clones the repo, reconciles the org file store to the
@@ -106,8 +282,40 @@ func (cp *Controlplane) syncGitSource(source types.GitSource) (string, bool, err
 	defer os.RemoveAll(dir)
 
 	clone := exec.Command("git", "clone", "--depth", "1", "--branch", source.Branch, source.Repo, dir)
+
+	// A private repo carries a GitHub App installation: fetch a short-lived token
+	// and clone with it (via an env-passed auth header, so the token stays out of
+	// the argv and the stored URL). Any token that still leaks into git's error
+	// output is redacted before it reaches logs or the sync status.
+	token := ""
+	installationId := source.GithubInstallationId
+	if installationId == 0 && cp.appConfigured() {
+		// No recorded installation (e.g. the database was purged): resolve it from
+		// the app itself by the repo's owner, and persist it so the UI shows the
+		// connection and later syncs skip the lookup. Leaving it 0 (a public repo,
+		// another forge, or the app not installed) just clones anonymously.
+		if owner := githubOwner(source.Repo); owner != "" {
+			if resolved, err := cp.installationForOwner(owner); err != nil {
+				slog.Warn("could not resolve github app installation for repo", slog.String("repo", source.Repo), slog.Any("error", err))
+			} else {
+				installationId = resolved
+				if err := queries.SetGitSourceInstallation(cp.authDB, source.OrganisationId, installationId); err != nil {
+					slog.Warn("recording resolved github app installation failed", slog.Any("error", err))
+				}
+			}
+		}
+	}
+	if installationId != 0 && cp.appConfigured() {
+		installationToken, err := cp.installationTokenFor(installationId)
+		if err != nil {
+			return "", false, fmt.Errorf("github app token: %w", err)
+		}
+		token = installationToken
+		clone.Env = append(os.Environ(), gitAuthHeaderEnv(token)...)
+	}
+
 	if output, err := clone.CombinedOutput(); err != nil {
-		return "", false, fmt.Errorf("git clone: %s", strings.TrimSpace(string(output)))
+		return "", false, fmt.Errorf("git clone: %s", redactToken(strings.TrimSpace(string(output)), token))
 	}
 
 	sha, err := gitHeadSha(dir)
@@ -167,7 +375,7 @@ func (cp *Controlplane) syncGitSource(source types.GitSource) (string, bool, err
 		changed = changed || reconciled
 	}
 
-	log.Printf("git sync for org %s: %d files, %d profiles at %s (changed=%v)", source.OrganisationId, len(uploads), len(manifest.Profiles), sha[:min(7, len(sha))], changed)
+	slog.Info("git sync complete", slog.Any("organisation_id", source.OrganisationId), slog.Int("files", len(uploads)), slog.Int("profiles", len(manifest.Profiles)), slog.String("sha", sha[:min(7, len(sha))]), slog.Bool("changed", changed))
 	return sha, changed, nil
 }
 
@@ -645,13 +853,13 @@ func gitHeadSha(dir string) (string, error) {
 // syncGitSourceNow triggers an immediate sync of the caller's org git source.
 func (cp *Controlplane) syncGitSourceNow(w http.ResponseWriter, r *http.Request) {
 
-	organisationID := middlewares.GetOrganisationIdentifier(r.Context())
-	if organisationID == uuid.Nil {
+	organisationId := middlewares.GetOrganisationIdentifier(r.Context())
+	if organisationId == uuid.Nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	source, err := queries.GetGitSource(cp.authDB, organisationID)
+	source, err := queries.GetGitSource(cp.authDB, organisationId)
 	if err != nil {
 		http.Error(w, "no git source configured", http.StatusNotFound)
 		return
@@ -662,7 +870,7 @@ func (cp *Controlplane) syncGitSourceNow(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		syncError = err.Error()
 	}
-	queries.UpdateGitSourceStatus(cp.authDB, organisationID, sha, syncError)
+	queries.UpdateGitSourceStatus(cp.authDB, organisationId, sha, syncError)
 
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -670,7 +878,7 @@ func (cp *Controlplane) syncGitSourceNow(w http.ResponseWriter, r *http.Request)
 	}
 
 	if changed && cp.convergeOnSync {
-		cp.convergeOrganisation(organisationID)
+		cp.convergeOrganisation(organisationId)
 	}
 
 	w.Header().Set("Content-Type", "application/json")

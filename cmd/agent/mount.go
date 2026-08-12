@@ -30,8 +30,8 @@ func applyMountResource(mount types.Mount, test bool) (bool, string, error) {
 			return true, "would mount", nil
 		}
 		args := []string{}
-		if mount.Fstype != "" {
-			args = append(args, "-t", mount.Fstype)
+		if mount.FsType != "" {
+			args = append(args, "-t", mount.FsType)
 		}
 		if mount.Options != "" {
 			args = append(args, "-o", mount.Options)

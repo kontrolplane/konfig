@@ -41,18 +41,18 @@ func GetAgentTeams(db *sql.DB, agentId string) ([]types.AgentTeam, error) {
 	return teams, nil
 }
 
-const listTeamAgentIDsQuery = `
+const listTeamAgentIdsQuery = `
 SELECT at.agent_id
 FROM agent_teams at
 JOIN teams t ON t.id = at.team_id
 WHERE at.team_id = $1 AND t.organisation_id = $2;
 `
 
-// ListTeamAgentIDs returns the ids of agents attached to the team, scoped to the
+// ListTeamAgentIds returns the ids of agents attached to the team, scoped to the
 // organisation so a foreign team id yields nothing.
-func ListTeamAgentIDs(db *sql.DB, teamId uuid.UUID, organisationId uuid.UUID) ([]string, error) {
+func ListTeamAgentIds(db *sql.DB, teamId uuid.UUID, organisationId uuid.UUID) ([]string, error) {
 
-	rows, err := db.Query(listTeamAgentIDsQuery, teamId, organisationId)
+	rows, err := db.Query(listTeamAgentIdsQuery, teamId, organisationId)
 	if err != nil {
 		return nil, fmt.Errorf("fetching team agents: %w", err)
 	}

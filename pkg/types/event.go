@@ -8,11 +8,11 @@ import "time"
 // when authentication is off), which is what `konfig events` tails and what
 // reactors match against.
 type Event struct {
-	ID        string                 `json:"id"`
-	OrgID     string                 `json:"org_id,omitempty"`
+	Id        string                 `json:"id"`
+	OrgId     string                 `json:"org_id,omitempty"`
 	Category  string                 `json:"category"`
 	Name      string                 `json:"name"`
-	AgentID   string                 `json:"agent_id,omitempty"`
+	AgentId   string                 `json:"agent_id,omitempty"`
 	Data      map[string]interface{} `json:"data,omitempty"`
 	Timestamp time.Time              `json:"timestamp"`
 }

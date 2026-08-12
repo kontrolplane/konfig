@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"database/sql"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/kontrolplane/konfig/pkg/queries"
@@ -20,7 +20,7 @@ func ListModules(db *sql.DB) http.HandlerFunc {
 
 		modules, err := queries.ListModules(db, user.OrganisationId)
 		if err != nil {
-			log.Printf("fetching modules unsuccessful: %v", err)
+			slog.Error("fetching modules unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}

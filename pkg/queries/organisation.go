@@ -11,16 +11,43 @@ import (
 
 const createOrganisationQuery = `
 INSERT INTO organisations (
-    name
-) VALUES ($1)
+    name,
+    agent_token
+) VALUES ($1, $2)
 RETURNING id;
 `
 
+const agentTokenClaimedQuery = `
+SELECT EXISTS (SELECT 1 FROM organisations WHERE agent_token = $1);
+`
+
+// enrolmentTokenFor picks the agent enrolment token a new organisation is
+// created with. Every organisation gets one, so it can enrol agents without an
+// operator generating a token first. A configured AGENT_ENROLMENT_TOKEN is
+// handed to the first organisation to ask for it — that is how a compose stack
+// wires its agents to the organisation created on first login — and every other
+// organisation gets its own random token, since a token identifies exactly one
+// organisation.
+func enrolmentTokenFor(tx *sql.Tx, configured string) (string, error) {
+
+	if configured != "" {
+		var claimed bool
+		if err := tx.QueryRow(agentTokenClaimedQuery, configured).Scan(&claimed); err != nil {
+			return "", fmt.Errorf("checking configured agent token: %w", err)
+		}
+		if !claimed {
+			return configured, nil
+		}
+	}
+
+	return randomToken()
+}
+
 // provisionPersonalOrg creates an organisation and its "default" team inside a
 // transaction. Used on first OAuth login and when a member is ejected from an org.
-func provisionPersonalOrg(tx *sql.Tx, name string) (organisationId uuid.UUID, teamId uuid.UUID, err error) {
+func provisionPersonalOrg(tx *sql.Tx, name string, agentToken string) (organisationId uuid.UUID, teamId uuid.UUID, err error) {
 
-	err = tx.QueryRow(createOrganisationQuery, name).Scan(&organisationId)
+	err = tx.QueryRow(createOrganisationQuery, name, agentToken).Scan(&organisationId)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
@@ -55,6 +82,9 @@ RETURNING id;
 // FindOrCreateOAuthUser returns the ids for a user identified by their OAuth
 // provider identity. On first login it provisions a personal organisation, a
 // default team, and the user (as owner) in a single transaction.
+//
+// enrolmentToken is the configured AGENT_ENROLMENT_TOKEN, or empty: see
+// enrolmentTokenFor for how a new organisation's token is chosen.
 func FindOrCreateOAuthUser(
 	db *sql.DB,
 	provider string,
@@ -62,6 +92,7 @@ func FindOrCreateOAuthUser(
 	email string,
 	name string,
 	avatarURL string,
+	enrolmentToken string,
 ) (organisationId uuid.UUID, userId uuid.UUID, err error) {
 
 	err = db.QueryRow(fetchUserByProviderQuery, provider, providerUserId).Scan(&userId, &organisationId)
@@ -83,7 +114,12 @@ func FindOrCreateOAuthUser(
 		organisationName = email
 	}
 
-	organisationId, teamId, err := provisionPersonalOrg(tx, organisationName)
+	agentToken, err := enrolmentTokenFor(tx, enrolmentToken)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, fmt.Errorf("issuing agent token: %w", err)
+	}
+
+	organisationId, teamId, err := provisionPersonalOrg(tx, organisationName, agentToken)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, fmt.Errorf("provisioning organisation: %w", err)
 	}
@@ -212,7 +248,15 @@ func EjectMember(db *sql.DB, organisationId uuid.UUID, memberId uuid.UUID) error
 		return err
 	}
 
-	newOrganisationId, newTeamId, err := provisionPersonalOrg(tx, email)
+	// The spun-off organisation gets its own token: a configured
+	// AGENT_ENROLMENT_TOKEN belongs to the deployment's own organisation, not to
+	// one created by ejecting a member.
+	spunOffToken, err := randomToken()
+	if err != nil {
+		return fmt.Errorf("issuing agent token: %w", err)
+	}
+
+	newOrganisationId, newTeamId, err := provisionPersonalOrg(tx, email, spunOffToken)
 	if err != nil {
 		return err
 	}
@@ -238,4 +282,44 @@ func EjectMember(db *sql.DB, organisationId uuid.UUID, memberId uuid.UUID) error
 	}
 
 	return nil
+}
+
+const claimAgentTokenQuery = `
+UPDATE organisations SET agent_token = $1, updated_at = CURRENT_TIMESTAMP
+WHERE id = (
+    SELECT id FROM organisations
+    WHERE agent_token IS NULL OR agent_token = ''
+    ORDER BY created_at
+    LIMIT 1
+)
+AND NOT EXISTS (SELECT 1 FROM organisations WHERE agent_token = $1)
+RETURNING name;
+`
+
+// ClaimAgentEnrolmentToken hands the configured AGENT_ENROLMENT_TOKEN to an
+// organisation that has none, and reports which one took it. It is a no-op once
+// some organisation holds the token, so it is safe to call on every startup and
+// poll: the token stays where it landed, and regenerating one in the console is
+// never fought over.
+//
+// New organisations are issued a token as they are created, so the only
+// token-less rows are ones created before that was true — which is exactly the
+// case this closes, so an existing deployment picks the configured token up
+// without an operator visiting the console.
+func ClaimAgentEnrolmentToken(db *sql.DB, token string) (string, bool, error) {
+
+	if token == "" {
+		return "", false, nil
+	}
+
+	var organisation string
+	err := db.QueryRow(claimAgentTokenQuery, token).Scan(&organisation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("claiming agent enrolment token: %w", err)
+	}
+
+	return organisation, true, nil
 }

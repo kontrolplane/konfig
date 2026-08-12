@@ -2,7 +2,8 @@ package main
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
+	"math/rand"
 	"net"
 	"os"
 	"os/exec"
@@ -18,6 +19,13 @@ import (
 const (
 	defaultNatsURL    = "nats://localhost:4222"
 	heartbeatInterval = 10 * time.Second
+	// heartbeatJitter spreads heartbeats across the fleet so agents that started
+	// or reconnected together do not all beat on the same tick — a thundering herd
+	// of writes on the controlplane and its database. Each interval is the base
+	// plus a random fraction of this, and a one-time startup offset desyncs the
+	// initial phase. ponytail: jitter, not a controlplane-assigned schedule; add
+	// central pacing only if a measured fleet still spikes.
+	heartbeatJitter = 3 * time.Second
 )
 
 type Agent struct {
@@ -42,7 +50,7 @@ func NewAgent(id, name, token string, messageBus *messagebus.MessageBus) *Agent 
 // Start subscribes to controlplane messages, registers the agent, and blocks while heartbeating.
 func (a *Agent) Start() error {
 
-	log.Printf("Starting agent %s", a.id)
+	slog.Info("starting agent", slog.String("agent_id", a.id))
 
 	err := a.messageBus.SubscribeAgent(a.id, a.handleMessage)
 	if err != nil {
@@ -60,7 +68,7 @@ func (a *Agent) register() {
 
 	message := &types.Message{
 		Type:    types.MessageTypeRegister,
-		AgentID: a.id,
+		AgentId: a.id,
 		Payload: map[string]interface{}{
 			"name":  a.name,
 			"token": a.token,
@@ -97,6 +105,9 @@ func collectFacts() map[string]string {
 	facts["os"] = runtime.GOOS
 	facts["arch"] = runtime.GOARCH
 	facts["cpus"] = strconv.Itoa(runtime.NumCPU())
+	if memory := memoryTotal(); memory != "" {
+		facts["memory"] = memory
+	}
 	if ip := primaryIP(); ip != "" {
 		facts["ip"] = ip
 	}
@@ -139,6 +150,49 @@ func primaryIP() string {
 		return addr.IP.String()
 	}
 	return ""
+}
+
+// memoryTotal returns the host's total RAM as a human-readable string (e.g.
+// "15.6 GiB"), read from /proc/meminfo's MemTotal. Empty when it cannot be
+// determined (e.g. on macOS during development, which has no /proc). Unlike cpus
+// (runtime.NumCPU), memory has no stdlib source, so it is read from the OS.
+func memoryTotal() string {
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		// e.g. "MemTotal:       16333764 kB"
+		if !strings.HasPrefix(line, "MemTotal:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return ""
+		}
+		kib, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
+			return ""
+		}
+		return humanizeKiB(kib)
+	}
+	return ""
+}
+
+// humanizeKiB formats a kibibyte count as the largest IEC unit that keeps the
+// value >= 1, with one decimal unless the value is whole or large.
+func humanizeKiB(kib int64) string {
+	units := []string{"KiB", "MiB", "GiB", "TiB", "PiB"}
+	value := float64(kib)
+	unit := 0
+	for value >= 1024 && unit < len(units)-1 {
+		value /= 1024
+		unit++
+	}
+	if value >= 100 || value == float64(int64(value)) {
+		return fmt.Sprintf("%.0f %s", value, units[unit])
+	}
+	return fmt.Sprintf("%.1f %s", value, units[unit])
 }
 
 // osRelease reads the distro ID and version from /etc/os-release (empty when it
@@ -207,13 +261,15 @@ func parseFacts(raw string) map[string]string {
 
 func (a *Agent) heartbeat() {
 
-	ticker := time.NewTicker(heartbeatInterval)
-	defer ticker.Stop()
+	// A one-time random phase offset in [0, interval) so agents that booted
+	// together (a fleet deploy, or all reconnecting after a controlplane restart)
+	// do not all land on the same tick.
+	time.Sleep(time.Duration(rand.Int63n(int64(heartbeatInterval))))
 
-	for range ticker.C {
+	for {
 		message := &types.Message{
 			Type:    types.MessageTypeHeartbeat,
-			AgentID: a.id,
+			AgentId: a.id,
 			Payload: map[string]interface{}{
 				"name":  a.name,
 				"token": a.token,
@@ -222,7 +278,16 @@ func (a *Agent) heartbeat() {
 			Timestamp: time.Now(),
 		}
 		a.messageBus.PublishToControlplane(message)
+
+		time.Sleep(heartbeatDelay())
 	}
+}
+
+// heartbeatDelay is the wait before the next heartbeat: the base interval plus a
+// random jitter in [0, heartbeatJitter), so the fleet stays spread out over time
+// rather than realigning after a shared event.
+func heartbeatDelay() time.Duration {
+	return heartbeatInterval + time.Duration(rand.Int63n(int64(heartbeatJitter)))
 }
 
 func (a *Agent) handleMessage(message *types.Message) {
@@ -234,14 +299,14 @@ func (a *Agent) handleMessage(message *types.Message) {
 
 func (a *Agent) executeTask(message *types.Message) {
 
-	log.Printf("Executing task %s", message.TaskID)
+	slog.Info("executing task", slog.String("task_id", message.TaskId))
 
 	// Ack before running so the controlplane can tell a task that started (and
 	// may legitimately run long) from one that was never picked up.
 	a.messageBus.PublishToControlplane(&types.Message{
 		Type:      types.MessageTypeTaskAck,
-		AgentID:   a.id,
-		TaskID:    message.TaskID,
+		AgentId:   a.id,
+		TaskId:    message.TaskId,
 		Timestamp: time.Now(),
 	})
 
@@ -249,8 +314,8 @@ func (a *Agent) executeTask(message *types.Message) {
 
 	resultMessage := &types.Message{
 		Type:      types.MessageTypeTaskResult,
-		AgentID:   a.id,
-		TaskID:    message.TaskID,
+		AgentId:   a.id,
+		TaskId:    message.TaskId,
 		Timestamp: time.Now(),
 	}
 
@@ -316,7 +381,19 @@ func (a *Agent) runShellCommand(command string) (string, error) {
 	return string(output), err
 }
 
+// newLogger builds the JSON slog logger, taking the level from LOG_LEVEL
+// (debug|info|warn|error, default info).
+func newLogger(level string) *slog.Logger {
+	var parsedLevel slog.Level
+	if err := parsedLevel.UnmarshalText([]byte(level)); err != nil {
+		parsedLevel = slog.LevelInfo
+	}
+	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: parsedLevel}))
+}
+
 func main() {
+
+	slog.SetDefault(newLogger(os.Getenv("LOG_LEVEL")))
 
 	// One-shot subcommands: converge a pushed state (the agentless applier) or
 	// print facts, then exit without ever connecting to NATS.
@@ -333,9 +410,9 @@ func main() {
 
 	// The agent ID defaults to the hostname so an agent keeps its identity:
 	// and its desired state: across restarts.
-	agentID := os.Getenv("AGENT_ID")
-	if agentID == "" {
-		agentID = hostname
+	agentId := os.Getenv("AGENT_ID")
+	if agentId == "" {
+		agentId = hostname
 	}
 
 	agentName := os.Getenv("AGENT_NAME")
@@ -352,7 +429,8 @@ func main() {
 
 	messageBus, err := messagebus.NewMessageBus(natsURL)
 	if err != nil {
-		log.Fatalf("Failed to connect to NATS: %v", err)
+		slog.Error("connecting to nats failed", slog.Any("error", err))
+		os.Exit(1)
 	}
 	defer messageBus.Close()
 
@@ -362,9 +440,12 @@ func main() {
 
 	// The beacon manager watches what the desired state configures and emits
 	// beacon events to the controlplane.
-	activeBeacons = newBeaconManager(messageBus, agentID, agentToken)
+	activeBeacons = newBeaconManager(messageBus, agentId, agentToken)
 	go activeBeacons.start()
 
-	agent := NewAgent(agentID, agentName, agentToken, messageBus)
-	log.Fatal(agent.Start())
+	agent := NewAgent(agentId, agentName, agentToken, messageBus)
+	if err := agent.Start(); err != nil {
+		slog.Error("running agent failed", slog.Any("error", err))
+		os.Exit(1)
+	}
 }

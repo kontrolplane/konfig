@@ -1,10 +1,20 @@
-import { useState } from 'react'
-import { ListChecks } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { useMemo, useState } from 'react'
+import { ChevronLeft, ChevronRight, ListChecks } from 'lucide-react'
+import { CartesianGrid, Line, LineChart, XAxis, YAxis } from 'recharts'
+import { cn, relativeTime } from '@/lib/utils'
+import {
+  ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from '@/components/ui/chart'
 import type { Task } from '@/lib/api/types'
 import { DateTooltip } from '@/components/DateTooltip'
 import { StatusBadge } from '@/components/StatusBadge'
 import { StateReport } from '@/components/StateReport'
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
@@ -29,8 +39,12 @@ import { useAgentTasks } from '../agent'
 function Outcome({ task }: { task: Task }) {
   const text = task.error || task.result
   if (!text) return <span className="text-muted-foreground">-</span>
-  const firstLine = text.split('\n').find((l) => l.trim() !== '') ?? text
-  const display = firstLine.replace(/^summary:\s*/i, '')
+  const lines = text.split('\n').filter((l) => l.trim() !== '')
+  const display = (lines[0] ?? text).replace(/^summary:\s*/i, '')
+  // Preview only the first several lines: a state report can be dozens of
+  // resources long, and the full text lives in the task detail dialog.
+  const preview = lines.slice(0, 10)
+  const more = lines.length - preview.length
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -41,15 +55,20 @@ function Outcome({ task }: { task: Task }) {
           {display}
         </span>
       </TooltipTrigger>
-      <TooltipContent className="max-w-sm whitespace-pre-wrap break-words">{text}</TooltipContent>
+      <TooltipContent className="max-w-sm whitespace-pre-wrap break-words">
+        {preview.join('\n')}
+        {more > 0 && `\n… +${more} more — open the task for the full report`}
+      </TooltipContent>
     </Tooltip>
   )
 }
 
 function Block({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="space-y-1.5">
-      <div className="text-[11px] uppercase tracking-wider text-muted-foreground">{label}</div>
+    <div className="space-y-2.5">
+      <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+        {label}
+      </div>
       {children}
     </div>
   )
@@ -65,7 +84,7 @@ function TaskDetail({ task }: { task: Task }) {
 
   return (
     <>
-      <DialogHeader>
+      <DialogHeader className="gap-2">
         <DialogTitle className="flex items-center gap-2">
           <code className="text-sm">{task.task_type}</code>
           <StatusBadge status={task.status} />
@@ -77,14 +96,14 @@ function TaskDetail({ task }: { task: Task }) {
       </DialogHeader>
 
       {/* Result on the left, the dispatched payload on the right. */}
-      <div className="grid items-start gap-4 md:grid-cols-2">
+      <div className="mt-2 grid items-start gap-5 md:grid-cols-2 md:gap-8">
         <Block label={failed ? 'error' : 'result'}>
           {isState && body ? (
             <StateReport text={body} tone={failed ? 'failed' : 'muted'} className="max-h-[28rem]" />
           ) : (
             <pre
               className={cn(
-                'max-h-[28rem] overflow-auto rounded-lg border p-3 font-mono text-xs',
+                'max-h-[28rem] overflow-auto rounded-lg border p-4 font-mono text-xs leading-relaxed',
                 failed
                   ? 'border-destructive/30 bg-destructive/10 text-destructive'
                   : 'border-border bg-muted/40',
@@ -96,7 +115,7 @@ function TaskDetail({ task }: { task: Task }) {
         </Block>
 
         <Block label="payload">
-          <pre className="max-h-[28rem] overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs">
+          <pre className="max-h-[28rem] overflow-auto rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs leading-relaxed">
             {JSON.stringify(task.payload, null, 2)}
           </pre>
         </Block>
@@ -113,13 +132,89 @@ function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void 
   )
 }
 
+type ConvergePoint = { time: string; unchanged: number; changed: number; failed: number }
+
+// Per-converge resource counts pulled from each state task's report summary line
+// ("summary: N changed, M failed, K unchanged", emitted by cmd/agent/state.go).
+// Oldest-first and capped so the chart stays legible; command tasks carry no
+// summary and are skipped.
+function buildConverges(tasks: Task[]): ConvergePoint[] {
+  const points: ConvergePoint[] = []
+  for (const t of tasks) {
+    if (t.task_type !== 'state') continue
+    const m = (t.result || t.error || '').match(
+      /(\d+)\s+changed,\s+(\d+)\s+failed,\s+(\d+)\s+unchanged/i,
+    )
+    if (!m) continue
+    points.push({
+      time: t.created_at,
+      changed: Number(m[1]),
+      failed: Number(m[2]),
+      unchanged: Number(m[3]),
+    })
+    if (points.length >= 30) break
+  }
+  return points.reverse()
+}
+
+const convergeConfig = {
+  unchanged: { label: 'unchanged', theme: { light: '#16a34a', dark: '#22c55e' } },
+  changed: { label: 'changed', theme: { light: '#2563eb', dark: '#3b82f6' } },
+  failed: { label: 'failed', color: 'var(--destructive)' },
+} satisfies ChartConfig
+
+// A step line per outcome across an agent's recent converges: unchanged (green),
+// changed (blue), and failed (red) resource counts over time, on a shared count
+// y-axis so the totals read at a glance.
+function ConvergeChart({ points }: { points: ConvergePoint[] }) {
+  return (
+    <div className="mb-6 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+      <h2 className="mb-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        converge history
+      </h2>
+      <ChartContainer config={convergeConfig} className="h-40 w-full">
+        <LineChart data={points} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+          <CartesianGrid vertical={false} />
+          <XAxis dataKey="time" hide />
+          <YAxis width={28} tickLine={false} axisLine={false} allowDecimals={false} />
+          <ChartTooltip
+            content={
+              <ChartTooltipContent
+                labelFormatter={(_, payload) => {
+                  const t = payload?.[0]?.payload?.time as string | undefined
+                  return t ? relativeTime(t) : ''
+                }}
+              />
+            }
+          />
+          <Line type="step" dataKey="unchanged" stroke="var(--color-unchanged)" strokeWidth={2} dot={false} />
+          <Line type="step" dataKey="changed" stroke="var(--color-changed)" strokeWidth={2} dot={false} />
+          <Line type="step" dataKey="failed" stroke="var(--color-failed)" strokeWidth={2} dot={false} />
+          <ChartLegend content={<ChartLegendContent />} />
+        </LineChart>
+      </ChartContainer>
+    </div>
+  )
+}
+
+const PAGE_SIZE = 15
+
 export function View() {
   const { data: tasks, isLoading } = useAgentTasks()
   const [selected, setSelected] = useState<Task | null>(null)
+  const [page, setPage] = useState(0)
+  const converges = useMemo(() => buildConverges(tasks ?? []), [tasks])
+
+  const all = tasks ?? []
+  const pageCount = Math.max(1, Math.ceil(all.length / PAGE_SIZE))
+  const safePage = Math.min(page, pageCount - 1)
+  const start = safePage * PAGE_SIZE
+  const pageTasks = all.slice(start, start + PAGE_SIZE)
 
   return (
     <>
-      <h2 className="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+      {converges.length >= 2 && <ConvergeChart points={converges} />}
+      <h2 className="mb-3 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
         task history
         {(tasks ?? []).length > 0 && (
           <span className="text-muted-foreground/60">{(tasks ?? []).length}</span>
@@ -129,10 +224,10 @@ export function View() {
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent border-b border-border">
-              <TableHead>created</TableHead>
-              <TableHead>type</TableHead>
-              <TableHead>status</TableHead>
-              <TableHead>result</TableHead>
+              <TableHead className="px-4">created</TableHead>
+              <TableHead className="px-4">type</TableHead>
+              <TableHead className="px-4">status</TableHead>
+              <TableHead className="px-4">result</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -163,18 +258,18 @@ export function View() {
               </TableRow>
             )}
 
-            {(tasks ?? []).map((t) => (
+            {pageTasks.map((t) => (
               <TableRow key={t.id} className="cursor-pointer" onClick={() => setSelected(t)}>
-                <TableCell className="px-4 py-3 text-muted-foreground">
+                <TableCell className="px-4 py-3.5 text-muted-foreground">
                   <DateTooltip date={t.created_at} />
                 </TableCell>
-                <TableCell className="px-4 py-3">
+                <TableCell className="px-4 py-3.5">
                   <code className="text-xs">{t.task_type}</code>
                 </TableCell>
-                <TableCell className="px-4 py-3">
+                <TableCell className="px-4 py-3.5">
                   <StatusBadge status={t.status} />
                 </TableCell>
-                <TableCell className="px-4 py-3 text-muted-foreground">
+                <TableCell className="px-4 py-3.5 text-muted-foreground">
                   <Outcome task={t} />
                 </TableCell>
               </TableRow>
@@ -182,6 +277,37 @@ export function View() {
           </TableBody>
         </Table>
       </div>
+
+      {all.length > PAGE_SIZE && (
+        <div className="mt-3 flex items-center justify-between text-xs text-muted-foreground">
+          <span className="tabular-nums">
+            {start + 1}–{Math.min(all.length, start + PAGE_SIZE)} of {all.length}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={safePage === 0}
+              onClick={() => setPage(safePage - 1)}
+            >
+              <ChevronLeft className="size-4" />
+              prev
+            </Button>
+            <span className="tabular-nums">
+              page {safePage + 1} / {pageCount}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={safePage >= pageCount - 1}
+              onClick={() => setPage(safePage + 1)}
+            >
+              next
+              <ChevronRight className="size-4" />
+            </Button>
+          </div>
+        </div>
+      )}
 
       <TaskDialog task={selected} onClose={() => setSelected(null)} />
     </>

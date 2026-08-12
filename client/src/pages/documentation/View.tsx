@@ -1,16 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ComponentType, ReactNode } from 'react'
-import {
-  ArrowUpIcon,
-  CheckIcon,
-  CopyIcon,
-  InfoIcon,
-  Link2Icon,
-  ShieldCheckIcon,
-} from 'lucide-react'
+import { ArrowUpIcon, InfoIcon, Link2Icon, ShieldCheckIcon } from 'lucide-react'
 import type { AgentStatus } from '@/lib/api/types'
 import { StatusBadge } from '@/components/StatusBadge'
-import { highlightCode, type CodeLanguage } from '@/lib/highlight'
+import { CodeBlock } from '@/components/CodeBlock'
 import { cn } from '@/lib/utils'
 
 // Static end-user documentation. Sections are data so the table of contents and
@@ -43,39 +36,6 @@ function Callout({
         {children}
       </div>
     </div>
-  )
-}
-
-// Code sample as a crafted editor pane: a chrome bar carrying the language and a
-// copy affordance, over highlighted tokens (src/lib/highlight.ts; tokens and the
-// surface are themed in index.css so they track light/dark).
-function CodeBlock({ code, language = 'hcl' }: { code: string; language?: CodeLanguage }) {
-  const [copied, setCopied] = useState(false)
-  const html = useMemo(() => highlightCode(code), [code])
-  return (
-    <figure className="overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code)] shadow-sm">
-      <figcaption className="flex items-center justify-between border-b border-[var(--code-border)] px-4 py-2">
-        <span className="font-mono text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground">
-          {language}
-        </span>
-        <button
-          type="button"
-          aria-label="copy code"
-          onClick={() => {
-            navigator.clipboard?.writeText(code)
-            setCopied(true)
-            setTimeout(() => setCopied(false), 1400)
-          }}
-          className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-        >
-          {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
-          {copied ? 'copied' : 'copy'}
-        </button>
-      </figcaption>
-      <pre className="overflow-x-auto px-4 py-3.5 text-[12.5px] leading-6">
-        <code className={`language-${language}`} dangerouslySetInnerHTML={{ __html: html }} />
-      </pre>
-    </figure>
   )
 }
 
@@ -156,10 +116,9 @@ service "traefik" {
           <code>unchanged</code> after.
         </p>
         <p>
-          resources order a converge and react to change through requisites: <code>require</code>{' '}
-          runs a resource after the named ones, <code>watch</code> additionally refreshes a service
-          when a watched resource changed, and <code>onchanges</code> runs a resource only when a
-          named resource changed.
+          resources reference each other to order a converge and react to change: with{' '}
+          <code>require</code>, <code>watch</code>, and <code>on_changes</code> requisites, covered{' '}
+          <a href="#requisites">below</a>.
         </p>
         <Callout>
           preview a converge without writing anything: <strong>test</strong> reports what{' '}
@@ -192,8 +151,8 @@ service "traefik" {
             (systemd/openrc/sysv).
           </li>
           <li>
-            <strong>cmd</strong>: the escape hatch: run a command, made idempotent with a{' '}
-            <code>creates</code>, <code>unless</code>, or <code>onlyif</code> guard.
+            <strong>command</strong>: the escape hatch: run a command, made idempotent with a{' '}
+            <code>creates</code>, <code>unless</code>, or <code>only_if</code> guard.
           </li>
           <li>
             <strong>user / group</strong>: accounts, ownership, and authorised keys.
@@ -212,6 +171,10 @@ service "traefik" {
             <strong>line_in_file / block_in_file</strong>: manage a single line or a marked block
             inside an existing file, in place.
           </li>
+          <li>
+            <strong>beacon</strong>: watch a local condition and emit a fleet{' '}
+            <a href="#events">event</a> when it changes.
+          </li>
         </ul>
         <p>a few examples across the catalogue:</p>
         <CodeBlock
@@ -228,13 +191,13 @@ user "deploy" {
 }
 
 git "app" {
-  repo = "https://github.com/acme/app.git"
+  repository = "https://github.com/acme/app.git"
   path = "/opt/app/src"
-  rev  = "v1.4.0"   # branch, tag, or sha
+  revision = "v1.4.0"   # branch, tag, or sha
 }`}
         />
         <CodeBlock
-          code={`cmd "bootstrap" {
+          code={`command "bootstrap" {
   run     = "/opt/bootstrap.sh"
   creates = "/opt/.bootstrapped"
 }
@@ -269,7 +232,7 @@ cron "backup" {
             service (restart it) when a watched resource changed.
           </li>
           <li>
-            <strong>onchanges</strong>: run this resource only when a named resource changed.
+            <strong>on_changes</strong>: run this resource only when a named resource changed.
           </li>
         </ul>
         <CodeBlock
@@ -277,7 +240,10 @@ cron "backup" {
 
 file "traefik-config" {
   path    = "/etc/traefik/traefik.yml"
-  content = "log:\\n  level: INFO"
+  content = <<-EOT
+    log:
+      level: INFO
+  EOT
   require = ["package.traefik"]     # write config after the package is present
 }
 
@@ -348,16 +314,16 @@ service "traefik" {
         </p>
         <ul>
           <li>
-            <strong>profiles</strong>: a named document with a <strong>selector</strong> that
-            matches agents by their facts. at converge time the controlplane renders and merges
-            every matching profile in priority order, then layers the agent's manual{' '}
-            <code>apply</code> on top.
+            <strong>profiles</strong>: a document with a <strong>selector</strong> that matches
+            agents by their facts. at converge time the controlplane renders and merges every
+            matching profile in priority order, then layers the agent's manual <code>apply</code> on
+            top.
           </li>
           <li>
-            <strong>values</strong>: org-scoped data targeted by a selector exactly like a profile,
-            but carrying a key/value <code>data</code> map instead of resources. merged data is
-            exposed to documents as <code>value.&lt;key&gt;</code>, keeping the data a machine
-            renders with separate from the config.
+            <strong>values</strong>: org data targeted by a selector like a profile, but carrying a
+            key/value <code>data</code> map instead of resources. merged data is exposed to
+            documents as <code>value.&lt;key&gt;</code>, keeping the data a machine renders with
+            separate from the config.
           </li>
           <li>
             <strong>modules</strong>: reusable, parameterised documents. a profile <em>includes</em>{' '}
@@ -366,22 +332,16 @@ service "traefik" {
           </li>
         </ul>
         <p>
-          a selector is a list of requirements that must all hold (an empty list targets every
-          agent). operators are <code>equals</code>/<code>not_equals</code>, <code>matches</code>{' '}
-          (glob), <code>in</code>, and <code>exists</code>:
+          a selector is a list of <code>requirement</code>s that must all hold (an empty selector
+          targets every agent). operators are <code>equals</code>/<code>not_equals</code>,{' '}
+          <code>matches</code> (glob), <code>in</code> (with <code>values</code>), and{' '}
+          <code>exists</code>:
         </p>
         <CodeBlock
-          language="json"
-          code={`{
-  "name": "web servers",
-  "priority": 10,
-  "format": "hcl",
-  "selector": {
-    "requirements": [
-      { "fact": "role", "operator": "equals", "value": "web" }
-    ]
-  },
-  "document": "package \\"traefik\\" { ensure = \\"present\\" }"
+          code={`requirement {
+  fact     = "role"
+  operator = "equals"
+  value    = "web"
 }`}
         />
         <Callout>
@@ -394,14 +354,124 @@ service "traefik" {
     ),
   },
   {
-    id: 'file-store',
-    title: 'file store & git source',
+    id: 'secrets',
+    title: 'secrets',
     body: (
       <>
         <p>
-          instead of pasting a file's body into a <code>file</code> resource, upload it once to the
-          org <strong>file store</strong> and reference it by name with{' '}
-          <code>source = "konfig://&lt;name&gt;"</code>:
+          a secret is a <strong>sealed value</strong>. run <code>konfig seal</code> to encrypt a
+          string against the org's public key; it prints an <code>ENC[...]</code> token that is safe
+          to commit. drop that token into a <code>value</code>'s <code>data</code> map like any
+          other datum: there is no separate secret type.
+        </p>
+        <CodeBlock
+          language="bash"
+          code={`konfig seal --value 's3cr3t'      # or: printf s3cr3t | konfig seal`}
+        />
+        <CodeBlock
+          code={`value "db-credentials" {
+  priority = 10
+  requirement {
+    fact     = "env"
+    operator = "equals"
+    value    = "prod"
+  }
+  data = {
+    db_host     = "db.internal"
+    db_password = "ENC[BASE64_SEALED_BOX...]"
+  }
+}`}
+        />
+        <p>
+          only the controlplane can open an <code>ENC[...]</code> token, and only while rendering a
+          matching agent's desired state. the plaintext reaches the agent, never the browser, and is
+          scrubbed from that agent's task reports and logs.
+        </p>
+        <Callout icon={ShieldCheckIcon} variant="security">
+          opening secrets requires the controlplane to run with <code>KONFIG_MASTER_KEY</code>{' '}
+          (base64, 32 bytes), which encrypts each org's sealing key at rest. leave it unset and
+          secrets are disabled: <code>ENC[...]</code> values are dispatched verbatim, never opened.
+        </Callout>
+      </>
+    ),
+  },
+  {
+    id: 'config-repo',
+    title: 'the config repo',
+    body: (
+      <>
+        <p>
+          profiles, values, modules, and the automation below are declared as code in a git
+          repository and synced to an org: konfig's <strong>gitops</strong> model. a repo has two
+          parts: a <code>konfig.hcl</code> <strong>manifest</strong> at the root, and a{' '}
+          <code>files/</code> directory of artifacts for the <a href="#file-store">file store</a>.
+        </p>
+        <CodeBlock
+          language="bash"
+          code={`config-repo/
+  konfig.hcl          # profiles, values, modules, reactors, orchestrations, schedules, ssh_hosts
+  profiles/web.hcl    # a profile's resource document
+  modules/nginx.hcl   # a module's resource document
+  files/traefik.yml   # an artifact, referenced as konfig://traefik.yml`}
+        />
+        <p>
+          the manifest declares seven block types: <code>profile</code>, <code>value</code>,{' '}
+          <code>module</code>, <code>reactor</code>, <code>orchestration</code>,{' '}
+          <code>schedule</code>, and <code>ssh_host</code>. a <code>profile</code> or{' '}
+          <code>module</code> points at its resource document by path; that file's body is the hcl
+          converged onto agents.
+        </p>
+        <CodeBlock
+          code={`module "nginx" {
+  document = "modules/nginx.hcl"
+  parameter "port" { default = "80" }
+  parameter "server_name" {}
+}
+
+profile "web-servers" {
+  document = "profiles/web.hcl"
+  priority = 100
+  requirement {
+    fact     = "role"
+    operator = "equals"
+    value    = "web"
+  }
+  include "nginx" {
+    args = { port = "443", server_name = "example.com" }
+  }
+}`}
+        />
+        <CodeBlock
+          language="bash"
+          code={`konfig git-source set https://github.com/acme/config.git main
+konfig git-source sync        # trigger now, or wait for the two-minute poll
+konfig git-source             # status: last sha, last sync, errors`}
+        />
+        <Callout>
+          sync is <strong>authoritative</strong>: it upserts what the manifest declares and{' '}
+          <strong>prunes</strong> anything it no longer does, so git is the single source of truth,
+          and a changed sync re-converges online agents. a repo with no <code>konfig.hcl</code>{' '}
+          syncs its <code>files/</code> only.
+        </Callout>
+        <p>
+          validate a repo locally, with no controlplane, as a ci check on config prs:{' '}
+          <code>konfig validate -d .</code> parses the manifest and every document, resolves{' '}
+          <code>include</code> and <code>konfig://</code> references, and fails on duplicate names,
+          bad cron expressions, or dangling references.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: 'file-store',
+    title: 'file store',
+    body: (
+      <>
+        <p>
+          instead of pasting a file's body into a <code>file</code> resource, put it in the org{' '}
+          <strong>file store</strong>: uploaded directly, or synced from a{' '}
+          <a href="#config-repo">config repo</a>'s <code>files/</code> directory: and reference it
+          by name with <code>source = "konfig://&lt;name&gt;"</code>:
         </p>
         <CodeBlock
           code={`file "traefik-config" {
@@ -412,25 +482,199 @@ service "traefik" {
         <p>
           a source is dispatched to the agent as a content <strong>hash</strong>, not the bytes. the
           agent fetches the content over its existing nats connection, verifies the sha256, and
-          caches it: an unchanged converge transfers nothing. sourced files are served{' '}
-          <strong>verbatim</strong>; when a file needs host-specific values, put them in an inline{' '}
-          <code>content</code> with <code>${'{...}'}</code> instead.
+          caches it: an unchanged converge transfers nothing.
         </p>
         <p>
-          point an organisation at a git repository and the controlplane syncs the repo's{' '}
-          <code>files/</code> directory into the store on a poll, so artifacts are pr-reviewed
-          rather than pushed by hand:
+          sourced files are served <strong>verbatim</strong> by default. add{' '}
+          <code>render = true</code> to template the content first: the controlplane renders it as a
+          go template with the agent's facts and <code>value</code>, then inlines the result. tags
+          look like <code>{'{{ .hostname }}'}</code>, so they never clash with a literal shell{' '}
+          <code>${'{VAR}'}</code> in the file, and an unknown name is an error, never a blank:
         </p>
         <CodeBlock
-          language="bash"
-          code={`konfig git-source set https://github.com/acme/config.git main
-konfig git-source sync        # trigger now, or wait for the poll loop
-konfig git-source             # show status (last sha, last sync, errors)`}
+          code={`file "motd" {
+  path   = "/etc/motd"
+  source = "konfig://motd.tmpl"
+  render = true                    # template before writing
+}
+
+# files/motd.tmpl
+welcome to {{ .hostname }} ({{ .os }}/{{ .arch }}), env {{ .value.env }}`}
         />
+      </>
+    ),
+  },
+  {
+    id: 'github-app',
+    title: 'private repositories (github app)',
+    body: (
+      <>
+        <p>
+          a public repo clones anonymously; a <strong>private</strong> repo needs credentials. the
+          controlplane authenticates as a <strong>github app</strong>: it signs a short-lived jwt
+          with the app key, exchanges it for an installation token scoped to the repos you grant,
+          and clones with that. the token is fetched per sync and never stored. set the app up once:
+        </p>
+        <ul>
+          <li>
+            <strong>create the app</strong> at github → settings → developer settings → github apps
+            → new github app. set the <strong>homepage url</strong> to your controlplane.
+          </li>
+          <li>
+            set the <strong>setup url</strong> (under "post installation") to{' '}
+            <code>&lt;controlplane&gt;/git-source/github/setup</code> and tick{' '}
+            <strong>redirect on update</strong>. leave the oauth callback url and the webhook empty;
+            konfig uses installation tokens, not user auth.
+          </li>
+          <li>
+            under <strong>repository permissions</strong>, grant{' '}
+            <strong>contents: read-only</strong> (all a clone needs).
+          </li>
+          <li>
+            <strong>generate a private key</strong> and download the <code>.pem</code>.
+          </li>
+        </ul>
+        <p>configure the controlplane with the app id and the key:</p>
+        <CodeBlock
+          language="bash"
+          code={`GITHUB_APP_ID=123456
+GITHUB_APP_PRIVATE_KEY="$(cat acme-konfig.private-key.pem)"`}
+        />
+        <p>
+          then, on the source page: point the git source at your private repo, click{' '}
+          <strong>connect a github app</strong>, and install it on the org and repos you want.
+          github returns you to konfig and every sync clones privately from then on.
+        </p>
         <Callout>
-          the git sync is additive and <code>files/</code>-only: removed files are not pruned, and
-          profiles and modules are not synced (they carry selectors and parameters that need a
-          manifest format).
+          this app is separate from the github login used to sign in to konfig. it grants the
+          controlplane read access to clone, nothing more, and needs no oauth callback or webhook.
+        </Callout>
+      </>
+    ),
+  },
+  {
+    id: 'events',
+    title: 'events & reactors',
+    body: (
+      <>
+        <p>
+          the fleet emits <strong>events</strong>: agent lifecycle changes, job and state-run
+          results, and <strong>beacon</strong> firings. a <code>beacon</code> resource watches one
+          local condition and emits an event only when it <em>changes</em>: edge-triggered, not on
+          every poll:
+        </p>
+        <CodeBlock
+          code={`beacon "root-disk" {
+  type       = "disk"      # file · service · disk
+  mount_point = "/"
+  threshold  = 85          # emit disk_high above 85% used
+  interval   = 60          # seconds; default 10
+}`}
+        />
+        <p>
+          tail the live stream with <code>konfig events</code>. a <strong>reactor</strong> turns an
+          event into an action: declared in <a href="#config-repo">the manifest</a>, it matches
+          events by <code>category</code> and <code>event</code> (empty matches any) and fires{' '}
+          <code>converge</code> (re-apply the agent), <code>run</code> (a fleet{' '}
+          <code>function</code>), or <code>webhook</code> (post the event json) against the agent
+          the event names, debounced per agent.
+        </p>
+        <CodeBlock
+          code={`reactor "restart-nginx-when-down" {
+  category = "beacon"
+  event    = "service_down"
+  action   = "run"
+  function = "service"
+  args     = { name = "nginx", action = "restart" }
+}`}
+        />
+      </>
+    ),
+  },
+  {
+    id: 'orchestrations',
+    title: 'orchestrations & schedules',
+    body: (
+      <>
+        <p>
+          an <strong>orchestration</strong> is an ordered, multi-agent runbook. each{' '}
+          <code>step</code> fans a fleet <code>function</code> out to the agents its selector
+          matches, optionally in rolling <code>batch</code>es, gated on earlier steps with{' '}
+          <code>require</code>:
+        </p>
+        <CodeBlock
+          code={`orchestration "rolling-deploy" {
+  step "migrate-db" {
+    function = "command"
+    args     = { run = "/opt/app/migrate.sh" }
+    requirement {
+      fact     = "role"
+      operator = "equals"
+      value    = "db"
+    }
+  }
+  step "restart-web" {
+    function = "converge"
+    require  = ["migrate-db"]
+    batch    = "25%"                # rolling; a count or percent
+    requirement {
+      fact     = "role"
+      operator = "equals"
+      value    = "web"
+    }
+  }
+}`}
+        />
+        <p>
+          a failed step stops the run unless it sets <code>continue_on_failure</code>. run one on
+          demand with <code>konfig orchestrations run &lt;name&gt;</code>. a{' '}
+          <strong>schedule</strong> fires on a cron expression: either a fleet <code>function</code>{' '}
+          against a selector, or a named <code>orchestration</code>:
+        </p>
+        <CodeBlock
+          code={`schedule "nightly-converge" {
+  cron     = "0 3 * * *"
+  function = "converge"
+  requirement {
+    fact     = "env"
+    operator = "equals"
+    value    = "prod"
+  }
+}
+
+schedule "weekly-deploy" {
+  cron          = "0 2 * * 0"
+  orchestration = "rolling-deploy"
+}`}
+        />
+      </>
+    ),
+  },
+  {
+    id: 'ssh-hosts',
+    title: 'ssh hosts',
+    body: (
+      <>
+        <p>
+          a host with no installed agent can still be managed over <strong>ssh</strong>. declare an{' '}
+          <code>ssh_host</code> in <a href="#config-repo">the manifest</a> with an address and{' '}
+          <code>facts</code>, and the same selectors, profiles, and values target it like any agent.
+          the controlplane runs functions over ssh and, for <code>converge</code>, copies an applier
+          binary and the rendered state to the host and runs it there:
+        </p>
+        <CodeBlock
+          code={`ssh_host "legacy-db-01" {
+  address = "10.0.5.12"
+  user    = "admin"       # default root
+  port    = 22
+  facts   = { role = "db", env = "prod" }
+}`}
+        />
+        <Callout icon={ShieldCheckIcon} variant="security">
+          ssh dispatch needs the controlplane to hold <code>KONFIG_SSH_KEY</code> (its private key)
+          and <code>KONFIG_SSH_KNOWN_HOSTS</code> (to verify host keys); <code>converge</code>{' '}
+          additionally needs <code>KONFIG_APPLIER_BINARY</code> matching the host's os/arch. unset,
+          ssh hosts are simply not dispatched to.
         </Callout>
       </>
     ),
@@ -525,9 +769,14 @@ konfig apply --profile "web servers"           # resolve and converge a profile
 konfig test --agent web-01                     # dry-run: per-resource "would change"`}
         />
         <p>
-          the remaining commands mirror the api: <code>agents</code>,{' '}
-          <code>state &lt;agent&gt;</code>, <code>jobs</code>, <code>files</code>, and{' '}
-          <code>git-source</code>. run <code>konfig completion bash</code> for shell completion.
+          the rest mirror the controlplane: <code>agents</code>, <code>state &lt;agent&gt;</code>,
+          and <code>jobs</code> inspect the fleet; <code>events</code> tails the live stream;{' '}
+          <code>reactors</code>, <code>orchestrations</code> (with <code>run</code> and{' '}
+          <code>runs</code>), <code>schedules</code>, and <code>ssh-hosts</code> list{' '}
+          <a href="#config-repo">config objects</a> and run workflows; <code>files</code> and{' '}
+          <code>git-source</code> manage the store; <code>seal</code> encrypts a{' '}
+          <a href="#secrets">secret</a> and <code>validate</code> checks a config repo. run{' '}
+          <code>konfig completion bash</code> for shell completion.
         </p>
       </>
     ),
@@ -569,8 +818,8 @@ export function View() {
           documentation
         </h1>
         <p className="mt-4 max-w-2xl text-[15px] leading-7 text-muted-foreground">
-          how to declare, apply, and target machine configuration with konfig, from your first
-          converge through resources, profiles, the file store, and the cli.
+          how to declare, apply, and target machine configuration with konfig: from a first converge
+          through resources and profiles to secrets, the config repo, and fleet automation.
         </p>
         <div className="mt-5 flex items-center gap-2.5 font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
           <span>declarative</span>
@@ -607,12 +856,12 @@ export function View() {
           </ul>
         </nav>
 
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 max-w-2xl flex-1">
           {sections.map((s) => (
             <section
               key={s.id}
               id={s.id}
-              className="scroll-mt-8 border-t border-border pt-12 first:border-t-0 first:pt-0"
+              className="scroll-mt-8 mt-12 border-t border-border pt-12 first:mt-0 first:border-t-0 first:pt-0"
             >
               <a href={`#${s.id}`} className="group mb-4 flex w-fit items-center gap-2">
                 <h2 className="text-[22px] font-semibold tracking-tight text-foreground">

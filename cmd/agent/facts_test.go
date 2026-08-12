@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestParseFacts(t *testing.T) {
 
@@ -55,5 +58,36 @@ PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
 
 	if id, _ := parseOSRelease(""); id != "" {
 		t.Errorf("empty content id = %q, want empty", id)
+	}
+}
+
+func TestHumanizeKiB(t *testing.T) {
+	cases := map[int64]string{
+		512:      "512 KiB",  // stays in KiB
+		2048:     "2 MiB",    // whole MiB
+		16333764: "15.6 GiB", // a "16 GB" host reports ~15.6 GiB
+		1048576:  "1 GiB",    // exactly 1 GiB
+		131072:   "128 MiB",  // small container
+	}
+	for kib, want := range cases {
+		if got := humanizeKiB(kib); got != want {
+			t.Errorf("humanizeKiB(%d) = %q, want %q", kib, got, want)
+		}
+	}
+}
+
+func TestHeartbeatDelay(t *testing.T) {
+	// Every delay must fall in [interval, interval+jitter); across many draws we
+	// should also see spread (not a constant), so the fleet actually desyncs.
+	seen := map[time.Duration]bool{}
+	for i := 0; i < 200; i++ {
+		d := heartbeatDelay()
+		if d < heartbeatInterval || d >= heartbeatInterval+heartbeatJitter {
+			t.Fatalf("heartbeatDelay() = %v, want in [%v, %v)", d, heartbeatInterval, heartbeatInterval+heartbeatJitter)
+		}
+		seen[d] = true
+	}
+	if len(seen) < 10 {
+		t.Errorf("heartbeatDelay produced only %d distinct values; not spreading load", len(seen))
 	}
 }

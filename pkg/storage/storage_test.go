@@ -12,23 +12,23 @@ func TestFailStaleTasks(t *testing.T) {
 	store := NewMemory()
 
 	stale := &types.Task{
-		ID:        "stale",
+		Id:        "stale",
 		Status:    types.TaskStatusRunning,
 		CreatedAt: time.Now().Add(-10 * time.Minute),
 	}
 	// Dispatched but never acked by the agent: must be swept too.
 	staleDispatched := &types.Task{
-		ID:        "stale-dispatched",
+		Id:        "stale-dispatched",
 		Status:    types.TaskStatusPending,
 		CreatedAt: time.Now().Add(-10 * time.Minute),
 	}
 	fresh := &types.Task{
-		ID:        "fresh",
+		Id:        "fresh",
 		Status:    types.TaskStatusRunning,
 		CreatedAt: time.Now(),
 	}
 	done := &types.Task{
-		ID:        "done",
+		Id:        "done",
 		Status:    types.TaskStatusCompleted,
 		CreatedAt: time.Now().Add(-10 * time.Minute),
 	}
@@ -73,12 +73,12 @@ func TestMarkStaleAgentsOffline(t *testing.T) {
 	store := NewMemory()
 
 	stale := &types.Agent{
-		ID:       "stale",
+		Id:       "stale",
 		Status:   types.AgentStatusOnline,
 		LastSeen: time.Now().Add(-time.Minute),
 	}
 	fresh := &types.Agent{
-		ID:       "fresh",
+		Id:       "fresh",
 		Status:   types.AgentStatusOnline,
 		LastSeen: time.Now(),
 	}

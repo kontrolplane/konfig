@@ -159,11 +159,11 @@ func TestDispatchedStatePersistence(t *testing.T) {
 
 	db := openTestDB(t)
 
-	agentID := "dispatch-persist"
-	t.Cleanup(func() { db.Exec(`DELETE FROM dispatched_state WHERE agent_id = $1`, agentID) })
+	agentId := "dispatch-persist"
+	t.Cleanup(func() { db.Exec(`DELETE FROM dispatched_state WHERE agent_id = $1`, agentId) })
 
 	state := types.DesiredState{Files: []types.File{{Path: "/tmp/x", Content: "y"}}}
-	if err := queries.SaveDispatchedState(db, agentID, state); err != nil {
+	if err := queries.SaveDispatchedState(db, agentId, state); err != nil {
 		t.Fatal(err)
 	}
 
@@ -171,15 +171,15 @@ func TestDispatchedStatePersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := loaded[agentID]; len(got.Files) != 1 || got.Files[0].Path != "/tmp/x" {
+	if got := loaded[agentId]; len(got.Files) != 1 || got.Files[0].Path != "/tmp/x" {
 		t.Fatalf("reloaded baseline lost the state: %+v", got)
 	}
 
-	if err := queries.DeleteDispatchedState(db, agentID); err != nil {
+	if err := queries.DeleteDispatchedState(db, agentId); err != nil {
 		t.Fatal(err)
 	}
 	loaded, _ = queries.LoadDispatchedStates(db)
-	if _, ok := loaded[agentID]; ok {
+	if _, ok := loaded[agentId]; ok {
 		t.Fatal("delete should have removed the baseline")
 	}
 }

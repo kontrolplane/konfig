@@ -1,10 +1,29 @@
-import { Link } from '@tanstack/react-router'
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { History } from 'lucide-react'
-import type { OrchestrationRun } from '@/lib/api/types'
+import type { OrchestrationRun, OrchestrationRunStatus } from '@/lib/api/types'
 import { orchestrationRunsQuery } from '@/lib/queries/orchestrations'
+import { PageHeader } from '@/components/PageHeader'
+import { DateTooltip } from '@/components/DateTooltip'
+import {
+  ListCard,
+  ListEmpty,
+  ListLoading,
+  ListNoMatches,
+  ListSearch,
+  RowChevron,
+  RowFill,
+  RowLink,
+  RowName,
+} from '@/components/List'
 import { Badge } from '@/components/ui/badge'
-import { Skeleton } from '@/components/ui/skeleton'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import {
   Table,
   TableBody,
@@ -14,6 +33,10 @@ import {
   TableRow,
 } from '@/components/ui/table'
 
+const COLUMNS = 5
+
+const STATUSES: OrchestrationRunStatus[] = ['running', 'succeeded', 'failed']
+
 // statusVariant maps a run's status to a Badge variant.
 function statusVariant(run: OrchestrationRun): 'default' | 'secondary' | 'destructive' {
   if (run.status === 'succeeded') return 'default'
@@ -21,75 +44,106 @@ function statusVariant(run: OrchestrationRun): 'default' | 'secondary' | 'destru
   return 'destructive'
 }
 
+// How far a run got: steps that finished one way or another, over the total.
+function progress(run: OrchestrationRun): string {
+  const done = run.steps.filter((s) => s.status !== 'pending' && s.status !== 'running').length
+  return `${done}/${run.steps.length}`
+}
+
 export function View() {
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState<OrchestrationRunStatus | 'all'>('all')
   const { data: runs, isLoading } = useQuery(orchestrationRunsQuery())
+
+  // Runs accumulate, and the one being looked for is usually a failure or a
+  // named orchestration — the same filter pair the agents list uses.
+  const all = runs ?? []
+  const query = search.trim().toLowerCase()
+  const shown = all.filter(
+    (run) =>
+      (status === 'all' || run.status === status) &&
+      (query === '' || run.name.toLowerCase().includes(query)),
+  )
+  const hasFilter = query !== '' || status !== 'all'
 
   return (
     <div>
-      <div className="mb-4 flex items-center justify-between">
-        <h1 className="text-xl font-semibold">orchestration runs</h1>
-      </div>
+      <PageHeader
+        title="orchestration runs"
+        count={all.length}
+        description="every execution of an orchestration, newest first."
+      />
 
-      <div className="overflow-hidden rounded-xl border bg-card">
+      {all.length > 0 && (
+        <ListSearch value={search} onChange={setSearch} placeholder="search runs">
+          <Select
+            value={status}
+            onValueChange={(v) => setStatus(v as OrchestrationRunStatus | 'all')}
+          >
+            <SelectTrigger className="h-8 w-40" aria-label="filter by status">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">all statuses</SelectItem>
+              {STATUSES.map((s) => (
+                <SelectItem key={s} value={s}>
+                  {s}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </ListSearch>
+      )}
+
+      <ListCard>
         <Table>
           <TableHeader>
-            <TableRow className="hover:bg-transparent border-b border-border">
+            <TableRow className="border-b border-border hover:bg-transparent">
               <TableHead>orchestration</TableHead>
+              <TableHead>steps</TableHead>
               <TableHead>status</TableHead>
               <TableHead>started</TableHead>
+              <TableHead className="w-10" />
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading &&
-              Array.from({ length: 3 }).map((_, i) => (
-                <TableRow key={i} className="hover:bg-transparent">
-                  <TableCell colSpan={3} className="px-4">
-                    <Skeleton className="h-5 w-full" />
-                  </TableCell>
-                </TableRow>
-              ))}
+            {isLoading && <ListLoading colSpan={COLUMNS} />}
 
-            {!isLoading && (!runs || runs.length === 0) && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={3} className="px-4 py-12">
-                  <div className="flex flex-col items-center gap-3 text-center">
-                    <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                      <History className="size-5" />
-                    </div>
-                    <div className="space-y-1">
-                      <p className="font-medium">no runs yet</p>
-                      <p className="text-sm text-muted-foreground">
-                        run an orchestration to see it here.
-                      </p>
-                    </div>
-                  </div>
-                </TableCell>
-              </TableRow>
+            {!isLoading && all.length === 0 && (
+              <ListEmpty
+                colSpan={COLUMNS}
+                icon={History}
+                title="no runs yet"
+                hint="trigger an orchestration, or wait for a schedule to fire one."
+              />
             )}
 
-            {!isLoading &&
-              runs?.map((run) => (
-                <TableRow key={run.id}>
-                  <TableCell className="px-4 py-3">
-                    <Link
-                      to="/orchestration-runs/$runId"
-                      params={{ runId: run.id }}
-                      className="font-medium hover:underline"
-                    >
-                      {run.name}
-                    </Link>
-                  </TableCell>
-                  <TableCell className="px-4 py-3">
-                    <Badge variant={statusVariant(run)}>{run.status}</Badge>
-                  </TableCell>
-                  <TableCell className="px-4 py-3 text-muted-foreground">
-                    {new Date(run.created_at).toLocaleString()}
-                  </TableCell>
-                </TableRow>
-              ))}
+            {!isLoading && all.length > 0 && shown.length === 0 && hasFilter && (
+              <ListNoMatches colSpan={COLUMNS} label="runs" />
+            )}
+
+            {shown.map((run) => (
+              <RowLink key={run.id} to="/orchestration-runs/$runId" params={{ runId: run.id }}>
+                <RowName to="/orchestration-runs/$runId" params={{ runId: run.id }}>
+                  {run.name}
+                </RowName>
+                <RowFill>
+                  <span className="tabular-nums text-muted-foreground">
+                    {progress(run)} complete
+                  </span>
+                </RowFill>
+                <TableCell>
+                  <Badge variant={statusVariant(run)}>{run.status}</Badge>
+                </TableCell>
+                <TableCell className="text-muted-foreground">
+                  <DateTooltip date={run.created_at} />
+                </TableCell>
+                <RowChevron />
+              </RowLink>
+            ))}
           </TableBody>
         </Table>
-      </div>
+      </ListCard>
     </div>
   )
 }

@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"sync"
 	"syscall"
@@ -48,7 +48,7 @@ type beaconObservation struct {
 // event to the controlplane whenever one transitions.
 type beaconManager struct {
 	messageBus *messagebus.MessageBus
-	agentID    string
+	agentId    string
 	token      string
 
 	mu      sync.Mutex
@@ -56,10 +56,10 @@ type beaconManager struct {
 	state   map[string]*beaconState
 }
 
-func newBeaconManager(messageBus *messagebus.MessageBus, agentID, token string) *beaconManager {
+func newBeaconManager(messageBus *messagebus.MessageBus, agentId, token string) *beaconManager {
 	return &beaconManager{
 		messageBus: messageBus,
-		agentID:    agentID,
+		agentId:    agentId,
 		token:      token,
 		state:      map[string]*beaconState{},
 	}
@@ -170,7 +170,7 @@ func (state *beaconState) transition(beacon types.Beacon, observation beaconObse
 		state.diskHigh = high
 		if !first && high && !previous {
 			return "disk_high", map[string]interface{}{
-				"mountpoint": beacon.Mountpoint, "used_percent": observation.diskUsed, "threshold": beacon.Threshold,
+				"mount_point": beacon.MountPoint, "used_percent": observation.diskUsed, "threshold": beacon.Threshold,
 			}
 		}
 	}
@@ -186,7 +186,7 @@ func observeBeacon(beacon types.Beacon) beaconObservation {
 	case "service":
 		return beaconObservation{serviceUp: serviceIsRunning(beacon.Service)}
 	case "disk":
-		return beaconObservation{diskUsed: diskUsedPercent(beacon.Mountpoint)}
+		return beaconObservation{diskUsed: diskUsedPercent(beacon.MountPoint)}
 	}
 	return beaconObservation{}
 }
@@ -233,7 +233,7 @@ func (b *beaconManager) emit(event, beacon string, data map[string]interface{}) 
 	}
 	message := &types.Message{
 		Type:    types.MessageTypeEvent,
-		AgentID: b.agentID,
+		AgentId: b.agentId,
 		Payload: map[string]interface{}{
 			"token":  b.token,
 			"event":  event,
@@ -243,6 +243,6 @@ func (b *beaconManager) emit(event, beacon string, data map[string]interface{}) 
 		Timestamp: time.Now(),
 	}
 	if err := b.messageBus.PublishToControlplane(message); err != nil {
-		log.Printf("Failed to publish beacon event %s: %v", event, err)
+		slog.Error("publishing beacon event failed", slog.String("event", event), slog.Any("error", err))
 	}
 }

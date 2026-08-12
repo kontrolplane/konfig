@@ -1,7 +1,19 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Workflow } from 'lucide-react'
 import { orchestrationsQuery } from '@/lib/queries/orchestrations'
-import { Skeleton } from '@/components/ui/skeleton'
+import { DateTooltip } from '@/components/DateTooltip'
+import {
+  ListCard,
+  ListEmpty,
+  ListLoading,
+  ListNoMatches,
+  ListSearch,
+  RowChevron,
+  RowFill,
+  RowLink,
+  RowName,
+} from '@/components/List'
 import {
   Table,
   TableBody,
@@ -11,60 +23,89 @@ import {
   TableRow,
 } from '@/components/ui/table'
 
+const COLUMNS = 6
+
 export function View() {
+  const [search, setSearch] = useState('')
   const { data: orchestrations, isLoading } = useQuery(orchestrationsQuery())
+
+  const query = search.trim().toLowerCase()
+  const all = orchestrations ?? []
+  const shown = all.filter(
+    (o) =>
+      query === '' ||
+      o.name.toLowerCase().includes(query) ||
+      o.steps.some(
+        (s) => s.name.toLowerCase().includes(query) || s.function.toLowerCase().includes(query),
+      ),
+  )
 
   return (
     <div>
-      <div className="overflow-hidden rounded-xl border bg-card">
+      {all.length > 0 && (
+        <ListSearch value={search} onChange={setSearch} placeholder="search orchestrations" />
+      )}
+
+      <ListCard>
         <Table>
           <TableHeader>
-            <TableRow className="hover:bg-transparent border-b border-border">
+            <TableRow className="border-b border-border hover:bg-transparent">
               <TableHead>name</TableHead>
-              <TableHead>steps</TableHead>
+              <TableHead>flow</TableHead>
+              <TableHead className="text-right">steps</TableHead>
+              <TableHead className="text-right">gated</TableHead>
+              <TableHead>updated</TableHead>
+              <TableHead className="w-10" />
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading &&
-              Array.from({ length: 3 }).map((_, i) => (
-                <TableRow key={i} className="hover:bg-transparent">
-                  <TableCell colSpan={2} className="px-4">
-                    <Skeleton className="h-5 w-full" />
-                  </TableCell>
-                </TableRow>
-              ))}
+            {isLoading && <ListLoading colSpan={COLUMNS} />}
 
-            {!isLoading && (!orchestrations || orchestrations.length === 0) && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={2} className="px-4 py-12">
-                  <div className="flex flex-col items-center gap-3 text-center">
-                    <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                      <Workflow className="size-5" />
-                    </div>
-                    <div className="space-y-1">
-                      <p className="font-medium">no orchestrations yet</p>
-                      <p className="text-sm text-muted-foreground">
-                        declare orchestrations in your config repo's konfig.hcl; the
-                        controlplane syncs them here.
-                      </p>
-                    </div>
-                  </div>
-                </TableCell>
-              </TableRow>
+            {!isLoading && all.length === 0 && (
+              <ListEmpty
+                colSpan={COLUMNS}
+                icon={Workflow}
+                title="no orchestrations yet"
+                hint="declare orchestrations in your config repo's konfig.hcl; the controlplane syncs them here."
+              />
             )}
 
-            {!isLoading &&
-              orchestrations?.map((o) => (
-                <TableRow key={o.id}>
-                  <TableCell className="px-4 py-3 font-medium">{o.name}</TableCell>
-                  <TableCell className="px-4 py-3 text-muted-foreground">
+            {!isLoading && all.length > 0 && shown.length === 0 && (
+              <ListNoMatches colSpan={COLUMNS} label="orchestrations" />
+            )}
+
+            {shown.map((o) => {
+              const gated = o.steps.filter((s) => s.require && s.require.length > 0).length
+              return (
+                <RowLink
+                  key={o.id}
+                  to="/orchestrations/$orchestrationId"
+                  params={{ orchestrationId: o.id }}
+                >
+                  <RowName to="/orchestrations/$orchestrationId" params={{ orchestrationId: o.id }}>
+                    {o.name}
+                  </RowName>
+                  <RowFill>
+                    <code className="text-xs text-muted-foreground">
+                      {o.steps.map((s) => s.name).join(' → ') || '—'}
+                    </code>
+                  </RowFill>
+                  <TableCell className="text-right tabular-nums text-muted-foreground">
                     {o.steps.length}
                   </TableCell>
-                </TableRow>
-              ))}
+                  <TableCell className="text-right tabular-nums text-muted-foreground">
+                    {gated}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">
+                    <DateTooltip date={o.updated_at} />
+                  </TableCell>
+                  <RowChevron />
+                </RowLink>
+              )
+            })}
           </TableBody>
         </Table>
-      </div>
+      </ListCard>
     </div>
   )
 }

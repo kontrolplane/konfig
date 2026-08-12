@@ -19,6 +19,7 @@ Set on the controlplane process.
 | `NATS_URL` | Message bus, e.g. `nats://token@host:4222` |
 | `DATABASE_URL` | PostgreSQL DSN; unset ⇒ in-memory + auth off |
 | `AGENT_TOKEN` | Global enrolment token; empty disables the shared-secret check |
+| `AGENT_ENROLMENT_TOKEN` | Optional: bind this org enrolment token to this deployment's organisation, so agents configured with the same value enrol with no console step |
 | `JWT_SIGNING_TOKEN` | HMAC key for session JWTs |
 | `JWT_TOKEN_EXPIRY` | Session lifetime |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | OAuth app credentials (enables login) |
@@ -27,6 +28,7 @@ Set on the controlplane process.
 | `BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD` | Both set ⇒ username/password login via `POST /authentication/login` (for the CLI/API without OAuth) |
 | `CONVERGE_ON_SYNC` | `false` disables converging agents right after a git sync that changed config; the drift check then applies changes |
 | `RETENTION_DAYS` | If > 0, prune task, job, and orchestration-run history older than this many days (hourly sweep). Unset or 0 keeps everything |
+| `DRIFT_INTERVAL` | Seconds between drift checks that re-apply desired state to every online agent (default 300). `0` disables the drift check, leaving converges to git sync, reactors, and schedules |
 | `KONFIG_SSH_KEY` / `KONFIG_SSH_KNOWN_HOSTS` | Paths to the controlplane's SSH private key and a `known_hosts` file. Both enable agentless execution on `ssh_host` inventory; unset means SSH hosts are never dispatched to |
 | `KONFIG_MASTER_KEY` | Base64 32-byte key that enables [sealed secrets](secrets.md), encrypting each org's sealing private key at rest. Unset disables secrets (`ENC[...]` values are never opened) |
 | `KONFIG_APPLIER_BINARY` | Path to an agent binary the controlplane copies to `ssh_host` inventory to converge it agentlessly (`/usr/local/lib/konfig/konfig-agent` in the image). Unset means SSH hosts sit out a converge; ping and command still run |
@@ -65,7 +67,15 @@ Agents don't log in. They authenticate to the controlplane with an `AGENT_TOKEN`
 
 ## Enrolling agents into an organisation
 
-Each organisation has its own **agent token** (org page → agent token, or `GET /organisation/agent-token`). Set `AGENT_TOKEN` to that value on the agent and it registers into that organisation, becoming eligible for its profiles, values, and file store. The global `AGENT_TOKEN` (on the controlplane) admits agents but leaves them unassigned.
+Each organisation has its own **agent token**, issued when the organisation is created (org page → agent token, or `GET /organisation/agent-token`). Set `AGENT_TOKEN` to that value on the agent and it registers into that organisation, becoming eligible for its profiles, values, and file store. The global `AGENT_TOKEN` (on the controlplane) admits agents but leaves them unassigned.
+
+An agent re-resolves its organisation on every heartbeat, so moving one between organisations is a token change, not a re-install: the next beat (~10s) re-homes it and reconverges it against the new organisation's profiles.
+
+### Provisioning the token from the environment
+
+Copying a token out of the console by hand does not suit a stack that is brought up from a compose file or a manifest. Set `AGENT_ENROLMENT_TOKEN` on the controlplane **and** as the agents' `AGENT_TOKEN`, both from the same variable, and the deployment wires itself: the controlplane binds that token to this deployment's organisation — the one created on first login, or an existing one that has no token yet — and the agents enrol into it on their next heartbeat.
+
+A token identifies exactly one organisation (enforced by a unique index), so it is claimed once and then left alone: later organisations are issued their own random tokens, and regenerating a token in the console is never overwritten.
 
 ## Agentless SSH hosts
 
@@ -79,7 +89,7 @@ With that set, a `konfig run` whose function is `ping` or `command` fans out to 
 
 The agent upgrades itself through the same mechanism it applies everything else: a converge. Declare the desired binary in the config repo and the fleet rolls to it on the next sync, so there is no separate push tool.
 
-Upload the new binary to the file store, then declare it in a profile targeted at the fleet (or a tier). A `file` resource installs the binary; a `cmd` restarts the service only when the binary changed:
+Upload the new binary to the file store, then declare it in a profile targeted at the fleet (or a tier). A `file` resource installs the binary; a `command` restarts the service only when the binary changed:
 
 ```sh
 konfig files put konfig-agent-linux-amd64 -f ./konfig-agent   # the new build
@@ -96,9 +106,9 @@ file "konfig-agent" {
 # Restart out of band so the converge that triggers it can finish and report
 # before systemd stops the running agent. systemd-run schedules a one-shot timer
 # a few seconds out; a plain restart would kill the agent mid-report.
-cmd "restart-konfig-agent" {
+command "restart-konfig-agent" {
   run       = "systemd-run --on-active=5 systemctl restart konfig-agent"
-  onchanges = ["file.konfig-agent"]
+  on_changes = ["file.konfig-agent"]
 }
 ```
 

@@ -40,13 +40,13 @@ func AuthenticationMiddleware(cfg variables.ServerServiceConfiguration) func(htt
 				return
 			}
 
-			userID, ok := claims["user_id"].(string)
+			userId, ok := claims["user_id"].(string)
 			if !ok {
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
 			}
 
-			organisationID, ok := claims["organisation_id"].(string)
+			organisationId, ok := claims["organisation_id"].(string)
 			if !ok {
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
@@ -60,8 +60,8 @@ func AuthenticationMiddleware(cfg variables.ServerServiceConfiguration) func(htt
 
 			ctx := r.Context()
 
-			ctx = context.WithValue(ctx, UserClaim, userID)
-			ctx = context.WithValue(ctx, OrganisationClaim, organisationID)
+			ctx = context.WithValue(ctx, UserClaim, userId)
+			ctx = context.WithValue(ctx, OrganisationClaim, organisationId)
 			ctx = context.WithValue(ctx, EmailClaim, email)
 
 			next.ServeHTTP(w, r.WithContext(ctx))

@@ -86,7 +86,7 @@ func TestMergeLaterWins(t *testing.T) {
 func TestMergeCarriesBeacons(t *testing.T) {
 
 	profile := types.DesiredState{
-		Beacons: []types.Beacon{{Name: "disk", Type: "disk", Mountpoint: "/", Threshold: 90}},
+		Beacons: []types.Beacon{{Name: "disk", Type: "disk", MountPoint: "/", Threshold: 90}},
 	}
 	manual := types.DesiredState{
 		Beacons: []types.Beacon{{Name: "traefik", Type: "service", Service: "traefik"}},

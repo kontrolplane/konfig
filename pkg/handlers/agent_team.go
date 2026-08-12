@@ -3,7 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -20,7 +20,7 @@ func GetAgentTeams(db *sql.DB) http.HandlerFunc {
 
 		teams, err := queries.GetAgentTeams(db, agentId)
 		if err != nil {
-			log.Printf("fetching agent teams unsuccessful: %v", err)
+			slog.Error("fetching agent teams unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -63,7 +63,7 @@ func SetAgentTeams(db *sql.DB) http.HandlerFunc {
 
 		err = queries.SetAgentTeams(db, agentId, teamIds, actor.OrganisationId)
 		if err != nil {
-			log.Printf("setting agent teams failed: %v", err)
+			slog.Error("setting agent teams failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}

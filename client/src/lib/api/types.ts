@@ -286,19 +286,6 @@ export interface Member {
   avatar: string
 }
 
-export interface Team {
-  id: string
-  name: string
-  member_count: number
-  created_at: string
-}
-
-// A team as returned for an agent's assignment (GET /agents/{id}/teams).
-export interface TeamRef {
-  id: string
-  name: string
-}
-
 export type InvitationStatus = 'pending' | 'accepted' | 'revoked' | 'expired'
 
 export interface Invitation {
@@ -329,6 +316,9 @@ export interface GitSource {
   id: string
   repo: string
   branch: string
+  // The GitHub App installation cloned with for a private repo; 0 means none
+  // (public repo or local path).
+  github_installation_id: number
   last_sha: string
   last_synced_at: string | null
   last_error: string

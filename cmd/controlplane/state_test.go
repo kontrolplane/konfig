@@ -32,9 +32,9 @@ func TestStateProvenance(t *testing.T) {
 	got := stateProvenance(sources)
 
 	want := map[string]string{
-		"package.nginx": "profile", // last layer with nginx wins
-		"file.conf":     "profile",
-		"cmd.reload":    "manual",
+		"package.nginx":  "profile", // last layer with nginx wins
+		"file.conf":      "profile",
+		"command.reload": "manual",
 	}
 
 	if len(got) != len(want) {
@@ -64,14 +64,14 @@ func TestMergeAndProvenanceAgree(t *testing.T) {
 	merged := mergeStates(sources)
 	provenance := stateProvenance(sources)
 
-	for _, id := range merged.ResourceIDs() {
+	for _, id := range merged.ResourceIds() {
 		if _, ok := provenance[id]; !ok {
 			t.Errorf("merged resource %q has no source attribution", id)
 		}
 	}
-	if len(provenance) != len(merged.ResourceIDs()) {
+	if len(provenance) != len(merged.ResourceIds()) {
 		t.Errorf("provenance has %d entries but merged state has %d resources",
-			len(provenance), len(merged.ResourceIDs()))
+			len(provenance), len(merged.ResourceIds()))
 	}
 }
 
@@ -81,7 +81,7 @@ func TestMergeAndProvenanceAgree(t *testing.T) {
 func TestGetAgentStateResponseIncludesSources(t *testing.T) {
 
 	store := storage.NewMemory()
-	if err := store.CreateAgent(&types.Agent{ID: "agent-1"}); err != nil {
+	if err := store.CreateAgent(&types.Agent{Id: "agent-1"}); err != nil {
 		t.Fatalf("CreateAgent: %v", err)
 	}
 	if err := store.SetDesiredState("agent-1", types.DesiredState{

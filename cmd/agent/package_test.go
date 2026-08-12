@@ -24,3 +24,20 @@ func TestPackageManagerRefresh(t *testing.T) {
 		}
 	}
 }
+
+func TestDpkgStatusInstalled(t *testing.T) {
+	cases := map[string]bool{
+		"install ok installed":       true,
+		"install ok installed\n":     true,  // dpkg-query output has no newline, but be defensive
+		"unknown ok not-installed":   false, // the "un" state that exits 0 but is not installed
+		"deinstall ok config-files":  false,
+		"install ok unpacked":        false, // interrupted install
+		"install ok half-configured": false,
+		"":                           false, // package unknown to dpkg
+	}
+	for status, want := range cases {
+		if got := dpkgStatusInstalled(status); got != want {
+			t.Errorf("dpkgStatusInstalled(%q) = %v, want %v", status, got, want)
+		}
+	}
+}

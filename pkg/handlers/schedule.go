@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"database/sql"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -22,7 +22,7 @@ func ListSchedules(db *sql.DB) http.HandlerFunc {
 
 		schedules, err := queries.ListSchedules(db, user.OrganisationId)
 		if err != nil {
-			log.Printf("fetching schedules unsuccessful: %v", err)
+			slog.Error("fetching schedules unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}

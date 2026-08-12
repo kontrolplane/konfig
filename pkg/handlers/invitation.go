@@ -3,7 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -70,7 +70,7 @@ func CreateInvitation(db *sql.DB) http.HandlerFunc {
 
 		token, err := randomState()
 		if err != nil {
-			log.Printf("generating invitation token failed: %v", err)
+			slog.Error("generating invitation token failed", slog.Any("error", err))
 			http.Error(w, "Something went wrong on our end. Please try again.", http.StatusInternalServerError)
 			return
 		}
@@ -81,12 +81,12 @@ func CreateInvitation(db *sql.DB) http.HandlerFunc {
 			Role:            body.Role,
 			TeamId:          teamId,
 			Token:           token,
-			InvitedByUserID: actor.Id,
+			InvitedByUserId: actor.Id,
 			ExpiresAt:       time.Now().Add(invitationTTL),
 		}
 		invitation, err := queries.CreateInvitation(db, params)
 		if err != nil {
-			log.Printf("creating invitation failed: %v", err)
+			slog.Error("creating invitation failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -110,7 +110,7 @@ func ListInvitations(db *sql.DB) http.HandlerFunc {
 
 		invitations, total, err := queries.ListInvitations(db, actor.OrganisationId, search, page.Limit, page.Offset())
 		if err != nil {
-			log.Printf("fetching invitations unsuccessful: %v", err)
+			slog.Error("fetching invitations unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -138,7 +138,7 @@ func RevokeInvitation(db *sql.DB) http.HandlerFunc {
 
 		err = queries.RevokeInvitation(db, invitationId, actor.OrganisationId)
 		if err != nil {
-			log.Printf("revoking invitation failed: %v", err)
+			slog.Error("revoking invitation failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -174,7 +174,7 @@ func AcceptInvitation(cfg variables.ServerServiceConfiguration, db *sql.DB) http
 		vars := mux.Vars(r)
 		invitation, err := queries.AcceptInvitation(db, vars["token"], userId)
 		if err != nil {
-			log.Printf("accepting invitation failed: %v", err)
+			slog.Error("accepting invitation failed", slog.Any("error", err))
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}

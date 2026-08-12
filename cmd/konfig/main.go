@@ -309,7 +309,7 @@ func cmdAgents(args []string) error {
 	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(writer, "ID\tSTATUS\tOS/ARCH\tFACTS")
 	for _, agent := range agents {
-		fmt.Fprintf(writer, "%s\t%s\t%s/%s\t%s\n", agent.ID, agent.Status, agent.Facts["os"], agent.Facts["arch"], extraFacts(agent.Facts))
+		fmt.Fprintf(writer, "%s\t%s\t%s/%s\t%s\n", agent.Id, agent.Status, agent.Facts["os"], agent.Facts["arch"], extraFacts(agent.Facts))
 	}
 	return writer.Flush()
 }
@@ -335,9 +335,9 @@ func cmdState(args []string) error {
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: konfig state <agent>")
 	}
-	agentID := fs.Arg(0)
+	agentId := fs.Arg(0)
 
-	data, err := o.do("GET", "/agents/"+agentID+"/state", nil)
+	data, err := o.do("GET", "/agents/"+agentId+"/state", nil)
 	if err != nil {
 		return err
 	}
@@ -351,7 +351,7 @@ func cmdState(args []string) error {
 		return err
 	}
 
-	fmt.Printf("desired state for %s:\n", agentID)
+	fmt.Printf("desired state for %s:\n", agentId)
 	for _, file := range state.Files {
 		fmt.Printf("  file      %s (mode %s)\n", file.Path, file.Mode)
 	}
@@ -407,7 +407,7 @@ func cmdRun(args []string) error {
 	}
 
 	var dispatch struct {
-		Job     struct{ ID string } `json:"job"`
+		Job     struct{ Id string } `json:"job"`
 		Agents  []string            `json:"agents"`
 		Offline int                 `json:"offline"`
 	}
@@ -415,13 +415,13 @@ func cmdRun(args []string) error {
 		return err
 	}
 
-	fmt.Printf("job %s dispatched to %d agent(s)", dispatch.Job.ID, len(dispatch.Agents))
+	fmt.Printf("job %s dispatched to %d agent(s)", dispatch.Job.Id, len(dispatch.Agents))
 	if dispatch.Offline > 0 {
 		fmt.Printf(", %d offline", dispatch.Offline)
 	}
 	fmt.Println()
 
-	return o.streamJob(dispatch.Job.ID)
+	return o.streamJob(dispatch.Job.Id)
 }
 
 // functionArgs turns positional CLI arguments into the args map each execution
@@ -490,9 +490,9 @@ func parseFacts(facts factList) (types.Selector, error) {
 
 // streamJob follows a job's SSE stream, printing each agent as it returns and a
 // final summary line.
-func (o *opts) streamJob(jobID string) error {
+func (o *opts) streamJob(jobId string) error {
 
-	request, err := http.NewRequest("GET", o.endpoint+"/jobs/"+jobID+"/stream", nil)
+	request, err := http.NewRequest("GET", o.endpoint+"/jobs/"+jobId+"/stream", nil)
 	if err != nil {
 		return err
 	}
@@ -537,14 +537,14 @@ func (o *opts) streamJob(jobID string) error {
 }
 
 type agentResult struct {
-	AgentID string `json:"agent_id"`
+	AgentId string `json:"agent_id"`
 	Status  string `json:"status"`
 	Result  string `json:"result"`
 	Error   string `json:"error"`
 }
 
 type jobReport struct {
-	ID       string        `json:"id"`
+	Id       string        `json:"id"`
 	Function string        `json:"function"`
 	Agents   []agentResult `json:"agents"`
 	Returned int           `json:"returned"`
@@ -555,18 +555,18 @@ type jobReport struct {
 // printAgentResult prints one agent's return, indenting a multi-line result.
 func printAgentResult(result agentResult) {
 	if result.Error != "" {
-		fmt.Printf("  %s: FAILED %s\n", result.AgentID, result.Error)
+		fmt.Printf("  %s: FAILED %s\n", result.AgentId, result.Error)
 		return
 	}
 	value := strings.TrimRight(result.Result, "\n")
 	if strings.Contains(value, "\n") {
-		fmt.Printf("  %s:\n", result.AgentID)
+		fmt.Printf("  %s:\n", result.AgentId)
 		for _, line := range strings.Split(value, "\n") {
 			fmt.Printf("    %s\n", line)
 		}
 		return
 	}
-	fmt.Printf("  %s: %s\n", result.AgentID, value)
+	fmt.Printf("  %s: %s\n", result.AgentId, value)
 }
 
 func cmdJobs(args []string) error {
@@ -596,14 +596,14 @@ func cmdJobs(args []string) error {
 	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(writer, "ID\tFUNCTION\tRETURNED\tCOMPLETE")
 	for _, job := range jobs {
-		fmt.Fprintf(writer, "%s\t%s\t%d/%d\t%t\n", job.ID, job.Function, job.Returned, job.Total, job.Complete)
+		fmt.Fprintf(writer, "%s\t%s\t%d/%d\t%t\n", job.Id, job.Function, job.Returned, job.Total, job.Complete)
 	}
 	return writer.Flush()
 }
 
-func (o *opts) showJob(jobID string) error {
+func (o *opts) showJob(jobId string) error {
 
-	data, err := o.do("GET", "/jobs/"+jobID, nil)
+	data, err := o.do("GET", "/jobs/"+jobId, nil)
 	if err != nil {
 		return err
 	}
@@ -617,7 +617,7 @@ func (o *opts) showJob(jobID string) error {
 		return err
 	}
 
-	fmt.Printf("job %s (%s): %d/%d returned, complete=%t\n", job.ID, job.Function, job.Returned, job.Total, job.Complete)
+	fmt.Printf("job %s (%s): %d/%d returned, complete=%t\n", job.Id, job.Function, job.Returned, job.Total, job.Complete)
 	for _, result := range job.Agents {
 		printAgentResult(result)
 	}
@@ -679,7 +679,7 @@ func cmdEvents(args []string) error {
 type eventLine struct {
 	Category  string                 `json:"category"`
 	Name      string                 `json:"name"`
-	AgentID   string                 `json:"agent_id"`
+	AgentId   string                 `json:"agent_id"`
 	Data      map[string]interface{} `json:"data"`
 	Timestamp time.Time              `json:"timestamp"`
 }
@@ -693,8 +693,8 @@ func printEvent(event eventLine) {
 // formatEvent builds the one-line human rendering of an event.
 func formatEvent(event eventLine) string {
 	line := fmt.Sprintf("%s  %-18s", event.Timestamp.Local().Format("15:04:05"), event.Category+"."+event.Name)
-	if event.AgentID != "" {
-		line += "  " + event.AgentID
+	if event.AgentId != "" {
+		line += "  " + event.AgentId
 	}
 	if status, ok := event.Data["status"].(string); ok && status != "" {
 		line += "  " + status
@@ -837,7 +837,7 @@ func cmdOrchestrationsRun(args []string) error {
 		return fmt.Errorf("usage: konfig orchestrations run <name|id>")
 	}
 
-	id, err := o.orchestrationID(fs.Arg(0))
+	id, err := o.orchestrationId(fs.Arg(0))
 	if err != nil {
 		return err
 	}
@@ -925,9 +925,9 @@ func cmdOrchestrationRuns(args []string) error {
 	return writer.Flush()
 }
 
-// orchestrationID resolves an orchestration name (unique within an org) to its
+// orchestrationId resolves an orchestration name (unique within an org) to its
 // id; a value that is already an id passes straight through.
-func (o *opts) orchestrationID(target string) (string, error) {
+func (o *opts) orchestrationId(target string) (string, error) {
 	data, err := o.do("GET", "/orchestrations", nil)
 	if err != nil {
 		return "", err
@@ -1031,7 +1031,7 @@ func cmdApply(args []string) error {
 // convergeProfile resolves a profile by name and reconverges its agents now.
 func (o *opts) convergeProfile(name string) error {
 
-	id, err := o.profileID(name)
+	id, err := o.profileId(name)
 	if err != nil {
 		return err
 	}
@@ -1044,8 +1044,8 @@ func (o *opts) convergeProfile(name string) error {
 	return nil
 }
 
-// profileID looks up a profile's id by name.
-func (o *opts) profileID(name string) (string, error) {
+// profileId looks up a profile's id by name.
+func (o *opts) profileId(name string) (string, error) {
 
 	data, err := o.do("GET", "/profiles", nil)
 	if err != nil {
@@ -1083,10 +1083,10 @@ func cmdTest(args []string) error {
 		if err := json.Unmarshal(data, &task); err != nil {
 			return err
 		}
-		return o.pollTask(*agent, task.ID)
+		return o.pollTask(*agent, task.Id)
 
 	case *profile != "":
-		id, err := o.profileID(*profile)
+		id, err := o.profileId(*profile)
 		if err != nil {
 			return err
 		}
@@ -1098,8 +1098,8 @@ func cmdTest(args []string) error {
 		if err := json.Unmarshal(data, &previews); err != nil {
 			return err
 		}
-		for agentID, taskID := range previews {
-			o.pollTask(agentID, taskID)
+		for agentId, taskId := range previews {
+			o.pollTask(agentId, taskId)
 		}
 		return nil
 
@@ -1110,11 +1110,11 @@ func cmdTest(args []string) error {
 
 // pollTask waits for a task to reach a terminal state and prints its report:
 // the agent's per-resource "would change" lines for a dry run.
-func (o *opts) pollTask(agentID, taskID string) error {
+func (o *opts) pollTask(agentId, taskId string) error {
 
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		data, err := o.do("GET", "/tasks/"+taskID, nil)
+		data, err := o.do("GET", "/tasks/"+taskId, nil)
 		if err != nil {
 			return err
 		}
@@ -1129,7 +1129,7 @@ func (o *opts) pollTask(agentID, taskID string) error {
 			if task.Error != "" {
 				report = task.Error
 			}
-			fmt.Printf("%s:\n", agentID)
+			fmt.Printf("%s:\n", agentId)
 			for _, line := range strings.Split(strings.TrimRight(report, "\n"), "\n") {
 				fmt.Printf("  %s\n", line)
 			}
@@ -1137,7 +1137,7 @@ func (o *opts) pollTask(agentID, taskID string) error {
 		}
 
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%s: timed out waiting for dry-run report", agentID)
+			return fmt.Errorf("%s: timed out waiting for dry-run report", agentId)
 		}
 		time.Sleep(300 * time.Millisecond)
 	}

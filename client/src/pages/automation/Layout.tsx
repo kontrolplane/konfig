@@ -1,5 +1,9 @@
 import { Link, Outlet } from '@tanstack/react-router'
+import { useQuery } from '@tanstack/react-query'
 import { History } from 'lucide-react'
+import { reactorsQuery } from '@/lib/queries/reactors'
+import { orchestrationsQuery } from '@/lib/queries/orchestrations'
+import { schedulesQuery } from '@/lib/queries/schedules'
 import { Button } from '@/components/ui/button'
 
 // The runtime-behaviour section: reactors, orchestrations, and schedules. All
@@ -12,6 +16,18 @@ const tabs = [
 ] as const
 
 export function Layout() {
+  const { data: reactors } = useQuery(reactorsQuery())
+  const { data: orchestrations } = useQuery(orchestrationsQuery())
+  const { data: schedules } = useQuery(schedulesQuery())
+
+  // A per-tab count pill mirrors the agent detail nav, giving each tab's volume
+  // at a glance without opening it.
+  const counts: Record<string, number> = {
+    reactors: reactors?.length ?? 0,
+    orchestrations: orchestrations?.length ?? 0,
+    schedules: schedules?.length ?? 0,
+  }
+
   return (
     <div>
       <div className="mb-1 flex items-center gap-3">
@@ -34,10 +50,15 @@ export function Layout() {
             key={t.label}
             to={t.to}
             activeOptions={{ exact: t.exact }}
-            className="-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
-            activeProps={{ className: 'border-foreground text-foreground' }}
+            className="-mb-px inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
+            activeProps={{ className: 'border-foreground font-medium text-foreground' }}
           >
             {t.label}
+            {counts[t.label] > 0 && (
+              <span className="rounded-full bg-muted px-1.5 text-xs font-medium tabular-nums text-muted-foreground">
+                {counts[t.label]}
+              </span>
+            )}
           </Link>
         ))}
       </nav>

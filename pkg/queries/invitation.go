@@ -17,7 +17,7 @@ type CreateInvitationParams struct {
 	Role            string
 	TeamId          *uuid.UUID
 	Token           string
-	InvitedByUserID uuid.UUID
+	InvitedByUserId uuid.UUID
 	ExpiresAt       time.Time
 }
 
@@ -69,7 +69,7 @@ func CreateInvitation(db *sql.DB, args CreateInvitationParams) (types.Invitation
 
 	var id uuid.UUID
 	err := db.QueryRow(createInvitationQuery,
-		args.OrganisationId, args.Email, args.Role, args.TeamId, args.Token, args.InvitedByUserID, args.ExpiresAt,
+		args.OrganisationId, args.Email, args.Role, args.TeamId, args.Token, args.InvitedByUserId, args.ExpiresAt,
 	).Scan(&id)
 	if err != nil {
 		return types.Invitation{}, fmt.Errorf("creating invitation: %w", err)

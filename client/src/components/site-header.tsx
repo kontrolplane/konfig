@@ -1,5 +1,6 @@
-import { Fragment } from 'react'
+import { Fragment, useEffect } from 'react'
 import { useLocation } from '@tanstack/react-router'
+import { pageTitle, pageTrail } from '@/lib/navigation'
 import { Separator } from '@/components/ui/separator'
 import { SidebarTrigger } from '@/components/ui/sidebar'
 import {
@@ -10,18 +11,14 @@ import {
   BreadcrumbSeparator,
 } from '@/components/ui/breadcrumb'
 
-// Breadcrumb segments for the current route. The "fleet" group items are shown
-// as a path; standalone pages just use their own name.
-function segmentsForPath(pathname: string): string[] {
-  if (pathname === '/') return ['dashboard']
-  if (pathname.startsWith('/agents')) return ['fleet', 'agents']
-  if (pathname.startsWith('/settings')) return ['settings']
-  return []
-}
-
 export function SiteHeader() {
   const { pathname } = useLocation()
-  const segments = segmentsForPath(pathname)
+  const segments = pageTrail(pathname)
+
+  // The tab and history entry track the route too, not just the page's heading.
+  useEffect(() => {
+    document.title = pageTitle(pathname)
+  }, [pathname])
 
   return (
     <header className="flex h-(--header-height) shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-(--header-height)">

@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"database/sql"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -22,7 +22,7 @@ func ListReactors(db *sql.DB) http.HandlerFunc {
 
 		reactors, err := queries.ListReactors(db, user.OrganisationId)
 		if err != nil {
-			log.Printf("fetching reactors unsuccessful: %v", err)
+			slog.Error("fetching reactors unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}

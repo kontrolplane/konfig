@@ -15,7 +15,7 @@ import (
 // only when the checked-out commit actually moved.
 func applyGitResource(git types.Git, test bool) (bool, string, error) {
 
-	if git.Repo == "" || git.Path == "" {
+	if git.Repository == "" || git.Path == "" {
 		return false, "", fmt.Errorf("git resource %q needs a repo and a path", git.Name)
 	}
 
@@ -26,11 +26,11 @@ func applyGitResource(git types.Git, test bool) (bool, string, error) {
 		if test {
 			return true, "would clone", nil
 		}
-		if err := runCommand("git", "clone", git.Repo, git.Path); err != nil {
+		if err := runCommand("git", "clone", git.Repository, git.Path); err != nil {
 			return false, "", err
 		}
-		if git.Rev != "" {
-			if err := runCommand("git", "-C", git.Path, "checkout", git.Rev); err != nil {
+		if git.Revision != "" {
+			if err := runCommand("git", "-C", git.Path, "checkout", git.Revision); err != nil {
 				return false, "", err
 			}
 		}
@@ -41,7 +41,7 @@ func applyGitResource(git types.Git, test bool) (bool, string, error) {
 
 	if test {
 		// Without fetching we can only compare against a locally known rev.
-		if git.Rev != "" && gitResolve(git.Path, git.Rev) != before {
+		if git.Revision != "" && gitResolve(git.Path, git.Revision) != before {
 			return true, "would update", nil
 		}
 		return false, "", nil
@@ -50,8 +50,8 @@ func applyGitResource(git types.Git, test bool) (bool, string, error) {
 	if err := runCommand("git", "-C", git.Path, "fetch", "--all", "--quiet"); err != nil {
 		return false, "", err
 	}
-	if git.Rev != "" {
-		if err := runCommand("git", "-C", git.Path, "checkout", "--quiet", git.Rev); err != nil {
+	if git.Revision != "" {
+		if err := runCommand("git", "-C", git.Path, "checkout", "--quiet", git.Revision); err != nil {
 			return false, "", err
 		}
 	}

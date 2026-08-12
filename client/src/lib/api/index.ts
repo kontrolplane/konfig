@@ -19,8 +19,6 @@ import type {
   Profile,
   Role,
   Task,
-  Team,
-  TeamRef,
   User,
 } from './types'
 
@@ -95,21 +93,13 @@ export const api = {
     latestStateTasks: () => request<Task[]>('/agents/tasks/latest'),
     // Per-agent applied/not-applied resource counts from each agent's last real
     // converge, keyed by agent id.
-    convergeSummary: () =>
-      request<Record<string, ConvergeSummary>>('/agents/converge-summary'),
+    convergeSummary: () => request<Record<string, ConvergeSummary>>('/agents/converge-summary'),
     // The desired state currently applied to the agent.
     state: (id: string) => request<DesiredState>(`/agents/${encodeURIComponent(id)}/state`),
     // Dry-run the agent's current effective desired state; returns a task whose
     // result/error is a per-resource "would change"/"unchanged" report.
     test: (id: string) =>
       request<Task>(`/agents/${encodeURIComponent(id)}/test`, { method: 'POST' }),
-    // Teams this agent is assigned to.
-    teams: (id: string) => request<TeamRef[]>(`/agents/${encodeURIComponent(id)}/teams`),
-    setTeams: (id: string, teamIds: string[]) =>
-      request<void>(`/agents/${encodeURIComponent(id)}/teams`, {
-        method: 'PUT',
-        body: JSON.stringify({ team_ids: teamIds }),
-      }),
     // Profiles currently applying to this agent.
     profiles: (id: string) => request<Profile[]>(`/agents/${encodeURIComponent(id)}/profiles`),
     remove: (id: string) =>
@@ -211,6 +201,9 @@ export const api = {
   // Git source: sync the org file store from a git repo's files/ directory.
   gitSource: {
     get: () => request<GitSource>('/git-source'),
+    // Full-page redirect: install the GitHub App so the controlplane can clone a
+    // private repo, then GitHub returns to the setup callback which records it.
+    githubInstallUrl: `${BASE_URL}/git-source/github/install`,
     set: (repo: string, branch: string) =>
       request<{ status: string }>('/git-source', {
         method: 'PUT',
@@ -218,31 +211,6 @@ export const api = {
       }),
     sync: () => request<{ status: string; sha: string }>('/git-source/sync', { method: 'POST' }),
     remove: () => request<{ status: string }>('/git-source', { method: 'DELETE' }),
-  },
-
-  teams: {
-    list: (params: { page?: number; limit?: number } = {}) =>
-      request<Page<Team>>(`/teams${qs(params)}`),
-    create: (name: string) =>
-      request<{ team_id: string }>('/teams', { method: 'POST', body: JSON.stringify({ name }) }),
-    rename: (teamId: string, name: string) =>
-      request<void>(`/teams/${encodeURIComponent(teamId)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ name }),
-      }),
-    remove: (teamId: string) =>
-      request<void>(`/teams/${encodeURIComponent(teamId)}`, { method: 'DELETE' }),
-    members: (teamId: string) => request<Member[]>(`/teams/${encodeURIComponent(teamId)}/members`),
-    agents: (teamId: string) => request<Agent[]>(`/teams/${encodeURIComponent(teamId)}/agents`),
-    addMember: (teamId: string, userId: string) =>
-      request<void>(`/teams/${encodeURIComponent(teamId)}/members`, {
-        method: 'POST',
-        body: JSON.stringify({ user_id: userId }),
-      }),
-    removeMember: (teamId: string, userId: string) =>
-      request<void>(`/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`, {
-        method: 'DELETE',
-      }),
   },
 
   invitations: {

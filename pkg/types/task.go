@@ -12,9 +12,9 @@ const (
 )
 
 type Task struct {
-	ID        string                 `json:"id"`
-	AgentID   string                 `json:"agent_id"`
-	JobID     string                 `json:"job_id,omitempty"`
+	Id        string                 `json:"id"`
+	AgentId   string                 `json:"agent_id"`
+	JobId     string                 `json:"job_id,omitempty"`
 	TaskType  string                 `json:"task_type"`
 	Payload   map[string]interface{} `json:"payload"`
 	Status    TaskStatus             `json:"status"`

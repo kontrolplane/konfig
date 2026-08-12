@@ -1,7 +1,7 @@
 package main
 
 import (
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,14 +32,14 @@ func (cp *Controlplane) watchSchedules() {
 
 		schedules, err := queries.ListAllSchedules(cp.authDB)
 		if err != nil {
-			log.Printf("Schedule sweep failed: %v", err)
+			slog.Error("schedule sweep failed", slog.Any("error", err))
 			continue
 		}
 
 		for _, schedule := range schedules {
 			parsed, err := cron.Parse(schedule.Cron)
 			if err != nil {
-				log.Printf("Schedule %q has an invalid cron %q: %v", schedule.Name, schedule.Cron, err)
+				slog.Error("schedule has an invalid cron", slog.String("schedule", schedule.Name), slog.String("cron", schedule.Cron), slog.Any("error", err))
 				continue
 			}
 			if !parsed.Match(now) {
@@ -54,7 +54,7 @@ func (cp *Controlplane) watchSchedules() {
 			// match the rest of the schema's TIMESTAMP columns; otherwise the
 			// read-back skews by the host offset and dedup misfires.
 			if err := queries.TouchScheduleLastRun(cp.authDB, schedule.Id, now.UTC()); err != nil {
-				log.Printf("Schedule %q: recording last run failed: %v", schedule.Name, err)
+				slog.Error("recording schedule last run failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
 				continue
 			}
 
@@ -67,38 +67,38 @@ func (cp *Controlplane) watchSchedules() {
 // function fan-out (which, with function "converge", is a scheduled state apply).
 func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 
-	log.Printf("Schedule %q firing (%s)", schedule.Name, schedule.Kind)
+	slog.Info("schedule firing", slog.String("schedule", schedule.Name), slog.Any("kind", schedule.Kind))
 
 	switch schedule.Kind {
 	case types.ScheduleKindOrchestration:
-		orchestrationID, err := uuid.Parse(schedule.Target.OrchestrationId)
+		orchestrationId, err := uuid.Parse(schedule.Target.OrchestrationId)
 		if err != nil {
-			log.Printf("Schedule %q: invalid orchestration id: %v", schedule.Name, err)
+			slog.Error("schedule has an invalid orchestration id", slog.String("schedule", schedule.Name), slog.Any("error", err))
 			return
 		}
-		orchestration, err := queries.GetOrchestration(cp.authDB, orchestrationID, schedule.OrganisationId)
+		orchestration, err := queries.GetOrchestration(cp.authDB, orchestrationId, schedule.OrganisationId)
 		if err != nil {
-			log.Printf("Schedule %q: %v", schedule.Name, err)
+			slog.Error("schedule failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
 			return
 		}
 		if _, err := cp.startOrchestrationRun(schedule.OrganisationId, orchestration); err != nil {
-			log.Printf("Schedule %q: starting run failed: %v", schedule.Name, err)
+			slog.Error("starting scheduled run failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
 		}
 
 	case types.ScheduleKindRun:
 		job, online, dispatch, batchSize, err := cp.prepareJob(schedule.OrganisationId, schedule.Target.Selector, schedule.Target.Function, schedule.Target.Args, schedule.Target.Batch)
 		if err != nil {
-			log.Printf("Schedule %q: %v", schedule.Name, err)
+			slog.Error("schedule failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
 			return
 		}
 		if batchSize == 0 {
 			for _, agent := range online {
 				if _, err := dispatch(agent); err != nil {
-					log.Printf("Schedule %q: dispatch to %s failed: %v", schedule.Name, agent.ID, err)
+					slog.Error("scheduled dispatch failed", slog.String("schedule", schedule.Name), slog.String("agent_id", agent.Id), slog.Any("error", err))
 				}
 			}
 		} else {
-			go cp.runBatched(job.ID, online, batchSize, dispatch)
+			go cp.runBatched(job.Id, online, batchSize, dispatch)
 		}
 	}
 }

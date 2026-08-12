@@ -9,6 +9,7 @@ import (
 	"github.com/kontrolplane/konfig/pkg/cron"
 	"github.com/kontrolplane/konfig/pkg/types"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsimple"
 )
 
@@ -145,8 +146,16 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 		return Manifest{}, false, nil
 	}
 
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Manifest{}, true, err
+	}
+
+	// An object can be named directly (orchestration.rolling-deploy) as well as
+	// quoted; see references.go.
 	var root hclManifest
-	if err := hclsimple.DecodeFile(path, nil, &root); err != nil {
+	context := &hcl.EvalContext{Variables: manifestReferences(data)}
+	if err := hclsimple.Decode(ManifestFile, data, context, &root); err != nil {
 		return Manifest{}, true, err
 	}
 

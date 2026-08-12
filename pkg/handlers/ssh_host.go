@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"database/sql"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/kontrolplane/konfig/pkg/queries"
@@ -21,7 +21,7 @@ func ListSSHHosts(db *sql.DB) http.HandlerFunc {
 
 		hosts, err := queries.ListSSHHosts(db, user.OrganisationId)
 		if err != nil {
-			log.Printf("fetching ssh hosts unsuccessful: %v", err)
+			slog.Error("fetching ssh hosts unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}

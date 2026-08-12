@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -54,14 +54,14 @@ func GetUser(db *sql.DB) http.HandlerFunc {
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
 			}
-			log.Printf("fetching user unsuccessful: %v", err)
+			slog.Error("fetching user unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
 
 		err = JSON(w, http.StatusOK, user)
 		if err != nil {
-			log.Printf("json encode unsuccessful: %v", err)
+			slog.Error("json encode unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -84,7 +84,7 @@ func UpdateUser(cfg variables.ServerServiceConfiguration, db *sql.DB) http.Handl
 
 		user, err := queries.UpdateUser(db, userId, args)
 		if err != nil {
-			log.Printf("user update unsuccessful: %v", err)
+			slog.Error("user update unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -93,7 +93,7 @@ func UpdateUser(cfg variables.ServerServiceConfiguration, db *sql.DB) http.Handl
 		// (the name lives in the JWT). Avatar is not in the token (too large).
 		token, tokenErr := issueToken(cfg, user.Id.String(), user.OrganisationId.String(), user.Email, user.FirstName, user.LastName, user.Role)
 		if tokenErr != nil {
-			log.Printf("token re-mint failed: %v", tokenErr)
+			slog.Error("token re-mint failed", slog.Any("error", tokenErr))
 		} else {
 			http.SetCookie(w, &http.Cookie{
 				Name:     "Authorization",
@@ -106,7 +106,7 @@ func UpdateUser(cfg variables.ServerServiceConfiguration, db *sql.DB) http.Handl
 
 		err = JSON(w, http.StatusOK, user)
 		if err != nil {
-			log.Printf("json encode unsuccessful: %v", err)
+			slog.Error("json encode unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}

@@ -5,12 +5,7 @@
 
 import { useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import {
-  agentDetailQuery,
-  agentStateQuery,
-  agentTasksQuery,
-  agentTeamsQuery,
-} from '@/lib/queries/agents'
+import { agentDetailQuery, agentStateQuery, agentTasksQuery } from '@/lib/queries/agents'
 
 // The detail route lives under the pathless `app` layout route (id: 'app'),
 // which prefixes its children's ids with /app.
@@ -32,9 +27,4 @@ export function useAgentTasks() {
 // The desired state currently applied to the agent.
 export function useAgentState() {
   return useQuery(agentStateQuery(useAgentId()))
-}
-
-// Teams this agent is assigned to.
-export function useAgentTeams() {
-  return useQuery(agentTeamsQuery(useAgentId()))
 }

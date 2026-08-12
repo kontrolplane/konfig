@@ -6,7 +6,8 @@ import { cn } from '@/lib/utils'
 // state overview so the two views read the same.
 function classify(rest: string): { label: string; className: string } {
   const l = rest.toLowerCase()
-  if (l.startsWith('failed')) return { label: 'failed', className: 'bg-destructive/10 text-destructive' }
+  if (l.startsWith('failed'))
+    return { label: 'failed', className: 'bg-destructive/10 text-destructive' }
   if (l.startsWith('skipped'))
     return { label: 'skipped', className: 'bg-amber-500/10 text-amber-600 dark:text-amber-500' }
   if (l.startsWith('would'))
@@ -76,17 +77,19 @@ export function StateReport({
       )}
     >
       {summary && (
-        <div className="border-b border-border bg-muted/40 px-3 py-2 text-xs font-medium">
+        <div className="border-b border-border bg-muted/40 px-4 py-2.5 text-xs font-medium">
           {summary}
         </div>
       )}
       <div className="divide-y divide-border">
         {rows.map((row, i) =>
           row.resource ? (
-            <div key={i} className="space-y-1 px-3 py-2">
+            <div key={i} className="space-y-1 px-4 py-2.5">
               <div className="flex items-center justify-between gap-3">
                 <code className="text-xs">{row.resource}</code>
-                <span className={cn('rounded px-1.5 py-0.5 text-[11px] font-medium', row.className)}>
+                <span
+                  className={cn('rounded px-1.5 py-0.5 text-[11px] font-medium', row.className)}
+                >
                   {row.label}
                 </span>
               </div>
@@ -102,7 +105,7 @@ export function StateReport({
               )}
             </div>
           ) : (
-            <div key={i} className="px-3 py-2 text-xs text-muted-foreground">
+            <div key={i} className="px-4 py-2.5 text-xs text-muted-foreground">
               {row.note}
             </div>
           ),

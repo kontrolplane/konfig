@@ -45,7 +45,7 @@ const (
 // dispatched and how many of its targets returned.
 type StepResult struct {
 	Name     string     `json:"name"`
-	JobID    string     `json:"job_id,omitempty"`
+	JobId    string     `json:"job_id,omitempty"`
 	Status   StepStatus `json:"status"`
 	Returned int        `json:"returned"`
 	Total    int        `json:"total"`

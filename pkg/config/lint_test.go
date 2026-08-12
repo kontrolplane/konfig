@@ -10,7 +10,7 @@ file "motd" {
   content = "host ${hostname} in ${value.environment} with ${params["port"]} on ${arch}"
 }
 
-cmd "greet" {
+command "greet" {
   run    = "echo ${value.organisation}"
   unless = "test -f /tmp/${hostname}"
 }

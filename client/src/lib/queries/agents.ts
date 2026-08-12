@@ -9,7 +9,6 @@ export const agentKeys = {
   detail: (id: string) => ['agents', 'detail', id] as const,
   tasks: (id: string) => ['agents', 'tasks', id] as const,
   state: (id: string) => ['agents', 'state', id] as const,
-  teams: (id: string) => ['agents', 'teams', id] as const,
 }
 
 // The whole fleet. Polls so status flips (online/offline/unreachable) surface
@@ -59,11 +58,4 @@ export const agentStateQuery = (id: string) =>
   queryOptions({
     queryKey: agentKeys.state(id),
     queryFn: () => api.agents.state(id),
-  })
-
-// Teams this agent is assigned to (single detail agent only).
-export const agentTeamsQuery = (id: string) =>
-  queryOptions({
-    queryKey: agentKeys.teams(id),
-    queryFn: () => api.agents.teams(id),
   })

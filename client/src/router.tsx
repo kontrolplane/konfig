@@ -17,20 +17,27 @@ import { View as AgentTasks } from '@/pages/agents/$agentId/tasks/View'
 import { View as AgentState } from '@/pages/agents/$agentId/state/View'
 import { View as AgentSettings } from '@/pages/agents/$agentId/settings/View'
 // Profiles, values, and modules are read-only in the UI: they are managed as
-// code in a git source and reconciled by the controlplane. Only list views.
+// code in a git source and reconciled by the controlplane. A list view + a
+// full-page detail view each.
 import { View as ProfilesView } from '@/pages/profiles/View'
+import { View as ProfileDetailView } from '@/pages/profiles/Detail'
 import { View as ValuesView } from '@/pages/values/View'
+import { View as ValueDetailView } from '@/pages/values/Detail'
 import { View as ModulesView } from '@/pages/modules/View'
+import { View as ModuleDetailView } from '@/pages/modules/Detail'
 import { Layout as AutomationLayout } from '@/pages/automation/Layout'
 import { View as ReactorsView } from '@/pages/reactors/View'
+import { View as ReactorDetailView } from '@/pages/reactors/Detail'
 import { View as OrchestrationsView } from '@/pages/orchestrations/View'
+import { View as OrchestrationDetailView } from '@/pages/orchestrations/Detail'
 import { View as OrchestrationRunsView } from '@/pages/orchestration-runs/View'
 import { View as OrchestrationRunDetailView } from '@/pages/orchestration-runs/Detail'
 import { View as SchedulesView } from '@/pages/schedules/View'
+import { View as ScheduleDetailView } from '@/pages/schedules/Detail'
 import { View as EventsView } from '@/pages/events/View'
 import { View as FilesView } from '@/pages/files/View'
+import { View as SourceView } from '@/pages/source/View'
 import { View as AccessOrganisationView } from '@/pages/access/organisation/View'
-import { View as AccessTeamsView } from '@/pages/access/teams/View'
 import { View as AccessUsersView } from '@/pages/access/users/View'
 import { View as AccountView } from '@/pages/account/View'
 import { View as InviteView } from '@/pages/invite/View'
@@ -124,15 +131,47 @@ const profilesRoute = createRoute({
   path: '/profiles',
   component: ProfilesView,
 })
+const profileDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/profiles/$profileId',
+  component: ProfileDetailView,
+})
 const valuesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/values',
   component: ValuesView,
 })
+const valueDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/values/$valueId',
+  component: ValueDetailView,
+})
 const modulesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/modules',
   component: ModulesView,
+})
+const moduleDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/modules/$moduleId',
+  component: ModuleDetailView,
+})
+// Automation entities keep their list under the /automation tab hub, but each
+// opens its own standalone full-page detail (like agents / orchestration runs).
+const reactorDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/reactors/$reactorId',
+  component: ReactorDetailView,
+})
+const orchestrationDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/orchestrations/$orchestrationId',
+  component: OrchestrationDetailView,
+})
+const scheduleDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/schedules/$scheduleId',
+  component: ScheduleDetailView,
 })
 // Reactors, orchestrations, and schedules share one "automation" hub with tabs,
 // mirroring that they are one runtime-behaviour section declared in git.
@@ -171,6 +210,11 @@ const orchestrationRunDetailRoute = createRoute({
   path: '/orchestration-runs/$runId',
   component: OrchestrationRunDetailView,
 })
+const sourceRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/source',
+  component: SourceView,
+})
 const filesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/files',
@@ -180,15 +224,6 @@ const accessOrganisationRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/access/organisation',
   component: AccessOrganisationView,
-})
-const accessTeamsRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/access/teams',
-  component: AccessTeamsView,
-  // `?team=<id>` (e.g. from an agent's team badge) opens and highlights that team.
-  validateSearch: (search: Record<string, unknown>): { team?: string } => ({
-    team: typeof search.team === 'string' ? search.team : undefined,
-  }),
 })
 const accessUsersRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -233,8 +268,14 @@ const routeTree = rootRoute.addChildren([
       agentSettingsRoute,
     ]),
     profilesRoute,
+    profileDetailRoute,
     valuesRoute,
+    valueDetailRoute,
     modulesRoute,
+    moduleDetailRoute,
+    reactorDetailRoute,
+    orchestrationDetailRoute,
+    scheduleDetailRoute,
     automationRoute.addChildren([
       automationReactorsRoute,
       automationOrchestrationsRoute,
@@ -243,9 +284,9 @@ const routeTree = rootRoute.addChildren([
     orchestrationRunsRoute,
     orchestrationRunDetailRoute,
     eventsRoute,
+    sourceRoute,
     filesRoute,
     accessOrganisationRoute,
-    accessTeamsRoute,
     accessUsersRoute,
     accountRoute,
     settingsRoute,

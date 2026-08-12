@@ -54,7 +54,7 @@ func TestBeaconServiceTransition(t *testing.T) {
 
 func TestBeaconDiskTransition(t *testing.T) {
 
-	beacon := types.Beacon{Name: "d", Type: "disk", Mountpoint: "/", Threshold: 90}
+	beacon := types.Beacon{Name: "d", Type: "disk", MountPoint: "/", Threshold: 90}
 	state := &beaconState{}
 
 	// Baseline below threshold: no event.

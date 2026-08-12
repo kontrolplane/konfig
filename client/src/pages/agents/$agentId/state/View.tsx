@@ -17,16 +17,16 @@ import {
   Terminal,
   Users,
 } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { AgentDryRunDialog } from '@/components/AgentDryRunDialog'
 import { DateTooltip } from '@/components/DateTooltip'
 import { cn } from '@/lib/utils'
 import type { ResourceOutcome, ResourceSource } from '@/lib/api/types'
-import { useAgentId, useAgentState } from '../agent'
+import { highlightCode, type CodeLanguage } from '@/lib/highlight'
+import { useAgentState } from '../agent'
 
 // One item in a compact resource list: a name, an optional detail (a path), the
 // layer it was inherited from, the outcome of the last converge, summary chips,
@@ -38,6 +38,10 @@ interface Row {
   outcome?: ResourceOutcome
   badges: string[]
   body?: string
+  // Highlights the body with the shared tokeniser, the same one the docs and the
+  // config documents use. Omit it for bodies that are a bare url or path, where
+  // colouring adds nothing.
+  language?: CodeLanguage
 }
 
 // How each converge outcome is labelled and coloured. "managed" is the wire
@@ -45,10 +49,22 @@ interface Row {
 // steady state, so it is green. "applied" (a change this run) is blue to stand
 // out as activity; failures red, skips amber.
 const OUTCOME: Record<ResourceOutcome, { label: string; className: string; Icon: LucideIcon }> = {
-  unchanged: { label: 'managed', className: 'bg-green-500/10 text-green-600 dark:text-green-500', Icon: CircleCheck },
-  applied: { label: 'applied', className: 'bg-blue-500/10 text-blue-600 dark:text-blue-500', Icon: CircleDot },
+  unchanged: {
+    label: 'managed',
+    className: 'bg-green-500/10 text-green-600 dark:text-green-500',
+    Icon: CircleCheck,
+  },
+  applied: {
+    label: 'applied',
+    className: 'bg-blue-500/10 text-blue-600 dark:text-blue-500',
+    Icon: CircleDot,
+  },
   failed: { label: 'failed', className: 'bg-destructive/10 text-destructive', Icon: CircleX },
-  skipped: { label: 'skipped', className: 'bg-amber-500/10 text-amber-600 dark:text-amber-500', Icon: CircleSlash },
+  skipped: {
+    label: 'skipped',
+    className: 'bg-amber-500/10 text-amber-600 dark:text-amber-500',
+    Icon: CircleSlash,
+  },
 }
 
 // A coloured badge for a resource's converge outcome. With a count it reads
@@ -106,54 +122,77 @@ function SourcePill({ source }: { source?: ResourceSource }) {
 function RowSection({ icon, label, rows }: { icon: ReactNode; label: string; rows: Row[] }) {
   if (rows.length === 0) return null
   return (
-    <section className="space-y-2">
+    <section className="space-y-3">
       <h2 className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
         {icon} {label}
         <span className="text-muted-foreground/60">{rows.length}</span>
       </h2>
-      <Card className="gap-0 divide-y divide-border overflow-hidden p-0">
-        {rows.map((row) => (
-          <div key={row.name}>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3">
-              <span className="font-mono text-sm font-medium">{row.name}</span>
-              {row.detail && <code className="text-xs text-muted-foreground">{row.detail}</code>}
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                {row.badges.map((b) => (
-                  <Badge key={b} variant="secondary" className="font-mono font-normal">
-                    {b}
-                  </Badge>
-                ))}
-                <SourcePill source={row.source} />
-                <OutcomeBadge outcome={row.outcome} />
+      {/* Grid on the card, each row a subgrid: the name column flexes while the
+          source and outcome columns share tracks across every row, so provenance
+          and status line up into scannable columns down the list. */}
+      <Card className="overflow-hidden p-0">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto]">
+          {rows.map((row, i) => (
+            <Fragment key={row.name}>
+              <div
+                className={cn(
+                  'col-span-full grid grid-cols-subgrid items-center gap-x-3 px-4 py-3',
+                  i > 0 && 'border-t border-border',
+                )}
+              >
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+                  <span className="font-mono text-sm text-foreground">{row.name}</span>
+                  {row.detail && (
+                    <span className="font-mono text-sm text-muted-foreground">{row.detail}</span>
+                  )}
+                  {row.badges.length > 0 && (
+                    <span className="font-mono text-xs text-muted-foreground">
+                      {row.badges.join('  ·  ')}
+                    </span>
+                  )}
+                </div>
+                {/* Wrapper cells keep source/status in their columns even when one
+                    is absent (an empty cell still occupies its track), and push
+                    the pill to the end of it, so both columns end on one edge
+                    down the whole page however long a label happens to be. */}
+                <div className="flex justify-end">
+                  <SourcePill source={row.source} />
+                </div>
+                <div className="flex justify-end">
+                  <OutcomeBadge outcome={row.outcome} />
+                </div>
               </div>
-            </div>
-            {row.body && (
-              <pre className="overflow-x-auto border-t border-border bg-muted/30 px-4 py-3 font-mono text-xs">
-                {row.body}
-              </pre>
-            )}
-          </div>
-        ))}
+              {row.body && (
+                <pre className="col-span-full overflow-x-auto border-t border-border bg-muted/30 px-4 py-3 font-mono text-xs">
+                  {row.language ? (
+                    <code
+                      className={`language-${row.language}`}
+                      dangerouslySetInnerHTML={{ __html: highlightCode(row.body) }}
+                    />
+                  ) : (
+                    row.body
+                  )}
+                </pre>
+              )}
+            </Fragment>
+          ))}
+        </div>
       </Card>
     </section>
   )
 }
 
 export function View() {
-  const agentId = useAgentId()
   const { data: state, isLoading } = useAgentState()
 
   const header = (
-    <div className="mb-4 flex items-start justify-between gap-4">
-      <div className="space-y-1">
-        <h2 className="text-sm font-medium text-muted-foreground">desired state</h2>
-        <p className="text-xs text-muted-foreground">
-          the merged result of every profile matching this agent plus its manual apply, rendered
-          with matched values. the agent reconverges to exactly this on a schedule, so nothing
-          changes once it matches.
-        </p>
-      </div>
-      <AgentDryRunDialog agentId={agentId} />
+    <div className="mb-4 space-y-1">
+      <h2 className="text-sm font-medium text-muted-foreground">desired state</h2>
+      <p className="text-xs text-muted-foreground">
+        the merged result of every profile matching this agent plus its manual apply, rendered with
+        matched values. the agent reconverges to exactly this on a schedule, so nothing changes once
+        it matches.
+      </p>
     </div>
   )
 
@@ -310,6 +349,7 @@ export function View() {
             outcome: outcomeOf(`file.${f.name}`),
             badges: chips([f.owner, f.group].filter(Boolean).join(':') || undefined, f.mode),
             body: f.content || undefined,
+            language: 'conf',
           }))}
         />
 
@@ -342,8 +382,13 @@ export function View() {
             name: c.name,
             source: sourceOf(`cmd.${c.name}`),
             outcome: outcomeOf(`cmd.${c.name}`),
-            badges: chips(c.creates && `creates ${c.creates}`, c.unless && 'unless', c.onlyif && 'onlyif'),
+            badges: chips(
+              c.creates && `creates ${c.creates}`,
+              c.unless && 'unless',
+              c.onlyif && 'onlyif',
+            ),
             body: c.run,
+            language: 'bash',
           }))}
         />
 
@@ -378,6 +423,7 @@ export function View() {
             outcome: outcomeOf(`cron.${c.name}`),
             badges: chips(c.ensure, c.schedule, c.user),
             body: c.command,
+            language: 'bash',
           }))}
         />
 
@@ -449,6 +495,7 @@ export function View() {
             outcome: outcomeOf(`line_in_file.${l.name}`),
             badges: chips(l.ensure),
             body: l.line,
+            language: 'conf',
           }))}
         />
 
@@ -462,6 +509,7 @@ export function View() {
             outcome: outcomeOf(`block_in_file.${b.name}`),
             badges: chips(b.ensure),
             body: b.block,
+            language: 'conf',
           }))}
         />
       </div>

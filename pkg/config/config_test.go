@@ -108,7 +108,7 @@ file "motd" {
 func TestParseHCLCommand(t *testing.T) {
 
 	document := []byte(`
-cmd "bootstrap" {
+command "bootstrap" {
   run     = "/opt/bootstrap.sh"
   creates = "/opt/.bootstrapped"
   unless  = "test -f /opt/skip"
@@ -172,9 +172,9 @@ cron "backup" {
 }
 
 git "app" {
-  repo = "https://example.com/app.git"
+  repository = "https://example.com/app.git"
   path = "/opt/app"
-  rev  = "main"
+  revision = "main"
 }
 
 archive "release" {
@@ -190,7 +190,7 @@ sysctl "net.ipv4.ip_forward" {
 
 mount "/mnt/data" {
   device = "/dev/sdb1"
-  fstype = "ext4"
+  fs_type = "ext4"
 }
 
 kernel_module "br_netfilter" {}
@@ -229,7 +229,7 @@ block_in_file "sshd" {
 	if len(state.Crons) != 1 || state.Crons[0].Schedule != "0 3 * * *" || state.Crons[0].Command != "/opt/backup.sh" {
 		t.Errorf("unexpected crons: %+v", state.Crons)
 	}
-	if len(state.Gits) != 1 || state.Gits[0].Rev != "main" {
+	if len(state.Gits) != 1 || state.Gits[0].Revision != "main" {
 		t.Errorf("unexpected gits: %+v", state.Gits)
 	}
 	if len(state.Archives) != 1 || state.Archives[0].Sha256 != "deadbeef" || state.Archives[0].Creates != "/opt/app/VERSION" {
@@ -267,7 +267,7 @@ func TestParseValidation(t *testing.T) {
 		"beacon file no path":   `beacon "b" { type = "file" }`,
 		"beacon svc no service": `beacon "b" { type = "service" }`,
 		"beacon disk no mount":  `beacon "b" { type = "disk" threshold = 90 }`,
-		"beacon disk bad thr":   `beacon "b" { type = "disk" mountpoint = "/" threshold = 0 }`,
+		"beacon disk bad thr":   `beacon "b" { type = "disk" mount_point = "/" threshold = 0 }`,
 	}
 
 	for name, document := range cases {
@@ -293,7 +293,7 @@ beacon "config-changed" {
 
 beacon "root-disk" {
   type       = "disk"
-  mountpoint = "/"
+  mount_point = "/"
   threshold  = 90
 }
 `)
@@ -315,7 +315,7 @@ beacon "root-disk" {
 		t.Errorf("unexpected service beacon: %+v", service)
 	}
 	disk := state.Beacons[2]
-	if disk.Type != "disk" || disk.Mountpoint != "/" || disk.Threshold != 90 {
+	if disk.Type != "disk" || disk.MountPoint != "/" || disk.Threshold != 90 {
 		t.Errorf("unexpected disk beacon: %+v", disk)
 	}
 }

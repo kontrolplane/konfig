@@ -37,7 +37,7 @@ func TestApplyGit(t *testing.T) {
 	git("commit", "-q", "-m", "initial")
 
 	dest := filepath.Join(t.TempDir(), "checkout")
-	resource := types.Git{Name: "app", Repo: source, Path: dest}
+	resource := types.Git{Name: "app", Repository: source, Path: dest}
 
 	changed, message, err := applyGitResource(resource, false)
 	if err != nil || !changed {

@@ -1,9 +1,22 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { CalendarClock } from 'lucide-react'
-import { type Schedule } from '@/lib/api/types'
 import { schedulesQuery } from '@/lib/queries/schedules'
+import { scheduleTarget } from '@/lib/schedule'
+import { orchestrationsQuery } from '@/lib/queries/orchestrations'
+import { DateTooltip } from '@/components/DateTooltip'
+import {
+  ListCard,
+  ListEmpty,
+  ListLoading,
+  ListNoMatches,
+  ListSearch,
+  RowChevron,
+  RowFill,
+  RowLink,
+  RowName,
+} from '@/components/List'
 import { Badge } from '@/components/ui/badge'
-import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
   TableBody,
@@ -13,73 +26,86 @@ import {
   TableRow,
 } from '@/components/ui/table'
 
-// lastRun renders a schedule's last run time, or 'never' if it has not run yet.
-function lastRun(schedule: Schedule): string {
-  return schedule.last_run_at ? new Date(schedule.last_run_at).toLocaleString() : 'never'
-}
+const COLUMNS = 6
 
 export function View() {
+  const [search, setSearch] = useState('')
   const { data: schedules, isLoading } = useQuery(schedulesQuery())
+  const { data: orchestrations } = useQuery(orchestrationsQuery())
+
+  const query = search.trim().toLowerCase()
+  const all = schedules ?? []
+  const shown = all.filter(
+    (s) =>
+      query === '' ||
+      s.name.toLowerCase().includes(query) ||
+      s.cron.toLowerCase().includes(query) ||
+      scheduleTarget(s, orchestrations).toLowerCase().includes(query),
+  )
 
   return (
     <div>
-      <div className="overflow-hidden rounded-xl border bg-card">
+      {all.length > 0 && (
+        <ListSearch value={search} onChange={setSearch} placeholder="search schedules" />
+      )}
+
+      <ListCard>
         <Table>
           <TableHeader>
-            <TableRow className="hover:bg-transparent border-b border-border">
+            <TableRow className="border-b border-border hover:bg-transparent">
               <TableHead>name</TableHead>
               <TableHead>cron</TableHead>
               <TableHead>kind</TableHead>
+              <TableHead>target</TableHead>
               <TableHead>last run</TableHead>
+              <TableHead className="w-10" />
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading &&
-              Array.from({ length: 3 }).map((_, i) => (
-                <TableRow key={i} className="hover:bg-transparent">
-                  <TableCell colSpan={4} className="px-4">
-                    <Skeleton className="h-5 w-full" />
-                  </TableCell>
-                </TableRow>
-              ))}
+            {isLoading && <ListLoading colSpan={COLUMNS} />}
 
-            {!isLoading && (!schedules || schedules.length === 0) && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={4} className="px-4 py-12">
-                  <div className="flex flex-col items-center gap-3 text-center">
-                    <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                      <CalendarClock className="size-5" />
-                    </div>
-                    <div className="space-y-1">
-                      <p className="font-medium">no schedules yet</p>
-                      <p className="text-sm text-muted-foreground">
-                        declare schedules in your config repo's konfig.hcl; the controlplane
-                        syncs them here.
-                      </p>
-                    </div>
-                  </div>
-                </TableCell>
-              </TableRow>
+            {!isLoading && all.length === 0 && (
+              <ListEmpty
+                colSpan={COLUMNS}
+                icon={CalendarClock}
+                title="no schedules yet"
+                hint="declare schedules in your config repo's konfig.hcl; the controlplane syncs them here."
+              />
             )}
 
-            {!isLoading &&
-              schedules?.map((schedule) => (
-                <TableRow key={schedule.id}>
-                  <TableCell className="px-4 py-3 font-medium">{schedule.name}</TableCell>
-                  <TableCell className="px-4 py-3">
-                    <code className="text-xs text-muted-foreground">{schedule.cron}</code>
-                  </TableCell>
-                  <TableCell className="px-4 py-3">
-                    <Badge variant="secondary">{schedule.kind}</Badge>
-                  </TableCell>
-                  <TableCell className="px-4 py-3 text-muted-foreground">
-                    <span className="font-mono text-xs">{lastRun(schedule)}</span>
-                  </TableCell>
-                </TableRow>
-              ))}
+            {!isLoading && all.length > 0 && shown.length === 0 && (
+              <ListNoMatches colSpan={COLUMNS} label="schedules" />
+            )}
+
+            {shown.map((schedule) => (
+              <RowLink
+                key={schedule.id}
+                to="/schedules/$scheduleId"
+                params={{ scheduleId: schedule.id }}
+              >
+                <RowName to="/schedules/$scheduleId" params={{ scheduleId: schedule.id }}>
+                  {schedule.name}
+                </RowName>
+                <TableCell>
+                  <code className="text-xs text-muted-foreground">{schedule.cron}</code>
+                </TableCell>
+                <TableCell>
+                  <Badge variant="secondary">{schedule.kind}</Badge>
+                </TableCell>
+                <RowFill>
+                  <code className="text-xs text-muted-foreground">
+                    {scheduleTarget(schedule, orchestrations) || '—'}
+                  </code>
+                </RowFill>
+                <TableCell className="text-muted-foreground">
+                  {schedule.last_run_at ? <DateTooltip date={schedule.last_run_at} /> : 'never'}
+                </TableCell>
+                <RowChevron />
+              </RowLink>
+            ))}
           </TableBody>
         </Table>
-      </div>
+      </ListCard>
     </div>
   )
 }

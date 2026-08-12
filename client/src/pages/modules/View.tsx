@@ -1,7 +1,21 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Blocks } from 'lucide-react'
+import { Package } from 'lucide-react'
 import { modulesQuery } from '@/lib/queries/modules'
-import { Skeleton } from '@/components/ui/skeleton'
+import { profilesQuery } from '@/lib/queries/profiles'
+import { PageHeader } from '@/components/PageHeader'
+import { DateTooltip } from '@/components/DateTooltip'
+import {
+  ListCard,
+  ListEmpty,
+  ListLoading,
+  ListNoMatches,
+  ListSearch,
+  RowChevron,
+  RowFill,
+  RowLink,
+  RowName,
+} from '@/components/List'
 import {
   Table,
   TableBody,
@@ -11,65 +25,105 @@ import {
   TableRow,
 } from '@/components/ui/table'
 
+const COLUMNS = 6
+
 export function View() {
+  const [search, setSearch] = useState('')
   const { data: modules, isLoading } = useQuery(modulesQuery())
+  const { data: profiles } = useQuery(profilesQuery())
+
+  // How many profiles include each module, by name — the fastest way to spot a
+  // module nothing uses.
+  const usage = new Map<string, number>()
+  for (const profile of profiles ?? []) {
+    for (const include of profile.includes ?? []) {
+      usage.set(include.module, (usage.get(include.module) ?? 0) + 1)
+    }
+  }
+
+  const query = search.trim().toLowerCase()
+  const all = modules ?? []
+  const shown = all.filter(
+    (m) =>
+      query === '' ||
+      m.name.toLowerCase().includes(query) ||
+      (m.parameters ?? []).some((p) => p.name.toLowerCase().includes(query)),
+  )
 
   return (
     <div>
-      <div className="mb-4 flex items-center justify-between">
-        <h1 className="text-xl font-semibold">modules</h1>
-        <p className="text-sm text-muted-foreground">managed in your git source</p>
-      </div>
+      <PageHeader
+        title="modules"
+        count={all.length}
+        description="reusable, parameterized config bundles included into profiles. managed as code in your git source."
+      />
 
-      <div className="overflow-hidden rounded-xl border bg-card">
+      {all.length > 0 && (
+        <ListSearch
+          value={search}
+          onChange={setSearch}
+          placeholder="search modules by name or parameter"
+        />
+      )}
+
+      <ListCard>
         <Table>
           <TableHeader>
-            <TableRow className="hover:bg-transparent border-b border-border">
+            <TableRow className="border-b border-border hover:bg-transparent">
               <TableHead>name</TableHead>
               <TableHead>parameters</TableHead>
+              <TableHead className="text-right">required</TableHead>
+              <TableHead className="text-right">used by</TableHead>
+              <TableHead>updated</TableHead>
+              <TableHead className="w-10" />
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading &&
-              Array.from({ length: 3 }).map((_, i) => (
-                <TableRow key={i} className="hover:bg-transparent">
-                  <TableCell colSpan={2} className="px-4">
-                    <Skeleton className="h-5 w-full" />
-                  </TableCell>
-                </TableRow>
-              ))}
+            {isLoading && <ListLoading colSpan={COLUMNS} />}
 
-            {!isLoading && (!modules || modules.length === 0) && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={2} className="px-4 py-12">
-                  <div className="flex flex-col items-center gap-3 text-center">
-                    <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                      <Blocks className="size-5" />
-                    </div>
-                    <div className="space-y-1">
-                      <p className="font-medium">no modules yet</p>
-                      <p className="text-sm text-muted-foreground">
-                        declare modules in your config repo's konfig.hcl; the controlplane
-                        syncs them here.
-                      </p>
-                    </div>
-                  </div>
-                </TableCell>
-              </TableRow>
+            {!isLoading && all.length === 0 && (
+              <ListEmpty
+                colSpan={COLUMNS}
+                icon={Package}
+                title="no modules yet"
+                hint="declare modules in your config repo's konfig.hcl; the controlplane syncs them here."
+              />
             )}
 
-            {!isLoading &&
-              modules?.map((f) => (
-                <TableRow key={f.id}>
-                  <TableCell className="px-4 py-3 font-medium">{f.name}</TableCell>
-                  <TableCell className="px-4 py-3 text-muted-foreground">
-                    {(f.parameters ?? []).length}
+            {!isLoading && all.length > 0 && shown.length === 0 && (
+              <ListNoMatches colSpan={COLUMNS} label="modules" />
+            )}
+
+            {shown.map((m) => {
+              const params = m.parameters ?? []
+              const required = params.filter((p) => p.default == null).length
+              const used = usage.get(m.name) ?? 0
+              return (
+                <RowLink key={m.id} to="/modules/$moduleId" params={{ moduleId: m.id }}>
+                  <RowName to="/modules/$moduleId" params={{ moduleId: m.id }}>
+                    <span className="font-mono text-[13px]">{m.name}</span>
+                  </RowName>
+                  <RowFill>
+                    <code className="text-xs text-muted-foreground">
+                      {params.length === 0 ? '—' : params.map((p) => p.name).join(', ')}
+                    </code>
+                  </RowFill>
+                  <TableCell className="text-right tabular-nums text-muted-foreground">
+                    {required}
                   </TableCell>
-                </TableRow>
-              ))}
+                  <TableCell className="text-right tabular-nums text-muted-foreground">
+                    {profiles ? used : '—'}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">
+                    <DateTooltip date={m.updated_at} />
+                  </TableCell>
+                  <RowChevron />
+                </RowLink>
+              )
+            })}
           </TableBody>
         </Table>
-      </div>
+      </ListCard>
     </div>
   )
 }

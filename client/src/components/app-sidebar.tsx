@@ -1,19 +1,18 @@
 import * as React from 'react'
 import { Link, useLocation } from '@tanstack/react-router'
 import {
-  BlocksIcon,
+  ActivityIcon,
   BookOpenIcon,
+  BracesIcon,
   Building2Icon,
-  DatabaseIcon,
-  FilesIcon,
+  FileBracesCornerIcon,
+  FolderGit2Icon,
+  LayersIcon,
   LayoutPanelLeftIcon,
-  RadioIcon,
-  ScaleIcon,
-  ScrollTextIcon,
+  PackageIcon,
   ServerIcon,
   SettingsIcon,
   UserIcon,
-  UsersRoundIcon,
   WorkflowIcon,
 } from 'lucide-react'
 
@@ -35,24 +34,23 @@ import {
 const overview = [{ title: 'dashboard', to: '/', icon: LayoutPanelLeftIcon }] as const
 const fleet = [
   { title: 'agents', to: '/agents', icon: ServerIcon },
-  { title: 'events', to: '/events', icon: RadioIcon },
+  { title: 'events', to: '/events', icon: ActivityIcon },
 ] as const
 const configuration = [
-  { title: 'profiles', to: '/profiles', icon: ScrollTextIcon },
-  { title: 'values', to: '/values', icon: DatabaseIcon },
-  { title: 'modules', to: '/modules', icon: BlocksIcon },
-  { title: 'files', to: '/files', icon: FilesIcon },
+  { title: 'source', to: '/source', icon: FolderGit2Icon },
+  { title: 'profiles', to: '/profiles', icon: LayersIcon },
+  { title: 'values', to: '/values', icon: BracesIcon },
+  { title: 'modules', to: '/modules', icon: PackageIcon },
+  { title: 'files', to: '/files', icon: FileBracesCornerIcon },
   { title: 'automation', to: '/automation', icon: WorkflowIcon },
 ] as const
 const access = [
   { title: 'organisation', to: '/access/organisation', icon: Building2Icon },
-  { title: 'teams', to: '/access/teams', icon: UsersRoundIcon },
   { title: 'users', to: '/access/users', icon: UserIcon },
 ] as const
 const secondary = [
   { title: 'settings', to: '/settings', icon: SettingsIcon },
   { title: 'documentation', to: '/documentation', icon: BookOpenIcon },
-  { title: 'terms & privacy', to: '/legal', icon: ScaleIcon },
 ] as const
 
 function NavList({
@@ -70,6 +68,7 @@ function NavList({
             asChild
             isActive={item.to === '/' ? pathname === '/' : pathname.startsWith(item.to)}
             tooltip={item.title}
+            className="relative data-active:before:absolute data-active:before:left-0 data-active:before:top-1/2 data-active:before:h-4 data-active:before:w-[3px] data-active:before:-translate-y-1/2 data-active:before:rounded-full data-active:before:bg-sidebar-foreground"
           >
             <Link to={item.to}>
               <item.icon />

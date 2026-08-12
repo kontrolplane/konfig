@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -34,7 +34,7 @@ func GithubLogin(cfg variables.ServerServiceConfiguration) http.HandlerFunc {
 
 		state, err := randomState()
 		if err != nil {
-			log.Printf("generating oauth state failed: %v", err)
+			slog.Error("generating oauth state failed", slog.Any("error", err))
 			http.Error(w, "Something went wrong on our end. Please try again.", http.StatusInternalServerError)
 			return
 		}
@@ -65,7 +65,7 @@ func GithubCallback(cfg variables.ServerServiceConfiguration, db *sql.DB) http.H
 
 		stateCookie, err := r.Cookie(oauthStateCookieName)
 		if err != nil || stateCookie.Value == "" || stateCookie.Value != r.URL.Query().Get("state") {
-			log.Printf("oauth state mismatch")
+			slog.Error("oauth state mismatch")
 			http.Error(w, "Invalid authentication state. Please try signing in again.", http.StatusBadRequest)
 			return
 		}
@@ -82,21 +82,21 @@ func GithubCallback(cfg variables.ServerServiceConfiguration, db *sql.DB) http.H
 
 		token, err := exchangeGithubCode(callCtx, cfg, code)
 		if err != nil {
-			log.Printf("github token exchange failed: %v", err)
+			slog.Error("github token exchange failed", slog.Any("error", err))
 			http.Error(w, "Could not sign in with GitHub. Please try again.", http.StatusBadGateway)
 			return
 		}
 
 		profile, err := fetchGithubProfile(callCtx, token)
 		if err != nil {
-			log.Printf("fetching github profile failed: %v", err)
+			slog.Error("fetching github profile failed", slog.Any("error", err))
 			http.Error(w, "Could not sign in with GitHub. Please try again.", http.StatusBadGateway)
 			return
 		}
 
-		organisationId, userId, err := queries.FindOrCreateOAuthUser(db, "github", profile.id, profile.email, profile.name, profile.avatarURL)
+		organisationId, userId, err := queries.FindOrCreateOAuthUser(db, "github", profile.id, profile.email, profile.name, profile.avatarURL, cfg.AgentEnrolmentToken)
 		if err != nil {
-			log.Printf("provisioning github user failed: %v", err)
+			slog.Error("provisioning github user failed", slog.Any("error", err))
 			http.Error(w, "Something went wrong on our end. Please try again.", http.StatusInternalServerError)
 			return
 		}
@@ -105,14 +105,14 @@ func GithubCallback(cfg variables.ServerServiceConfiguration, db *sql.DB) http.H
 		// user may have edited on a previous session), not just the GitHub profile.
 		user, err := queries.GetUser(db, userId)
 		if err != nil {
-			log.Printf("loading user for token failed: %v", err)
+			slog.Error("loading user for token failed", slog.Any("error", err))
 			http.Error(w, "Something went wrong on our end. Please try again.", http.StatusInternalServerError)
 			return
 		}
 
 		jwtToken, err := issueToken(cfg, userId.String(), organisationId.String(), profile.email, user.FirstName, user.LastName, user.Role)
 		if err != nil {
-			log.Printf("token generation failed: %v", err)
+			slog.Error("token generation failed", slog.Any("error", err))
 			http.Error(w, "Something went wrong on our end. Please try again.", http.StatusInternalServerError)
 			return
 		}
@@ -195,7 +195,7 @@ func fetchGithubProfile(ctx context.Context, token string) (githubProfile, error
 	var profile githubProfile
 
 	var user struct {
-		ID        int64  `json:"id"`
+		Id        int64  `json:"id"`
 		Login     string `json:"login"`
 		Name      string `json:"name"`
 		Email     string `json:"email"`
@@ -206,7 +206,7 @@ func fetchGithubProfile(ctx context.Context, token string) (githubProfile, error
 		return profile, err
 	}
 
-	profile.id = strconv.FormatInt(user.ID, 10)
+	profile.id = strconv.FormatInt(user.Id, 10)
 	profile.name = user.Name
 	if profile.name == "" {
 		profile.name = user.Login

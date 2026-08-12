@@ -7,7 +7,6 @@ import { toast } from 'sonner'
 import { Copy, Search, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { isManager, type Member, type Role, type User } from '@/lib/api/types'
-import { teamKeys, teamsQuery } from '@/lib/queries/teams'
 import { organisationKeys, membersQuery } from '@/lib/queries/organisation'
 import { invitationKeys, invitationsQuery } from '@/lib/queries/invitations'
 import { userQuery } from '@/lib/queries/user'
@@ -53,7 +52,6 @@ function lockReason(target: Member, me: User | undefined, ownerCount: number): s
 const inviteSchema = z.object({
   email: z.string().min(1, 'email is required').email('enter a valid email'),
   role: z.enum(['member', 'admin', 'owner']),
-  team_id: z.string(),
 })
 type InviteValues = z.infer<typeof inviteSchema>
 
@@ -63,7 +61,6 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
   const manager = isManager(me?.role)
 
   const { data: members, isLoading: membersLoading } = useQuery(membersQuery())
-  const { data: teams } = useQuery(teamsQuery())
   const { data: invitations } = useQuery(invitationsQuery(manager))
 
   const [link, setLink] = useState('')
@@ -71,7 +68,7 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
 
   const inviteForm = useForm<InviteValues>({
     resolver: zodResolver(inviteSchema),
-    defaultValues: { email: '', role: 'member', team_id: '' },
+    defaultValues: { email: '', role: 'member' },
     mode: 'onTouched',
   })
 
@@ -80,7 +77,7 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
       api.invitations.create({
         email: values.email,
         role: values.role,
-        team_id: values.team_id || null,
+        team_id: null,
       }),
     onSuccess: (inv) => {
       setLink(inviteLink(inv.token))
@@ -111,7 +108,6 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
     mutationFn: (id: string) => api.organisation.removeMember(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: organisationKeys.members })
-      queryClient.invalidateQueries({ queryKey: teamKeys.all })
       toast.success('member removed')
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : 'could not remove member'),
@@ -166,31 +162,6 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
                       {ROLES.map((r) => (
                         <SelectItem key={r} value={r}>
                           {r}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              />
-            </div>
-            <div className="w-40 space-y-1.5">
-              <Label htmlFor="invite_team">team</Label>
-              <Controller
-                control={inviteForm.control}
-                name="team_id"
-                render={({ field }) => (
-                  <Select
-                    value={field.value || 'none'}
-                    onValueChange={(v) => field.onChange(v === 'none' ? '' : v)}
-                  >
-                    <SelectTrigger id="invite_team" className="w-full">
-                      <SelectValue placeholder="team (optional)" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">no team</SelectItem>
-                      {teams?.map((t) => (
-                        <SelectItem key={t.id} value={t.id}>
-                          {t.name}
                         </SelectItem>
                       ))}
                     </SelectContent>

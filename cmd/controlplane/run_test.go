@@ -77,12 +77,12 @@ func TestBuildJobReport(t *testing.T) {
 
 	// Three agents targeted; only two tasks dispatched so far (e.g. mid-batch),
 	// one of which is still running.
-	job := &types.Job{ID: "job1", Function: "ping", Targets: 3, CreatedAt: time.Now()}
+	job := &types.Job{Id: "job1", Function: "ping", Targets: 3, CreatedAt: time.Now()}
 	store.CreateJob(job)
 
-	store.CreateTask(&types.Task{ID: "t1", AgentID: "a", JobID: "job1", Status: types.TaskStatusCompleted, Result: "pong"})
-	store.CreateTask(&types.Task{ID: "t2", AgentID: "b", JobID: "job1", Status: types.TaskStatusRunning})
-	store.CreateTask(&types.Task{ID: "t3", AgentID: "c", JobID: "other", Status: types.TaskStatusCompleted})
+	store.CreateTask(&types.Task{Id: "t1", AgentId: "a", JobId: "job1", Status: types.TaskStatusCompleted, Result: "pong"})
+	store.CreateTask(&types.Task{Id: "t2", AgentId: "b", JobId: "job1", Status: types.TaskStatusRunning})
+	store.CreateTask(&types.Task{Id: "t3", AgentId: "c", JobId: "other", Status: types.TaskStatusCompleted})
 
 	report, err := cp.buildJobReport(job)
 	if err != nil {

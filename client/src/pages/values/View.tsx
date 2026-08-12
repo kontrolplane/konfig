@@ -1,8 +1,24 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Database } from 'lucide-react'
-import { type Value, type Requirement } from '@/lib/api/types'
+import { Braces } from 'lucide-react'
 import { valuesQuery } from '@/lib/queries/values'
-import { Skeleton } from '@/components/ui/skeleton'
+import { agentsQuery } from '@/lib/queries/agents'
+import { selectorSummary } from '@/lib/selector'
+import { matchedAgents, overriddenKeys } from '@/lib/values'
+import { PageHeader } from '@/components/PageHeader'
+import { DateTooltip } from '@/components/DateTooltip'
+import {
+  ListCard,
+  ListEmpty,
+  ListLoading,
+  ListNoMatches,
+  ListSearch,
+  RowChevron,
+  RowFill,
+  RowLink,
+  RowName,
+} from '@/components/List'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   Table,
   TableBody,
@@ -12,84 +28,186 @@ import {
   TableRow,
 } from '@/components/ui/table'
 
-function requirementSummary(r: Requirement): string {
-  if (r.operator === 'exists') return `${r.fact} exists`
-  if (r.operator === 'in') return `${r.fact} in ${(r.values ?? []).join('|')}`
-  return `${r.fact} ${r.operator} ${r.value ?? ''}`.trim()
-}
+const COLUMNS = 8
 
-// A short human summary of a value's selector for the list row.
-function selectorSummary(value: Value): string {
-  const reqs = value.selector.requirements
-  if (reqs.length === 0) return 'all agents'
-  return reqs.map(requirementSummary).join(', ')
-}
+// How many keys to name before falling back to a count: enough to recognise the
+// set, few enough that the selector column keeps the room to stay readable.
+const KEY_PREVIEW = 2
 
 export function View() {
+  const [search, setSearch] = useState('')
   const { data: values, isLoading } = useQuery(valuesQuery())
+  // The fleet's facts turn "agents" and "overridden" from potential into actual:
+  // both columns then answer what happens today, not what could happen.
+  const { data: agents, isSuccess: fleetKnown } = useQuery(agentsQuery())
+  const fleet = agents ?? []
+
+  const query = search.trim().toLowerCase()
+  const all = values ?? []
+  const shown = all.filter(
+    (v) =>
+      query === '' ||
+      v.name.toLowerCase().includes(query) ||
+      selectorSummary(v.selector).toLowerCase().includes(query) ||
+      Object.keys(v.data ?? {}).some((k) => k.toLowerCase().includes(query)),
+  )
 
   return (
     <div>
-      <div className="mb-4 flex items-center justify-between">
-        <h1 className="text-xl font-semibold">values</h1>
-        <p className="text-sm text-muted-foreground">managed in your git source</p>
-      </div>
+      <PageHeader
+        title="values"
+        count={all.length}
+        description={
+          <>
+            key/value data merged onto matching agents, highest priority winning each key. read by
+            config templates as <code className="whitespace-nowrap text-xs">value.&lt;key&gt;</code>{' '}
+            and managed as code in your git source.
+          </>
+        }
+      />
 
-      <div className="overflow-hidden rounded-xl border bg-card">
+      {all.length > 0 && (
+        <ListSearch
+          value={search}
+          onChange={setSearch}
+          placeholder="search values by name or key"
+        />
+      )}
+
+      <ListCard>
         <Table>
           <TableHeader>
-            <TableRow className="hover:bg-transparent border-b border-border">
+            <TableRow className="border-b border-border hover:bg-transparent">
               <TableHead>name</TableHead>
-              <TableHead>selector</TableHead>
-              <TableHead>priority</TableHead>
               <TableHead>keys</TableHead>
+              <TableHead>selector</TableHead>
+              <TableHead className="text-right">agents</TableHead>
+              <TableHead className="text-right">priority</TableHead>
+              <TableHead className="text-right">overridden</TableHead>
+              <TableHead>updated</TableHead>
+              <TableHead className="w-10" />
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading &&
-              Array.from({ length: 3 }).map((_, i) => (
-                <TableRow key={i} className="hover:bg-transparent">
-                  <TableCell colSpan={4} className="px-4">
-                    <Skeleton className="h-5 w-full" />
-                  </TableCell>
-                </TableRow>
-              ))}
+            {isLoading && <ListLoading colSpan={COLUMNS} />}
 
-            {!isLoading && (!values || values.length === 0) && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={4} className="px-4 py-12">
-                  <div className="flex flex-col items-center gap-3 text-center">
-                    <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                      <Database className="size-5" />
-                    </div>
-                    <div className="space-y-1">
-                      <p className="font-medium">no values yet</p>
-                      <p className="text-sm text-muted-foreground">
-                        declare values in your config repo's konfig.hcl; the controlplane
-                        syncs them here.
-                      </p>
-                    </div>
-                  </div>
-                </TableCell>
-              </TableRow>
+            {!isLoading && all.length === 0 && (
+              <ListEmpty
+                colSpan={COLUMNS}
+                icon={Braces}
+                title="no values yet"
+                hint="declare values in your config repo's konfig.hcl; the controlplane syncs them here."
+              />
             )}
 
-            {!isLoading &&
-              values?.map((p) => (
-                <TableRow key={p.id}>
-                  <TableCell className="px-4 py-3 font-medium">{p.name}</TableCell>
-                  <TableCell className="px-4 py-3 text-muted-foreground">
-                    <code className="text-xs">{selectorSummary(p)}</code>
+            {!isLoading && all.length > 0 && shown.length === 0 && (
+              <ListNoMatches colSpan={COLUMNS} label="values" />
+            )}
+
+            {shown.map((v) => {
+              const keys = Object.keys(v.data ?? {}).sort((a, b) => a.localeCompare(b))
+              const overridden = overriddenKeys(v, all, fleet)
+              const matched = matchedAgents(v, fleet)
+              return (
+                <RowLink key={v.id} to="/values/$valueId" params={{ valueId: v.id }}>
+                  <RowName to="/values/$valueId" params={{ valueId: v.id }}>
+                    {v.name}
+                  </RowName>
+                  {/* Sized to its content, so the preview never clips a key
+                      mid-word and the "+N" always accounts for exactly what is
+                      hidden; the selector column absorbs the spare width. */}
+                  <TableCell>
+                    {keys.length === 0 ? (
+                      <span className="text-muted-foreground/40">—</span>
+                    ) : (
+                      <span className="flex items-baseline gap-1.5">
+                        <code className="text-xs text-muted-foreground">
+                          {keys.slice(0, KEY_PREVIEW).join(', ')}
+                        </code>
+                        {keys.length > KEY_PREVIEW && (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span
+                                tabIndex={0}
+                                className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground/60 underline decoration-dotted"
+                              >
+                                +{keys.length - KEY_PREVIEW}
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              <span className="font-mono text-xs">
+                                {keys.slice(KEY_PREVIEW).join(', ')}
+                              </span>
+                            </TooltipContent>
+                          </Tooltip>
+                        )}
+                      </span>
+                    )}
                   </TableCell>
-                  <TableCell className="px-4 py-3 text-muted-foreground">{p.priority}</TableCell>
-                  <TableCell className="px-4 py-3 text-muted-foreground">
-                    {Object.keys(p.data ?? {}).length}
+                  <RowFill>
+                    <code
+                      className="text-xs text-muted-foreground"
+                      title={selectorSummary(v.selector)}
+                    >
+                      {selectorSummary(v.selector)}
+                    </code>
+                  </RowFill>
+                  {/* Agents the selector matches right now: a set matching none is
+                      config that reaches no machine. */}
+                  <TableCell className="text-right tabular-nums text-muted-foreground">
+                    {!fleetKnown ? (
+                      <span className="text-muted-foreground/40">—</span>
+                    ) : matched.length === 0 ? (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span
+                            tabIndex={0}
+                            className="text-foreground/70 underline decoration-dotted"
+                          >
+                            0
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          no agent matches this selector, so these keys reach no machine
+                        </TooltipContent>
+                      </Tooltip>
+                    ) : (
+                      matched.length
+                    )}
                   </TableCell>
-                </TableRow>
-              ))}
+                  <TableCell className="text-right tabular-nums text-muted-foreground">
+                    {v.priority}
+                  </TableCell>
+                  {/* Keys another set overrides on an agent both actually match —
+                      the part of this set that never takes effect. */}
+                  <TableCell className="text-right tabular-nums text-muted-foreground">
+                    {overridden.length === 0 ? (
+                      <span className="text-muted-foreground/40">—</span>
+                    ) : (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span tabIndex={0} className="underline decoration-dotted">
+                            {overridden.length}
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          <span className="font-mono text-xs">{overridden.join(', ')}</span>{' '}
+                          {overridden.length === 1 ? 'is' : 'are'} overridden on an agent this set
+                          matches
+                        </TooltipContent>
+                      </Tooltip>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">
+                    <DateTooltip date={v.updated_at} />
+                  </TableCell>
+                  <RowChevron />
+                </RowLink>
+              )
+            })}
           </TableBody>
         </Table>
-      </div>
+      </ListCard>
     </div>
   )
 }

@@ -5,6 +5,7 @@ import { cn, copyToClipboard } from '@/lib/utils'
 import { convergeSummaryQuery } from '@/lib/queries/agents'
 import { DateTooltip } from '@/components/DateTooltip'
 import { StatusBadge } from '@/components/StatusBadge'
+import { AgentDryRunDialog } from '@/components/AgentDryRunDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -70,16 +71,18 @@ export function Layout() {
                 </Badge>
               ) : null,
             )}
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="ml-auto"
-              aria-label="refresh"
-              disabled={fetching}
-              onClick={() => queryClient.invalidateQueries()}
-            >
-              <RefreshCw className={cn('size-4', fetching && 'animate-spin')} />
-            </Button>
+            <div className="ml-auto flex items-center gap-2">
+              <AgentDryRunDialog agentId={agentId} />
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="refresh"
+                disabled={fetching}
+                onClick={() => queryClient.invalidateQueries()}
+              >
+                <RefreshCw className={cn('size-4', fetching && 'animate-spin')} />
+              </Button>
+            </div>
           </div>
           <p className="mb-4 text-sm text-muted-foreground">
             <button
@@ -101,7 +104,7 @@ export function Layout() {
                 params={{ agentId }}
                 activeOptions={{ exact: t.exact }}
                 className="-mb-px inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
-                activeProps={{ className: 'border-foreground text-foreground' }}
+                activeProps={{ className: 'border-foreground font-medium text-foreground' }}
               >
                 {t.label}
                 {t.label === 'state' && notApplied > 0 && (

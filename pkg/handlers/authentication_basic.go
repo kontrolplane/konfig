@@ -3,7 +3,7 @@ package handlers
 import (
 	"crypto/subtle"
 	"database/sql"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -40,23 +40,23 @@ func BasicLogin(cfg variables.ServerServiceConfiguration, db *sql.DB) http.Handl
 
 		// Reuse the OAuth provisioning path with a "basic" provider so a seeded
 		// user lands in its seeded org, and a fresh one gets a personal org.
-		organisationId, userId, err := queries.FindOrCreateOAuthUser(db, "basic", user, user, user, "")
+		organisationId, userId, err := queries.FindOrCreateOAuthUser(db, "basic", user, user, user, "", cfg.AgentEnrolmentToken)
 		if err != nil {
-			log.Printf("provisioning basic-auth user failed: %v", err)
+			slog.Error("provisioning basic-auth user failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
 
 		record, err := queries.GetUser(db, userId)
 		if err != nil {
-			log.Printf("loading user for token failed: %v", err)
+			slog.Error("loading user for token failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
 
 		token, err := issueToken(cfg, userId.String(), organisationId.String(), record.Email, record.FirstName, record.LastName, record.Role)
 		if err != nil {
-			log.Printf("token generation failed: %v", err)
+			slog.Error("token generation failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -71,7 +71,7 @@ func BasicLogin(cfg variables.ServerServiceConfiguration, db *sql.DB) http.Handl
 
 		err = JSON(w, http.StatusOK, map[string]string{"token": token})
 		if err != nil {
-			log.Printf("json encode unsuccessful: %v", err)
+			slog.Error("json encode unsuccessful", slog.Any("error", err))
 		}
 	}
 }

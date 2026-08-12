@@ -3,7 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -27,7 +27,7 @@ func GetMembers(db *sql.DB) http.HandlerFunc {
 
 		members, total, err := queries.GetOrganisationMembers(db, user.OrganisationId, search, page.Limit, page.Offset())
 		if err != nil {
-			log.Printf("fetching organisation members unsuccessful: %v", err)
+			slog.Error("fetching organisation members unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -35,7 +35,7 @@ func GetMembers(db *sql.DB) http.HandlerFunc {
 		response := Paged(members, total, page)
 		err = JSON(w, http.StatusOK, response)
 		if err != nil {
-			log.Printf("json encode unsuccessful: %v", err)
+			slog.Error("json encode unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 		}
 	}
@@ -94,7 +94,7 @@ func UpdateMemberRole(db *sql.DB) http.HandlerFunc {
 
 		err = queries.UpdateMemberRole(db, memberId, actor.OrganisationId, body.Role)
 		if err != nil {
-			log.Printf("updating member role failed: %v", err)
+			slog.Error("updating member role failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -143,7 +143,7 @@ func RemoveMember(db *sql.DB) http.HandlerFunc {
 
 		err = queries.EjectMember(db, actor.OrganisationId, memberId)
 		if err != nil {
-			log.Printf("removing member failed: %v", err)
+			slog.Error("removing member failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}

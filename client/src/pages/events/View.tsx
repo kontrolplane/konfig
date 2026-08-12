@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Radio } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import { useQuery } from '@tanstack/react-query'
+import { Activity, ServerOff } from 'lucide-react'
 import { api } from '@/lib/api'
+import { agentsQuery } from '@/lib/queries/agents'
 import type { FleetEvent } from '@/lib/api/types'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -19,7 +22,7 @@ const MAX_EVENTS = 200
 function summarise(event: FleetEvent): string {
   const data = event.data ?? {}
   const parts: string[] = []
-  for (const key of ['service', 'path', 'mountpoint', 'used_percent', 'status', 'beacon']) {
+  for (const key of ['service', 'path', 'mount_point', 'used_percent', 'status', 'beacon']) {
     if (data[key] !== undefined && data[key] !== '') parts.push(`${key}=${String(data[key])}`)
   }
   return parts.join('  ')
@@ -29,6 +32,12 @@ export function View() {
   const [events, setEvents] = useState<FleetEvent[]>([])
   const [connected, setConnected] = useState(false)
   const sourceRef = useRef<EventSource | null>(null)
+  // Every event on this stream is emitted by an agent, and the stream is scoped
+  // to the caller's organisation. With no agents enrolled here the page is
+  // permanently empty, which is worth saying outright rather than leaving the
+  // operator watching a live-but-silent tail.
+  const { data: agents } = useQuery(agentsQuery())
+  const noAgents = agents !== undefined && agents.length === 0
 
   useEffect(() => {
     // withCredentials sends the Authorization cookie so the stream is org-scoped.
@@ -54,7 +63,7 @@ export function View() {
       <div className="mb-4 flex items-center justify-between">
         <h1 className="text-xl font-semibold">events</h1>
         <Badge variant={connected ? 'default' : 'secondary'} className="gap-1.5">
-          <Radio className="size-3" />
+          <Activity className="size-3" />
           {connected ? 'live' : 'connecting…'}
         </Badge>
       </div>
@@ -72,16 +81,35 @@ export function View() {
           <TableBody>
             {events.length === 0 && (
               <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={4} className="px-4 py-12">
-                  <div className="flex flex-col items-center gap-3 text-center">
+                <TableCell colSpan={4} className="whitespace-normal px-4 py-12">
+                  <div className="mx-auto flex max-w-md flex-col items-center gap-3 text-center">
                     <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                      <Radio className="size-5" />
+                      {noAgents ? (
+                        <ServerOff className="size-5" />
+                      ) : (
+                        <Activity className="size-5" />
+                      )}
                     </div>
                     <div className="space-y-1">
-                      <p className="font-medium">waiting for events</p>
+                      <p className="font-medium">
+                        {noAgents ? 'no agents in this organisation' : 'waiting for events'}
+                      </p>
                       <p className="text-sm text-muted-foreground">
-                        agent lifecycle, job returns, state results, and beacons appear here as they
-                        happen.
+                        {noAgents ? (
+                          <>
+                            every event here comes from an agent. an agent joins this organisation
+                            by enrolling with its{' '}
+                            <Link
+                              to="/access/organisation"
+                              className="underline underline-offset-4 hover:text-foreground"
+                            >
+                              agent token
+                            </Link>
+                            ; one enrolled elsewhere reports to that organisation instead.
+                          </>
+                        ) : (
+                          'agent lifecycle, job returns, state results, and beacons appear here as they happen.'
+                        )}
                       </p>
                     </div>
                   </div>

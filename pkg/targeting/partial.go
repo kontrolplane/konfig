@@ -50,7 +50,7 @@ func connectedResources(changed map[string]bool, resources map[string]resourceIn
 	// and each id it requires/watches/onchanges (and back).
 	adjacency := map[string][]string{}
 	for id, info := range resources {
-		deps := append(append(append([]string{}, info.requisites.Require...), info.requisites.Watch...), info.requisites.Onchanges...)
+		deps := append(append(append([]string{}, info.requisites.Require...), info.requisites.Watch...), info.requisites.OnChanges...)
 		for _, dep := range deps {
 			adjacency[id] = append(adjacency[id], dep)
 			adjacency[dep] = append(adjacency[dep], id)

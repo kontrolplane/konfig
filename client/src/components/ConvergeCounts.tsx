@@ -17,7 +17,9 @@ export function ConvergeCounts({
   }
 
   return (
-    <div className={cn('flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-medium', className)}>
+    <div
+      className={cn('flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-medium', className)}
+    >
       <span
         title={`${summary.applied} applied`}
         className="inline-flex items-center gap-1 text-green-600 dark:text-green-500"

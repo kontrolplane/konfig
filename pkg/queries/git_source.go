@@ -38,7 +38,32 @@ func PutGitSource(db *sql.DB, organisationId uuid.UUID, repo, branch string) err
 	return nil
 }
 
-const gitSourceColumns = `id, organisation_id, repo, branch, webhook_secret, last_sha, last_synced_at, last_error, created_at, updated_at`
+const gitSourceColumns = `id, organisation_id, repo, branch, webhook_secret, github_installation_id, last_sha, last_synced_at, last_error, created_at, updated_at`
+
+// SetGitSourceInstallation records the GitHub App installation for the org's git
+// source, so the sync clones its private repo with an installation token. The
+// git source must already exist (the user sets the repo first, then installs the
+// app); it returns an error when there is none.
+func SetGitSourceInstallation(db *sql.DB, organisationId uuid.UUID, installationId int64) error {
+
+	result, err := db.Exec(
+		`UPDATE git_sources SET github_installation_id = $2, updated_at = CURRENT_TIMESTAMP WHERE organisation_id = $1;`,
+		organisationId, installationId,
+	)
+	if err != nil {
+		return fmt.Errorf("setting git source installation: %w", err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return fmt.Errorf("no git source configured")
+	}
+
+	return nil
+}
 
 // GitSourceByWebhookSecret resolves a webhook capability URL to its git source.
 func GitSourceByWebhookSecret(db *sql.DB, secret string) (types.GitSource, error) {
@@ -131,6 +156,7 @@ func scanGitSource(row rowScanner) (types.GitSource, error) {
 		&source.Repo,
 		&source.Branch,
 		&source.WebhookSecret,
+		&source.GithubInstallationId,
 		&source.LastSha,
 		&source.LastSyncedAt,
 		&source.LastError,

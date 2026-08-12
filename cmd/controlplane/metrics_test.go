@@ -13,9 +13,9 @@ import (
 func TestMetricsHandler(t *testing.T) {
 
 	store := storage.NewMemory()
-	store.CreateAgent(&types.Agent{ID: "a", Status: types.AgentStatusOnline})
-	store.CreateAgent(&types.Agent{ID: "b", Status: types.AgentStatusOnline})
-	store.CreateAgent(&types.Agent{ID: "c", Status: types.AgentStatusOffline})
+	store.CreateAgent(&types.Agent{Id: "a", Status: types.AgentStatusOnline})
+	store.CreateAgent(&types.Agent{Id: "b", Status: types.AgentStatusOnline})
+	store.CreateAgent(&types.Agent{Id: "c", Status: types.AgentStatusOffline})
 
 	cp := NewControlplane(store, nil)
 

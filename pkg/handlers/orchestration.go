@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"database/sql"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -22,7 +22,7 @@ func ListOrchestrations(db *sql.DB) http.HandlerFunc {
 
 		orchestrations, err := queries.ListOrchestrations(db, user.OrganisationId)
 		if err != nil {
-			log.Printf("fetching orchestrations unsuccessful: %v", err)
+			slog.Error("fetching orchestrations unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}

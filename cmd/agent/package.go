@@ -118,6 +118,15 @@ func detectPackageManager() (packageManager, error) {
 	return packageManager{}, fmt.Errorf("no supported package manager found")
 }
 
+// dpkgStatusInstalled reports whether a dpkg-query "${Status}" line means the
+// package is actually installed. dpkg tracks packages it only knows about
+// ("unknown ok not-installed") or has removed but kept config for ("deinstall
+// ok config-files"), and an interrupted install leaves "install ok unpacked" /
+// "half-configured"; only "install ok installed" is fully present.
+func dpkgStatusInstalled(status string) bool {
+	return strings.TrimSpace(status) == "install ok installed"
+}
+
 // packageInstalled reports whether the named package is currently installed.
 func (m packageManager) packageInstalled(name string) (bool, error) {
 
@@ -128,9 +137,13 @@ func (m packageManager) packageInstalled(name string) (bool, error) {
 		return strings.TrimSpace(string(output)) != "", nil
 
 	case "apt-get":
-		// dpkg-query is the reliable installed-state check on Debian hosts.
-		err := exec.Command("dpkg-query", "-W", "-f", "${Status}", name).Run()
-		return err == nil, nil
+		// dpkg-query exits 0 for any package it merely knows about (a package
+		// left in the "un"/config-files state after a removed or interrupted
+		// install still has a status entry), so the exit code alone reports such
+		// packages as installed and konfig never (re)installs them. Check the
+		// actual status instead.
+		output, _ := exec.Command("dpkg-query", "-W", "-f", "${Status}", name).Output()
+		return dpkgStatusInstalled(string(output)), nil
 
 	default:
 		// rpm-based hosts: `rpm -q <pkg>` exits 0 when installed.

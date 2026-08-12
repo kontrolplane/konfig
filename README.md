@@ -29,14 +29,14 @@ Applying this config **converges** each machine: konfig installs what is missing
 
 ## Highlights
 
-- **Declarative resources**. konfig converges each resource idempotently: `file`, `package`, `service`, `cmd`, `user`, `group`, `cron`, `git`, `archive`, `sysctl`, `mount`, `kernel_module`, `line_in_file`, `block_in_file`.
+- **Declarative resources**. konfig converges each resource idempotently: `file`, `package`, `service`, `command`, `user`, `group`, `cron`, `git`, `archive`, `sysctl`, `mount`, `kernel_module`, `line_in_file`, `block_in_file`.
 - **Config as code**. An org points at a [git repo](docs/file-store.md); the controlplane reconciles every agent to match it. [profiles, values, and modules](docs/profiles-values-modules.md) — and [reactors, orchestrations, and schedules](docs/orchestration.md) — are declared in a `konfig.hcl` manifest and managed only in git — one source of truth, PR-reviewed.
 - **Fact-based targeting**. A [profile](docs/profiles-values-modules.md)'s selector applies config to agents by their facts; values and modules keep data and reusable bundles DRY.
 - **Fleet execution**. `konfig run --fact role=edge command '...'` fans out over NATS with streaming results and rolling batches; agentless [SSH hosts](docs/deployment.md#agentless-ssh-hosts) join the same fan-out and converge with no resident agent.
 - **Secrets sealed in git**. [`konfig seal`](docs/secrets.md) encrypts a value to your org's key and prints an `ENC[...]` string safe to commit; the controlplane opens it only while rendering an agent's state, never over the API. External `env://` and `file://` references work too.
 - **File store**. Ship file content by reference (`source = "konfig://..."`); artifacts sync from the repo's `files/` directory.
 - **Events**. A live [event stream](docs/events.md) of fleet activity with optional history replay; beacons and reactors turn a service going down into an automatic re-converge.
-- **Requisites**. `require`, `watch`, and `onchanges` order a converge and trigger change-driven actions like service restarts.
+- **Requisites**. `require`, `watch`, and `on_changes` order a converge and trigger change-driven actions like service restarts.
 - **HCL config**, interpolated with the agent's facts and values (`content = "host ${hostname} in ${value.env}"`).
 - **One controlplane, three ways to use it**: a CLI, an HTTP API, and a web UI.
 
@@ -61,21 +61,41 @@ See [Getting started](docs/getting-started.md) for a full walkthrough.
 konfig is two Go binaries: the **controlplane** and the **agent**. NATS connects them, PostgreSQL stores the controlplane's data, and a React web client sits on top. Each agent holds a single outbound NATS connection, so managed machines need no inbound ports.
 
 ```mermaid
-flowchart LR
+flowchart TD
+  subgraph you["you"]
+    git[("git repo<br/>konfig.hcl")]
+    cli["konfig CLI"]
+    ui["web console"]
+  end
+
   subgraph control["control plane"]
     cp["controlplane"]
     db[("PostgreSQL")]
-    cp --- db
   end
 
-  op["operator<br/>(konfig CLI / curl)"] -->|HTTP API| cp
-  ui["web client"] -->|HTTP API| cp
-  git[("git repo")] -.->|poll sync| cp
+  bus(("NATS"))
 
-  cp <-->|NATS| bus(("message bus"))
-  bus <-->|NATS| a1["agent"]
-  bus <-->|NATS| a2["agent"]
+  subgraph fleet["managed machines"]
+    a1["agent"]
+    a2["agent"]
+    a3["agent"]
+    ssh["ssh host<br/>no agent"]
+  end
+
+  git -. "sync: poll or webhook" .-> cp
+  cli -->|HTTP API| cp
+  ui -->|HTTP API| cp
+  cp --- db
+  cp <==>|"state runs, results, events"| bus
+  bus <==> a1
+  bus <==> a2
+  bus <==> a3
+  cp -. "ssh: one-shot apply" .-> ssh
 ```
+
+Two directions matter. **Down**: a manifest in git is the source of truth — the controlplane reconciles it, renders each machine's desired state (resolving values and opening sealed secrets), and dispatches it over NATS; machines that cannot run an agent are converged over SSH instead. **Up**: agents report facts, task results, and beacon events, which feed the live event stream and the reactors that turn "a service went down" into an automatic re-converge.
+
+Every agent holds one outbound NATS connection and listens on no port, so managed machines need no inbound firewall rule.
 
 More in [docs/architecture.md](docs/architecture.md).
 

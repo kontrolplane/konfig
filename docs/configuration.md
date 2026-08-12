@@ -69,7 +69,7 @@ A *requisite* is a relationship between resources: it sets the order of a conver
 |-----------|--------|
 | `require` | Do X before Y: run this resource after the named ones, and skip it if any failed. |
 | `watch` | If X changed, act on Y: order like `require`, and additionally refresh a service (restart it) when a watched resource changed. |
-| `onchanges` | Run this resource only when a named resource changed. |
+| `on_changes` | Run this resource only when a named resource changed. |
 
 ```hcl
 service "traefik" {
@@ -79,6 +79,34 @@ service "traefik" {
 ```
 
 The report names each resource's outcome, e.g. `service.traefik: restarted (watch)`.
+
+### Referencing a resource
+
+A requisite can **name** the resource it depends on instead of quoting its id.
+Both forms mean the same thing:
+
+```hcl
+service "nftables" {
+  ensure  = "running"
+  require = [package.nftables, file.nftables-ruleset]   # or ["package.nftables", ...]
+  watch   = [file.nftables-ruleset]
+}
+```
+
+A reference is checked as the document is parsed, so a typo fails with
+*"This object does not have an attribute named ngnix"* pointing at the line,
+instead of a dangling id an agent discovers at converge. A resource whose name is
+not a bare identifier — a `mount` is labelled by its mount point — is reached with
+index syntax: `require = [mount["/srv/backups"]]`.
+
+The same works in `konfig.hcl`, where a schedule names the orchestration it runs:
+
+```hcl
+schedule "weekly-rollout" {
+  cron          = "0 4 * * 0"
+  orchestration = orchestration.rolling-deploy
+}
+```
 
 ## Resource reference
 
@@ -124,7 +152,7 @@ service "traefik" { ensure = "running" }   # or "stopped"
 
 > `service` needs the host's init system (systemd, OpenRC, or the SysV `service` command) with the named service defined. A bare container usually has nothing to manage, so run the agent on a real host (or ship an init script, as the [self-healing demonstration](demonstration.md) does) to converge `service` resources. `package` and `file` need no init system.
 
-### `cmd`
+### `command`
 
 The escape hatch: run a command, made idempotent with a guard.
 
@@ -133,10 +161,10 @@ The escape hatch: run a command, made idempotent with a guard.
 | `run` | The command (required). |
 | `creates` | Skip if this path already exists. |
 | `unless` | Skip if this guard command exits 0. |
-| `onlyif` | Run only if this guard command exits 0. |
+| `only_if` | Run only if this guard command exits 0. |
 
 ```hcl
-cmd "bootstrap" {
+command "bootstrap" {
   run     = "/opt/bootstrap.sh"
   creates = "/opt/.bootstrapped"
 }
@@ -178,9 +206,9 @@ Clone a repository to a path and keep it at a revision.
 
 ```hcl
 git "app" {
-  repo = "https://github.com/acme/app.git"
+  repository = "https://github.com/acme/app.git"
   path = "/opt/app"
-  rev  = "v1.4.0"   # branch, tag, or sha; default is remote HEAD
+  revision = "v1.4.0"   # branch, tag, or sha; default is remote HEAD
 }
 ```
 
@@ -206,7 +234,7 @@ sysctl "net.ipv4.ip_forward" { value = "1" }
 
 mount "/mnt/data" {
   device  = "/dev/sdb1"
-  fstype  = "ext4"
+  fs_type  = "ext4"
   options = "defaults"
   ensure  = "mounted"   # or "unmounted"
 }
@@ -251,7 +279,7 @@ beacon "config-changed" {
 
 beacon "root-disk" {
   type       = "disk"
-  mountpoint = "/"
+  mount_point = "/"
   threshold  = 90
 }
 ```

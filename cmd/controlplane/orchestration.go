@@ -1,14 +1,14 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
+	"github.com/kontrolplane/konfig/pkg/handlers"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -23,7 +23,7 @@ const orchestrationStepTimeout = taskTimeout + time.Minute
 // record immediately; the steps execute in the background.
 func (cp *Controlplane) runOrchestration(w http.ResponseWriter, r *http.Request) {
 
-	organisationID := middlewares.GetOrganisationIdentifier(r.Context())
+	organisationId := middlewares.GetOrganisationIdentifier(r.Context())
 
 	id, err := uuid.Parse(mux.Vars(r)["id"])
 	if err != nil {
@@ -31,27 +31,25 @@ func (cp *Controlplane) runOrchestration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	orchestration, err := queries.GetOrchestration(cp.authDB, id, organisationID)
+	orchestration, err := queries.GetOrchestration(cp.authDB, id, organisationId)
 	if err != nil {
 		http.Error(w, "orchestration not found", http.StatusNotFound)
 		return
 	}
 
-	run, err := cp.startOrchestrationRun(organisationID, orchestration)
+	run, err := cp.startOrchestrationRun(organisationId, orchestration)
 	if err != nil {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
-	json.NewEncoder(w).Encode(run)
+	handlers.JSON(w, http.StatusAccepted, run)
 }
 
 // startOrchestrationRun records a new run (every step pending, so the record is
 // complete from the first read) and kicks off its execution in the background.
 // Both the run endpoint and the scheduler use it.
-func (cp *Controlplane) startOrchestrationRun(organisationID uuid.UUID, orchestration types.Orchestration) (types.OrchestrationRun, error) {
+func (cp *Controlplane) startOrchestrationRun(organisationId uuid.UUID, orchestration types.Orchestration) (types.OrchestrationRun, error) {
 
 	steps := make([]types.StepResult, len(orchestration.Steps))
 	for i, step := range orchestration.Steps {
@@ -59,19 +57,19 @@ func (cp *Controlplane) startOrchestrationRun(organisationID uuid.UUID, orchestr
 	}
 
 	run := types.OrchestrationRun{
-		OrganisationId:  organisationID,
+		OrganisationId:  organisationId,
 		OrchestrationId: orchestration.Id,
 		Name:            orchestration.Name,
 		Status:          types.OrchestrationRunRunning,
 		Steps:           steps,
 	}
-	runID, err := queries.CreateOrchestrationRun(cp.authDB, run)
+	runId, err := queries.CreateOrchestrationRun(cp.authDB, run)
 	if err != nil {
 		return types.OrchestrationRun{}, err
 	}
-	run.Id = runID
+	run.Id = runId
 
-	go cp.executeOrchestration(runID, organisationID, orchestration)
+	go cp.executeOrchestration(runId, organisationId, orchestration)
 
 	return run, nil
 }
@@ -81,7 +79,7 @@ func (cp *Controlplane) startOrchestrationRun(organisationID uuid.UUID, orchestr
 // to return before evaluating the next. A step is skipped when a step it
 // requires did not succeed; a failed step stops the run unless it is marked
 // continue_on_failure.
-func (cp *Controlplane) executeOrchestration(runID, organisationID uuid.UUID, orchestration types.Orchestration) {
+func (cp *Controlplane) executeOrchestration(runId, organisationId uuid.UUID, orchestration types.Orchestration) {
 
 	// Results in declared order for stable display; a name index for gating.
 	results := make([]types.StepResult, len(orchestration.Steps))
@@ -92,19 +90,19 @@ func (cp *Controlplane) executeOrchestration(runID, organisationID uuid.UUID, or
 	}
 
 	persist := func(status types.OrchestrationRunStatus) {
-		if err := queries.UpdateOrchestrationRun(cp.authDB, runID, status, results); err != nil {
-			log.Printf("Orchestration run %s: persist failed: %v", runID, err)
+		if err := queries.UpdateOrchestrationRun(cp.authDB, runId, status, results); err != nil {
+			slog.Error("persisting orchestration run failed", slog.Any("run_id", runId), slog.Any("error", err))
 		}
 	}
 
 	ordered, err := orderSteps(orchestration.Steps)
 	if err != nil {
-		log.Printf("Orchestration %q: %v", orchestration.Name, err)
+		slog.Error("orchestration failed", slog.String("orchestration", orchestration.Name), slog.Any("error", err))
 		persist(types.OrchestrationRunFailed)
 		return
 	}
 
-	log.Printf("Orchestration %q run %s: starting %d step(s)", orchestration.Name, runID, len(ordered))
+	slog.Info("orchestration run starting", slog.String("orchestration", orchestration.Name), slog.Any("run_id", runId), slog.Int("steps", len(ordered)))
 
 	runFailed := false
 	for _, step := range ordered {
@@ -112,7 +110,7 @@ func (cp *Controlplane) executeOrchestration(runID, organisationID uuid.UUID, or
 
 		if blocked := firstUnsatisfied(step.Require, byName); blocked != "" {
 			result.Status = types.StepStatusSkipped
-			log.Printf("Orchestration run %s: step %q skipped (requisite %q not satisfied)", runID, step.Name, blocked)
+			slog.Info("orchestration step skipped", slog.Any("run_id", runId), slog.String("step", step.Name), slog.String("unsatisfied_requisite", blocked))
 			persist(types.OrchestrationRunRunning)
 			continue
 		}
@@ -120,8 +118,8 @@ func (cp *Controlplane) executeOrchestration(runID, organisationID uuid.UUID, or
 		result.Status = types.StepStatusRunning
 		persist(types.OrchestrationRunRunning)
 
-		ok, jobID, returned, total := cp.executeStep(organisationID, step)
-		result.JobID = jobID
+		ok, jobId, returned, total := cp.executeStep(organisationId, step)
+		result.JobId = jobId
 		result.Returned = returned
 		result.Total = total
 		if ok {
@@ -130,7 +128,7 @@ func (cp *Controlplane) executeOrchestration(runID, organisationID uuid.UUID, or
 			result.Status = types.StepStatusFailed
 			runFailed = true
 		}
-		log.Printf("Orchestration run %s: step %q %s (%d/%d)", runID, step.Name, result.Status, returned, total)
+		slog.Info("orchestration step finished", slog.Any("run_id", runId), slog.String("step", step.Name), slog.Any("status", result.Status), slog.Int("returned", returned), slog.Int("total", total))
 		persist(types.OrchestrationRunRunning)
 
 		if !ok && !step.ContinueOnFailure {
@@ -154,11 +152,11 @@ func (cp *Controlplane) executeOrchestration(runID, organisationID uuid.UUID, or
 
 // executeStep dispatches one step as a job, waits for it to return, and reports
 // whether every target succeeded, along with the returned/total counts.
-func (cp *Controlplane) executeStep(organisationID uuid.UUID, step types.Step) (bool, string, int, int) {
+func (cp *Controlplane) executeStep(organisationId uuid.UUID, step types.Step) (bool, string, int, int) {
 
-	job, online, dispatch, batchSize, err := cp.prepareJob(organisationID, step.Selector, step.Function, step.Args, step.Batch)
+	job, online, dispatch, batchSize, err := cp.prepareJob(organisationId, step.Selector, step.Function, step.Args, step.Batch)
 	if err != nil {
-		log.Printf("Orchestration step %q: %v", step.Name, err)
+		slog.Error("orchestration step failed", slog.String("step", step.Name), slog.Any("error", err))
 		return false, "", 0, 0
 	}
 
@@ -167,7 +165,7 @@ func (cp *Controlplane) executeStep(organisationID uuid.UUID, step types.Step) (
 		for _, agent := range online {
 			id, dispatchErr := dispatch(agent)
 			if dispatchErr != nil {
-				log.Printf("Orchestration step %q: dispatch to %s failed: %v", step.Name, agent.ID, dispatchErr)
+				slog.Error("orchestration step dispatch failed", slog.String("step", step.Name), slog.String("agent_id", agent.Id), slog.Any("error", dispatchErr))
 				continue
 			}
 			ids = append(ids, id)
@@ -175,12 +173,12 @@ func (cp *Controlplane) executeStep(organisationID uuid.UUID, step types.Step) (
 		cp.waitForTasks(ids, orchestrationStepTimeout)
 	} else {
 		// runBatched blocks per wave, which is exactly the pacing a step wants.
-		cp.runBatched(job.ID, online, batchSize, dispatch)
+		cp.runBatched(job.Id, online, batchSize, dispatch)
 	}
 
 	report, err := cp.buildJobReport(job)
 	if err != nil {
-		return false, job.ID, 0, 0
+		return false, job.Id, 0, 0
 	}
 
 	// A step succeeds only when every target returned and none failed. An
@@ -192,7 +190,7 @@ func (cp *Controlplane) executeStep(organisationID uuid.UUID, step types.Step) (
 		}
 	}
 
-	return succeeded, job.ID, report.Returned, report.Total
+	return succeeded, job.Id, report.Returned, report.Total
 }
 
 // orderSteps returns the steps in an order that respects every `require` (a
@@ -252,22 +250,21 @@ func firstUnsatisfied(require []string, byName map[string]*types.StepResult) str
 // listOrchestrationRuns lists the caller's organisation orchestration runs.
 func (cp *Controlplane) listOrchestrationRuns(w http.ResponseWriter, r *http.Request) {
 
-	organisationID := middlewares.GetOrganisationIdentifier(r.Context())
+	organisationId := middlewares.GetOrganisationIdentifier(r.Context())
 
-	runs, err := queries.ListOrchestrationRuns(cp.authDB, organisationID)
+	runs, err := queries.ListOrchestrationRuns(cp.authDB, organisationId)
 	if err != nil {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(runs)
+	handlers.JSON(w, http.StatusOK, runs)
 }
 
 // getOrchestrationRun returns one orchestration run.
 func (cp *Controlplane) getOrchestrationRun(w http.ResponseWriter, r *http.Request) {
 
-	organisationID := middlewares.GetOrganisationIdentifier(r.Context())
+	organisationId := middlewares.GetOrganisationIdentifier(r.Context())
 
 	id, err := uuid.Parse(mux.Vars(r)["id"])
 	if err != nil {
@@ -275,12 +272,11 @@ func (cp *Controlplane) getOrchestrationRun(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	run, err := queries.GetOrchestrationRun(cp.authDB, id, organisationID)
+	run, err := queries.GetOrchestrationRun(cp.authDB, id, organisationId)
 	if err != nil {
 		http.Error(w, "orchestration run not found", http.StatusNotFound)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(run)
+	handlers.JSON(w, http.StatusOK, run)
 }

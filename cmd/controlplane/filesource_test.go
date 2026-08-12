@@ -41,3 +41,28 @@ func TestHandleArtifactRequestNoAuth(t *testing.T) {
 		t.Fatalf("expected no content, got %q", reply.Content)
 	}
 }
+
+// A render file is templated with the agent's variables; an unknown key fails
+// closed rather than writing a blank.
+func TestRenderFileTemplate(t *testing.T) {
+	vars := map[string]any{
+		"hostname": "web-01",
+		"value":    map[string]string{"env": "prod"},
+	}
+
+	got, err := renderFileTemplate([]byte("host {{ .hostname }} env {{ .value.env }}"), vars)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "host web-01 env prod" {
+		t.Errorf("got %q", got)
+	}
+
+	if plain, err := renderFileTemplate([]byte("no placeholders here"), vars); err != nil || plain != "no placeholders here" {
+		t.Errorf("plain content should pass through verbatim, got %q err %v", plain, err)
+	}
+
+	if _, err := renderFileTemplate([]byte("{{ .missing }}"), vars); err == nil {
+		t.Error("an unknown key should fail closed, got no error")
+	}
+}

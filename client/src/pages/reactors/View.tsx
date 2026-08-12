@@ -1,9 +1,21 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Zap } from 'lucide-react'
-import { type Reactor } from '@/lib/api/types'
 import { reactorsQuery } from '@/lib/queries/reactors'
+import { reactorPattern, reactorTarget } from '@/lib/reactor'
+import { DateTooltip } from '@/components/DateTooltip'
+import {
+  ListCard,
+  ListEmpty,
+  ListLoading,
+  ListNoMatches,
+  ListSearch,
+  RowChevron,
+  RowFill,
+  RowLink,
+  RowName,
+} from '@/components/List'
 import { Badge } from '@/components/ui/badge'
-import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
   TableBody,
@@ -13,79 +25,87 @@ import {
   TableRow,
 } from '@/components/ui/table'
 
-// pattern renders a reactor's match as category.event, with * for a wildcard.
-function pattern(reactor: Reactor): string {
-  return `${reactor.category || '*'}.${reactor.event || '*'}`
-}
-
-function target(reactor: Reactor): string {
-  if (reactor.action === 'run') return reactor.function ?? ''
-  if (reactor.action === 'webhook') return reactor.webhook_url ?? ''
-  return ''
-}
+const COLUMNS = 6
 
 export function View() {
+  const [search, setSearch] = useState('')
   const { data: reactors, isLoading } = useQuery(reactorsQuery())
+
+  const query = search.trim().toLowerCase()
+  const all = reactors ?? []
+  const shown = all.filter(
+    (r) =>
+      query === '' ||
+      r.name.toLowerCase().includes(query) ||
+      reactorPattern(r).toLowerCase().includes(query) ||
+      reactorTarget(r).toLowerCase().includes(query),
+  )
 
   return (
     <div>
-      <div className="overflow-hidden rounded-xl border bg-card">
+      {all.length > 0 && (
+        <ListSearch value={search} onChange={setSearch} placeholder="search reactors" />
+      )}
+
+      <ListCard>
         <Table>
           <TableHeader>
-            <TableRow className="hover:bg-transparent border-b border-border">
+            <TableRow className="border-b border-border hover:bg-transparent">
               <TableHead>name</TableHead>
               <TableHead>on</TableHead>
               <TableHead>action</TableHead>
               <TableHead>target</TableHead>
+              <TableHead>updated</TableHead>
+              <TableHead className="w-10" />
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading &&
-              Array.from({ length: 3 }).map((_, i) => (
-                <TableRow key={i} className="hover:bg-transparent">
-                  <TableCell colSpan={4} className="px-4">
-                    <Skeleton className="h-5 w-full" />
-                  </TableCell>
-                </TableRow>
-              ))}
+            {isLoading && <ListLoading colSpan={COLUMNS} />}
 
-            {!isLoading && (!reactors || reactors.length === 0) && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={4} className="px-4 py-12">
-                  <div className="flex flex-col items-center gap-3 text-center">
-                    <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                      <Zap className="size-5" />
-                    </div>
-                    <div className="space-y-1">
-                      <p className="font-medium">no reactors yet</p>
-                      <p className="text-sm text-muted-foreground">
-                        declare reactors in your config repo's konfig.hcl; the controlplane
-                        syncs them here.
-                      </p>
-                    </div>
-                  </div>
-                </TableCell>
-              </TableRow>
+            {!isLoading && all.length === 0 && (
+              <ListEmpty
+                colSpan={COLUMNS}
+                icon={Zap}
+                title="no reactors yet"
+                hint="declare reactors in your config repo's konfig.hcl; the controlplane syncs them here."
+              />
             )}
 
-            {!isLoading &&
-              reactors?.map((reactor) => (
-                <TableRow key={reactor.id}>
-                  <TableCell className="px-4 py-3 font-medium">{reactor.name}</TableCell>
-                  <TableCell className="px-4 py-3">
-                    <code className="text-xs text-muted-foreground">{pattern(reactor)}</code>
-                  </TableCell>
-                  <TableCell className="px-4 py-3">
-                    <Badge variant="secondary">{reactor.action}</Badge>
-                  </TableCell>
-                  <TableCell className="px-4 py-3 text-muted-foreground">
-                    <span className="font-mono text-xs">{target(reactor)}</span>
-                  </TableCell>
-                </TableRow>
-              ))}
+            {!isLoading && all.length > 0 && shown.length === 0 && (
+              <ListNoMatches colSpan={COLUMNS} label="reactors" />
+            )}
+
+            {shown.map((reactor) => (
+              <RowLink
+                key={reactor.id}
+                to="/reactors/$reactorId"
+                params={{ reactorId: reactor.id }}
+              >
+                <RowName to="/reactors/$reactorId" params={{ reactorId: reactor.id }}>
+                  {reactor.name}
+                </RowName>
+                <TableCell>
+                  <code className="text-xs text-muted-foreground">{reactorPattern(reactor)}</code>
+                </TableCell>
+                <TableCell>
+                  <Badge variant="secondary">{reactor.action}</Badge>
+                </TableCell>
+                <RowFill>
+                  {reactorTarget(reactor) ? (
+                    <code className="text-xs text-muted-foreground">{reactorTarget(reactor)}</code>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">matching agents</span>
+                  )}
+                </RowFill>
+                <TableCell className="text-muted-foreground">
+                  <DateTooltip date={reactor.updated_at} />
+                </TableCell>
+                <RowChevron />
+              </RowLink>
+            ))}
           </TableBody>
         </Table>
-      </div>
+      </ListCard>
     </div>
   )
 }

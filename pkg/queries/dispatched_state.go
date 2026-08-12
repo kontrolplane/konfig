@@ -9,7 +9,7 @@ import (
 
 // SaveDispatchedState records the last state dispatched to an agent so a partial
 // converge can diff against it after a controlplane restart.
-func SaveDispatchedState(db *sql.DB, agentID string, state types.DesiredState) error {
+func SaveDispatchedState(db *sql.DB, agentId string, state types.DesiredState) error {
 	resources, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -17,14 +17,14 @@ func SaveDispatchedState(db *sql.DB, agentID string, state types.DesiredState) e
 	_, err = db.Exec(
 		`INSERT INTO dispatched_state (agent_id, state) VALUES ($1, $2)
 		 ON CONFLICT (agent_id) DO UPDATE SET state = EXCLUDED.state, updated_at = CURRENT_TIMESTAMP`,
-		agentID, resources,
+		agentId, resources,
 	)
 	return err
 }
 
 // DeleteDispatchedState forgets an agent's last dispatched state (on deregister).
-func DeleteDispatchedState(db *sql.DB, agentID string) error {
-	_, err := db.Exec(`DELETE FROM dispatched_state WHERE agent_id = $1`, agentID)
+func DeleteDispatchedState(db *sql.DB, agentId string) error {
+	_, err := db.Exec(`DELETE FROM dispatched_state WHERE agent_id = $1`, agentId)
 	return err
 }
 
@@ -39,16 +39,16 @@ func LoadDispatchedStates(db *sql.DB) (map[string]types.DesiredState, error) {
 
 	states := map[string]types.DesiredState{}
 	for rows.Next() {
-		var agentID string
+		var agentId string
 		var resources []byte
-		if err := rows.Scan(&agentID, &resources); err != nil {
+		if err := rows.Scan(&agentId, &resources); err != nil {
 			return nil, err
 		}
 		var state types.DesiredState
 		if err := json.Unmarshal(resources, &state); err != nil {
 			return nil, err
 		}
-		states[agentID] = state
+		states[agentId] = state
 	}
 	return states, rows.Err()
 }

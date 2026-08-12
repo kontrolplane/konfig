@@ -18,13 +18,13 @@ type Storage interface {
 	CreateTask(task *types.Task) error
 	UpdateTask(task *types.Task) error
 	GetTask(id string) (*types.Task, error)
-	ListTasksByAgent(agentID string) ([]*types.Task, error)
-	ListTasksByJob(jobID string) ([]*types.Task, error)
+	ListTasksByAgent(agentId string) ([]*types.Task, error)
+	ListTasksByJob(jobId string) ([]*types.Task, error)
 	LatestStateTasks() ([]*types.Task, error)
 	FailStaleTasks(cutoff time.Time, reason string) (int, error)
 	CreateJob(job *types.Job) error
 	GetJob(id string) (*types.Job, error)
 	ListJobs() ([]*types.Job, error)
-	SetDesiredState(agentID string, state types.DesiredState) error
-	GetDesiredState(agentID string) (types.DesiredState, error)
+	SetDesiredState(agentId string, state types.DesiredState) error
+	GetDesiredState(agentId string) (types.DesiredState, error)
 }

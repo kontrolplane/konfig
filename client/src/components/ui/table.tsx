@@ -71,6 +71,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   // so every table shares one style without each call site repeating the classes.
   return (
     <th
+      scope="col"
       data-slot="table-head"
       className={cn(
         "px-4 py-3 text-left align-middle whitespace-nowrap text-[12px] font-semibold uppercase tracking-wider text-muted-foreground [&:has([role=checkbox])]:pr-0",

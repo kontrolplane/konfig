@@ -41,7 +41,7 @@ type stateNode struct {
 	id        string
 	require   []string
 	watch     []string
-	onchanges []string
+	onChanges []string
 	apply     func(test bool) (bool, string, error)
 	isService bool
 	service   types.Service
@@ -140,9 +140,9 @@ func runState(desired types.DesiredState, test bool) (string, error) {
 			continue
 		}
 
-		// onchanges: only apply when a watched-for-change dependency changed.
-		if len(node.onchanges) > 0 && !anyChanged(node.onchanges, changed) {
-			lines = append(lines, fmt.Sprintf("%s: unchanged (no onchanges trigger)", node.id))
+		// onChanges: only apply when a watched-for-change dependency changed.
+		if len(node.onChanges) > 0 && !anyChanged(node.onChanges, changed) {
+			lines = append(lines, fmt.Sprintf("%s: unchanged (no on_changes trigger)", node.id))
 			continue
 		}
 
@@ -201,7 +201,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyFileResource(resource, test) },
 		})
 	}
@@ -212,7 +212,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyPackageResource(resource, test) },
 		})
 	}
@@ -223,7 +223,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyServiceResource(resource, test) },
 			isService: true,
 			service:   resource,
@@ -236,7 +236,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyCommandResource(resource, test) },
 		})
 	}
@@ -247,7 +247,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyUserResource(resource, test) },
 		})
 	}
@@ -258,7 +258,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyGroupResource(resource, test) },
 		})
 	}
@@ -269,7 +269,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyCronResource(resource, test) },
 		})
 	}
@@ -280,7 +280,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyGitResource(resource, test) },
 		})
 	}
@@ -291,7 +291,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyArchiveResource(resource, test) },
 		})
 	}
@@ -302,7 +302,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applySysctlResource(resource, test) },
 		})
 	}
@@ -313,7 +313,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyMountResource(resource, test) },
 		})
 	}
@@ -324,7 +324,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyKernelModuleResource(resource, test) },
 		})
 	}
@@ -335,7 +335,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyLineInFileResource(resource, test) },
 		})
 	}
@@ -346,7 +346,7 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
-			onchanges: resource.Onchanges,
+			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyBlockInFileResource(resource, test) },
 		})
 	}
@@ -373,7 +373,7 @@ func orderNodes(nodes []*stateNode) ([]*stateNode, error) {
 		combined := []string{}
 		combined = append(combined, node.require...)
 		combined = append(combined, node.watch...)
-		combined = append(combined, node.onchanges...)
+		combined = append(combined, node.onChanges...)
 
 		for _, dependency := range combined {
 			if _, known := byId[dependency]; !known {
@@ -422,7 +422,7 @@ func dependenciesSatisfied(node *stateNode, remaining map[string]bool) bool {
 	combined := []string{}
 	combined = append(combined, node.require...)
 	combined = append(combined, node.watch...)
-	combined = append(combined, node.onchanges...)
+	combined = append(combined, node.onChanges...)
 
 	for _, dependency := range combined {
 		if remaining[dependency] {

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -32,29 +33,34 @@ func TestApplyCommandCreatesGuard(t *testing.T) {
 		t.Fatalf("fixture failed: %v", err)
 	}
 
-	// creates points at an existing path, so the command must be skipped.
+	// creates points at an existing path, so the desired state already holds:
+	// an unchanged no-op, not a skip (skip is reserved for a failed requisite).
+	// The classifiers key on this "unchanged" prefix, so assert it exactly.
 	command := types.Command{Name: "guarded", Run: "exit 1", Creates: existing}
 
-	changed, _, err := applyCommandResource(command, false)
+	changed, message, err := applyCommandResource(command, false)
 	if err != nil {
 		t.Fatalf("apply failed: %v", err)
 	}
 	if changed {
 		t.Error("changed=true, want false when creates path exists")
 	}
+	if !strings.HasPrefix(message, "unchanged") {
+		t.Errorf("message=%q, want an \"unchanged\" verdict when the guard holds", message)
+	}
 }
 
 func TestApplyCommandGuards(t *testing.T) {
 
-	// unless succeeds → skip; onlyif fails → skip.
-	skipUnless := types.Command{Name: "u", Run: "exit 1", Unless: "true"}
-	if changed, _, err := applyCommandResource(skipUnless, false); err != nil || changed {
-		t.Errorf("unless: changed=%v err=%v, want false nil", changed, err)
+	// A satisfied guard is an unchanged no-op: unless succeeds, or onlyif fails.
+	unlessHolds := types.Command{Name: "u", Run: "exit 1", Unless: "true"}
+	if changed, message, err := applyCommandResource(unlessHolds, false); err != nil || changed || !strings.HasPrefix(message, "unchanged") {
+		t.Errorf("unless: changed=%v message=%q err=%v, want false \"unchanged...\" nil", changed, message, err)
 	}
 
-	skipOnlyif := types.Command{Name: "o", Run: "exit 1", Onlyif: "false"}
-	if changed, _, err := applyCommandResource(skipOnlyif, false); err != nil || changed {
-		t.Errorf("onlyif: changed=%v err=%v, want false nil", changed, err)
+	onlyifFails := types.Command{Name: "o", Run: "exit 1", OnlyIf: "false"}
+	if changed, message, err := applyCommandResource(onlyifFails, false); err != nil || changed || !strings.HasPrefix(message, "unchanged") {
+		t.Errorf("onlyif: changed=%v message=%q err=%v, want false \"unchanged...\" nil", changed, message, err)
 	}
 }
 

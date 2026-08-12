@@ -8,7 +8,7 @@ import (
 
 func ids(state types.DesiredState) map[string]bool {
 	set := map[string]bool{}
-	for _, id := range state.ResourceIDs() {
+	for _, id := range state.ResourceIds() {
 		set[id] = true
 	}
 	return set
@@ -25,8 +25,8 @@ func TestPartialStateNoChange(t *testing.T) {
 
 	partial := PartialState(state, state)
 
-	if len(partial.ResourceIDs()) != 0 {
-		t.Errorf("expected no resources, got %v", partial.ResourceIDs())
+	if len(partial.ResourceIds()) != 0 {
+		t.Errorf("expected no resources, got %v", partial.ResourceIds())
 	}
 	if len(partial.Beacons) != 1 {
 		t.Errorf("beacons must always be carried in full, got %d", len(partial.Beacons))

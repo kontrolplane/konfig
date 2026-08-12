@@ -11,18 +11,18 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o konfig-agent ./cmd/agent
 
 FROM debian:bookworm-slim
 ENV container=docker
-# systemd (systemd-sysv provides /sbin/init) and dbus so timedatectl works;
-# ca-certificates/git/procps for the agent; the packages konfig-state's baseline
-# manages; PostgreSQL for the database node; and awscli to ship backups to the
-# S3 store. Everything is preinstalled so the demo converges deterministically
-# without depending on container egress (openssh-server is assumed present on a
-# real host).
+# Only the boot substrate the agent cannot install for itself: systemd
+# (systemd-sysv provides /sbin/init) and dbus so systemctl/timedatectl work, and
+# ca-certificates so the agent's first TLS calls succeed before it converges.
+# Everything the fleet actually runs — openssh-server, chrony, nftables,
+# fail2ban, cron, PostgreSQL, the aws cli, and the rest — is declared in
+# konfig-state and installed by konfig at converge, exactly as on a real host.
+# procps provides `sysctl`, which the agent execs to apply sysctl resources —
+# substrate the agent needs to do its job, like systemctl from systemd.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-     systemd systemd-sysv dbus \
-     ca-certificates git procps \
-     openssh-server chrony nftables fail2ban python3-systemd unattended-upgrades cron curl vim htop \
-     postgresql awscli
+     systemd systemd-sysv dbus ca-certificates procps \
+  && rm -rf /var/lib/apt/lists/*
 # Drop units that cannot work in a container, so boot is quick and quiet.
 RUN rm -f /lib/systemd/system/systemd-udevd* \
           /lib/systemd/system/systemd-modules-load.service \

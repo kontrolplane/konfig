@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -47,7 +47,7 @@ func NewMessageBus(url string) (*MessageBus, error) {
 func (mb *MessageBus) initEventStream() {
 	js, err := mb.conn.JetStream()
 	if err != nil {
-		log.Printf("JetStream unavailable, events are live-only: %v", err)
+		slog.Error("jetstream unavailable, events are live-only", slog.Any("error", err))
 		return
 	}
 	_, err = js.AddStream(&nats.StreamConfig{
@@ -59,18 +59,18 @@ func (mb *MessageBus) initEventStream() {
 		MaxAge:    24 * time.Hour,
 	})
 	if err != nil && !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
-		log.Printf("JetStream unavailable, events are live-only: %v", err)
+		slog.Error("jetstream unavailable, events are live-only", slog.Any("error", err))
 		return
 	}
 	mb.js = js
 }
 
-func (mb *MessageBus) PublishToAgent(agentID string, message *types.Message) error {
+func (mb *MessageBus) PublishToAgent(agentId string, message *types.Message) error {
 	data, err := json.Marshal(message)
 	if err != nil {
 		return err
 	}
-	subject := fmt.Sprintf("agent.%s", agentID)
+	subject := fmt.Sprintf("agent.%s", agentId)
 	return mb.conn.Publish(subject, data)
 }
 
@@ -82,12 +82,12 @@ func (mb *MessageBus) PublishToControlplane(message *types.Message) error {
 	return mb.conn.Publish("controlplane", data)
 }
 
-func (mb *MessageBus) SubscribeAgent(agentID string, handler func(*types.Message)) error {
-	subject := fmt.Sprintf("agent.%s", agentID)
+func (mb *MessageBus) SubscribeAgent(agentId string, handler func(*types.Message)) error {
+	subject := fmt.Sprintf("agent.%s", agentId)
 	_, err := mb.conn.Subscribe(subject, func(msg *nats.Msg) {
 		var message types.Message
 		if err := json.Unmarshal(msg.Data, &message); err != nil {
-			log.Printf("Error unmarshaling message: %v", err)
+			slog.Error("unmarshaling message failed", slog.Any("error", err))
 			return
 		}
 		handler(&message)
@@ -99,7 +99,7 @@ func (mb *MessageBus) SubscribeControlplane(handler func(*types.Message)) error 
 	_, err := mb.conn.Subscribe("controlplane", func(msg *nats.Msg) {
 		var message types.Message
 		if err := json.Unmarshal(msg.Data, &message); err != nil {
-			log.Printf("Error unmarshaling message: %v", err)
+			slog.Error("unmarshaling message failed", slog.Any("error", err))
 			return
 		}
 		handler(&message)
@@ -143,11 +143,11 @@ func (mb *MessageBus) RespondArtifacts(handler func(*types.ArtifactRequest) *typ
 
 		data, err := json.Marshal(reply)
 		if err != nil {
-			log.Printf("Error marshaling artifact reply: %v", err)
+			slog.Error("marshaling artifact reply failed", slog.Any("error", err))
 			return
 		}
 		if err := msg.Respond(data); err != nil {
-			log.Printf("Error responding to artifact request: %v", err)
+			slog.Error("responding to artifact request failed", slog.Any("error", err))
 		}
 	})
 	return err
@@ -159,17 +159,17 @@ const eventSubjectRoot = "events"
 
 // eventOrgToken maps an org id to its subject token, using "none" for the empty
 // (auth-disabled) org so the subject always has a well-formed org segment.
-func eventOrgToken(orgID string) string {
-	if orgID == "" {
+func eventOrgToken(orgId string) string {
+	if orgId == "" {
 		return "none"
 	}
-	return orgID
+	return orgId
 }
 
 // eventSubject is the NATS subject an event is published on:
 // events.<org>.<category>.<name>, with "none" for the empty (auth-off) org.
 func eventSubject(event *types.Event) string {
-	return fmt.Sprintf("%s.%s.%s.%s", eventSubjectRoot, eventOrgToken(event.OrgID), event.Category, event.Name)
+	return fmt.Sprintf("%s.%s.%s.%s", eventSubjectRoot, eventOrgToken(event.OrgId), event.Category, event.Name)
 }
 
 // PublishEvent publishes a fleet event on events.<org>.<category>.<name>. When
@@ -232,7 +232,7 @@ func (mb *MessageBus) SubscribeEvents(pattern string, handler func(*types.Event)
 	sub, err := mb.conn.Subscribe(pattern, func(msg *nats.Msg) {
 		var event types.Event
 		if err := json.Unmarshal(msg.Data, &event); err != nil {
-			log.Printf("Error unmarshaling event: %v", err)
+			slog.Error("unmarshaling event failed", slog.Any("error", err))
 			return
 		}
 		handler(&event)

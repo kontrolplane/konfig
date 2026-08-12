@@ -74,7 +74,7 @@ func (p *Postgres) CreateAgent(agent *types.Agent) error {
 		return err
 	}
 
-	_, err = p.db.Exec(upsertAgentQuery, agent.ID, agent.Name, agent.Status, agent.LastSeen, facts, nullableUUID(agent.OrganisationID))
+	_, err = p.db.Exec(upsertAgentQuery, agent.Id, agent.Name, agent.Status, agent.LastSeen, facts, nullableUUID(agent.OrganisationId))
 	return err
 }
 
@@ -191,15 +191,15 @@ func scanAgent(row rowScanner) (*types.Agent, error) {
 
 	agent := &types.Agent{}
 	var facts []byte
-	var organisationID uuid.NullUUID
+	var organisationId uuid.NullUUID
 
 	err := row.Scan(
-		&agent.ID,
+		&agent.Id,
 		&agent.Name,
 		&agent.Status,
 		&agent.LastSeen,
 		&facts,
-		&organisationID,
+		&organisationId,
 	)
 	if err != nil {
 		return nil, err
@@ -210,8 +210,8 @@ func scanAgent(row rowScanner) (*types.Agent, error) {
 		return nil, err
 	}
 
-	if organisationID.Valid {
-		agent.OrganisationID = organisationID.UUID
+	if organisationId.Valid {
+		agent.OrganisationId = organisationId.UUID
 	}
 
 	return agent, nil
@@ -252,9 +252,9 @@ func (p *Postgres) saveTask(task *types.Task) error {
 	}
 
 	_, err = p.db.Exec(upsertTaskQuery,
-		task.ID,
-		task.AgentID,
-		task.JobID,
+		task.Id,
+		task.AgentId,
+		task.JobId,
 		task.TaskType,
 		payload,
 		task.Status,
@@ -285,8 +285,8 @@ SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_
 FROM tasks WHERE agent_id = $1 ORDER BY created_at DESC`
 
 // ListTasksByAgent returns the tasks dispatched to the given agent, newest first.
-func (p *Postgres) ListTasksByAgent(agentID string) ([]*types.Task, error) {
-	return p.queryTasks(listTasksByAgentQuery, agentID)
+func (p *Postgres) ListTasksByAgent(agentId string) ([]*types.Task, error) {
+	return p.queryTasks(listTasksByAgentQuery, agentId)
 }
 
 const listTasksByJobQuery = `
@@ -294,8 +294,8 @@ SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_
 FROM tasks WHERE job_id = $1 ORDER BY created_at DESC`
 
 // ListTasksByJob returns the tasks belonging to the given job, newest first.
-func (p *Postgres) ListTasksByJob(jobID string) ([]*types.Task, error) {
-	return p.queryTasks(listTasksByJobQuery, jobID)
+func (p *Postgres) ListTasksByJob(jobId string) ([]*types.Task, error) {
+	return p.queryTasks(listTasksByJobQuery, jobId)
 }
 
 const latestStateTasksQuery = `
@@ -334,9 +334,9 @@ func scanTask(row rowScanner) (*types.Task, error) {
 	var payload []byte
 
 	err := row.Scan(
-		&task.ID,
-		&task.AgentID,
-		&task.JobID,
+		&task.Id,
+		&task.AgentId,
+		&task.JobId,
 		&task.TaskType,
 		&payload,
 		&task.Status,
@@ -389,7 +389,7 @@ func (p *Postgres) CreateJob(job *types.Job) error {
 		return err
 	}
 
-	_, err = p.db.Exec(insertJobQuery, job.ID, job.Function, args, job.Targets, job.CreatedAt)
+	_, err = p.db.Exec(insertJobQuery, job.Id, job.Function, args, job.Targets, job.CreatedAt)
 	return err
 }
 
@@ -435,7 +435,7 @@ func scanJob(row rowScanner) (*types.Job, error) {
 	job := &types.Job{}
 	var args []byte
 
-	err := row.Scan(&job.ID, &job.Function, &args, &job.Targets, &job.CreatedAt)
+	err := row.Scan(&job.Id, &job.Function, &args, &job.Targets, &job.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -457,14 +457,14 @@ ON CONFLICT (agent_id) DO UPDATE SET
 	resources = EXCLUDED.resources`
 
 // SetDesiredState replaces the desired resources for the given agent.
-func (p *Postgres) SetDesiredState(agentID string, state types.DesiredState) error {
+func (p *Postgres) SetDesiredState(agentId string, state types.DesiredState) error {
 
 	resources, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
 
-	_, err = p.db.Exec(setDesiredStateQuery, agentID, resources)
+	_, err = p.db.Exec(setDesiredStateQuery, agentId, resources)
 	return err
 }
 
@@ -473,11 +473,11 @@ SELECT resources FROM desired_state WHERE agent_id = $1`
 
 // GetDesiredState returns the desired resources for the given agent; an agent
 // without desired state yields an empty state.
-func (p *Postgres) GetDesiredState(agentID string) (types.DesiredState, error) {
+func (p *Postgres) GetDesiredState(agentId string) (types.DesiredState, error) {
 
 	var resources []byte
 
-	row := p.db.QueryRow(getDesiredStateQuery, agentID)
+	row := p.db.QueryRow(getDesiredStateQuery, agentId)
 	err := row.Scan(&resources)
 	if errors.Is(err, sql.ErrNoRows) {
 		return types.DesiredState{}, nil

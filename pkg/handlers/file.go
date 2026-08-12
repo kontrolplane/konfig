@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/gorilla/mux"
@@ -28,7 +28,7 @@ func ListFiles(db *sql.DB) http.HandlerFunc {
 
 		files, err := queries.ListFiles(db, user.OrganisationId)
 		if err != nil {
-			log.Printf("fetching files unsuccessful: %v", err)
+			slog.Error("fetching files unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -92,7 +92,7 @@ func UploadFile(db *sql.DB) http.HandlerFunc {
 			Content:        content,
 		})
 		if err != nil {
-			log.Printf("file upload failed: %v", err)
+			slog.Error("file upload failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}

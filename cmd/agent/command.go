@@ -29,8 +29,8 @@ func applyCommandResource(command types.Command, test bool) (bool, string, error
 	if command.Unless != "" && runGuard(command.Unless) {
 		return false, "unchanged (unless)", nil
 	}
-	if command.Onlyif != "" && !runGuard(command.Onlyif) {
-		return false, "unchanged (onlyif)", nil
+	if command.OnlyIf != "" && !runGuard(command.OnlyIf) {
+		return false, "unchanged (only_if)", nil
 	}
 
 	if test {

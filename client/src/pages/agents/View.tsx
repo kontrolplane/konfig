@@ -1,14 +1,13 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Cpu, Search, Server } from 'lucide-react'
+import { ChevronRight, Search, Server } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { agentsQuery, convergeSummaryQuery } from '@/lib/queries/agents'
 import type { Agent, AgentStatus, ConvergeSummary } from '@/lib/api/types'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { ConvergeCounts } from '@/components/ConvergeCounts'
 import { DateTooltip } from '@/components/DateTooltip'
-import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import {
@@ -32,7 +31,6 @@ const STATUS_DOT: Record<AgentStatus, string> = {
 
 function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary }) {
   const facts = agent.facts ?? {}
-  const osArch = facts.os && facts.arch ? `${facts.os}/${facts.arch}` : null
 
   return (
     <Link to="/agents/$agentId" params={{ agentId: agent.id }} className="group block">
@@ -44,16 +42,7 @@ function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary
           />
 
           <span className="min-w-0 truncate font-medium">{agent.name}</span>
-          {facts.ip && (
-            <code className="shrink-0 text-xs text-muted-foreground">{facts.ip}</code>
-          )}
-
-          {osArch && (
-            <Badge variant="secondary" className="hidden gap-1 font-mono font-normal sm:inline-flex">
-              <Cpu />
-              {osArch}
-            </Badge>
-          )}
+          {facts.ip && <code className="shrink-0 text-xs text-muted-foreground">{facts.ip}</code>}
 
           <div className="ml-auto flex shrink-0 items-center gap-4">
             <div className="text-right">
@@ -67,6 +56,53 @@ function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary
         </div>
       </Card>
     </Link>
+  )
+}
+
+// A cheap fleet-wide convergence snapshot from the per-agent summaries already
+// loaded for the cards: one proportion bar of applied vs not-applied resources
+// across the whole fleet, plus how many agents are fully converged. A snapshot,
+// not history: it reflects each agent's last converge.
+function FleetConvergence({ summaries }: { summaries: Record<string, ConvergeSummary> }) {
+  const list = Object.values(summaries)
+  let applied = 0
+  let notApplied = 0
+  let converged = 0
+  for (const s of list) {
+    applied += s.applied
+    notApplied += s.not_applied
+    if (s.not_applied === 0) converged += 1
+  }
+  const total = applied + notApplied
+  if (total === 0) return null
+
+  return (
+    <Card className="mb-4 p-4">
+      <div className="mb-2.5 flex items-baseline justify-between gap-3">
+        <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+          fleet convergence
+        </h2>
+        <span className="text-xs tabular-nums text-muted-foreground">
+          {converged}/{list.length} agents fully converged
+        </span>
+      </div>
+      <div className="flex h-2.5 overflow-hidden rounded-full bg-muted">
+        <div className="bg-green-500" style={{ width: `${(applied / total) * 100}%` }} />
+        <div className="bg-destructive" style={{ width: `${(notApplied / total) * 100}%` }} />
+      </div>
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium">
+        <span className="inline-flex items-center gap-1.5 text-green-600 dark:text-green-500">
+          <span className="size-2 rounded-full bg-green-500" />
+          {applied} applied
+        </span>
+        {notApplied > 0 && (
+          <span className="inline-flex items-center gap-1.5 text-destructive">
+            <span className="size-2 rounded-full bg-destructive" />
+            {notApplied} not applied
+          </span>
+        )}
+      </div>
+    </Card>
   )
 }
 
@@ -131,6 +167,8 @@ export function View() {
           </Select>
         </div>
       )}
+
+      {!isLoading && summaries && <FleetConvergence summaries={summaries} />}
 
       {isLoading && (
         <div className="space-y-3">

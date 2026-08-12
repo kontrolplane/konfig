@@ -34,7 +34,7 @@ func TestReplayEvents(t *testing.T) {
 	// other's events through the org subject filter.
 	org := "replay-" + time.Now().Format("150405.000")
 	for i := 0; i < 5; i++ {
-		event := &types.Event{OrgID: org, Category: "job", Name: "returned", AgentID: string(rune('a' + i))}
+		event := &types.Event{OrgId: org, Category: "job", Name: "returned", AgentId: string(rune('a' + i))}
 		if err := mb.PublishEvent(event); err != nil {
 			t.Fatal(err)
 		}
@@ -49,7 +49,7 @@ func TestReplayEvents(t *testing.T) {
 		t.Fatalf("expected the last 3 events, got %d", len(past))
 	}
 	// Oldest-first: the last three of a..e are c, d, e.
-	if past[0].AgentID != "c" || past[2].AgentID != "e" {
-		t.Fatalf("replay out of order: %q..%q", past[0].AgentID, past[2].AgentID)
+	if past[0].AgentId != "c" || past[2].AgentId != "e" {
+		t.Fatalf("replay out of order: %q..%q", past[0].AgentId, past[2].AgentId)
 	}
 }

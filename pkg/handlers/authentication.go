@@ -1,7 +1,7 @@
 package handlers
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -40,7 +40,7 @@ func Logout() http.HandlerFunc {
 
 		err := JSON(w, http.StatusOK, map[string]string{"status": "success"})
 		if err != nil {
-			log.Printf("json encode unsuccessful: %v", err)
+			slog.Error("json encode unsuccessful", slog.Any("error", err))
 			http.Error(w, "Something went wrong on our end. Please try again.", http.StatusInternalServerError)
 			return
 		}

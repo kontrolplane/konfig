@@ -93,29 +93,29 @@ func startAgents(bus *messagebus.MessageBus, count int) []string {
 		id := fmt.Sprintf("bench-%04d", i)
 		ids = append(ids, id)
 
-		agentID := id
-		err := bus.SubscribeAgent(agentID, func(message *types.Message) {
+		agentId := id
+		err := bus.SubscribeAgent(agentId, func(message *types.Message) {
 			if message.Type != types.MessageTypeTask {
 				return
 			}
 			bus.PublishToControlplane(&types.Message{
-				Type: types.MessageTypeTaskAck, AgentID: agentID, TaskID: message.TaskID, Timestamp: time.Now(),
+				Type: types.MessageTypeTaskAck, AgentId: agentId, TaskId: message.TaskId, Timestamp: time.Now(),
 			})
 			bus.PublishToControlplane(&types.Message{
-				Type: types.MessageTypeTaskResult, AgentID: agentID, TaskID: message.TaskID,
+				Type: types.MessageTypeTaskResult, AgentId: agentId, TaskId: message.TaskId,
 				Payload:   map[string]interface{}{"result": "pong"},
 				Timestamp: time.Now(),
 			})
 		})
 		if err != nil {
-			fatalf("subscribing agent %s: %v", agentID, err)
+			fatalf("subscribing agent %s: %v", agentId, err)
 		}
 
 		bus.PublishToControlplane(&types.Message{
-			Type: types.MessageTypeRegister, AgentID: agentID,
+			Type: types.MessageTypeRegister, AgentId: agentId,
 			Payload: map[string]interface{}{
-				"name":  agentID,
-				"facts": map[string]interface{}{"role": benchFact, "hostname": agentID},
+				"name":  agentId,
+				"facts": map[string]interface{}{"role": benchFact, "hostname": agentId},
 			},
 			Timestamp: time.Now(),
 		})
@@ -136,7 +136,7 @@ func heartbeat(bus *messagebus.MessageBus, ids []string) {
 	for range ticker.C {
 		for _, id := range ids {
 			bus.PublishToControlplane(&types.Message{
-				Type: types.MessageTypeHeartbeat, AgentID: id,
+				Type: types.MessageTypeHeartbeat, AgentId: id,
 				Payload: map[string]interface{}{
 					"name":  id,
 					"facts": map[string]interface{}{"role": benchFact, "hostname": id},
@@ -212,7 +212,7 @@ func measureJob(controlplane, function string) (first, complete time.Duration, e
 		return 0, 0, fmt.Errorf("decoding run response: %w", err)
 	}
 
-	stream, err := http.Get(controlplane + "/jobs/" + response.Job.ID + "/stream")
+	stream, err := http.Get(controlplane + "/jobs/" + response.Job.Id + "/stream")
 	if err != nil {
 		return 0, 0, err
 	}

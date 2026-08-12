@@ -3,7 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -26,7 +26,7 @@ func ListTeams(db *sql.DB) http.HandlerFunc {
 
 		teams, total, err := queries.ListTeams(db, user.OrganisationId, search, page.Limit, page.Offset())
 		if err != nil {
-			log.Printf("fetching teams unsuccessful: %v", err)
+			slog.Error("fetching teams unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -56,7 +56,7 @@ func CreateTeam(db *sql.DB) http.HandlerFunc {
 
 		teamId, err := queries.CreateTeam(db, actor.OrganisationId, body.Name)
 		if err != nil {
-			log.Printf("team creation failed: %v", err)
+			slog.Error("team creation failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -92,7 +92,7 @@ func RenameTeam(db *sql.DB) http.HandlerFunc {
 
 		err = queries.RenameTeam(db, teamId, actor.OrganisationId, body.Name)
 		if err != nil {
-			log.Printf("renaming team failed: %v", err)
+			slog.Error("renaming team failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -120,7 +120,7 @@ func DeleteTeam(db *sql.DB) http.HandlerFunc {
 		err = queries.DeleteTeam(db, teamId, actor.OrganisationId)
 		if err != nil {
 			// Returned as 409: the common cause is a team still referenced elsewhere.
-			log.Printf("deleting team failed: %v", err)
+			slog.Error("deleting team failed", slog.Any("error", err))
 			http.Error(w, "could not delete team", http.StatusConflict)
 			return
 		}
@@ -154,7 +154,7 @@ func ListTeamMembers(db *sql.DB) http.HandlerFunc {
 
 		members, err := queries.ListTeamMembers(db, teamId)
 		if err != nil {
-			log.Printf("fetching team members unsuccessful: %v", err)
+			slog.Error("fetching team members unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -208,7 +208,7 @@ func AddTeamMember(db *sql.DB) http.HandlerFunc {
 
 		err = queries.AddTeamMember(db, teamId, memberId)
 		if err != nil {
-			log.Printf("adding team member failed: %v", err)
+			slog.Error("adding team member failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -247,7 +247,7 @@ func RemoveTeamMember(db *sql.DB) http.HandlerFunc {
 
 		err = queries.RemoveTeamMember(db, teamId, memberId)
 		if err != nil {
-			log.Printf("removing team member failed: %v", err)
+			slog.Error("removing team member failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}

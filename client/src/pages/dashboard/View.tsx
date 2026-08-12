@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { Cell, Pie, PieChart } from 'recharts'
+import { CartesianGrid, Cell, Line, LineChart, Pie, PieChart, XAxis, YAxis } from 'recharts'
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
@@ -10,13 +11,10 @@ import {
   CircleOff,
   Cpu,
   MonitorCog,
-  Radio,
   RefreshCw,
   Server,
-  Users,
 } from 'lucide-react'
 import { agentsQuery, latestStateTasksQuery } from '@/lib/queries/agents'
-import { teamsQuery } from '@/lib/queries/teams'
 import { orchestrationRunsQuery } from '@/lib/queries/orchestrations'
 import { schedulesQuery } from '@/lib/queries/schedules'
 import { api } from '@/lib/api'
@@ -29,6 +27,8 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
   ChartTooltip,
   ChartTooltipContent,
   type ChartConfig,
@@ -128,7 +128,10 @@ function PieBreakdown({
           <ul className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
             {rows.map((row, index) => (
               <li key={row.key} className="flex items-center gap-1.5">
-                <span className="size-2 rounded-full" style={{ backgroundColor: chartVar(index) }} />
+                <span
+                  className="size-2 rounded-full"
+                  style={{ backgroundColor: chartVar(index) }}
+                />
                 <span>{row.key}</span>
                 <span className="text-foreground">{row.count}</span>
               </li>
@@ -178,7 +181,9 @@ function SectionCard({
   )
 }
 
-function runStatusVariant(status: OrchestrationRun['status']): 'default' | 'secondary' | 'destructive' {
+function runStatusVariant(
+  status: OrchestrationRun['status'],
+): 'default' | 'secondary' | 'destructive' {
   if (status === 'succeeded') return 'default'
   if (status === 'running') return 'secondary'
   return 'destructive'
@@ -190,7 +195,12 @@ function RecentRuns() {
   const recent = (runs ?? []).slice(0, 5)
 
   return (
-    <SectionCard title="orchestration runs" to="/orchestration-runs" isEmpty={recent.length === 0} empty="no runs yet.">
+    <SectionCard
+      title="orchestration runs"
+      to="/orchestration-runs"
+      isEmpty={recent.length === 0}
+      empty="no runs yet."
+    >
       <Table>
         <TableBody>
           {recent.map((run) => (
@@ -229,7 +239,12 @@ function Schedules() {
   const recent = (schedules ?? []).slice(0, 5)
 
   return (
-    <SectionCard title="schedules" to="/automation/schedules" isEmpty={recent.length === 0} empty="no schedules yet.">
+    <SectionCard
+      title="schedules"
+      to="/automation/schedules"
+      isEmpty={recent.length === 0}
+      empty="no schedules yet."
+    >
       <Table>
         <TableBody>
           {recent.map((schedule) => (
@@ -279,12 +294,16 @@ function EventsFeed() {
             to="/events"
             className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
           >
-            <Radio className={cn('size-3', connected ? 'text-emerald-500' : 'text-muted-foreground')} />
+            <Activity
+              className={cn('size-3', connected ? 'text-emerald-500' : 'text-muted-foreground')}
+            />
             {connected ? 'live' : 'connecting…'}
           </Link>
         </CardAction>
       </CardHeader>
-      <CardContent className={cn(events.length === 0 ? 'py-6 text-sm text-muted-foreground' : 'px-0')}>
+      <CardContent
+        className={cn(events.length === 0 ? 'py-6 text-sm text-muted-foreground' : 'px-0')}
+      >
         {events.length === 0 ? (
           'waiting for events…'
         ) : (
@@ -313,6 +332,81 @@ function EventsFeed() {
   )
 }
 
+const HISTORY_EVENTS = 500
+const MAX_POINTS = 60
+
+const fleetConvergeConfig = {
+  changed: { label: 'changed', theme: { light: '#2563eb', dark: '#3b82f6' } },
+  failed: { label: 'failed', color: 'var(--destructive)' },
+} satisfies ChartConfig
+
+type ConvergePoint = { time: string; changed: number; failed: number }
+
+// Fleet-wide converge history from the events stream: each state/result event
+// carries its converge report, so we replay recent history and plot resources
+// changed and failed per converge over time across all agents. Cheap: one SSE
+// connection, no extra fetches. Unchanged is omitted: summed across the fleet it
+// dwarfs the churn and failures that actually signal health. Fast-path no-op
+// converges carry no summary line and are skipped. Deduped by event id so a
+// stream reconnect (which replays history) does not double-count.
+function ConvergeHistory() {
+  const [points, setPoints] = useState<ConvergePoint[]>([])
+
+  useEffect(() => {
+    const seen = new Set<string>()
+    const collected: ConvergePoint[] = []
+    const source = new EventSource(api.events.historyUrl(HISTORY_EVENTS), { withCredentials: true })
+    source.onmessage = (message) => {
+      try {
+        const event = JSON.parse(message.data) as FleetEvent
+        if (event.category !== 'state' || event.name !== 'result' || seen.has(event.id)) return
+        const report = typeof event.data?.result === 'string' ? event.data.result : ''
+        const m = report.match(/(\d+)\s+changed,\s+(\d+)\s+failed,\s+(\d+)\s+unchanged/i)
+        if (!m) return
+        seen.add(event.id)
+        collected.push({ time: event.timestamp, changed: Number(m[1]), failed: Number(m[2]) })
+        collected.sort((a, b) => a.time.localeCompare(b.time))
+        setPoints(collected.slice(-MAX_POINTS))
+      } catch {
+        // Ignore keepalive comments and malformed frames.
+      }
+    }
+    return () => source.close()
+  }, [])
+
+  if (points.length < 2) return null
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>converge history</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <ChartContainer config={fleetConvergeConfig} className="h-48 w-full">
+          <LineChart data={points} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+            <CartesianGrid vertical={false} />
+            <XAxis dataKey="time" hide />
+            <YAxis width={28} tickLine={false} axisLine={false} allowDecimals={false} />
+            <ChartTooltip
+              content={
+                <ChartTooltipContent
+                  labelFormatter={(_, payload) => {
+                    const t = payload?.[0]?.payload?.time as string | undefined
+                    return t ? new Date(t).toLocaleString() : ''
+                  }}
+                />
+              }
+            />
+            <Line type="monotone" dataKey="changed" stroke="var(--color-changed)" strokeWidth={2} dot={false} />
+            <Line type="monotone" dataKey="failed" stroke="var(--color-failed)" strokeWidth={2} dot={false} />
+            <ChartLegend content={<ChartLegendContent />} />
+          </LineChart>
+        </ChartContainer>
+      </CardContent>
+    </Card>
+  )
+}
+
 function Header() {
   return (
     <p className="text-[13px] text-muted-foreground">
@@ -323,7 +417,6 @@ function Header() {
 
 export function View() {
   const { data: agents, isLoading } = useQuery(agentsQuery())
-  const { data: teams } = useQuery(teamsQuery())
   const { data: stateTasks } = useQuery(latestStateTasksQuery())
 
   const list = agents ?? []
@@ -333,7 +426,6 @@ export function View() {
   const unreachable = list.filter((agent) => agent.status === 'unreachable').length
 
   const healthPct = total ? Math.round((online / total) * 100) : 0
-  const teamCount = teams?.length ?? 0
 
   // Fleet convergence, keyed off each agent's latest converge (state) task.
   // ponytail: a completed dry-run that reported drift still counts as
@@ -453,15 +545,7 @@ export function View() {
         />
       </AttachedRow>
 
-      <AttachedRow cols="grid-cols-2 sm:grid-cols-4">
-        <Stat
-          label="teams"
-          value={teamCount}
-          icon={<Users className="size-4" />}
-          sub="access groups"
-          size="compact"
-          to="/access/teams"
-        />
+      <AttachedRow cols="grid-cols-1 sm:grid-cols-3">
         <Stat
           label="operating systems"
           value={byOperatingSystem.length}
@@ -518,6 +602,8 @@ export function View() {
           size="compact"
         />
       </AttachedRow>
+
+      <ConvergeHistory />
 
       <AttachedRow cols="lg:grid-cols-3">
         <PieBreakdown title="by status" rows={byStatus} />

@@ -5,21 +5,36 @@ konfig is two Go programs. The **controlplane** is the central server: the brain
 A resident agent always connects *out* to the controlplane, so managed machines need no inbound ports. Machines that cannot run an agent are managed [agentlessly over SSH](deployment.md#agentless-ssh-hosts) instead: the controlplane connects out to them.
 
 ```mermaid
-flowchart LR
+flowchart TD
+  subgraph you["you"]
+    git[("git repo<br/>konfig.hcl")]
+    cli["konfig CLI"]
+    ui["web console"]
+  end
+
   subgraph control["control plane"]
     cp["controlplane"]
     db[("PostgreSQL")]
-    cp --- db
   end
 
-  op["operator<br/>(konfig CLI / curl)"] -->|HTTP API| cp
-  ui["web client"] -->|HTTP API| cp
-  git[("git repo")] -.->|poll sync| cp
+  bus(("NATS"))
 
-  cp <-->|NATS| bus(("message bus"))
-  bus <-->|NATS| a1["agent"]
-  bus <-->|NATS| a2["agent"]
-  bus <-->|NATS| a3["agent"]
+  subgraph fleet["managed machines"]
+    a1["agent"]
+    a2["agent"]
+    a3["agent"]
+    ssh["ssh host<br/>no agent"]
+  end
+
+  git -. "sync: poll or webhook" .-> cp
+  cli -->|HTTP API| cp
+  ui -->|HTTP API| cp
+  cp --- db
+  cp <==>|"state runs, results, events"| bus
+  bus <==> a1
+  bus <==> a2
+  bus <==> a3
+  cp -. "ssh: one-shot apply" .-> ssh
 ```
 
 ## Components
