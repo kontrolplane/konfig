@@ -62,31 +62,19 @@ konfig is two Go binaries: the **controlplane** and the **agent**. NATS connects
 
 ```mermaid
 flowchart LR
-  git[("git repo<br/>konfig.hcl")]
-  cli["konfig CLI"]
-  ui["web console"]
-
-  subgraph control["control plane"]
-    cp["controlplane"]
-    db[("PostgreSQL")]
-  end
-
+  git[("config in git")]
+  ops["konfig CLI<br/>web console<br/>HTTP API"]
+  cp["controlplane"]
+  db[("PostgreSQL")]
   bus(("NATS"))
-
-  subgraph fleet["managed machines"]
-    a1["agent"]
-    a2["agent"]
-  end
-
-  ssh["ssh host<br/>no agent"]
+  agents["agents"]
+  ssh["agentless<br/>ssh hosts"]
 
   git -. sync .-> cp
-  cli -->|HTTP| cp
-  ui -->|HTTP| cp
+  ops --> cp
   cp --- db
-  cp <==>|"state runs · results · events"| bus
-  bus <==> a1
-  bus <==> a2
+  cp <==> bus
+  bus <==> agents
   cp -. ssh .-> ssh
 ```
 
