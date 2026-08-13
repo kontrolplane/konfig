@@ -18,7 +18,7 @@ type packageManager struct {
 	refresh     []string // args to refresh the package index before an install (empty = none)
 }
 
-// ponytail: apk/apt/dnf/yum cover the common Linux hosts; add more managers here
+// note: apk/apt/dnf/yum cover the common Linux hosts; add more managers here
 // when a target needs one. apt/apk refresh the index before installing because
 // minimal base images ship with empty package lists (a bare `apt-get install`
 // then reports "Unable to locate package"); dnf/yum refresh their metadata on

@@ -1,4 +1,4 @@
-.PHONY: build run-controlplane run-agent benchmark
+.PHONY: build run-controlplane run-agent benchmark up up-github down
 
 build:
 	go build -o bin/controlplane ./cmd/controlplane
@@ -24,9 +24,27 @@ run-controlplane:
 run-agent:
 	go run ./cmd/agent
 
+# The batteries-included stack: seeds an example organisation with a
+# username/password owner (admin / admin) and enrols the agents into it.
 up:
 	@test -f .env || cp .env.example .env
-	docker compose up --build
+	docker compose --profile example up --build
 
+# The same stack, signed into with github and nothing else. No example
+# organisation is seeded and username/password login is off, so the organisation
+# your first github sign-in creates is the only one: it claims
+# AGENT_ENROLMENT_TOKEN, and the agents (carrying the same value) enrol into it
+# on their next heartbeat. Needs a github OAuth app (GITHUB_CLIENT_ID /
+# GITHUB_CLIENT_SECRET) and AGENT_ENROLMENT_TOKEN, both in .env.
+up-github:
+	@test -f .env || cp .env.example .env
+	@grep -qE '^AGENT_ENROLMENT_TOKEN=.+' .env || { \
+		echo 'set AGENT_ENROLMENT_TOKEN=<a value of your own> in .env first:'; \
+		echo '  the organisation your first github sign-in creates claims it, and the agents enrol into that organisation.'; \
+		exit 1; }
+	@grep -qE '^GITHUB_CLIENT_ID=.+' .env || { echo 'set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in .env first'; exit 1; }
+	BASIC_AUTH_USER= BASIC_AUTH_PASSWORD= docker compose up --build
+
+# Stops both variants; add `-v` yourself to drop the database volume.
 down:
-	docker compose down
+	docker compose --profile example down

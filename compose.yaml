@@ -62,9 +62,12 @@ services:
       # A fixed demo key so the stack works out of the box; generate your own for
       # anything real with: head -c 32 /dev/urandom | base64
       - KONFIG_MASTER_KEY=${KONFIG_MASTER_KEY:-GAmv9j/4ZnU8CT12j1DyaclnTMZ8FAMLT2fRemRRZ1I=}
-      # Username/password login for the CLI and web client (seeded owner).
-      - BASIC_AUTH_USER=admin
-      - BASIC_AUTH_PASSWORD=admin
+      # Username/password login for the CLI and web client (the seeded owner).
+      # Blank both to offer github sign-in only, which is what `make up-github`
+      # does; the login page renders whichever methods are configured
+      # (GET /authentication/methods).
+      - BASIC_AUTH_USER=${BASIC_AUTH_USER-admin}
+      - BASIC_AUTH_PASSWORD=${BASIC_AUTH_PASSWORD-admin}
     depends_on:
       messagebus:
         condition: service_started
@@ -77,7 +80,15 @@ services:
   # One-shot: once the controlplane has created the schema, seed the example
   # organisation and a basic-auth owner (admin / admin). The git source is set
   # from GIT_SOURCE_URL, and all config comes from it. Exits when done.
+  #
+  # Behind the `example` profile, so it runs with `make up` (which passes
+  # --profile example) but not with `make up-github`. Skipping it leaves the
+  # deployment with no organisation at all: the first github sign-in creates
+  # yours, it claims AGENT_ENROLMENT_TOKEN, and the agents carrying that same
+  # token enrol into it on their next heartbeat. One organisation, yours, with no
+  # seeded example competing for the fleet.
   seed:
+    profiles: ["example"]
     image: postgres:17.6
     environment:
       - PGPASSWORD=${DATABASE_PASSWORD}
@@ -99,19 +110,21 @@ services:
     networks:
       - controlplane
 
-  # The fleet konfig-state describes: one application node in front of a
-  # three-node Patroni PostgreSQL cluster. By default they enrol into the seeded
-  # example organisation with its agent token, so the profiles converge onto
-  # them. To run the demonstration against your own (e.g. GitHub) organisation
-  # instead, set AGENT_ENROLMENT_TOKEN in .env to any value: the controlplane
-  # binds it to your organisation the first time you sign in, and the agents,
-  # carrying the same value, follow on their next heartbeat. Pick a value of your
-  # own rather than reusing EXAMPLE_AGENT_TOKEN, which the seed job binds to the
-  # example organisation. Each
-  # runs systemd (see the x-agent anchor), so service, sysctl, and timedatectl
-  # resources apply for real. Each db node's hostname (kontrolplane-postgresql-0N)
-  # is both the agent's ${hostname} fact and how the cluster members address each
-  # other over the network.
+  # The fleet konfig-state describes: an application node in front of a
+  # PostgreSQL node. By default they enrol into the seeded example organisation
+  # with its agent token, so the profiles converge onto them.
+  #
+  # To run against your own (e.g. github) organisation instead, set
+  # AGENT_ENROLMENT_TOKEN in .env to a value of your own and start with
+  # `make up-github`: no example organisation is seeded, the organisation your
+  # first sign-in creates claims that token, and these agents, carrying the same
+  # value, enrol into it on their next heartbeat (~10s). Do not reuse
+  # EXAMPLE_AGENT_TOKEN for it: the seed job binds that one to the example
+  # organisation, and a token belongs to exactly one organisation.
+  #
+  # Each agent runs systemd (see the x-agent anchor), so service, sysctl, and
+  # timedatectl resources apply for real. Each node's hostname is both the
+  # agent's ${hostname} fact and how the containers address each other.
   kontrolplane-application-01:
     <<: *agent
     container_name: kontrolplane-application-01

@@ -1,11 +1,11 @@
-# Multi-distro test harness
+# multi-distro test harness
 
 Brings up NATS, a memory-mode (no-auth) controlplane, and **two agents each**
 for Debian, Alpine, and Fedora: six agents on their native base images, each
 with its own package manager and init system. Use it to check that the agent,
 its facts, and `package`/`service` resources behave across distros.
 
-## Run it
+## run it
 
 ```sh
 docker compose -f demonstration/distros/compose.yaml -p konfig-distros up -d --build
@@ -18,7 +18,7 @@ The controlplane runs without a database, so the CLI needs no token:
 konfig agents --endpoint http://localhost:8091
 ```
 
-## The fleet
+## the fleet
 
 Each distro's two agents differ by a `role` fact (`web` / `db`), so you can
 target across distros or within one:
@@ -29,7 +29,7 @@ target across distros or within one:
 | `alpine-web` / `alpine-db` | alpine | apk | rc-service (OpenRC) |
 | `fedora-web` / `fedora-db` | fedora | dnf | (none) |
 
-## Targeting by facts
+## targeting by facts
 
 ```sh
 E=http://localhost:8091
@@ -42,7 +42,7 @@ Agents report `distro`, `distro_version`, `kernel`, `cpus`, `package_manager`,
 and `init` automatically (see [configuration](../../docs/configuration.md#variables)),
 which is what makes this targeting work.
 
-## Caveats
+## caveats
 
 - **Fedora has no init system here** (`init` fact is absent), because systemd
   must run as PID 1; that needs a privileged container. `package`, `file`, and

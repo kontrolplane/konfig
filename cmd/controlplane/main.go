@@ -47,14 +47,14 @@ const (
 	taskTimeoutCheckInterval = 30 * time.Second
 	taskTimeout              = 5 * time.Minute
 
-	// ponytail: fixed batch pacing; make per-request if a fleet needs tuning.
+	// note: fixed batch pacing; make per-request if a fleet needs tuning.
 	batchPollInterval = 500 * time.Millisecond
 	batchWaveTimeout  = 2 * time.Minute
 
 	// jobStreamPollInterval is how often the SSE stream re-reads a job's tasks.
 	// It bounds the first-result latency `konfig run` can show (quick pillar),
 	// so it is short; the read is one indexed query per open stream per tick.
-	// ponytail: polling, not pub/sub; revisit if streams-per-controlplane grows.
+	// note: polling, not pub/sub; revisit if streams-per-controlplane grows.
 	jobStreamPollInterval = 100 * time.Millisecond
 	jobStreamMaxDuration  = taskTimeout + time.Minute
 )
@@ -278,6 +278,12 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	// Prometheus scrape target (public, like /health).
 	router.HandleFunc("/metrics", cp.metricsHandler).Methods("GET")
 
+	// Which sign-in methods this deployment offers. Public and registered in
+	// every mode (it is read before a session exists), so the login page offers
+	// what actually works here instead of a GitHub button on a stack that has no
+	// OAuth app configured.
+	router.HandleFunc("/authentication/methods", cp.authenticationMethods).Methods("GET")
+
 	if cp.authDB == nil {
 		cp.registerAgentRoutes(router)
 		return router
@@ -415,7 +421,10 @@ func corsMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		// Authorization is needed for the browser's username/password sign-in,
+		// which is HTTP Basic: without it the preflight fails and the console has
+		// no way in on a deployment with no GitHub OAuth app.
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -736,6 +745,10 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 		cp.emitEvent("agent", "online", agent.Id, organisationId, nil)
 	}
 
+	if joinedOrganisation(existing, err, organisationId) {
+		cp.emitEvent("agent", "registered", agent.Id, organisationId, map[string]interface{}{"name": name, "facts": facts})
+	}
+
 	if changed {
 		// Fast: this fires on a facts/org change (state differs → the agent
 		// full-passes anyway) or on the controlplane rediscovering a still-running
@@ -743,6 +756,25 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 		// a fleet-wide check storm).
 		cp.converge(agent.Id, dispatchFast)
 	}
+}
+
+// joinedOrganisation reports whether this heartbeat means the agent joined the
+// organisation it now names, so its arrival can be announced there. An
+// organisation changes under an agent when its token is rebound, as when a
+// compose fleet follows AGENT_ENROLMENT_TOKEN to the organisation created on
+// first sign-in: the registration event went to the organisation it left, and
+// without this the new organisation's event stream stays blank while its own
+// fleet is already converging.
+//
+// A first sighting (lookupErr set) is not a join: registration already announced
+// it. Neither is landing unassigned, which has no organisation to announce in.
+func joinedOrganisation(existing *types.Agent, lookupErr error, organisationId uuid.UUID) bool {
+
+	if lookupErr != nil || existing == nil || organisationId == uuid.Nil {
+		return false
+	}
+
+	return existing.OrganisationId != organisationId
 }
 
 // factsEqual reports whether two fact maps hold the same key/value pairs.
@@ -1090,7 +1122,7 @@ func (cp *Controlplane) rememberSecrets(agentId string, plaintexts []string) {
 // scrubSecrets replaces any known plaintext secret for an agent with a redaction
 // marker before its task output is stored, so a secret an agent echoes back
 // (a failed command, a diff) never lands in the database or the events log.
-// ponytail: substring replace over the tracked set; enough for the report path.
+// note: substring replace over the tracked set; enough for the report path.
 func (cp *Controlplane) scrubSecrets(agentId, text string) string {
 	cp.secretsMu.Lock()
 	plaintexts := cp.dispatchedSecrets[agentId]
@@ -2758,7 +2790,7 @@ func (cp *Controlplane) streamEvents(w http.ResponseWriter, r *http.Request) {
 	// clean error status rather than a half-open event stream.
 	// A buffered channel bridges the NATS callback goroutine to this request
 	// goroutine, which is the only one that writes the response.
-	// ponytail: a slow client drops events past the buffer; a tail need not be
+	// note: a slow client drops events past the buffer; a tail need not be
 	// lossless. Switch to a per-client JetStream consumer if replay is needed.
 	events := make(chan *types.Event, 64)
 	unsubscribe, err := cp.messageBus.SubscribeEvents(pattern, func(event *types.Event) {

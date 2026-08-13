@@ -188,7 +188,7 @@ const deleteOrganisationQuery = `DELETE FROM organisations WHERE id = $1`
 // enforcing the last-owner rule, optionally joining a team, and cleaning up the
 // user's previous org if it is left empty. Returns the accepted invitation.
 //
-// ponytail: konfig has no clusters table, so the emptiness checks the
+// note: konfig has no clusters table, so the emptiness checks the
 // kontrolplane version ran against clusters are dropped here; an org is disposed
 // once its last member leaves.
 func AcceptInvitation(db *sql.DB, token string, userId uuid.UUID) (types.Invitation, error) {

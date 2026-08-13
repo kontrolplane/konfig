@@ -1,4 +1,4 @@
-# Architecture
+# architecture
 
 konfig is two Go programs. The **controlplane** is the central server: the brain that decides what each machine should look like. The **agent** is a small program that runs on each managed machine and makes it so. They talk over a **NATS** message bus, and the controlplane keeps its data in **PostgreSQL**. A React web client rounds it out.
 
@@ -45,7 +45,7 @@ flowchart LR
   bus -. "fleet events" .-> auto
 ```
 
-## Components
+## components
 
 - **controlplane**: the central service, and the only part that thinks. It exposes the HTTP API, stores the desired state, matches profiles to agents, resolves values and opens [sealed secrets](secrets.md) at render time, schedules state runs and fleet jobs, and answers agent requests over NATS. It holds no state of its own beyond the database.
 
@@ -57,7 +57,7 @@ flowchart LR
 
 - **web client**: a React app that talks to the same HTTP API.
 
-## How a converge flows
+## how a converge flows
 
 Here is the path from "operator asks" to "machine changed":
 
@@ -67,7 +67,7 @@ Here is the path from "operator asks" to "machine changed":
 4. The agent acks that it picked the run up (the task flips from `pending` to `running`), sorts the resources by their [requisites](configuration.md#requisites), converges each one idempotently, and publishes a report per resource. On a reconnect or heartbeat re-dispatch of a state the agent already converged clean, it skips the check pass (a desired-state hash compare) and reports a no-op; the periodic drift check never takes this path, so out-of-band drift is still caught.
 5. The controlplane records the result as a task.
 
-## Transports at a glance
+## transports at a glance
 
 Each row is one kind of message, who sends it, and how NATS carries it.
 
@@ -80,16 +80,16 @@ Each row is one kind of message, who sends it, and how NATS carries it.
 | artifact fetch (`konfig://`) | agent → controlplane | request / reply |
 | fleet events | controlplane → subscribers | publish (`events.<org>.<category>.<name>`) |
 
-File content for `source = "konfig://..."` resources rides the same NATS connection (request/reply on the `artifacts.get` subject). So agents never need an HTTP path back to the controlplane. See [File store](file-store.md).
+File content for `source = "konfig://..."` resources rides the same NATS connection (request/reply on the `artifacts.get` subject). So agents never need an HTTP path back to the controlplane. See [file store](file-store.md).
 
-The controlplane publishes lifecycle, job, and state events on the `events.>` subject tree. `GET /events/stream` tails them, and `konfig events` follows that; with JetStream, `?history=N` replays the last N events before the live tail, otherwise the tail is live-only. See [Events](events.md).
+The controlplane publishes lifecycle, job, and state events on the `events.>` subject tree. `GET /events/stream` tails them, and `konfig events` follows that; with JetStream, `?history=N` replays the last N events before the live tail, otherwise the tail is live-only. See [events](events.md).
 
-## Targeting model
+## targeting model
 
 There are two ways to say which machines a change applies to, plus one way to reach machines with no resident agent:
 
 - **By id**: `POST /agents/{id}/apply` is a per-machine override.
 - **By facts**: [profiles](profiles-values-modules.md) carry a selector, matched against each agent's reported facts at converge time.
-- **Agentless SSH hosts**: `ssh_host` inventory declared in the manifest carries the same facts, so the same selectors target it; the controlplane converges it over SSH with the one-shot applier. See [Agentless SSH hosts](deployment.md#agentless-ssh-hosts).
+- **Agentless SSH hosts**: `ssh_host` inventory declared in the manifest carries the same facts, so the same selectors target it; the controlplane converges it over SSH with the one-shot applier. See [agentless ssh hosts](deployment.md#agentless-ssh-hosts).
 
 Agents report a set of facts automatically: `hostname`, `os`, `arch`, `cpus`, `distro`, `distro_version`, `kernel`, and the detected `package_manager` and `init` system (so config can branch on how a host installs packages or manages services). Operators add custom facts (`role`, `env`, …) via `AGENT_FACTS` or `/etc/konfig/facts`. An agent joins an organisation by enrolling with that organisation's agent token.

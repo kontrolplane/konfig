@@ -11,7 +11,7 @@ import (
 // applySysctlResource sets a kernel parameter to the desired value, skipping
 // when it already holds that value.
 //
-// ponytail: sets the running value only; add sysctl.d persistence when a reboot
+// note: sets the running value only; add sysctl.d persistence when a reboot
 // needs to keep it.
 func applySysctlResource(sysctl types.Sysctl, test bool) (bool, string, error) {
 

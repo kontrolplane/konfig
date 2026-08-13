@@ -15,7 +15,7 @@ import (
 // clean, so a redundant "fast" re-dispatch of the exact same state can skip the
 // whole check pass. It is read and written only from the task-handling
 // goroutine, but is package-global, so a mutex guards it.
-// ponytail: in-memory, lost on agent restart, then the next converge full-passes.
+// note: in-memory, lost on agent restart, then the next converge full-passes.
 var cleanStateHash = &stateHashCache{}
 
 type stateHashCache struct {

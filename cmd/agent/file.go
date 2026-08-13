@@ -161,7 +161,7 @@ func applyDirectory(file types.File, test bool) (bool, string, error) {
 		return false, "", err
 	}
 
-	// ponytail: non-recurse converges are cheap to check; a recurse always walks
+	// note: non-recurse converges are cheap to check; a recurse always walks
 	// the tree, so it reports "changed" whenever recurse is requested rather than
 	// diffing every entry first.
 	if exists && modeMatches && ownershipMatches && !file.Recurse {

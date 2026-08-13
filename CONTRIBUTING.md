@@ -1,10 +1,10 @@
-# Contributing to konfig
+# contributing to konfig
 
 Thanks for your interest in improving konfig. This guide covers how to get set up, the standards we hold changes to, and how to propose them.
 
 By participating you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Getting set up
+## getting set up
 
 konfig is a Go workspace with a React client.
 
@@ -22,7 +22,7 @@ make build         # → bin/controlplane, bin/agent, bin/konfig
 
 See [docs/getting-started.md](docs/getting-started.md) for a walkthrough.
 
-## Project layout
+## project layout
 
 | Path | What |
 |------|------|
@@ -33,15 +33,15 @@ See [docs/getting-started.md](docs/getting-started.md) for a walkthrough.
 | `client/` | React web UI |
 | `docs/` | Documentation |
 
-## Making a change
+## making a change
 
 1. **Open an issue first** for anything non-trivial, so we can agree on the approach before you invest time.
 2. Branch off `main`.
-3. Keep the change focused : one concern per pull request. Match the surrounding code's style and comment density.
+3. Keep the change focused - one concern per pull request. Match the surrounding code's style and comment density.
 4. Add or update tests for the behaviour you change.
 5. Update the docs under `docs/` when you change user-facing behaviour.
 
-## Standards
+## standards
 
 Before opening a pull request, make sure the checks CI runs pass locally:
 
@@ -60,20 +60,20 @@ npm --prefix client run build
 
 Guidelines:
 
-- **Tests** : non-trivial logic ships with a test. Prefer small, standard-library tests over frameworks.
-- **Simplicity** : the smallest change that solves the problem. No speculative abstractions or configuration nobody asked for.
-- **Surgical diffs** : touch only what the change requires; don't reformat or refactor unrelated code.
+- **Tests** - non-trivial logic ships with a test. Prefer small, standard-library tests over frameworks.
+- **Simplicity** - the smallest change that solves the problem. No speculative abstractions or configuration nobody asked for.
+- **Surgical diffs** - touch only what the change requires; don't reformat or refactor unrelated code.
 
-## Commit and pull-request hygiene
+## commit and pull-request hygiene
 
 - Write clear, imperative commit messages (e.g. "add cron resource guard").
 - Describe *what* and *why* in the pull-request body, and link the issue.
 - A green CI is required to merge.
 
-## Reporting bugs and requesting features
+## reporting bugs and requesting features
 
-Use the [issue templates](https://github.com/kontrolplane/konfig/issues/new/choose). For security issues, do **not** open a public issue : see [SECURITY.md](SECURITY.md).
+Use the [issue templates](https://github.com/kontrolplane/konfig/issues/new/choose). For security issues, do **not** open a public issue - see [SECURITY.md](SECURITY.md).
 
-## License
+## license
 
 By contributing, you agree that your contributions are licensed under the project's [MIT License](LICENSE).

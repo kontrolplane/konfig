@@ -42,7 +42,7 @@ if [ -z "${KONFIG_AGENT_TOKEN:-}" ] || [ -z "${KONFIG_NATS_URL:-}" ]; then
   exit 0
 fi
 
-# ponytail: systemd only. Other init systems fall back to a manual run line.
+# note: systemd only. Other init systems fall back to a manual run line.
 if ! command -v systemctl >/dev/null 2>&1; then
   echo "systemd not found; run the agent manually:"
   echo "  NATS_URL='$KONFIG_NATS_URL' AGENT_TOKEN='***' konfig-agent"

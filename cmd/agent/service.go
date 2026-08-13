@@ -112,7 +112,7 @@ const (
 	serviceManagerSysV    serviceManager = "service"
 )
 
-// ponytail: systemd/OpenRC/SysV cover the common Linux hosts; add more init
+// note: systemd/OpenRC/SysV cover the common Linux hosts; add more init
 // systems here when a target needs one.
 var serviceManagers = []serviceManager{serviceManagerSystemd, serviceManagerOpenRC, serviceManagerSysV}
 

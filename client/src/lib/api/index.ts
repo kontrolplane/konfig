@@ -4,6 +4,7 @@
 import type {
   Agent,
   Artifact,
+  AuthenticationMethods,
   ConvergeSummary,
   DesiredState,
   GitSource,
@@ -80,6 +81,17 @@ export const api = {
   authentication: {
     // Full-page redirect: the server bounces to GitHub and back, setting the cookie.
     githubLoginUrl: `${BASE_URL}/authentication/github`,
+    // Which sign-in methods this controlplane offers, so the login page renders
+    // only what works here. Public: read before a session exists.
+    methods: () => request<AuthenticationMethods>('/authentication/methods'),
+    // Username/password sign-in (BASIC_AUTH_USER/PASSWORD on the controlplane).
+    // The server sets the Authorization cookie and returns the same token, which
+    // is what `konfig login` stores.
+    login: (user: string, password: string) =>
+      request<{ token: string }>('/authentication/login', {
+        method: 'POST',
+        headers: { Authorization: `Basic ${btoa(`${user}:${password}`)}` },
+      }),
     logout: () => request<void>('/authentication/logout', { method: 'POST' }),
   },
 

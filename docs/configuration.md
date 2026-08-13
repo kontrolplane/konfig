@@ -1,4 +1,4 @@
-# Configuration & resources
+# configuration & resources
 
 A konfig configuration is an **HCL** document that lists *resources*: the things a machine should have, like a file, a package, or a running service. The agent *converges* to it: it checks each resource, then changes only what is wrong. So applying the same document twice is safe.
 
@@ -6,7 +6,7 @@ Each block is Docker-bake-style and evaluated natively by HCL.
 
 Apply a document to one agent with `POST /agents/{id}/apply`, or attach it to a [profile](profiles-values-modules.md) to target many agents by their facts. Every resource is *idempotent*: applying it again when nothing has changed does nothing, and the report says `unchanged`.
 
-## A first document
+## a first document
 
 ```hcl
 package "traefik" {
@@ -32,7 +32,7 @@ service "traefik" {
 
 Multiline file content uses an HCL **heredoc**. The `<<-EOT` form strips the leading indentation, so the block can line up with the rest of the document. [Variables](#variables) interpolate inside a heredoc just like in any other string.
 
-## Variables
+## variables
 
 A *variable* lets you drop a fact or value into a string with `${...}`. For example, `content = "host ${hostname}"` writes the machine's hostname into the file.
 
@@ -61,7 +61,7 @@ file "env" {
 }
 ```
 
-## Requisites
+## requisites
 
 A *requisite* is a relationship between resources: it sets the order of a converge and reacts to change. Resources reference each other by id (`<type>.<name>`). A converge runs as a single ordered state run.
 
@@ -85,7 +85,7 @@ service "traefik" {
 
 The report names each resource's outcome, e.g. `service.traefik: restarted (watch)`.
 
-### Referencing a resource
+### referencing a resource
 
 A requisite **names** the resource it depends on, the way the examples on this
 page do. Quoting the id (`require = ["package.nftables"]`) means exactly the
@@ -102,7 +102,7 @@ service "nftables" {
 Prefer the reference. It is checked as the document is parsed, so a typo fails with
 *"This object does not have an attribute named ngnix"* pointing at the line,
 instead of a dangling id an agent discovers at converge. A resource whose name is
-not a bare identifier — a `mount` is labelled by its mount point — is reached with
+not a bare identifier - a `mount` is labelled by its mount point - is reached with
 index syntax: `require = [mount["/srv/backups"]]`.
 
 The same works in `konfig.hcl`, where a schedule names the orchestration it runs:
@@ -114,7 +114,7 @@ schedule "weekly-rollout" {
 }
 ```
 
-## Resource reference
+## resource reference
 
 Every resource is labelled by name and converged idempotently. `ensure` selects the target state where applicable. Each entry below says what the resource does in one sentence, then shows an example.
 
@@ -126,7 +126,7 @@ Manage a file, directory, symlink, or its absence.
 |-------|-------|
 | `path` | Target path (required). |
 | `content` | File body, or the link target for a symlink. |
-| `source` | Pull content from the file store: `"konfig://<name>"`. See [File store](file-store.md). |
+| `source` | Pull content from the file store: `"konfig://<name>"`. See [file store](file-store.md). |
 | `ensure` | `file` (default), `directory`, `symlink`, `absent`. |
 | `mode` | Octal, e.g. `"0644"`. |
 | `owner`, `group` | Ownership (checked during drift). |
@@ -290,13 +290,13 @@ beacon "root-disk" {
 }
 ```
 
-See [Beacons](events.md#beacons) for the event each type emits.
+See [beacons](events.md#beacons) for the event each type emits.
 
-## Desired state, drift, and dry-run
+## desired state, drift, and dry-run
 
 An applied document becomes the agent's **desired state**: persisted, re-issued on reconnect, and re-converged periodically to repair drift.
 
 - Inspect it: `GET /agents/{id}/state`.
 - Preview a converge without writing: `POST /agents/{id}/test` (one agent) or `POST /profiles/{id}/test` (every matching online agent) reports what *would* change.
 
-See the [HTTP API reference](api.md) for the full endpoint list.
+See the [http api reference](api.md) for the full endpoint list.

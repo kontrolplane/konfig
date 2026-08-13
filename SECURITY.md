@@ -1,6 +1,6 @@
-# Security Policy
+# security policy
 
-## Reporting a vulnerability
+## reporting a vulnerability
 
 Please **do not** report security vulnerabilities through public GitHub issues.
 
@@ -15,7 +15,7 @@ When reporting, please include:
 
 Please give us reasonable time to investigate and release a fix before any public disclosure.
 
-## Scope and hardening notes
+## scope and hardening notes
 
 konfig is configuration-management software that executes changes on managed hosts. A few properties are important to understand when deploying it:
 
@@ -25,6 +25,6 @@ konfig is configuration-management software that executes changes on managed hos
 
 See [docs/deployment.md](docs/deployment.md#security-notes) for the full deployment security checklist.
 
-## Supported versions
+## supported versions
 
 konfig is pre-1.0 and under active development. Security fixes are applied to `main`; there is no long-term-support branch yet.

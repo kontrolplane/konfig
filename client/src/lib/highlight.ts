@@ -5,7 +5,7 @@ export type CodeLanguage = 'hcl' | 'bash' | 'json' | 'conf'
 // index.css themes it (light/dark); but with no package to resolve, it behaves
 // identically in dev, prod, and any container. Good enough for HCL/shell/JSON
 // snippets; not a general-purpose parser.
-// ponytail: naive linear scan; fine for short doc samples.
+// note: naive linear scan; fine for short doc samples.
 const RULES: [type: string, re: RegExp][] = [
   ['comment', /^#[^\n]*/],
   // `//` only opens a comment at the head of a line: mid-line it is far more

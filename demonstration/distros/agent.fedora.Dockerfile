@@ -1,5 +1,5 @@
 # Fedora agent: dnf. Build context is the repo root.
-# ponytail: no systemd here, so `service` resources can't converge (systemd needs
+# note: no systemd here, so `service` resources can't converge (systemd needs
 # to run as PID 1, i.e. a privileged container); package/file/facts work fine.
 FROM golang:1.25-alpine AS builder
 WORKDIR /app

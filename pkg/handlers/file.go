@@ -12,7 +12,7 @@ import (
 	"github.com/kontrolplane/konfig/pkg/queries"
 )
 
-// maxFileSize caps an uploaded artifact. ponytail: content is held in memory
+// maxFileSize caps an uploaded artifact. note: content is held in memory
 // and a DB column; 10 MB is plenty for config artifacts, raise if that changes.
 const maxFileSize = 10 << 20
 

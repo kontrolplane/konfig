@@ -1,4 +1,4 @@
-# Events
+# events
 
 konfig has three pieces that fit together into one story:
 
@@ -18,7 +18,7 @@ emits an event → a reactor reacts. No human in the loop. See the
 The rest of this page covers each piece in turn: the event stream, then
 beacons, then reactors.
 
-## The event stream
+## the event stream
 
 The controlplane publishes every event on NATS. Each event lands on a subject
 of the form:
@@ -35,11 +35,11 @@ over Server-Sent Events at `GET /events/stream`, scoped to the caller's
 organisation (the whole fleet when auth is disabled). The CLI and web client
 both read that endpoint.
 
-### Event catalogue
+### event catalogue
 
 | Category | Name | Emitted when | Notable data |
 |----------|------|--------------|--------------|
-| `agent` | `registered` | an agent registers (first contact / reconnect) | `name`, `facts` |
+| `agent` | `registered` | an agent registers (first contact / reconnect), or joins this organisation because its token was rebound | `name`, `facts` |
 | `agent` | `online` | an offline agent resumes heartbeating | - |
 | `agent` | `offline` | an agent misses heartbeats past the liveness cutoff | - |
 | `agent` | `deregistered` | an agent is deleted from the fleet | - |
@@ -54,7 +54,7 @@ The `beacon` events start life on the agent (see [beacons](#beacons)). The
 controlplane authorises them by the agent's org token and republishes them on
 the org's events subject.
 
-### Tailing events
+### tailing events
 
 ```sh
 konfig events                                    # live, human-readable
@@ -65,7 +65,33 @@ The human view is one line per event: time, `category.name`, the agent, and a
 status where the event carries one. `-o json` emits one raw event object per
 line for piping.
 
-### Event shape
+### watching events in the console
+
+The web client's **events** page is the same stream with a UI on it. It opens
+with the recent history replayed (`?history=200`, see [delivery
+semantics](#delivery-semantics)) and then tails live, so the page has content
+before anything new happens.
+
+Each row reads as a sentence rather than a payload dump: a converge shows its
+summary line (`1 changed, 0 failed, 34 unchanged`), a job return its output or
+error, a beacon what it saw (`system-information stopped`), and a lifecycle
+event what happened (`missed heartbeats past the liveness cutoff`). A failed
+converge or job return carries a red badge, so a problem is visible while
+scrolling.
+
+- **Click a row** for the whole event: the full per-resource converge report
+  (the same rendering as a task's) beside the raw event payload.
+- **Filter by category** (`agent`, `state`, `job`, `beacon`) with a live count
+  each: a fleet-wide converge otherwise floods the tail with `state.result`.
+- **Pause** freezes the list while you read one. The tail keeps running into a
+  buffer and resuming prepends what arrived, so pausing drops nothing.
+
+The page shows the events of **the organisation you signed in as**, and every
+event comes from an agent. A console that stays empty usually means the fleet is
+enrolled in a different organisation than the account you are signed in as: see
+[enrolling agents](deployment.md#enrolling-agents-into-an-organisation).
+
+### event shape
 
 ```json
 {
@@ -79,7 +105,7 @@ line for piping.
 }
 ```
 
-### Delivery semantics
+### delivery semantics
 
 The live tail is **best-effort**: a consumer that falls behind drops events
 rather than blocking the controlplane. On top of that, when the NATS server has
@@ -100,12 +126,12 @@ system of record. For the durable view of a fan-out, read the job report
 > survives a controlplane restart but not a NATS restart; a file-backed stream
 > with a volume is the upgrade path if history must outlive the message bus.
 
-## Beacons
+## beacons
 
 A **beacon** is an agent-side watcher: the thing that turns a change on the
 agent into an event. You configure it through the same desired-state channel as
 resources: a `beacon` block in an HCL document (see
-[Configuration](configuration.md#beacon)).
+[configuration](configuration.md#beacon)).
 
 The agent polls each beacon and emits an event only on a *transition*
 (edge-triggered). A condition that keeps holding does not re-fire every poll,
@@ -124,7 +150,7 @@ Beacon types:
 Each beacon polls every `interval` seconds (default 10). The automatic
 `agent_booted` beacon fires once when the agent starts.
 
-## Reactors
+## reactors
 
 A **reactor** is the automated other half of the stream: an org-scoped rule
 that runs an action when an event matches its pattern. Reactors are declared as
@@ -174,6 +200,6 @@ runaway loop, for example one that converges on a `state.result`, which itself
 produces a `state.result`. Webhooks are not debounced (they do not generate
 konfig events).
 
-> ponytail: reactors match on `category`/`event` only, not on event `data`, and
-> a `run`/`converge` action targets the event's own agent. Data-field matching
+> Reactors match on `category`/`event` only, not on event `data`, and a
+> `run`/`converge` action targets the event's own agent. Data-field matching
 > and selector-targeted actions are the upgrade path if a real need appears.

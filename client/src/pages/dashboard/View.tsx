@@ -428,7 +428,7 @@ export function View() {
   const healthPct = total ? Math.round((online / total) * 100) : 0
 
   // Fleet convergence, keyed off each agent's latest converge (state) task.
-  // ponytail: a completed dry-run that reported drift still counts as
+  // note: a completed dry-run that reported drift still counts as
   // "converged" here: the signal is converge success/failure, not clean/dirty.
   const stateByAgent = new Map((stateTasks ?? []).map((task) => [task.agent_id, task.status]))
   const converged = list.filter((agent) => stateByAgent.get(agent.id) === 'completed').length

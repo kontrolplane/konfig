@@ -1,8 +1,8 @@
-# CLI reference
+# cli reference
 
 `konfig` is the command-line tool that talks to the controlplane. It is a single static binary. Build it with `make build` (→ `bin/konfig`) or `go build ./cmd/konfig`.
 
-## Configuration
+## configuration
 
 `konfig` needs two things to reach the controlplane: an endpoint and a token. It looks for each value in three places, and the first one it finds wins:
 
@@ -22,7 +22,7 @@ The token is a session JWT, from the web login, or from `konfig login` (see belo
 
 In dev/no-auth mode (controlplane without `DATABASE_URL`) no token is needed at all.
 
-## Commands
+## commands
 
 ### `konfig login --user <u> --password <p>`
 
@@ -53,7 +53,7 @@ konfig run --fact role=web --fact env=prod package traefik
 
 Functions: `ping`, `command <cmd>`, `package <name> [absent]`, `service <name> [stopped]`, `file <path>` (read), `converge`. Add `-batch 10%` (or a count) for a rolling fan-out.
 
-Matching [SSH inventory](deployment.md#agentless-ssh-hosts) hosts join the same fan-out (shown as `ssh:<name>` in the report) when the controlplane has an SSH identity configured: `ping` and `command` always, and `converge` once an applier binary is configured (the controlplane copies it to the host and runs it there). So one `run` spans agents and agentless hosts alike.
+Matching [ssh inventory](deployment.md#agentless-ssh-hosts) hosts join the same fan-out (shown as `ssh:<name>` in the report) when the controlplane has an SSH identity configured: `ping` and `command` always, and `converge` once an applier binary is configured (the controlplane copies it to the host and runs it there). So one `run` spans agents and agentless hosts alike.
 
 ### `konfig apply (-f <file> --agent <id> | --profile <name>)`
 
@@ -156,7 +156,7 @@ konfig ssh-hosts   # name, address, user, facts
 
 ### `konfig seal [--value <secret>]`
 
-Encrypt a secret to the organisation's public key and print an `ENC[...]` string safe to commit inside a `value` block. The controlplane opens it only while rendering an agent's state. Reads the secret from `--value` or, if omitted, from stdin. See [Secrets](secrets.md).
+Encrypt a secret to the organisation's public key and print an `ENC[...]` string safe to commit inside a `value` block. The controlplane opens it only while rendering an agent's state. Reads the secret from `--value` or, if omitted, from stdin. See [secrets](secrets.md).
 
 ```sh
 konfig seal --value 'super-secret-password'
@@ -165,7 +165,7 @@ printf '%s' "$password" | konfig seal
 
 ### `konfig validate [-d <dir>]`
 
-Validate a config repo locally — no controlplane needed, so it runs in CI on config-repo pull requests. Parses the manifest and every document (with placeholder variables standing in for facts, values, and params), and checks include references, duplicate names, and that every `konfig://` source has a matching file under `files/`. Exits non-zero listing the problems, or prints a summary:
+Validate a config repo locally - no controlplane needed, so it runs in CI on config-repo pull requests. Parses the manifest and every document (with placeholder variables standing in for facts, values, and params), and checks include references, duplicate names, and that every `konfig://` source has a matching file under `files/`. Exits non-zero listing the problems, or prints a summary:
 
 ```sh
 konfig validate -d .

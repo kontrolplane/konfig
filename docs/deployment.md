@@ -1,4 +1,4 @@
-# Deployment & configuration
+# deployment & configuration
 
 To run konfig for real you need four pieces: the controlplane (the API and web client), PostgreSQL (persistent state), NATS (the message bus between controlplane and agents), and one or more agents (which apply changes on target hosts).
 
@@ -9,7 +9,7 @@ To run konfig for real you need four pieces: the controlplane (the API and web c
 
 So: PostgreSQL enables auth; GitHub OAuth env enables login. The bundled `compose.yaml` wires up the full production mode end to end.
 
-## Controlplane environment
+## controlplane environment
 
 Set on the controlplane process.
 
@@ -17,7 +17,7 @@ Set on the controlplane process.
 |----------|---------|
 | `PORT` | HTTP listen port |
 | `NATS_URL` | Message bus, e.g. `nats://token@host:4222` |
-| `DATABASE_URL` | PostgreSQL DSN; unset ⇒ in-memory + auth off |
+| `DATABASE_URL` | PostgreSQL DSN; unset means in-memory storage and auth off |
 | `AGENT_TOKEN` | Global enrolment token; empty disables the shared-secret check |
 | `AGENT_ENROLMENT_TOKEN` | Optional: bind this org enrolment token to this deployment's organisation, so agents configured with the same value enrol with no console step |
 | `JWT_SIGNING_TOKEN` | HMAC key for session JWTs |
@@ -25,7 +25,7 @@ Set on the controlplane process.
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | OAuth app credentials (enables login) |
 | `GITHUB_CALLBACK_URL` | OAuth redirect, `<controlplane>/authentication/github/callback` |
 | `FRONTEND_URL` | Web client origin (post-login redirect + CORS) |
-| `BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD` | Both set ⇒ username/password login via `POST /authentication/login` (for the CLI/API without OAuth) |
+| `BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD` | Both set enables username/password login via `POST /authentication/login` (for the CLI/API without OAuth) |
 | `CONVERGE_ON_SYNC` | `false` disables converging agents right after a git sync that changed config; the drift check then applies changes |
 | `RETENTION_DAYS` | If > 0, prune task, job, and orchestration-run history older than this many days (hourly sweep). Unset or 0 keeps everything |
 | `DRIFT_INTERVAL` | Seconds between drift checks that re-apply desired state to every online agent (default 300). `0` disables the drift check, leaving converges to git sync, reactors, and schedules |
@@ -35,7 +35,7 @@ Set on the controlplane process.
 
 The controlplane runs its migrations on startup (`pkg/storage/migrations/*.sql`, applied in order and recorded in `schema_migrations`), so a fresh PostgreSQL database needs no separate migration step and an existing one upgrades in place.
 
-## Agent environment
+## agent environment
 
 Set on each agent process.
 
@@ -50,7 +50,7 @@ Set on each agent process.
 
 The agent holds a single outbound NATS connection. It needs no inbound ports and no HTTP path back to the controlplane.
 
-## Authentication
+## authentication
 
 Authentication is only active in production mode (`DATABASE_URL` set). In dev mode the API is open and none of the steps below apply.
 
@@ -61,23 +61,29 @@ Human login works like this:
 3. Sessions are HMAC-signed JWTs (`JWT_SIGNING_TOKEN`) carried in the `Authorization` cookie.
 4. Roles: owner / admin / member: gate management endpoints; the last owner cannot be removed.
 
-Alternatively, set `BASIC_AUTH_USER` and `BASIC_AUTH_PASSWORD` to enable username/password login (`POST /authentication/login`, HTTP Basic). A first login provisions an org just like OAuth. This lets the CLI authenticate without a GitHub app (`konfig login --user … --password …`), which is handy for local stacks, CI, and testing.
+Alternatively, set `BASIC_AUTH_USER` and `BASIC_AUTH_PASSWORD` to enable username/password login (`POST /authentication/login`, HTTP Basic). A first login provisions an org just like OAuth. Both the CLI (`konfig login --user … --password …`) and the web console use it: the login page shows a username and password form whenever the controlplane offers this method, so a local stack, a CI run, or an air-gapped deployment needs no GitHub app to reach the console.
+
+The client asks which methods a deployment has with `GET /authentication/methods` (public) and renders only those, so a stack with no OAuth app never shows a GitHub button that cannot work.
 
 Agents don't log in. They authenticate to the controlplane with an `AGENT_TOKEN`.
 
-## Enrolling agents into an organisation
+## enrolling agents into an organisation
 
 Each organisation has its own **agent token**, issued when the organisation is created (org page → agent token, or `GET /organisation/agent-token`). Set `AGENT_TOKEN` to that value on the agent and it registers into that organisation, becoming eligible for its profiles, values, and file store. The global `AGENT_TOKEN` (on the controlplane) admits agents but leaves them unassigned.
 
 An agent re-resolves its organisation on every heartbeat, so moving one between organisations is a token change, not a re-install: the next beat (~10s) re-homes it and reconverges it against the new organisation's profiles.
 
-### Provisioning the token from the environment
+Because everything is org-scoped, the account you sign in as decides what the console shows. Sign in to an organisation the fleet did not enrol into and the agents list and the [event stream](events.md) are both empty and stay that way: the fleet is reporting elsewhere. The `make up` stack enrols its agents into the seeded `example` organisation, so sign in as its owner (`admin` / `admin`) to watch them, or set `AGENT_ENROLMENT_TOKEN` (below) to bind the fleet to your own organisation instead.
 
-Copying a token out of the console by hand does not suit a stack that is brought up from a compose file or a manifest. Set `AGENT_ENROLMENT_TOKEN` on the controlplane **and** as the agents' `AGENT_TOKEN`, both from the same variable, and the deployment wires itself: the controlplane binds that token to this deployment's organisation — the one created on first login, or an existing one that has no token yet — and the agents enrol into it on their next heartbeat.
+### provisioning the token from the environment
 
-A token identifies exactly one organisation (enforced by a unique index), so it is claimed once and then left alone: later organisations are issued their own random tokens, and regenerating a token in the console is never overwritten.
+Copying a token out of the console by hand does not suit a stack that is brought up from a compose file or a manifest. Set `AGENT_ENROLMENT_TOKEN` on the controlplane **and** as the agents' `AGENT_TOKEN`, both from the same variable, and the deployment wires itself: the controlplane binds that token to this deployment's organisation - the one created on first login, or an existing one that has no token yet - and the agents enrol into it on their next heartbeat.
 
-## Agentless SSH hosts
+A token identifies exactly one organisation (enforced by a unique index), so it is claimed once and then left alone: later organisations are issued their own random tokens, and regenerating a token in the console is never overwritten. The claim goes to the first organisation that asks for one, which is why a deployment meant for one sign-in should start with an empty database: `make up-github` skips the seeded `example` organisation for exactly that reason (see [signing in with github](getting-started.md#signing-in-with-github-instead)).
+
+When a token is rebound and an agent's organisation changes under it, the agent re-homes on its next heartbeat and announces itself with an `agent.registered` [event](events.md) in the organisation it joined, so a newly-created organisation sees its fleet arrive rather than an empty stream.
+
+## agentless ssh hosts
 
 Machines that cannot run an agent are declared as [`ssh_host`](file-store.md#git-source-config-as-code) blocks in the config repo, with facts like any other target. To let the controlplane reach them, set `KONFIG_SSH_KEY` (a private key it authenticates with) and `KONFIG_SSH_KNOWN_HOSTS` (host keys it verifies against). Both are required: an unconfigured controlplane never connects, so it fails closed rather than trusting an unknown host.
 
@@ -85,7 +91,7 @@ With that set, a `konfig run` whose function is `ping` or `command` fans out to 
 
 `converge` also runs over SSH once you point `KONFIG_APPLIER_BINARY` at an agent binary (baked into the controlplane image at `/usr/local/lib/konfig/konfig-agent`). To converge an SSH host the controlplane copies that binary to `/opt/konfig` on the host (once per build, cached by content hash), gathers the host's facts to refine targeting, renders the host's desired state (the same profiles and values that target agents), and runs the binary there as a one-shot applier. So `package`, `service`, `file`, and a full `converge` apply agentlessly, reusing the exact resource logic an agent runs. The applier converges system state, so the SSH user must be root or equivalent; the host must match the applier's OS and architecture. Without `KONFIG_APPLIER_BINARY`, SSH hosts sit out a converge (ping and command still run).
 
-## Upgrading the agent
+## upgrading the agent
 
 The agent upgrades itself through the same mechanism it applies everything else: a converge. Declare the desired binary in the config repo and the fleet rolls to it on the next sync, so there is no separate push tool.
 
@@ -119,21 +125,21 @@ Two things make this safe:
 
 Match the `konfig://` artifact name to each host's `arch` fact (`${arch}` renders it) when the fleet mixes architectures, and upload one binary per architecture.
 
-## Observability
+## observability
 
 The controlplane exposes Prometheus metrics at `GET /metrics` (public, like `/health`): `konfig_up` and `konfig_agents{status="online|offline|unreachable"}`. Point a scrape at it, or use the `node-exporter` and `observability` pieces of the [example config repo](https://github.com/kontrolplane/konfig-state) to monitor the fleet itself.
 
-## High availability
+## high availability
 
 konfig runs as a single controlplane today; scaling it horizontally is deliberately deferred until demand. PostgreSQL is the only stateful component (agents re-register and re-receive their desired state on reconnect), so the durable piece to make HA is your database, run it however you already run Postgres for HA. The live event tail is best-effort over NATS, with a bounded [replay backlog](events.md#delivery-semantics) when the server has JetStream; durable desired-state delivery to offline agents is the remaining planned upgrade (agents already catch up through reconnect re-dispatch).
 
-## Security notes
+## security notes
 
 - Put TLS in front of the controlplane's HTTP API and secure the NATS connection (token + TLS): both carry credentials.
 - The agent executes converge actions with the privileges it runs as; treat the enrolment token as an access boundary, not a sandbox.
 - See [SECURITY.md](../SECURITY.md) for reporting vulnerabilities.
 
-## Continuous integration
+## continuous integration
 
 The repository's GitHub Actions workflow builds, vets, tests, and `gofmt`-checks the Go code (against a Postgres service, so the database-gated tests, including the n-1 to n migration upgrade, run); type-checks, lints, and builds the client; and runs a Compose smoke test (health, the auth boundary, the client serving, the `/metrics` endpoint, and that a sealing key is issued). Match it locally:
 

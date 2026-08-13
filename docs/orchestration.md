@@ -1,4 +1,4 @@
-# Orchestration
+# orchestration
 
 An **orchestration** is an ordered, multi-agent workflow: a list of steps that
 run in sequence across different slices of the fleet. It's how you express
@@ -11,7 +11,7 @@ the same execution vocabulary as [`konfig run`](cli.md#konfig-run---fact-kv-func
 step is just a fan-out job, so everything you know about jobs (batching, offline
 handling, per-agent results) applies.
 
-## How a run works
+## how a run works
 
 Running an orchestration produces an **orchestration run**. The engine:
 
@@ -24,7 +24,7 @@ Running an orchestration produces an **orchestration run**. The engine:
 A step **succeeds** only when every one of its targets returned successfully. An
 offline target, or any agent whose task failed, fails the step.
 
-## Steps
+## steps
 
 | Field | Meaning |
 |-------|---------|
@@ -36,7 +36,7 @@ offline target, or any agent whose task failed, fails the step.
 | `require` | Names of steps that must succeed before this one runs. |
 | `continue_on_failure` | If `true`, a failure here does not stop the run (dependents are still skipped). |
 
-## Example
+## example
 
 Orchestrations are declared as `orchestration` blocks in the config repo's
 `konfig.hcl`, reconciled on sync like profiles ([git source](file-store.md#git-source-config-as-code)).
@@ -71,7 +71,7 @@ orchestration "deploy" {
 }
 ```
 
-## Running one
+## running one
 
 ```sh
 konfig orchestrations run deploy            # run it and follow each step live
@@ -90,12 +90,12 @@ run succeeded
 
 Over the API it's `POST /orchestrations/{id}/run` (returns the run immediately;
 the steps execute in the background) and `GET /orchestration-runs/{id}` to poll.
-See the [API reference](api.md#orchestration-org-scoped).
+See the [api reference](api.md#orchestration-org-scoped).
 
 Orchestrations are org-scoped and exist only in auth (postgres) mode, like
 profiles and reactors.
 
-## Scheduling
+## scheduling
 
 A **schedule** fires a target on a cron expression, declared as a `schedule`
 block in `konfig.hcl`. There are two kinds, chosen by which attribute is set:

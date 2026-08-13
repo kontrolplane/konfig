@@ -23,7 +23,7 @@ const (
 	// or reconnected together do not all beat on the same tick — a thundering herd
 	// of writes on the controlplane and its database. Each interval is the base
 	// plus a random fraction of this, and a one-time startup offset desyncs the
-	// initial phase. ponytail: jitter, not a controlplane-assigned schedule; add
+	// initial phase. note: jitter, not a controlplane-assigned schedule; add
 	// central pacing only if a measured fleet still spikes.
 	heartbeatJitter = 3 * time.Second
 )

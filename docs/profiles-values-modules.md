@@ -1,8 +1,8 @@
-# Profiles, values & modules
+# profiles, values & modules
 
 Applying config by agent id configures one machine at a time. To configure a whole fleet at once, you target agents by the **facts** they report.
 
-## The three core ideas
+## the three core ideas
 
 This page is about applying config to many machines at once. Three concepts make that possible:
 
@@ -17,24 +17,24 @@ Two more concepts build on top:
 
 The flow in one line: you label agents with a fact (`role=web`) → a profile's selector (`role equals web`) matches those agents → the profile's config applies to each of them.
 
-## Managed in git
+## managed in git
 
-Profiles, values, and modules are declared in a **git source**: a `konfig.hcl` manifest at the root of a repo the org points at (`konfig git-source set …`). The controlplane reconciles the org to match that repo on every sync — creating, updating, and deleting to match. They are **read-only** over the API and web UI; git is the single source of truth. See [File store & git source](file-store.md#git-source-config-as-code) for the repo layout and sync behaviour, and [kontrolplane/konfig-state](https://github.com/kontrolplane/konfig-state) for a copyable example.
+Profiles, values, and modules are declared in a **git source**: a `konfig.hcl` manifest at the root of a repo the org points at (`konfig git-source set …`). The controlplane reconciles the org to match that repo on every sync - creating, updating, and deleting to match. They are **read-only** over the API and web UI; git is the single source of truth. See [file store & git source](file-store.md#git-source-config-as-code) for the repo layout and sync behaviour, and [kontrolplane/konfig-state](https://github.com/kontrolplane/konfig-state) for a copyable example.
 
 The blocks below show the manifest syntax. A profile's (and module's) `document` is a path to another `.hcl` file in the repo whose body is the config; `requirement`, `include`, and `parameter` are nested blocks.
 
-## Facts
+## facts
 
 A **fact** is something an agent reports about itself.
 
-Every agent reports a set of facts automatically: `hostname`, `os`, `arch`, `cpus`, `distro`, `distro_version`, `kernel`, and the detected `package_manager` and `init` system. Operators add custom facts: `role`, `env`, `datacenter`, …. There are two ways to set them:
+Every agent reports a set of facts automatically: `hostname`, `os`, `arch`, `cpus`, `distro`, `distro_version`, `kernel`, and the detected `package_manager` and `init` system. Operators add custom facts: `role`, `env`, `datacenter`, … There are two ways to set them:
 
 - The `AGENT_FACTS` environment variable: `role=web,env=prod`.
 - An `/etc/konfig/facts` file, one `key=value` per line.
 
 Built-in facts always win, so they cannot be spoofed. Facts do two jobs: they are the input selectors target on, and they are HCL variables a document can interpolate (`${hostname}`, `${role}`).
 
-## Profiles
+## profiles
 
 A **profile** is a named configuration document with a **selector** that targets agents by their facts. When a profile's selector matches an agent, the profile's config applies to that agent.
 
@@ -54,11 +54,11 @@ profile "web-servers" {
 ```
 
 ```hcl
-# profiles/web.hcl — the profile's document
+# profiles/web.hcl - the profile's document
 package "traefik" { ensure = "present" }
 ```
 
-### Selectors
+### selectors
 
 A **selector** is a list of requirements. **All** of them must hold for an agent to match. An empty list targets every agent.
 
@@ -71,7 +71,7 @@ Operators:
 | `in` | Fact value is one of `values` |
 | `exists` | The fact is present at all |
 
-## Values
+## values
 
 A **value** is org-scoped data targeted at agents by a selector, exactly like a profile. The difference: instead of resources, it carries a key/value `data` map.
 
@@ -97,7 +97,7 @@ file "traefik-config" {
 }
 ```
 
-## Modules
+## modules
 
 A **module** is a reusable, parameterised configuration document: common config you write once and reuse.
 
@@ -114,7 +114,7 @@ module "reverse-proxy" {
 ```
 
 ```hcl
-# modules/reverse-proxy.hcl — the module's document
+# modules/reverse-proxy.hcl - the module's document
 file "traefik-entry" {
   path    = "/etc/traefik/entry.yml"
   content = "port: ${params.port}\n"
@@ -133,8 +133,8 @@ profile "edge" {
 }
 ```
 
-## Organisations
+## organisations
 
-Profiles, values, modules, the file store, and git sources are all **org-scoped**. They are available only when authentication is enabled (see [Deployment](deployment.md)).
+Profiles, values, modules, the file store, and git sources are all **org-scoped**. They are available only when authentication is enabled (see [deployment](deployment.md)).
 
 An agent joins an organisation, and becomes eligible for its profiles, by enrolling with that organisation's **agent token** (shown on the org page). The global `AGENT_TOKEN` leaves an agent unassigned.

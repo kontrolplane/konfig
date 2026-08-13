@@ -173,7 +173,7 @@ ALTER TABLE modules DROP COLUMN IF EXISTS format;
 
 -- Files: the org file store. A `file` resource references an entry with
 -- source = "konfig://<name>"; the controlplane inlines the content at dispatch.
--- ponytail: content lives in a BYTEA column: fine for config artifacts;
+-- note: content lives in a BYTEA column: fine for config artifacts;
 -- move to object storage if multi-MB blobs show up.
 CREATE TABLE IF NOT EXISTS files (
     id              UUID DEFAULT gen_random_uuid(),
@@ -193,7 +193,7 @@ CREATE INDEX IF NOT EXISTS files_organisation_id_idx ON files (organisation_id);
 
 -- Git sources: an org points at a git repo; the controlplane polls it and syncs
 -- its files/ directory into the file store above (config as code, no API pushes).
--- ponytail: one repo per org, additive sync (removed files aren't pruned yet).
+-- note: one repo per org, additive sync (removed files aren't pruned yet).
 CREATE TABLE IF NOT EXISTS git_sources (
     id              UUID DEFAULT gen_random_uuid(),
     organisation_id UUID NOT NULL UNIQUE REFERENCES organisations(id),

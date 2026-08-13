@@ -1,6 +1,15 @@
 // Mirrors pkg/types (Go). Field names track the Go JSON tags, so keep them in
 // sync when a model changes.
 
+// Sign-in methods a controlplane offers (GET /authentication/methods). enabled
+// is false when the controlplane runs without a database: authentication is off
+// and the console needs no sign-in.
+export interface AuthenticationMethods {
+  enabled: boolean
+  github: boolean
+  basic: boolean
+}
+
 export type AgentStatus = 'online' | 'offline' | 'unreachable'
 
 export interface Agent {

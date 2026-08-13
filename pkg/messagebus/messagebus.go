@@ -13,7 +13,7 @@ import (
 
 // artifactSubject carries content-addressed file fetches (request/reply). Agents
 // request an artifact by hash; the controlplane replies with its bytes.
-// ponytail: content rides NATS, so it is bounded by the server's max_payload
+// note: content rides NATS, so it is bounded by the server's max_payload
 // (1 MB default): fine for config artifacts; move to a JetStream Object Store
 // if multi-MB blobs ever appear.
 const artifactSubject = "artifacts.get"
@@ -42,7 +42,7 @@ func NewMessageBus(url string) (*MessageBus, error) {
 // initEventStream sets up the events stream so history can be replayed. When the
 // server has no JetStream (the benchmark and test servers do not), events fall
 // back to live-only pub/sub, which is the previous behaviour.
-// ponytail: memory storage, so history is per server lifetime; switch to file
+// note: memory storage, so history is per server lifetime; switch to file
 // storage with a volume if history must survive a NATS restart.
 func (mb *MessageBus) initEventStream() {
 	js, err := mb.conn.JetStream()

@@ -1,4 +1,4 @@
-# Flagship demonstration: hands-free self-healing
+# flagship demonstration: hands-free self-healing
 
 A service crashes. Nobody is watching. konfig notices on its own and brings it
 back, in about a second, with no human in the loop.
@@ -7,7 +7,7 @@ That is the whole demonstration: watch a service die, then watch konfig heal it
 by itself. The same stack doubles as a local playground for [generic
 testing](#generic-testing).
 
-## How it works
+## how it works
 
 ```
 1. beacon (on the agent) sees traefik stop
@@ -28,7 +28,7 @@ Three moving parts do the work, and none of them are demonstration-specific:
 - a [fleet event](events.md) carries that report across the fleet.
 - a [reactor](events.md#reactors) reacts to the event by triggering a converge.
 
-## Run it
+## run it
 
 ```sh
 ./demonstration/demonstration.sh          # bring the stack up and run the scenario
@@ -50,7 +50,7 @@ it come back. Expected output ends with:
 controlplane-1  | Reactor "traefik-heal" converging demonstration-agent on beacon.service_down
 ```
 
-## What's configured
+## what's configured
 
 Just two things, seeded in `demonstration/seed.sql`. (Creating an org normally
 goes through GitHub login; SQL keeps the stack self-contained.)
@@ -76,7 +76,7 @@ When the agent registers, it converges to this: traefik starts, and the beacon
 arms with a baseline of "running". Killing traefik flips the beacon on its next
 poll, and that kicks off the whole loop above.
 
-## About the numbers
+## about the numbers
 
 Recovery time is the **beacon poll interval** (1 second here) plus a small
 pipeline (event → reactor → converge → restart, tens of milliseconds). So a kill
@@ -89,7 +89,7 @@ The "traefik" here is a stand-in daemon, so the stack stays self-contained and
 fast. Any real service managed by systemd, OpenRC, or SysV heals identically;
 the agent only ever runs `service <name> status` / `start`.
 
-## Generic testing
+## generic testing
 
 The same stack works as a throwaway local playground. Bring it up without the
 scripted kill and drive it yourself:

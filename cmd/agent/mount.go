@@ -12,7 +12,7 @@ import (
 // applyMountResource ensures a filesystem is mounted (or not) at the mount
 // point. It checks the current state first so a converge is idempotent.
 //
-// ponytail: mounts at runtime only; add /etc/fstab management when the mount
+// note: mounts at runtime only; add /etc/fstab management when the mount
 // needs to survive a reboot.
 func applyMountResource(mount types.Mount, test bool) (bool, string, error) {
 
