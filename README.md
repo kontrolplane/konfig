@@ -62,50 +62,37 @@ konfig is two Go binaries: the **controlplane** and the **agent**. NATS connects
 
 ```mermaid
 flowchart LR
-  git[("git repo<br/>konfig.hcl · files/")]
+  git[("git repo<br/>konfig.hcl")]
   cli["konfig CLI"]
   ui["web console"]
-  ext["your automation"]
 
   subgraph control["control plane"]
-    api["HTTP API<br/>auth · event stream · metrics"]
-    sync["git sync<br/>poll · webhook"]
-    render["targeting & render<br/>profiles · values · modules · secrets"]
-    auto["automation<br/>reactors · schedules · orchestrations · drift"]
-    db[("PostgreSQL<br/>agents · tasks · state · file store · keys")]
+    cp["controlplane"]
+    db[("PostgreSQL")]
   end
 
-  bus(("NATS<br/>JetStream"))
+  bus(("NATS"))
 
   subgraph fleet["managed machines"]
-    a1["agent<br/>facts · converge · beacons"]
+    a1["agent"]
     a2["agent"]
   end
 
   ssh["ssh host<br/>no agent"]
 
-  git -. sync .-> sync
-  cli -->|HTTP| api
-  ui -->|"HTTP · SSE"| api
-  ext -->|HTTP| api
-
-  sync --> render
-  api --> render
-  auto --> render
-  render --- db
-
-  render <==>|"state runs · results · artifacts"| bus
+  git -. sync .-> cp
+  cli -->|HTTP| cp
+  ui -->|HTTP| cp
+  cp --- db
+  cp <==>|"state runs · results · events"| bus
   bus <==> a1
   bus <==> a2
-  render -. ssh .-> ssh
-  bus -. "fleet events" .-> auto
+  cp -. ssh .-> ssh
 ```
 
-Two directions matter. **Down**: a manifest in git is the source of truth — the controlplane reconciles it, renders each machine's desired state (resolving values and opening sealed secrets), and dispatches it over NATS; machines that cannot run an agent are converged over SSH instead. **Up**: agents report facts, task results, and beacon events, which feed the live event stream and the reactors that turn "a service went down" into an automatic re-converge.
+**Down**: git is the source of truth — the controlplane reconciles it, renders each machine's desired state (resolving values and opening sealed secrets), and dispatches it over NATS; machines that cannot run an agent are converged over SSH instead. **Up**: agents report facts, results and beacon events, which feed the event stream and the reactors that turn "a service went down" into an automatic re-converge.
 
-Every agent holds one outbound NATS connection and listens on no port, so managed machines need no inbound firewall rule.
-
-More in [docs/architecture.md](docs/architecture.md).
+Every agent holds one outbound NATS connection and listens on no port, so managed machines need no inbound firewall rule. [docs/architecture.md](docs/architecture.md) breaks the controlplane open into its parts.
 
 ## Performance
 
