@@ -122,19 +122,43 @@ type opts struct {
 	endpoint string
 	token    string
 	output   string
+	resolved bool
 }
 
-// bindCommon registers the shared flags on a flag set, defaulting from a config
-// file then the environment (a flag on the command line overrides both).
+// commonFlags are the flags bindCommon registers. Named so the run parser can
+// tell "a konfig flag in the wrong position" from "an argument to the command
+// being run": `--fact` after the function is always a mistake, `-la` is not.
+var commonFlags = []string{"endpoint", "token", "o"}
+
+// bindCommon registers the shared flags on a flag set.
+//
+// Deliberately with empty defaults. `flag.PrintDefaults` prints DefValue
+// verbatim, so resolving the token here meant `konfig run -h` printed the
+// caller's session JWT - into the terminal, into CI logs, and into every bug
+// report where someone pastes help output. Precedence is applied in resolve()
+// after Parse instead, where nothing prints it.
 func bindCommon(fs *flag.FlagSet) *opts {
 
-	cfg := loadConfigFile()
-
 	o := &opts{}
-	fs.StringVar(&o.endpoint, "endpoint", firstNonEmpty(os.Getenv("KONFIG_ENDPOINT"), cfg.Endpoint, "http://localhost:8080"), "controlplane endpoint")
-	fs.StringVar(&o.token, "token", firstNonEmpty(os.Getenv("KONFIG_TOKEN"), cfg.Token), "auth token (JWT)")
+	fs.StringVar(&o.endpoint, "endpoint", "", "controlplane endpoint (default: $KONFIG_ENDPOINT, the config file, then http://localhost:8080)")
+	fs.StringVar(&o.token, "token", "", "auth token JWT (default: $KONFIG_TOKEN or the config file)")
 	fs.StringVar(&o.output, "o", "", "output format: json")
 	return o
+}
+
+// resolve fills in whatever the command line did not set, from the environment
+// then the config file. Idempotent, and called from every path that reads the
+// endpoint or token so that no subcommand can forget it.
+func (o *opts) resolve() {
+
+	if o.resolved {
+		return
+	}
+	o.resolved = true
+
+	cfg := loadConfigFile()
+	o.endpoint = firstNonEmpty(o.endpoint, os.Getenv("KONFIG_ENDPOINT"), cfg.Endpoint, "http://localhost:8080")
+	o.token = firstNonEmpty(o.token, os.Getenv("KONFIG_TOKEN"), cfg.Token)
 }
 
 type configFile struct {
@@ -198,6 +222,8 @@ func cmdLogin(args []string) error {
 		return fmt.Errorf("--user and --password are required")
 	}
 
+	o.resolve()
+
 	request, err := http.NewRequest("POST", o.endpoint+"/authentication/login", nil)
 	if err != nil {
 		return err
@@ -245,6 +271,8 @@ func firstNonEmpty(values ...string) string {
 // do performs an API request and returns the response body, turning a non-2xx
 // status into an error carrying the server's message.
 func (o *opts) do(method, path string, body []byte) ([]byte, error) {
+
+	o.resolve()
 
 	var reader io.Reader
 	if body != nil {
@@ -370,6 +398,32 @@ func cmdState(args []string) error {
 	return nil
 }
 
+// misplacedFlag reports the first argument that names a konfig flag, which after
+// the function is always a mistake rather than an argument to it. Returns "" when
+// nothing in args is one of ours.
+func misplacedFlag(args []string) string {
+
+	known := append([]string{"fact", "batch"}, commonFlags...)
+
+	for _, arg := range args {
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		name := strings.TrimLeft(arg, "-")
+		// --fact=role=web as well as --fact role=web.
+		if index := strings.Index(name, "="); index >= 0 {
+			name = name[:index]
+		}
+		for _, candidate := range known {
+			if name == candidate {
+				return "--" + candidate
+			}
+		}
+	}
+
+	return ""
+}
+
 func cmdRun(args []string) error {
 
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
@@ -384,9 +438,27 @@ func cmdRun(args []string) error {
 	}
 	function := fs.Arg(0)
 
+	// Go's flag package stops parsing at the first non-flag token, so a targeting
+	// flag written after the function was silently dropped - and an empty selector
+	// matches every agent, which turned `konfig run command ... --fact role=web`
+	// into a fleet-wide root shell. Reject a misplaced konfig flag rather than
+	// guessing: only our own flag names are rejected, so `konfig run command ls -la`
+	// still passes -la through as an argument.
+	if misplaced := misplacedFlag(fs.Args()[1:]); misplaced != "" {
+		return fmt.Errorf("%s must come before the function: konfig run %s ... %s [args]",
+			misplaced, misplaced, function)
+	}
+
 	selector, err := parseFacts(facts)
 	if err != nil {
 		return err
+	}
+
+	// An empty selector is every agent in the organisation. That is a legitimate
+	// thing to want, but it should never be a surprise, so say so on stderr rather
+	// than letting a forgotten flag look like a narrow run.
+	if len(selector.Requirements) == 0 {
+		fmt.Fprintf(os.Stderr, "warning: no --fact given, targeting every agent in the organisation\n")
 	}
 
 	request := map[string]interface{}{
@@ -491,6 +563,8 @@ func parseFacts(facts factList) (types.Selector, error) {
 // streamJob follows a job's SSE stream, printing each agent as it returns and a
 // final summary line.
 func (o *opts) streamJob(jobId string) error {
+
+	o.resolve()
 
 	request, err := http.NewRequest("GET", o.endpoint+"/jobs/"+jobId+"/stream", nil)
 	if err != nil {
@@ -631,6 +705,8 @@ func cmdEvents(args []string) error {
 	fs := flag.NewFlagSet("events", flag.ExitOnError)
 	o := bindCommon(fs)
 	fs.Parse(args)
+
+	o.resolve()
 
 	request, err := http.NewRequest("GET", o.endpoint+"/events/stream", nil)
 	if err != nil {

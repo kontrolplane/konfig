@@ -1,0 +1,81 @@
+import type { FleetEvent, Task } from '@/lib/api/types'
+
+// Reading the report an agent returns from a converge, shared by every view that
+// has to decide whether a run is worth an operator's attention.
+//
+// cmd/agent/state.go emits one of three shapes for a run that did not error:
+//   - "summary: N changed, M failed, K unchanged" ahead of the per-resource lines
+//   - "no-op: desired state unchanged since last converge (fast path)" when the
+//     dispatched state hashes equal to the last clean converge, so the check pass
+//     is skipped entirely
+//   - a bare "beacons: N configured" note, when the state carries only beacons
+//     and there were no resources to order
+// A dry run takes the summary shape too, with "would change" verdicts.
+
+export interface ConvergeSummaryCounts {
+  changed: number
+  failed: number
+  unchanged: number
+}
+
+const SUMMARY = /(\d+)\s+changed,\s+(\d+)\s+failed,\s+(\d+)\s+unchanged/i
+
+// The counts off a report's summary line, wherever it sits: a partial converge
+// can open with a note line instead. Undefined when the report has no summary
+// (a fast-path no-op, a command's output, an error thrown before reporting).
+export function parseConvergeSummary(body: string): ConvergeSummaryCounts | undefined {
+  const match = body.match(SUMMARY)
+  if (!match) return undefined
+  return { changed: Number(match[1]), failed: Number(match[2]), unchanged: Number(match[3]) }
+}
+
+// A converge that touched nothing: nothing changed, and nothing failed or was
+// skipped, so the host already matched its desired state. On a steady fleet these
+// are almost all of the traffic — one per agent per interval, forever — and they
+// are what the "hide no-ops" filters drop so the real events stay visible.
+//
+// `failed` is separate from the body because a task or event carries its own
+// verdict (an error string, a failed status) that outranks whatever the text
+// says: a run that died before it could report has no summary at all, and must
+// never read as quiet.
+export function isNoopConverge(body: string, failed = false): boolean {
+  if (failed) return false
+
+  const trimmed = body.trim()
+  // Nothing to classify. An empty report is not evidence of a quiet run, so it
+  // stays visible rather than being hidden on a guess.
+  if (trimmed === '') return false
+
+  const summary = parseConvergeSummary(trimmed)
+  if (summary) return summary.changed === 0 && summary.failed === 0
+
+  // No summary line, so the only quiet shapes left are the fast-path no-op and a
+  // beacons-only report. Anything else is a command's output, or a shape this
+  // does not know yet — either way, not something to hide.
+  return /^no-op\b/i.test(trimmed) || /^beacons:\s*\d+\s+configured$/i.test(trimmed)
+}
+
+// A task whose converge changed nothing. Only a state task can be quiet: a
+// command task's output is whatever it printed, and a pending or running task has
+// not reported yet.
+export function isNoopTask(task: Task): boolean {
+  if (task.task_type !== 'state' || task.status !== 'completed') return false
+  return isNoopConverge(task.result ?? '', Boolean(task.error))
+}
+
+// An event whose converge changed nothing. state.result is the periodic converge
+// and the bulk of the noise; job.returned carries the same report shape for a
+// console- or CLI-triggered run, and is quiet on the same terms.
+export function isNoopEvent(event: FleetEvent): boolean {
+  const carriesReport =
+    (event.category === 'state' && event.name === 'result') ||
+    (event.category === 'job' && event.name === 'returned')
+  if (!carriesReport) return false
+
+  const data = event.data ?? {}
+  const error = data.error === undefined || data.error === null ? '' : String(data.error)
+  const result = data.result === undefined || data.result === null ? '' : String(data.result)
+  const failed = error !== '' || String(data.status ?? '') === 'failed'
+
+  return isNoopConverge(error || result, failed)
+}

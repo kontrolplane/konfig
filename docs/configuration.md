@@ -13,7 +13,7 @@ package "traefik" {
   ensure = "present"
 }
 
-file "traefik-config" {
+file "traefik_config" {
   path    = "/etc/traefik/traefik.yml"
   content = <<-EOT
     entryPoints:
@@ -26,7 +26,7 @@ file "traefik-config" {
 
 service "traefik" {
   ensure = "running"
-  watch  = [file.traefik-config]   # restart when the config changes
+  watch  = [file.traefik_config]   # restart when the config changes
 }
 ```
 
@@ -72,14 +72,14 @@ A *requisite* is a relationship between resources: it sets the order of a conver
 | `on_changes` | Run this resource only when a named resource changed. |
 
 ```hcl
-file "traefik-config" {
+file "traefik_config" {
   path    = "/etc/traefik/traefik.yml"
   content = "log:\n  level: INFO\n"
 }
 
 service "traefik" {
   ensure = "running"
-  watch  = [file.traefik-config]   # restart traefik when its config changed
+  watch  = [file.traefik_config]   # restart traefik when its config changed
 }
 ```
 
@@ -94,8 +94,8 @@ same thing and keeps working, so nothing written before this needs changing:
 ```hcl
 service "nftables" {
   ensure  = "running"
-  require = [package.nftables, file.nftables-ruleset]
-  watch   = [file.nftables-ruleset]
+  require = [package.nftables, file.nftables_ruleset]
+  watch   = [file.nftables_ruleset]
 }
 ```
 
@@ -105,12 +105,27 @@ instead of a dangling id an agent discovers at converge. A resource whose name i
 not a bare identifier - a `mount` is labelled by its mount point - is reached with
 index syntax: `require = [mount["/srv/backups"]]`.
 
+### naming
+
+Name resources with `underscores`, like the resource types themselves
+(`line_in_file`, `kernel_module`). Dashes parse fine - HCL allows them in
+identifiers, so `file.my-config` is valid - but underscores keep a declaration
+internally consistent and read the same in every position, including as a
+`value.<key>` or `params.<name>`.
+
+The exception is a name that belongs to something outside konfig. For `package`,
+`service`, `user`, `group`, `kernel_module`, `sysctl`, and `mount`, the label
+*is* the name passed to the host, so it has to be spelled the way the host spells
+it: `package "ca-certificates"`, `service "node_exporter"`, `mount "/srv/backups"`.
+The same goes for a label mirroring an upstream project. Everywhere else the name
+is konfig's own, so use underscores.
+
 The same works in `konfig.hcl`, where a schedule names the orchestration it runs:
 
 ```hcl
-schedule "weekly-rollout" {
+schedule "weekly_rollout" {
   cron          = "0 4 * * 0"
-  orchestration = orchestration.rolling-deploy
+  orchestration = orchestration.rolling_deploy
 }
 ```
 
@@ -133,7 +148,7 @@ Manage a file, directory, symlink, or its absence.
 | `recurse` | Apply mode/ownership to a directory's contents. |
 
 ```hcl
-file "traefik-dir" {
+file "traefik_dir" {
   path   = "/etc/traefik"
   ensure = "directory"
   mode   = "0755"
@@ -223,7 +238,7 @@ git "app" {
 Fetch a tarball, verify its checksum, and extract it (zip-slip guarded).
 
 ```hcl
-archive "traefik-bin" {
+archive "traefik_bin" {
   source  = "https://github.com/traefik/traefik/releases/download/v3.0.0/traefik_v3.0.0_linux_amd64.tar.gz"
   path    = "/opt/traefik"
   sha256  = "..."
@@ -259,7 +274,7 @@ line_in_file "forwarding" {
   ensure = "present"
 }
 
-block_in_file "traefik-hosts" {
+block_in_file "traefik_hosts" {
   path   = "/etc/hosts"
   marker = "traefik"
   block  = "10.0.0.10 traefik.internal\n"
@@ -272,18 +287,18 @@ block_in_file "traefik-hosts" {
 A *beacon* is an agent-side watcher that emits a [fleet event](events.md) when something changes (a file, a service, or disk usage). Beacons are not converged like resources; they configure what the agent watches. `interval` (seconds, default 10) sets the poll cadence.
 
 ```hcl
-beacon "traefik-down" {
+beacon "traefik_down" {
   type     = "service"
   service  = "traefik"
   interval = 1
 }
 
-beacon "config-changed" {
+beacon "config_changed" {
   type = "file"
   path = "/etc/traefik/traefik.yml"
 }
 
-beacon "root-disk" {
+beacon "root_disk" {
   type       = "disk"
   mount_point = "/"
   threshold  = 90

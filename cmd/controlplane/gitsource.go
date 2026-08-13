@@ -796,9 +796,25 @@ func (cp *Controlplane) reconcileSchedules(org uuid.UUID, desired []config.Manif
 	return changed, nil
 }
 
+// maxRepoFileBytes caps one artifact synced from the config repo, matching the
+// limit the upload API enforces (pkg/handlers/file.go) so the two paths into the
+// file store agree. maxRepoTotalBytes caps a whole sync: content is held in
+// memory (uploads plus each row's Content), so an unbounded repo is an OOM.
+const (
+	maxRepoFileBytes  = 10 << 20
+	maxRepoTotalBytes = 100 << 20
+)
+
 // gatherFiles walks a repo's files/ directory and returns one upload per file,
 // named by its path relative to files/ (slash-separated) and content-hashed. A
 // missing files/ directory yields no uploads (nothing to sync).
+//
+// The checkout is untrusted input: anyone who can open a pull request chooses
+// what is in it. Two things follow. Only regular files are read, because git
+// restores a committed symlink with its target intact and following one would
+// read whatever the controlplane can reach (its own environment, the master key,
+// the GitHub App private key) and publish it to the org's file store. And size is
+// bounded, because the content is buffered in memory.
 func gatherFiles(filesDir string) ([]queries.PutFileParams, error) {
 
 	if info, err := os.Stat(filesDir); err != nil || !info.IsDir() {
@@ -806,6 +822,7 @@ func gatherFiles(filesDir string) ([]queries.PutFileParams, error) {
 	}
 
 	uploads := []queries.PutFileParams{}
+	total := int64(0)
 	err := filepath.WalkDir(filesDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -814,15 +831,43 @@ func gatherFiles(filesDir string) ([]queries.PutFileParams, error) {
 			return nil
 		}
 
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-
 		name, err := filepath.Rel(filesDir, path)
 		if err != nil {
 			return err
 		}
+
+		// WalkDir reports entries with Lstat semantics, so a symlink is typed as
+		// one here rather than as the file it points at. Skipped, not fatal: a
+		// stray link is not config, and one bad entry should not block a fleet's
+		// whole sync.
+		if !entry.Type().IsRegular() {
+			slog.Warn("skipping a non-regular file in the config repo",
+				slog.String("file", filepath.ToSlash(name)),
+				slog.String("type", entry.Type().String()))
+			return nil
+		}
+
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		// Oversized is an error rather than a skip: silently dropping it would
+		// leave every `konfig://` reference to it resolving to nothing, so the
+		// operator needs to see this in the sync status.
+		if info.Size() > maxRepoFileBytes {
+			return fmt.Errorf("file %q is %d bytes, over the %d-byte limit",
+				filepath.ToSlash(name), info.Size(), maxRepoFileBytes)
+		}
+		if total+info.Size() > maxRepoTotalBytes {
+			return fmt.Errorf("files/ exceeds the %d-byte total limit at %q",
+				maxRepoTotalBytes, filepath.ToSlash(name))
+		}
+
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		total += int64(len(content))
 
 		sum := sha256.Sum256(content)
 		uploads = append(uploads, queries.PutFileParams{

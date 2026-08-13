@@ -42,7 +42,7 @@ At converge time the controlplane matches every profile's selector against each 
 
 ```hcl
 # konfig.hcl
-profile "web-servers" {
+profile "web_servers" {
   priority = 10
   document = "profiles/web.hcl"        # a file in the repo; its body is the config
   requirement {
@@ -79,7 +79,7 @@ Every value whose selector matches an agent is merged together (highest priority
 
 ```hcl
 # konfig.hcl
-value "prod-tuning" {
+value "prod_tuning" {
   priority = 10
   data     = { workers = "8", env = "prod" }
   requirement {
@@ -91,7 +91,7 @@ value "prod-tuning" {
 ```
 
 ```hcl
-file "traefik-config" {
+file "traefik_config" {
   path    = "/etc/traefik/traefik.yml"
   content = "# workers: ${value.workers}\n"
 }
@@ -105,8 +105,8 @@ A profile *includes* a module and passes it argument values. The module then ren
 
 ```hcl
 # konfig.hcl
-module "reverse-proxy" {
-  document = "modules/reverse-proxy.hcl"
+module "reverse_proxy" {
+  document = "modules/reverse_proxy.hcl"
   parameter "port" {
     default = "80"
   }
@@ -114,8 +114,8 @@ module "reverse-proxy" {
 ```
 
 ```hcl
-# modules/reverse-proxy.hcl - the module's document
-file "traefik-entry" {
+# modules/reverse_proxy.hcl - the module's document
+file "traefik_entry" {
   path    = "/etc/traefik/entry.yml"
   content = "port: ${params.port}\n"
 }
@@ -127,7 +127,7 @@ A profile includes it with arguments (an `include` block per module):
 # konfig.hcl
 profile "edge" {
   document = "profiles/edge.hcl"
-  include "reverse-proxy" {
+  include "reverse_proxy" {
     args = { port = "443" }
   }
 }

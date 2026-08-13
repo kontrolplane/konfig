@@ -9,7 +9,7 @@ Both features are org-scoped and require authentication (see [deployment](deploy
 Upload a file to the store, then point a `file` resource at it with `source = "konfig://<name>"`:
 
 ```hcl
-file "traefik-config" {
+file "traefik_config" {
   path   = "/etc/traefik/traefik.yml"
   source = "konfig://traefik.yml"       # content comes from the store
 }

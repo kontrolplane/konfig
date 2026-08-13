@@ -47,7 +47,7 @@ it come back. Expected output ends with:
    *** traefik RECOVERED, hands-free, in 895 ms ***
 
 ==> what the controlplane did (the reactor firing):
-controlplane-1  | Reactor "traefik-heal" converging demonstration-agent on beacon.service_down
+controlplane-1  | Reactor "traefik_heal" converging demonstration-agent on beacon.service_down
 ```
 
 ## what's configured
@@ -59,7 +59,7 @@ goes through GitHub login; SQL keeps the stack self-contained.)
 
 ```sql
 INSERT INTO reactors (organisation_id, name, category, event, action)
-VALUES (…, 'traefik-heal', 'beacon', 'service_down', 'converge');
+VALUES (…, 'traefik_heal', 'beacon', 'service_down', 'converge');
 ```
 
 **The agent's desired state**: traefik must run, and a beacon checks it every

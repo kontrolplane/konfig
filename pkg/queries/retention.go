@@ -14,7 +14,11 @@ import (
 func PruneOldRecords(db *sql.DB, cutoff time.Time) (int64, error) {
 
 	var total int64
-	for _, table := range []string{"tasks", "jobs", "orchestration_runs"} {
+	// audit_log is append-only and grows with every fleet action, so it prunes with
+	// the rest. An operator who needs a longer horizon than RETENTION_DAYS should
+	// ship the entries off the box (a JetStream consumer on events.>) rather than
+	// keeping them here forever.
+	for _, table := range []string{"tasks", "jobs", "orchestration_runs", "audit_log"} {
 		result, err := db.Exec(`DELETE FROM `+table+` WHERE created_at < $1;`, cutoff)
 		if err != nil {
 			return total, fmt.Errorf("pruning %s: %w", table, err)

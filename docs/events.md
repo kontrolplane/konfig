@@ -174,7 +174,7 @@ the event names:
 # konfig.hcl
 
 # traefik dies anywhere → re-converge that agent → traefik restarted, hands-free
-reactor "traefik-heal" {
+reactor "traefik_heal" {
   category = "beacon"
   event    = "service_down"
   action   = "converge"

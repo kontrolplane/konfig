@@ -41,13 +41,13 @@ offline target, or any agent whose task failed, fails the step.
 Orchestrations are declared as `orchestration` blocks in the config repo's
 `konfig.hcl`, reconciled on sync like profiles ([git source](file-store.md#git-source-config-as-code)).
 The classic deploy: migrate on the database hosts, then rolling-restart the web
-tier a quarter at a time. `restart-web` requires `migrate-db`, so it only runs
+tier a quarter at a time. `restart_web` requires `migrate_db`, so it only runs
 once the migration succeeded fleet-wide.
 
 ```hcl
 # konfig.hcl
 orchestration "deploy" {
-  step "migrate-db" {
+  step "migrate_db" {
     function = "command"
     args     = { command = "/opt/migrate.sh" }
     requirement {
@@ -57,11 +57,11 @@ orchestration "deploy" {
     }
   }
 
-  step "restart-web" {
+  step "restart_web" {
     function = "service"
     args     = { name = "traefik", ensure = "running" }
     batch    = "25%"
-    require  = ["migrate-db"]
+    require  = ["migrate_db"]
     requirement {
       fact     = "role"
       operator = "equals"
@@ -83,8 +83,8 @@ konfig orchestrations runs <id>             # one run, with per-step results
 
 ```
 run 33c89905-… started
-  migrate-db           succeeded (1/1)
-  restart-web          succeeded (1/1)
+  migrate_db           succeeded (1/1)
+  restart_web          succeeded (1/1)
 run succeeded
 ```
 
@@ -113,12 +113,12 @@ controlplane's local time.
 
 ```hcl
 # konfig.hcl
-schedule "nightly-converge" {
+schedule "nightly_converge" {
   cron     = "0 3 * * *"
   function = "converge"
 }
 
-schedule "hourly-deploy" {
+schedule "hourly_deploy" {
   cron          = "0 * * * *"
   orchestration = orchestration.deploy
 }

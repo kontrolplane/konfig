@@ -103,7 +103,7 @@ konfig files put konfig-agent-linux-amd64 -f ./konfig-agent   # the new build
 
 ```hcl
 # profiles/agent-upgrade.hcl, included by a profile that selects your hosts.
-file "konfig-agent" {
+file "konfig_agent" {
   path   = "/usr/local/bin/konfig-agent"
   mode   = "0755"
   source = "konfig://konfig-agent-linux-${arch}"
@@ -112,16 +112,16 @@ file "konfig-agent" {
 # Restart out of band so the converge that triggers it can finish and report
 # before systemd stops the running agent. systemd-run schedules a one-shot timer
 # a few seconds out; a plain restart would kill the agent mid-report.
-command "restart-konfig-agent" {
+command "restart_konfig_agent" {
   run       = "systemd-run --on-active=5 systemctl restart konfig-agent"
-  on_changes = [file.konfig-agent]
+  on_changes = [file.konfig_agent]
 }
 ```
 
 Two things make this safe:
 
 - **Pin the version.** `source` resolves by content hash, so an unchanged binary is a no-op converge that transfers nothing and never restarts. Publish a new binary to the file store and the next converge rolls it; nothing rolls until you do.
-- **Roll in waves.** Reference the upgrade profile from a tier and converge tiers in order with an [orchestration](orchestration.md) (`batch = "25%"`, like the example repo's `rolling-deploy`), so a bad build reaches a fraction of the fleet before you stop. Because the restart is deferred, each agent reports its converge before it bounces, so the job shows success rather than a dropped connection.
+- **Roll in waves.** Reference the upgrade profile from a tier and converge tiers in order with an [orchestration](orchestration.md) (`batch = "25%"`, like the example repo's `rolling_deploy`), so a bad build reaches a fraction of the fleet before you stop. Because the restart is deferred, each agent reports its converge before it bounces, so the job shows success rather than a dropped connection.
 
 Match the `konfig://` artifact name to each host's `arch` fact (`${arch}` renders it) when the fleet mixes architectures, and upload one binary per architecture.
 

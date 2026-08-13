@@ -73,17 +73,36 @@ jobs:
       - name: configure environment
         run: cp .env.example .env
       - name: seed a config repo for the git source
-        # compose mounts ../konfig-state as the example org's git source; create
-        # a minimal one so the e2e exercises the real sync/reconcile path without
-        # depending on an external repository.
+        # A minimal local repo so the e2e exercises the real sync/reconcile path
+        # without depending on an external repository.
         run: |
           mkdir -p ../konfig-state
           cd ../konfig-state
           git init -q -b main
           printf 'profile "all" {\n  document = "all.hcl"\n}\n' > konfig.hcl
-          printf 'file "ci-marker" {\n  path    = "/tmp/konfig-ci"\n  content = "ok\\n"\n}\n' > all.hcl
+          printf 'file "ci_marker" {\n  path    = "/tmp/konfig-ci"\n  content = "ok\\n"\n}\n' > all.hcl
           git -c user.email=ci@example.com -c user.name=ci add -A
           git -c user.email=ci@example.com -c user.name=ci commit -q -m "ci config repo"
+      - name: expose the seeded repo to the controlplane
+        # compose.yaml deliberately carries no bind mount (a deployment points at a
+        # real forge), so the e2e adds one through an override compose picks up
+        # automatically. Not committed: it exists only for this job.
+        run: |
+          cat > compose.override.yaml <<'YAML'
+          services:
+            controlplane:
+              volumes:
+                - ../konfig-state:/konfig-state:ro
+              environment:
+                # The bind-mounted repo is owned by the runner, not by root inside
+                # the container, so git's dubious-ownership check would refuse to
+                # clone it. Set through the environment to avoid shipping a
+                # gitconfig into the image.
+                - GIT_CONFIG_COUNT=1
+                - GIT_CONFIG_KEY_0=safe.directory
+                - GIT_CONFIG_VALUE_0=*
+          YAML
+          docker compose config --quiet
       - name: start the stack
         run: docker compose up --build -d
       - name: wait for the controlplane
@@ -107,15 +126,27 @@ jobs:
       - name: git source syncs and reconciles
         run: |
           token=$(curl -s -u admin:admin -X POST http://localhost:10720/authentication/login | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+          # Set the source explicitly rather than through GIT_SOURCE_URL: the
+          # environment is re-asserted on a 2-minute tick, which can land after
+          # this step's own timeout on an org that login only just created.
+          curl -sf -X PUT http://localhost:10720/git-source \
+            -H "Cookie: Authorization=$token" -H 'Content-Type: application/json' \
+            -d '{"repo":"/konfig-state","branch":"main"}' >/dev/null \
+            || { echo "could not set the git source"; docker compose logs controlplane; exit 1; }
           curl -s -X POST http://localhost:10720/git-source/sync -H "Cookie: Authorization=$token" >/dev/null
           for i in $(seq 1 30); do
             body=$(curl -s http://localhost:10720/git-source -H "Cookie: Authorization=$token")
             sha=$(echo "$body" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("last_sha",""))')
             err=$(echo "$body" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("last_error",""))')
-            if [ -n "$sha" ] && [ -z "$err" ]; then echo "git source synced at $sha"; exit 0; fi
+            if [ -n "$sha" ] && [ -z "$err" ]; then echo "git source synced at $sha"; break; fi
             sleep 2
           done
-          echo "git source did not sync cleanly (last_error: $err)" && docker compose logs controlplane && exit 1
+          test -n "$sha" && test -z "$err" \
+            || { echo "git source did not sync cleanly (last_error: $err)"; docker compose logs controlplane; exit 1; }
+          # The manifest declared one profile, so the reconcile must have created it.
+          count=$(curl -s http://localhost:10720/profiles -H "Cookie: Authorization=$token" | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))')
+          test "$count" = "1" || { echo "expected 1 reconciled profile, got $count"; docker compose logs controlplane; exit 1; }
+          echo "reconciled $count profile from the manifest"
       - name: metrics endpoint serves
         run: curl -sf http://localhost:10720/metrics | grep -q konfig_up || { echo "metrics missing"; exit 1; }
       - name: sealing key endpoint serves (secrets enabled)

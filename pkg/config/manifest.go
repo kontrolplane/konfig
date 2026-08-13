@@ -151,6 +151,16 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 		return Manifest{}, true, err
 	}
 
+	// The manifest comes from a repository anyone who can open a pull request
+	// contributes to, and HCL's parser recurses per nested block, so a deeply
+	// nested document overflows the stack. That is a fatal runtime error, not a
+	// panic, so no recover can contain it: the process dies and, because parsing
+	// happens in the sync loop, comes back up and dies again. Bounding the input is
+	// the only defence, and both bounds are far above any real manifest.
+	if err := checkManifestBounds(data); err != nil {
+		return Manifest{}, true, err
+	}
+
 	// An object can be named directly (orchestration.rolling-deploy) as well as
 	// quoted; see references.go.
 	var root hclManifest
@@ -364,8 +374,91 @@ func rejectDuplicates(manifest Manifest) error {
 	return nil
 }
 
+const (
+	// maxManifestBytes bounds konfig.hcl. Generous by two orders of magnitude: a
+	// manifest is a list of declarations, and the example repo's is a few
+	// kilobytes. Documents are read separately and are not covered by this.
+	maxManifestBytes = 1 << 20
+	// maxManifestDepth bounds block nesting. The deepest real nesting is
+	// orchestration > step > requirement, so three; this leaves ample room while
+	// keeping the parser far away from the recursion depth that kills the process.
+	maxManifestDepth = 64
+)
+
+// checkManifestBounds rejects a manifest large or deeply nested enough to be a
+// denial of service rather than configuration.
+func checkManifestBounds(data []byte) error {
+
+	if len(data) > maxManifestBytes {
+		return fmt.Errorf("%s is %d bytes, over the %d-byte limit", ManifestFile, len(data), maxManifestBytes)
+	}
+
+	if depth := maxBlockDepth(data); depth > maxManifestDepth {
+		return fmt.Errorf("%s nests blocks %d deep, over the limit of %d", ManifestFile, depth, maxManifestDepth)
+	}
+
+	return nil
+}
+
+// maxBlockDepth reports the deepest brace nesting in src, skipping comments and
+// quoted strings so that an interpolation ("${value.env}") or a brace inside a
+// string does not read as structure.
+//
+// This is a bound check, not a parser: it only has to separate a real manifest
+// (single digits) from one built to exhaust the stack (thousands). Heredoc bodies
+// are not skipped, so unbalanced braces inside one count toward the depth; with a
+// limit of 64 that cannot plausibly reject real configuration.
+func maxBlockDepth(src []byte) int {
+
+	depth, deepest := 0, 0
+
+	for i := 0; i < len(src); i++ {
+		switch {
+		case src[i] == '#', src[i] == '/' && i+1 < len(src) && src[i+1] == '/':
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+
+		case src[i] == '/' && i+1 < len(src) && src[i+1] == '*':
+			i += 2
+			for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+				i++
+			}
+			i++
+
+		case src[i] == '"':
+			i++
+			for i < len(src) && src[i] != '"' {
+				if src[i] == '\\' {
+					i++
+				}
+				i++
+			}
+
+		case src[i] == '{':
+			depth++
+			if depth > deepest {
+				deepest = depth
+			}
+
+		case src[i] == '}':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+
+	return deepest
+}
+
 // readDocument reads a document file referenced by the manifest, rejecting
 // paths that escape the repo directory.
+//
+// The lexical check is not enough on its own: `document = "files/link"` where
+// link is a committed symlink to /etc/shadow cleans to a path inside the repo,
+// and reading it would follow the link and turn any file the controlplane can
+// read into a profile document rendered onto matching agents. So the entry has to
+// be a regular file, and the path is re-checked after symlinks are resolved.
 func readDocument(dir, rel string) (string, error) {
 
 	clean := filepath.Join(dir, filepath.FromSlash(rel))
@@ -373,7 +466,33 @@ func readDocument(dir, rel string) (string, error) {
 		return "", fmt.Errorf("document %q escapes the repository", rel)
 	}
 
-	content, err := os.ReadFile(clean)
+	// Lstat, not Stat: the point is to see the link itself rather than its target.
+	info, err := os.Lstat(clean)
+	if err != nil {
+		return "", fmt.Errorf("reading document %q: %w", rel, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("document %q is not a regular file (%s)", rel, info.Mode().Type())
+	}
+
+	// A parent directory can be the link instead of the file, so resolve the whole
+	// path and check containment again. EvalSymlinks also resolves the repo dir
+	// itself, which matters when the checkout lives under a symlinked temp dir
+	// (/var -> /private/var on macOS), where comparing an unresolved dir against a
+	// resolved path would reject a legitimate document.
+	resolved, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		return "", fmt.Errorf("reading document %q: %w", rel, err)
+	}
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", fmt.Errorf("reading document %q: %w", rel, err)
+	}
+	if !within(resolvedDir, resolved) {
+		return "", fmt.Errorf("document %q escapes the repository", rel)
+	}
+
+	content, err := os.ReadFile(resolved)
 	if err != nil {
 		return "", fmt.Errorf("reading document %q: %w", rel, err)
 	}

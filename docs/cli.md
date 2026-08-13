@@ -110,7 +110,7 @@ Orchestrations are declared as `orchestration` blocks in the config repo's
 
 ```sh
 konfig orchestrations                      # list
-konfig orchestrations run rolling-deploy   # run it and follow each step live
+konfig orchestrations run rolling_deploy   # run it and follow each step live
 konfig orchestrations runs                 # run history
 ```
 

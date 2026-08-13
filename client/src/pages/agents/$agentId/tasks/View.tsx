@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight, ListChecks } from 'lucide-react'
+import { ChevronLeft, ChevronRight, EyeOff, ListChecks } from 'lucide-react'
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from 'recharts'
 import { cn, relativeTime } from '@/lib/utils'
+import { isNoopTask, parseConvergeSummary } from '@/lib/converge'
 import {
   ChartContainer,
   ChartLegend,
@@ -142,16 +143,9 @@ function buildConverges(tasks: Task[]): ConvergePoint[] {
   const points: ConvergePoint[] = []
   for (const t of tasks) {
     if (t.task_type !== 'state') continue
-    const m = (t.result || t.error || '').match(
-      /(\d+)\s+changed,\s+(\d+)\s+failed,\s+(\d+)\s+unchanged/i,
-    )
-    if (!m) continue
-    points.push({
-      time: t.created_at,
-      changed: Number(m[1]),
-      failed: Number(m[2]),
-      unchanged: Number(m[3]),
-    })
+    const summary = parseConvergeSummary(t.result || t.error || '')
+    if (!summary) continue
+    points.push({ time: t.created_at, ...summary })
     if (points.length >= 30) break
   }
   return points.reverse()
@@ -203,23 +197,63 @@ export function View() {
   const { data: tasks, isLoading } = useAgentTasks()
   const [selected, setSelected] = useState<Task | null>(null)
   const [page, setPage] = useState(0)
-  const converges = useMemo(() => buildConverges(tasks ?? []), [tasks])
+  // A converging agent writes one task per interval whether or not anything
+  // needed doing, so the history is mostly no-ops. Hiding them leaves the runs
+  // that changed or broke something, which is what the history is read for.
+  const [hideNoops, setHideNoops] = useState(false)
 
-  const all = tasks ?? []
+  // Memoised so the derived lists below keep a stable identity: `tasks ?? []`
+  // would hand them a fresh array on every render while the query is pending.
+  const history = useMemo(() => tasks ?? [], [tasks])
+  // The chart deliberately stays over every task: the unchanged line is the
+  // healthy baseline, and dropping it would make a quiet fleet look idle.
+  const converges = useMemo(() => buildConverges(history), [history])
+
+  const noopCount = useMemo(() => history.filter(isNoopTask).length, [history])
+  const all = useMemo(
+    () => (hideNoops ? history.filter((task) => !isNoopTask(task)) : history),
+    [history, hideNoops],
+  )
+
   const pageCount = Math.max(1, Math.ceil(all.length / PAGE_SIZE))
   const safePage = Math.min(page, pageCount - 1)
   const start = safePage * PAGE_SIZE
   const pageTasks = all.slice(start, start + PAGE_SIZE)
 
+  // The history is not empty, the filter emptied it.
+  const allHidden = hideNoops && history.length > 0 && all.length === 0
+
   return (
     <>
       {converges.length >= 2 && <ConvergeChart points={converges} />}
-      <h2 className="mb-3 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        task history
-        {(tasks ?? []).length > 0 && (
-          <span className="text-muted-foreground/60">{(tasks ?? []).length}</span>
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h2 className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+          task history
+          {all.length > 0 && <span className="text-muted-foreground/60">{all.length}</span>}
+        </h2>
+        {/* Only offered once there is something to hide. */}
+        {noopCount > 0 && (
+          <Button
+            variant={hideNoops ? 'secondary' : 'ghost'}
+            size="sm"
+            className="h-7 gap-1.5 px-2.5 text-xs"
+            onClick={() => {
+              setHideNoops((on) => !on)
+              // The page index means something different against a shorter list.
+              setPage(0)
+            }}
+            title={
+              hideNoops
+                ? 'show converges that changed nothing'
+                : 'hide converges that changed nothing and failed nothing'
+            }
+          >
+            <EyeOff className="size-3.5" />
+            hide no-ops
+            <span className="tabular-nums text-muted-foreground">{noopCount}</span>
+          </Button>
         )}
-      </h2>
+      </div>
       <div className="overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
         <Table>
           <TableHeader>
@@ -240,17 +274,25 @@ export function View() {
                 </TableRow>
               ))}
 
-            {!isLoading && (tasks ?? []).length === 0 && (
+            {!isLoading && all.length === 0 && (
               <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={4} className="px-4 py-12">
-                  <div className="flex flex-col items-center gap-3 text-center">
+                <TableCell colSpan={4} className="whitespace-normal px-4 py-12">
+                  <div className="mx-auto flex max-w-md flex-col items-center gap-3 text-center">
                     <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                      <ListChecks className="size-5" />
+                      {allHidden ? (
+                        <EyeOff className="size-5" />
+                      ) : (
+                        <ListChecks className="size-5" />
+                      )}
                     </div>
                     <div className="space-y-1">
-                      <p className="font-medium">no tasks yet</p>
+                      <p className="font-medium">
+                        {allHidden ? 'nothing but no-op converges' : 'no tasks yet'}
+                      </p>
                       <p className="text-sm text-muted-foreground">
-                        tasks appear here when this agent converges or runs a command.
+                        {allHidden
+                          ? `all ${history.length} tasks in this agent's history converged with nothing to change.`
+                          : 'tasks appear here when this agent converges or runs a command.'}
                       </p>
                     </div>
                   </div>

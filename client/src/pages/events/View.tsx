@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, Pause, Play, ServerOff, Trash2 } from 'lucide-react'
+import { Activity, EyeOff, Pause, Play, ServerOff, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { agentsQuery } from '@/lib/queries/agents'
+import { isNoopEvent } from '@/lib/converge'
 import type { FleetEvent } from '@/lib/api/types'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
@@ -169,6 +170,9 @@ export function View() {
   const [events, setEvents] = useState<FleetEvent[]>([])
   const [connected, setConnected] = useState(false)
   const [category, setCategory] = useState<string>('all')
+  // Drop converges that changed nothing, so a steady fleet's tail is not wall to
+  // wall "0 changed, 0 failed" and the events that mean something stay on screen.
+  const [hideNoops, setHideNoops] = useState(false)
   const [paused, setPaused] = useState(false)
   const [selected, setSelected] = useState<FleetEvent | null>(null)
   // While paused the tail keeps arriving into a buffer instead of the list, so
@@ -217,22 +221,34 @@ export function View() {
     setPaused(false)
   }
 
+  const noopCount = useMemo(() => events.filter(isNoopEvent).length, [events])
+  const visible = useMemo(
+    () => (hideNoops ? events.filter((event) => !isNoopEvent(event)) : events),
+    [events, hideNoops],
+  )
+
+  // Counted over the visible set, not the raw tail: a category badge reading 40
+  // next to a table showing 3 rows is worse than no count at all.
   const counts = useMemo(() => {
     const byCategory: Record<string, number> = {}
-    for (const event of events) byCategory[event.category] = (byCategory[event.category] ?? 0) + 1
+    for (const event of visible) byCategory[event.category] = (byCategory[event.category] ?? 0) + 1
     return byCategory
-  }, [events])
+  }, [visible])
 
-  const shown = category === 'all' ? events : events.filter((e) => e.category === category)
+  const shown = category === 'all' ? visible : visible.filter((e) => e.category === category)
+
+  // The tail is not empty, the filter emptied it: say so, rather than claiming
+  // nothing has happened while events are arriving and being hidden.
+  const allHidden = hideNoops && events.length > 0 && visible.length === 0
 
   return (
     <div>
       <div className="mb-4 flex items-center justify-between gap-3">
         <h1 className="flex items-center gap-2 text-xl font-semibold">
           events
-          {events.length > 0 && (
+          {visible.length > 0 && (
             <span className="text-sm font-normal tabular-nums text-muted-foreground">
-              {events.length}
+              {visible.length}
             </span>
           )}
         </h1>
@@ -287,6 +303,26 @@ export function View() {
             </Button>
           )
         })}
+
+        {/* Only offered once there is something to hide, so the control does not
+            sit there inert on a quiet page. */}
+        {noopCount > 0 && (
+          <Button
+            variant={hideNoops ? 'secondary' : 'ghost'}
+            size="sm"
+            className="ml-auto h-7 gap-1.5 px-2.5 text-xs"
+            onClick={() => setHideNoops((on) => !on)}
+            title={
+              hideNoops
+                ? 'show converges that changed nothing'
+                : 'hide converges that changed nothing and failed nothing'
+            }
+          >
+            <EyeOff className="size-3.5" />
+            hide no-ops
+            <span className="tabular-nums text-muted-foreground">{noopCount}</span>
+          </Button>
+        )}
       </div>
 
       <div className="overflow-hidden rounded-xl border bg-card">
@@ -307,6 +343,8 @@ export function View() {
                     <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
                       {noAgents ? (
                         <ServerOff className="size-5" />
+                      ) : allHidden ? (
+                        <EyeOff className="size-5" />
                       ) : (
                         <Activity className="size-5" />
                       )}
@@ -315,9 +353,11 @@ export function View() {
                       <p className="font-medium">
                         {noAgents
                           ? 'no agents in this organisation'
-                          : events.length > 0
-                            ? `no ${category} events`
-                            : 'waiting for events'}
+                          : allHidden
+                            ? 'nothing but no-op converges'
+                            : events.length > 0
+                              ? `no ${category} events`
+                              : 'waiting for events'}
                       </p>
                       <p className="text-sm text-muted-foreground">
                         {noAgents ? (
@@ -332,6 +372,8 @@ export function View() {
                             </Link>
                             ; one enrolled elsewhere reports to that organisation instead.
                           </>
+                        ) : allHidden ? (
+                          `all ${events.length} events in the tail are converges that changed nothing. the tail is still running — turn off "hide no-ops" to see them.`
                         ) : events.length > 0 ? (
                           'nothing in this category yet. the tail is still running.'
                         ) : (

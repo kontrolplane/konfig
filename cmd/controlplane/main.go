@@ -1525,6 +1525,12 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 	// A manual apply pushes new config: send only the changed requisite closure.
 	tasks := cp.dispatchDesiredState(agentId, state, dispatchPartial)
 
+	// An apply is config arriving outside the git path, so it is exactly the kind
+	// of out-of-band change an operator later needs to account for. The document
+	// itself is not stored - it can carry a rendered secret - only its shape.
+	cp.auditRequest(r, types.AuditAgentApply, agentId, types.AuditSuccess,
+		map[string]interface{}{"bytes": len(document), "tasks": len(tasks)})
+
 	handlers.JSON(w, http.StatusOK, tasks)
 }
 
@@ -1571,12 +1577,15 @@ func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 
 	err := cp.storage.DeleteAgent(agentId)
 	if err != nil {
+		cp.auditRequest(r, types.AuditAgentDelete, agentId, types.AuditFailure,
+			map[string]interface{}{"error": err.Error()})
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	cp.forgetLastDispatched(agentId)
 	cp.emitEvent("agent", "deregistered", agentId, orgId, nil)
+	cp.auditRequest(r, types.AuditAgentDelete, agentId, types.AuditSuccess, nil)
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1945,6 +1954,9 @@ func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) 
 		cp.converge(agent.Id, dispatchPartial)
 		converged++
 	}
+
+	cp.auditRequest(r, types.AuditProfileConverge, profile.Name, types.AuditSuccess,
+		map[string]interface{}{"profile_id": profileId.String(), "converged": converged})
 
 	handlers.JSON(w, http.StatusOK, map[string]int{"converged": converged})
 }
@@ -2482,6 +2494,10 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 
 	job, online, dispatch, batchSize, err := cp.prepareJob(organisationId, request.Selector, request.Function, request.Args, request.Batch)
 	if err != nil {
+		// A rejected fan-out is worth recording too: an attempt to run something
+		// against the fleet is the interesting event, not only a successful one.
+		cp.auditRequest(r, auditActionFor(request.Function), selectorSummary(request.Selector),
+			types.AuditFailure, map[string]interface{}{"function": request.Function, "error": err.Error()})
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -2490,6 +2506,19 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 	for _, agent := range online {
 		dispatched = append(dispatched, agent.Id)
 	}
+
+	// Recorded before dispatch, so a fan-out that kills the controlplane mid-wave
+	// still leaves a record that it was asked for. The arguments are deliberately
+	// not stored: a command line can carry a secret, and the log is readable by
+	// anyone who can read the organisation.
+	cp.auditRequest(r, auditActionFor(request.Function), selectorSummary(request.Selector),
+		types.AuditSuccess, map[string]interface{}{
+			"function": request.Function,
+			"job_id":   job.Id,
+			"targets":  job.Targets,
+			"online":   len(online),
+			"batch":    batchSize,
+		})
 
 	if batchSize == 0 {
 		for _, agent := range online {
@@ -2950,6 +2979,10 @@ func main() {
 	// keeps the fully-open behaviour used for development.
 	if postgresStore != nil {
 		config := loadAuthConfig()
+		if err := checkAuthConfig(config); err != nil {
+			slog.Error("refusing to start with this authentication configuration", slog.Any("error", err))
+			os.Exit(1)
+		}
 		controlplane.EnableAuthentication(postgresStore.DB(), config)
 	} else {
 		slog.Info("authentication disabled (in-memory storage)")
@@ -2958,6 +2991,35 @@ func main() {
 	err = controlplane.Start(port)
 	slog.Error("controlplane stopped", slog.Any("error", err))
 	os.Exit(1)
+}
+
+// recommendedSigningKeyBytes is the length below which a session signing key is
+// worth warning about: HS256 keys shorter than the hash output are the weak point
+// of an otherwise fine scheme.
+const recommendedSigningKeyBytes = 32
+
+// checkAuthConfig refuses a configuration that would switch authentication on
+// while leaving it forgeable. An empty JWT_SIGNING_TOKEN is the dangerous case:
+// the HMAC still verifies, so anyone can mint a session for any organisation by
+// signing a token with the empty key. Failing at startup makes that a deployment
+// error the operator sees immediately instead of a silent open door.
+//
+// A short-but-present key only warns: it is weak rather than free to forge, and
+// failing on it would lock an operator out of a running deployment on upgrade.
+func checkAuthConfig(config variables.ServerServiceConfiguration) error {
+
+	if strings.TrimSpace(config.JwtSigningToken) == "" {
+		return fmt.Errorf("JWT_SIGNING_TOKEN is empty: with postgres storage authentication is on, " +
+			"and an empty signing key accepts any session token an attacker signs with it")
+	}
+
+	if len(config.JwtSigningToken) < recommendedSigningKeyBytes {
+		slog.Warn("JWT_SIGNING_TOKEN is shorter than recommended",
+			slog.Int("bytes", len(config.JwtSigningToken)),
+			slog.Int("recommended", recommendedSigningKeyBytes))
+	}
+
+	return nil
 }
 
 // loadAuthConfig reads the authentication configuration from the environment.

@@ -19,7 +19,7 @@ Here is a config that installs Traefik, writes its config file, and keeps the se
 ```hcl
 package "traefik" { ensure = "present" }
 
-file "traefik-config" {
+file "traefik_config" {
   path     = "/etc/traefik/traefik.yml"
   source   = "konfig://traefik.yml"     # content from the org file store
   require  = [package.traefik]
@@ -27,7 +27,7 @@ file "traefik-config" {
 
 service "traefik" {
   ensure = "running"
-  watch  = [file.traefik-config]      # restart when the config changes
+  watch  = [file.traefik_config]      # restart when the config changes
 }
 ```
 

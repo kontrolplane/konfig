@@ -28,7 +28,7 @@ printf '%s' "$password" | konfig seal            # or read from stdin
 The `ENC[...]` string is safe to commit. Paste it into a `value` block in `konfig.hcl` like any other value:
 
 ```hcl
-value "acme-web-secrets" {
+value "acme_web_secrets" {
   priority = 20
   data = {
     db_password = "ENC[7Y+24x3UpzaHVz79Zqj2JDLcQ9fCCYNg1qtE+/LNmUR...]"
@@ -44,7 +44,7 @@ value "acme-web-secrets" {
 Reference it from a document exactly as you would a plaintext value:
 
 ```hcl
-file "acme-web-secrets" {
+file "acme_web_secrets" {
   path    = "/etc/acme-web/secrets.env"
   mode    = "0640"
   content = "DB_PASSWORD=${value.db_password}\n"
@@ -64,7 +64,7 @@ The keypair is a NaCl anonymous box (curve25519): the public key seals, the priv
 If you already run a secret manager, a value can point at a secret the controlplane resolves at render time instead of carrying a sealed copy. Two schemes are built in:
 
 ```hcl
-value "acme-web-secrets" {
+value "acme_web_secrets" {
   data = {
     db_password = "env://ACME_DB_PASSWORD"        # from the controlplane's environment
     api_token   = "file:///run/secrets/api_token" # from a file on the controlplane
