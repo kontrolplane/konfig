@@ -6,43 +6,18 @@ A resident agent always connects *out* to the controlplane, so managed machines 
 
 ```mermaid
 flowchart LR
-  git[("git repo<br/>konfig.hcl · files/")]
-  cli["konfig CLI"]
-  ui["web console"]
-  ext["your automation"]
+  git[("config in git")]
+  ops["cli | console"]
+  cp["controlplane"]
+  db[("postgresql")]
+  bus(("nats"))
+  agents["agents"]
 
-  subgraph control["control plane"]
-    api["HTTP API<br/>auth · event stream · metrics"]
-    sync["git sync<br/>poll · webhook"]
-    render["targeting & render<br/>profiles · values · modules · secrets"]
-    auto["automation<br/>reactors · schedules · orchestrations · drift"]
-    db[("PostgreSQL<br/>agents · tasks · state · file store · keys")]
-  end
-
-  bus(("NATS<br/>JetStream"))
-
-  subgraph fleet["managed machines"]
-    a1["agent<br/>facts · converge · beacons"]
-    a2["agent"]
-  end
-
-  ssh["ssh host<br/>no agent"]
-
-  git -. sync .-> sync
-  cli -->|HTTP| api
-  ui -->|"HTTP · SSE"| api
-  ext -->|HTTP| api
-
-  sync --> render
-  api --> render
-  auto --> render
-  render --- db
-
-  render <==>|"state runs · results · artifacts"| bus
-  bus <==> a1
-  bus <==> a2
-  render -. ssh .-> ssh
-  bus -. "fleet events" .-> auto
+  git -. sync .-> cp
+  ops --> cp
+  cp --- db
+  cp <==> bus
+  bus <==> agents
 ```
 
 ## components

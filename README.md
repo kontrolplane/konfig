@@ -74,19 +74,17 @@ konfig is two Go binaries: the **controlplane** and the **agent**. NATS connects
 ```mermaid
 flowchart LR
   git[("config in git")]
-  ops["konfig CLI<br/>web console<br/>HTTP API"]
+  ops["cli | console"]
   cp["controlplane"]
-  db[("PostgreSQL")]
-  bus(("NATS"))
+  db[("postgresql")]
+  bus(("nats"))
   agents["agents"]
-  ssh["agentless<br/>ssh hosts"]
 
   git -. sync .-> cp
   ops --> cp
   cp --- db
   cp <==> bus
   bus <==> agents
-  cp -. ssh .-> ssh
 ```
 
 **Down**: git is the source of truth. The controlplane reconciles it, renders each machine's desired state (resolving values and opening sealed secrets), and dispatches it over NATS; machines that cannot run an agent are converged over SSH instead. **Up**: agents report facts, results and beacon events, which feed the event stream and the reactors that turn "a service went down" into an automatic re-converge.
