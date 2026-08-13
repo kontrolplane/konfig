@@ -8,12 +8,7 @@
 
 `konfig` manages configuration and runs commands across fleets of machines. You declare the state you want, and konfig makes each machine match it. You can also run a command on many machines at once.
 
-<p align="center">
-  <a href="https://github.com/kontrolplane/konfig/actions/workflows/ci.yml"><img alt="ci" src="https://github.com/kontrolplane/konfig/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://goreportcard.com/report/github.com/kontrolplane/konfig"><img alt="go report card" src="https://goreportcard.com/badge/github.com/kontrolplane/konfig"></a>
-  <a href="LICENSE"><img alt="license: mit" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
-  <img alt="go 1.25" src="https://img.shields.io/badge/go-1.25-00ADD8?logo=go&logoColor=white">
-</p>
+---
 
 konfig has three parts. The **controlplane** is the central server, the brain that stores what you want and talks to agents. An **agent** is a small program on each managed machine. It connects out to the controlplane and does the work. **NATS** is the message bus between them.
 
