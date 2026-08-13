@@ -96,12 +96,12 @@ file "traefik-config" {
         address: ":80"
   EOT
   mode    = "0644"
-  require = ["package.traefik"]
+  require = [package.traefik]
 }
 
 service "traefik" {
   ensure = "running"
-  watch  = ["file.traefik-config"]   # restart when the config changes
+  watch  = [file.traefik-config]   # restart when the config changes
 }`}
         />
         <Callout>
@@ -244,14 +244,21 @@ file "traefik-config" {
     log:
       level: INFO
   EOT
-  require = ["package.traefik"]     # write config after the package is present
+  require = [package.traefik]     # write config after the package is present
 }
 
 service "traefik" {
   ensure = "running"
-  watch  = ["file.traefik-config"]  # restart traefik when its config changed
+  watch  = [file.traefik-config]  # restart traefik when its config changed
 }`}
         />
+        <p>
+          a requisite names the resource it depends on, as above. quoting the id (
+          <code>require = ["package.traefik"]</code>) means the same thing, but a reference is
+          checked as the document is parsed, so a typo fails there instead of at converge. a name
+          that is not a bare identifier — a <code>mount</code> is labelled by its mount point — is
+          reached with <code>mount["/srv/backups"]</code>.
+        </p>
         <p>
           the converge report names each resource's outcome, for example{' '}
           <code>file.traefik-config: changed</code> and{' '}
@@ -644,7 +651,7 @@ GITHUB_APP_PRIVATE_KEY="$(cat acme-konfig.private-key.pem)"`}
 
 schedule "weekly-deploy" {
   cron          = "0 2 * * 0"
-  orchestration = "rolling-deploy"
+  orchestration = orchestration.rolling-deploy
 }`}
         />
       </>

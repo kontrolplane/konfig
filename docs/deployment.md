@@ -108,7 +108,7 @@ file "konfig-agent" {
 # a few seconds out; a plain restart would kill the agent mid-report.
 command "restart-konfig-agent" {
   run       = "systemd-run --on-active=5 systemctl restart konfig-agent"
-  on_changes = ["file.konfig-agent"]
+  on_changes = [file.konfig-agent]
 }
 ```
 

@@ -120,7 +120,7 @@ schedule "nightly-converge" {
 
 schedule "hourly-deploy" {
   cron          = "0 * * * *"
-  orchestration = "deploy"
+  orchestration = orchestration.deploy
 }
 ```
 

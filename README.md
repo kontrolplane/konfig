@@ -16,12 +16,12 @@ package "traefik" { ensure = "present" }
 file "traefik-config" {
   path     = "/etc/traefik/traefik.yml"
   source   = "konfig://traefik.yml"     # content from the org file store
-  require  = ["package.traefik"]
+  require  = [package.traefik]
 }
 
 service "traefik" {
   ensure = "running"
-  watch  = ["file.traefik-config"]      # restart when the config changes
+  watch  = [file.traefik-config]      # restart when the config changes
 }
 ```
 
@@ -61,36 +61,44 @@ See [Getting started](docs/getting-started.md) for a full walkthrough.
 konfig is two Go binaries: the **controlplane** and the **agent**. NATS connects them, PostgreSQL stores the controlplane's data, and a React web client sits on top. Each agent holds a single outbound NATS connection, so managed machines need no inbound ports.
 
 ```mermaid
-flowchart TD
-  subgraph you["you"]
-    git[("git repo<br/>konfig.hcl")]
-    cli["konfig CLI"]
-    ui["web console"]
-  end
+flowchart LR
+  git[("git repo<br/>konfig.hcl · files/")]
+  cli["konfig CLI"]
+  ui["web console"]
+  ext["your automation"]
 
   subgraph control["control plane"]
-    cp["controlplane"]
-    db[("PostgreSQL")]
+    api["HTTP API<br/>auth · event stream · metrics"]
+    sync["git sync<br/>poll · webhook"]
+    render["targeting & render<br/>profiles · values · modules · secrets"]
+    auto["automation<br/>reactors · schedules · orchestrations · drift"]
+    db[("PostgreSQL<br/>agents · tasks · state · file store · keys")]
   end
 
-  bus(("NATS"))
+  bus(("NATS<br/>JetStream"))
 
   subgraph fleet["managed machines"]
-    a1["agent"]
+    a1["agent<br/>facts · converge · beacons"]
     a2["agent"]
-    a3["agent"]
-    ssh["ssh host<br/>no agent"]
   end
 
-  git -. "sync: poll or webhook" .-> cp
-  cli -->|HTTP API| cp
-  ui -->|HTTP API| cp
-  cp --- db
-  cp <==>|"state runs, results, events"| bus
+  ssh["ssh host<br/>no agent"]
+
+  git -. sync .-> sync
+  cli -->|HTTP| api
+  ui -->|"HTTP · SSE"| api
+  ext -->|HTTP| api
+
+  sync --> render
+  api --> render
+  auto --> render
+  render --- db
+
+  render <==>|"state runs · results · artifacts"| bus
   bus <==> a1
   bus <==> a2
-  bus <==> a3
-  cp -. "ssh: one-shot apply" .-> ssh
+  render -. ssh .-> ssh
+  bus -. "fleet events" .-> auto
 ```
 
 Two directions matter. **Down**: a manifest in git is the source of truth — the controlplane reconciles it, renders each machine's desired state (resolving values and opening sealed secrets), and dispatches it over NATS; machines that cannot run an agent are converged over SSH instead. **Up**: agents report facts, task results, and beacon events, which feed the live event stream and the reactors that turn "a service went down" into an automatic re-converge.

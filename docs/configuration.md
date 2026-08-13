@@ -21,12 +21,12 @@ file "traefik-config" {
         address: ":80"
   EOT
   mode    = "0644"
-  require = ["package.traefik"]
+  require = [package.traefik]
 }
 
 service "traefik" {
   ensure = "running"
-  watch  = ["file.traefik-config"]   # restart when the config changes
+  watch  = [file.traefik-config]   # restart when the config changes
 }
 ```
 
@@ -72,9 +72,14 @@ A *requisite* is a relationship between resources: it sets the order of a conver
 | `on_changes` | Run this resource only when a named resource changed. |
 
 ```hcl
+file "traefik-config" {
+  path    = "/etc/traefik/traefik.yml"
+  content = "log:\n  level: INFO\n"
+}
+
 service "traefik" {
   ensure = "running"
-  watch  = ["file.traefik-config"]   # restart traefik when its config changed
+  watch  = [file.traefik-config]   # restart traefik when its config changed
 }
 ```
 
@@ -82,18 +87,19 @@ The report names each resource's outcome, e.g. `service.traefik: restarted (watc
 
 ### Referencing a resource
 
-A requisite can **name** the resource it depends on instead of quoting its id.
-Both forms mean the same thing:
+A requisite **names** the resource it depends on, the way the examples on this
+page do. Quoting the id (`require = ["package.nftables"]`) means exactly the
+same thing and keeps working, so nothing written before this needs changing:
 
 ```hcl
 service "nftables" {
   ensure  = "running"
-  require = [package.nftables, file.nftables-ruleset]   # or ["package.nftables", ...]
+  require = [package.nftables, file.nftables-ruleset]
   watch   = [file.nftables-ruleset]
 }
 ```
 
-A reference is checked as the document is parsed, so a typo fails with
+Prefer the reference. It is checked as the document is parsed, so a typo fails with
 *"This object does not have an attribute named ngnix"* pointing at the line,
 instead of a dangling id an agent discovers at converge. A resource whose name is
 not a bare identifier — a `mount` is labelled by its mount point — is reached with
