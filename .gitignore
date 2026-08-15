@@ -28,7 +28,7 @@ go.work.sum
 .env
 
 # Local compose overrides. Compose loads these automatically, so a stray one
-# silently changes what `make up` starts; CI writes one for the e2e.
+# silently changes what `make stack.up` starts; CI writes one for the e2e.
 compose.override.yaml
 compose.override.yml
 

@@ -580,7 +580,7 @@ export function View() {
             <div className="space-y-1">
               <p className="text-sm font-medium text-foreground">no agents yet</p>
               <p className="text-sm text-muted-foreground">
-                start one with <code>make up</code> and it will register itself here.
+                start one with <code>make stack.up</code> and it will register itself here.
               </p>
             </div>
           </CardContent>

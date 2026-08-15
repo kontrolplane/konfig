@@ -67,7 +67,8 @@ const sections: Section[] = [
           so an agent needs no inbound ports.
         </p>
         <p>
-          sign in with github. an agent registers itself when it starts and appears under{' '}
+          <a href="#access">sign in</a> with github, or with a username and password where the
+          deployment offers one. an agent registers itself when it starts and appears under{' '}
           <strong>agents</strong> within a few seconds, reporting its status, os/arch, and facts.
           from there you apply configuration, inspect desired state, and dispatch fleet runs.
         </p>
@@ -113,8 +114,12 @@ service "traefik" {
         </Callout>
         <p>
           an applied document becomes the agent's <strong>desired state</strong>: persisted,
-          re-issued on reconnect, and re-converged periodically to repair drift. every resource is
-          idempotent: the agent reports <code>changed</code> the first time and{' '}
+          re-issued on reconnect, and re-converged every five minutes to repair drift (the cadence
+          is{' '}
+          <a href="#deployment">
+            <code>DRIFT_INTERVAL</code>
+          </a>
+          ). every resource is idempotent: the agent reports <code>changed</code> the first time and{' '}
           <code>unchanged</code> after.
         </p>
         <p>
@@ -398,10 +403,33 @@ service "traefik" {
           matching agent's desired state. the plaintext reaches the agent, never the browser, and is
           scrubbed from that agent's task reports and logs.
         </p>
+        <p>
+          a fleet whose secrets already live in something else does not have to seal them again. a{' '}
+          <code>value</code> datum can instead reference the controlplane's own environment or
+          filesystem, resolved at the same moment as a sealed token and scrubbed the same way:
+        </p>
+        <CodeBlock
+          code={`value "db-credentials" {
+  data = {
+    db_password = "env://APP_DB_PASSWORD"        # from the controlplane's environment
+    api_key     = "file:///run/secrets/api_key"  # from a mounted secret file
+  }
+}`}
+        />
         <Callout icon={ShieldCheckIcon} variant="security">
           opening secrets requires the controlplane to run with <code>KONFIG_MASTER_KEY</code>{' '}
           (base64, 32 bytes), which encrypts each org's sealing key at rest. leave it unset and
           secrets are disabled: <code>ENC[...]</code> values are dispatched verbatim, never opened.
+        </Callout>
+        <Callout icon={ShieldCheckIcon} variant="security">
+          <code>env://</code> and <code>file://</code> are closed until an operator opens them: a{' '}
+          <a href="#config-repo">config repo</a> is untrusted input, so left open they would read
+          anything the controlplane can. <code>SECRETS_ENV_ALLOW</code> names the variables a value
+          may read (a trailing <code>*</code> makes an entry a prefix) and{' '}
+          <code>SECRETS_FILE_ROOT</code> is the one directory <code>file://</code> may read inside.
+          konfig's own secrets, the master key and the signing and app keys among them, are refused
+          even when the allow-list would match. an unresolved reference is left in place and logged,
+          never quietly blank.
         </Callout>
       </>
     ),
@@ -465,11 +493,26 @@ konfig git-source             # status: last sha, last sync, errors`}
           syncs its <code>files/</code> only.
         </Callout>
         <p>
-          validate a repo locally, with no controlplane, as a ci check on config prs:{' '}
+          rather than waiting out the poll, let the forge say when: <code>konfig git-source</code>{' '}
+          prints the org's <code>webhook_secret</code>, and a push webhook pointed at{' '}
+          <code>&lt;controlplane&gt;/git-source/webhook/&lt;secret&gt;</code> syncs on merge. the
+          secret is the whole credential, carried in the path, so the forge needs no account here;
+          treat the url as one.
+        </p>
+        <p>
+          two commands check a repo locally, with no controlplane, so they run as ci on config prs.{' '}
           <code>konfig validate -d .</code> parses the manifest and every document, resolves{' '}
           <code>include</code> and <code>konfig://</code> references, and fails on duplicate names,
-          bad cron expressions, or dangling references.
+          bad cron expressions, or dangling references. <code>konfig fmt</code> rewrites the same
+          tree to canonical hcl:
         </p>
+        <CodeBlock
+          language="bash"
+          code={`konfig validate -d .
+konfig fmt -d . -check      # ci: write nothing, name what needs formatting, exit non-zero
+konfig fmt -d . -diff       # show what would change
+konfig fmt -d .             # write it`}
+        />
       </>
     ),
   },
@@ -722,10 +765,87 @@ PORT=10720 NATS_URL=nats://token@nats:4222 \\
 NATS_URL=nats://token@nats:4222 AGENT_TOKEN=<org-token> \\
   AGENT_FACTS=role=web,env=prod ./agent`}
         />
+        <p>a few knobs tune how the controlplane behaves over time:</p>
+        <ul>
+          <li>
+            <strong>DRIFT_INTERVAL</strong>: seconds between drift checks, the sweep that re-applies
+            desired state to every online agent. defaults to 300; <code>0</code> turns it off, which
+            leaves converges to git sync, reactors, and schedules, so self-healing only happens when
+            one of those fires.
+          </li>
+          <li>
+            <strong>CONVERGE_ON_SYNC</strong>: <code>false</code> stops a changed{' '}
+            <a href="#config-repo">git sync</a> from converging online agents immediately; the drift
+            check rolls the change out instead.
+          </li>
+          <li>
+            <strong>RETENTION_DAYS</strong>: prunes task, job, orchestration-run, and audit history
+            older than that many days, on an hourly sweep. unset keeps everything; desired state and
+            config objects are never pruned.
+          </li>
+          <li>
+            <strong>LOG_LEVEL</strong> and <strong>JWT_TOKEN_EXPIRY</strong>: log verbosity, and how
+            long a session token stays valid.
+          </li>
+        </ul>
+        <p>
+          three endpoints are public, like a health check has to be: <code>/health</code>,{' '}
+          <code>/version</code> (the build a controlplane is running, for diagnosing skew mid-
+          rollout), and <code>/metrics</code>, which serves prometheus text with{' '}
+          <code>konfig_up</code> and <code>konfig_agents</code> by status. metrics are fleet-wide
+          counts only, never per-organisation data.
+        </p>
         <Callout icon={ShieldCheckIcon} variant="security">
           the agent converges with the privileges it runs as, and credentials cross the network:
           terminate tls in front of the controlplane and secure the nats connection in production.
           treat the enrolment token as an access boundary, not a sandbox.
+        </Callout>
+      </>
+    ),
+  },
+  {
+    id: 'access',
+    title: 'organisation & access',
+    body: (
+      <>
+        <p>
+          in <a href="#deployment">postgres mode</a> every route is guarded and everything
+          org-scoped (agents, profiles, values, modules, the file store, the git source, and
+          secrets) belongs to an <strong>organisation</strong>. sign in with github, or with a
+          username and password when the deployment configures <code>BASIC_AUTH_USER</code> and{' '}
+          <code>BASIC_AUTH_PASSWORD</code>; the login page offers only the methods that actually
+          work on that stack.
+        </p>
+        <p>
+          each member holds a <strong>role</strong>. <code>owner</code> and <code>admin</code> are{' '}
+          <strong>managers</strong>: they invite people, manage teams, and change roles.{' '}
+          <code>member</code> is everyone else. only an owner may grant or take away another owner,
+          and the last owner cannot be demoted or removed, so an org is never left without one.
+        </p>
+        <p>
+          invite from <strong>access → users</strong> with the role the person should land on. the
+          invite is a link carrying a token that expires; accepting it joins that organisation.{' '}
+          <strong>teams</strong> group members and agents (attach an agent to a team from its
+          settings tab) so a large fleet is navigable by who looks after what.
+        </p>
+        <Callout>
+          teams are organisation, not permission: a role is what gates writes. an agent joins an
+          organisation with that org's <strong>agent token</strong>, shown on the organisation page.
+        </Callout>
+        <p>
+          every write path is recorded in an append-only <strong>audit log</strong>: a converge, an
+          apply, a fleet run, a git-source change, an orchestration, a secret reveal. an entry names
+          the actor and its kind, since most fleet work is not a person clicking something (a{' '}
+          <a href="#orchestrations">schedule</a> fires on cron, a <a href="#events">reactor</a>{' '}
+          answers a beacon, a forge webhook starts a sync), the target it touched, and whether the
+          attempt succeeded, failed, or was <strong>denied</strong>. read it at{' '}
+          <code>GET /audit</code>.
+        </p>
+        <Callout icon={ShieldCheckIcon} variant="security">
+          an entry carries structured context (a selector, a job id, a target count) and
+          deliberately never the arguments themselves: a command line or a rendered value can hold a
+          secret, and this log is readable by anyone who can read the organisation. entries prune
+          with <code>RETENTION_DAYS</code>; ship them elsewhere if you need a longer horizon.
         </Callout>
       </>
     ),
@@ -766,12 +886,18 @@ NATS_URL=nats://token@nats:4222 AGENT_TOKEN=<org-token> \\
         <CodeBlock
           language="bash"
           code={`konfig run --fact role=web command 'systemctl reload traefik'
-konfig run --fact role=web --fact env=prod package traefik`}
+konfig run --fact role=web --fact env=prod package traefik
+konfig run --fact role=web --batch 25% converge   # in waves, not all at once`}
         />
         <p>
-          <code>--fact key=value</code> is repeatable and ANDs; a glob value uses{' '}
-          <code>matches</code>, otherwise <code>equals</code>. results stream live. push and preview
-          configuration with <code>apply</code> and <code>test</code>:
+          the functions are <code>ping</code>, <code>command</code>, <code>package</code>,{' '}
+          <code>service</code>, <code>file</code>, and <code>converge</code>: the same set a{' '}
+          <a href="#events">reactor</a>, a <a href="#orchestrations">schedule</a>, and an
+          orchestration step call. <code>--fact key=value</code> is repeatable and ANDs; a glob
+          value uses <code>matches</code>, otherwise <code>equals</code>. results stream live, and{' '}
+          <code>--batch</code> (a count or a percent) paces the fan-out rather than reaching every
+          matching agent at once. push and preview configuration with <code>apply</code> and{' '}
+          <code>test</code>:
         </p>
         <CodeBlock
           language="bash"
@@ -785,9 +911,13 @@ konfig test --agent web-01                     # dry-run: per-resource "would ch
           <code>reactors</code>, <code>orchestrations</code> (with <code>run</code> and{' '}
           <code>runs</code>), <code>schedules</code>, and <code>ssh-hosts</code> list{' '}
           <a href="#config-repo">config objects</a> and run workflows; <code>files</code> and{' '}
-          <code>git-source</code> manage the store; <code>seal</code> encrypts a{' '}
-          <a href="#secrets">secret</a> and <code>validate</code> checks a config repo. run{' '}
-          <code>konfig completion bash</code> for shell completion.
+          <code>git-source</code> manage the store. three commands need no controlplane at all:{' '}
+          <code>seal</code> encrypts a <a href="#secrets">secret</a>, and <code>validate</code> and{' '}
+          <code>fmt</code> check and format a <a href="#config-repo">config repo</a>.{' '}
+          <code>konfig version</code> prints the binary's version, commit, and build date, which is
+          what a bug report needs and how a cli/controlplane skew is spotted (the controlplane
+          answers the same at <code>/version</code>). run <code>konfig completion bash</code> for
+          shell completion.
         </p>
       </>
     ),
@@ -825,7 +955,8 @@ export function View() {
         </h1>
         <p className="mt-4 max-w-2xl text-[15px] leading-7 text-muted-foreground">
           how to declare, apply, and target machine configuration with konfig: from a first converge
-          through resources and profiles to secrets, the config repo, and fleet automation.
+          through resources and profiles to secrets, the config repo, fleet automation, and who is
+          allowed to do what.
         </p>
       </header>
 
@@ -833,7 +964,7 @@ export function View() {
         {/* The contents outrun a short window, and a sticky element clipped by
             the viewport cannot be scrolled to, so it scrolls itself. */}
         <nav
-          aria-labelledby="contents-label"
+          aria-label="on this page"
           className="lg:sticky lg:top-6 lg:max-h-[calc(100vh-3rem)] lg:w-56 lg:shrink-0 lg:overflow-y-auto"
         >
           <ul>

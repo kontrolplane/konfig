@@ -82,7 +82,7 @@ jobs:
       # Generous thresholds: shared runners are slow and noisy; this gate
       # catches order-of-magnitude regressions, not milliseconds.
       - name: fan-out benchmark (regression gate)
-        run: make benchmark BENCH_FLAGS="-max-first 2s -max-complete 10s"
+        run: make bench BENCH_FLAGS="-max-first 2s -max-complete 10s"
 
   e2e:
     runs-on: ubuntu-latest

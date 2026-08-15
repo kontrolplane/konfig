@@ -54,7 +54,7 @@ The agent stays small and quiet: about 6.5 MB on disk, 10 MB resident, one outbo
 ## quickstart
 
 ```sh
-make up                        # controlplane, agent, nats, postgres, web client
+make stack.up                  # controlplane, agent, nats, postgres, web client
 curl localhost:10720/health    # 200 OK
 open http://localhost:5173     # web UI
 

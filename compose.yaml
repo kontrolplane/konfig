@@ -60,12 +60,12 @@ services:
       - AGENT_TOKEN=${AGENT_TOKEN}
       # Enables sealed secrets (encrypts each org's sealing private key at rest).
       # No default: this key opens every organisation's secrets, so a committed one
-      # would be shared by every deployment that ran the README unchanged. `make up`
+      # would be shared by every deployment that ran the README unchanged. `make stack.up`
       # generates one into .env; unset, secrets are simply off and a sealed value
       # fails to open rather than opening with a key everybody has.
       - KONFIG_MASTER_KEY=${KONFIG_MASTER_KEY:-}
       # Username/password login for the CLI and web client (the seeded owner).
-      # Blank both to offer github sign-in only, which is what `make up-github`
+      # Blank both to offer github sign-in only, which is what `make stack.up.github`
       # does; the login page renders whichever methods are configured
       # (GET /authentication/methods).
       - BASIC_AUTH_USER=${BASIC_AUTH_USER-admin}
@@ -83,8 +83,8 @@ services:
   # organisation and a basic-auth owner (admin / admin). The git source is set
   # from GIT_SOURCE_URL, and all config comes from it. Exits when done.
   #
-  # Behind the `example` profile, so it runs with `make up` (which passes
-  # --profile example) but not with `make up-github`. Skipping it leaves the
+  # Behind the `example` profile, so it runs with `make stack.up` (which passes
+  # --profile example) but not with `make stack.up.github`. Skipping it leaves the
   # deployment with no organisation at all: the first github sign-in creates
   # yours, it claims AGENT_ENROLMENT_TOKEN, and the agents carrying that same
   # token enrol into it on their next heartbeat. One organisation, yours, with no
@@ -118,7 +118,7 @@ services:
   #
   # To run against your own (e.g. github) organisation instead, set
   # AGENT_ENROLMENT_TOKEN in .env to a value of your own and start with
-  # `make up-github`: no example organisation is seeded, the organisation your
+  # `make stack.up.github`: no example organisation is seeded, the organisation your
   # first sign-in creates claims that token, and these agents, carrying the same
   # value, enrol into it on their next heartbeat (~10s). Do not reuse
   # EXAMPLE_AGENT_TOKEN for it: the seed job binds that one to the example

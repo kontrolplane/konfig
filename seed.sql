@@ -1,4 +1,4 @@
--- Seed for `make up`: an "example" organisation and a basic-auth owner so you
+-- Seed for `make stack.up`: an "example" organisation and a basic-auth owner so you
 -- can log in. The git source is set from GIT_SOURCE_URL (see compose.yaml), and
 -- the agents enrol into this organisation with its agent token and match
 -- konfig-state's role profiles. Applied by the seed service in compose.yaml

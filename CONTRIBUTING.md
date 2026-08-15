@@ -15,10 +15,12 @@ konfig is a Go workspace with a React client.
 ```sh
 git clone https://github.com/kontrolplane/konfig.git
 cd konfig
-make up            # full stack via Docker Compose
+make stack.up      # full stack via Docker Compose
 # or, without Docker:
 make build         # → bin/controlplane, bin/agent, bin/konfig
 ```
+
+`make` on its own lists every target.
 
 See the quickstart in the [README](README.md) for a walkthrough.
 
@@ -45,17 +47,11 @@ See the quickstart in the [README](README.md) for a walkthrough.
 Before opening a pull request, make sure the checks CI runs pass locally:
 
 ```sh
-# Go
-go build ./...
-go vet ./...
-go test ./...
-test -z "$(gofmt -l pkg cmd)"     # formatting
-
-# Client
-npm --prefix client run typecheck
-npm --prefix client run lint
-npm --prefix client run build
+make check         # go build, vet, test, gofmt + client typecheck, lint, build, test
+make fmt           # rewrite go and client sources in place
 ```
+
+`make test` runs the Go tests alone when that is all you need.
 
 Guidelines:
 
