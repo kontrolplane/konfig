@@ -22,12 +22,16 @@ package "traefik" { ensure = "present" }
 file "traefik_config" {
   path     = "/etc/traefik/traefik.yml"
   source   = "konfig://traefik.yml"     # content from the org file store
-  require  = [package.traefik]
+  require  = [
+    package.traefik
+  ]
 }
 
 service "traefik" {
   ensure = "running"
-  watch  = [file.traefik_config]      # restart when the config changes
+  watch  = [
+    file.traefik_config                 # restart when the config changes
+  ]
 }
 ```
 
