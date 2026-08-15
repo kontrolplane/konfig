@@ -1,9 +1,11 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"embed"
 	"fmt"
+	"log/slog"
 	"sort"
 )
 
@@ -16,6 +18,10 @@ var migrationsFS embed.FS
 // [NOT] EXISTS), so an existing database created before this runner is
 // baselined cleanly: 0001 is a no-op that records the version, and later
 // migrations apply the real deltas. It is safe to run on every startup.
+// migrationLockId identifies the advisory lock the migration run holds. Any
+// fixed value works; it must simply be the same in every controlplane.
+const migrationLockId = 8253001
+
 func Migrate(db *sql.DB) error {
 	return migrate(db, "")
 }
@@ -31,6 +37,32 @@ func migrate(db *sql.DB, upTo string) error {
 	);`)
 	if err != nil {
 		return fmt.Errorf("creating schema_migrations: %w", err)
+	}
+
+	// One migration run at a time across the whole deployment. Migrate runs on
+	// every startup, so a rolling restart (or a second controlplane, which is the
+	// point of the lock) can otherwise race two processes into applying the same
+	// version, where one dies on the primary key and takes the boot with it.
+	//
+	// A session-level advisory lock, held for the run and released explicitly: the
+	// loser waits rather than failing, and finds the work already applied. The
+	// number is arbitrary but fixed; it identifies this lock, not a row.
+	connection, err := db.Conn(context.Background())
+	if err != nil {
+		return fmt.Errorf("taking a connection for the migration lock: %w", err)
+	}
+	defer connection.Close()
+
+	if _, err := connection.ExecContext(context.Background(), `SELECT pg_advisory_lock($1);`, migrationLockId); err != nil {
+		// A database without advisory locks (the memory-mode tests do not reach
+		// here) should not stop a single controlplane from migrating.
+		slog.Warn("advisory lock unavailable, migrating without it", slog.Any("error", err))
+	} else {
+		defer func() {
+			if _, err := connection.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1);`, migrationLockId); err != nil {
+				slog.Error("releasing the migration lock failed", slog.Any("error", err))
+			}
+		}()
 	}
 
 	applied := map[string]bool{}

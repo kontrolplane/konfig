@@ -259,6 +259,7 @@ func TestParseValidation(t *testing.T) {
 		"symlink needs content": `file "l" { path = "/a" ensure = "symlink" }`,
 		"bad file ensure":       `file "f" { path = "/a" ensure = "bogus" }`,
 		"bad package ensure":    `package "p" { ensure = "maybe" }`,
+		"version on a removal":  `package "p" { ensure = "absent" version = "1.2.3" }`,
 		"git needs repo":        `git "g" { path = "/opt/x" }`,
 		"cron needs schedule":   `cron "c" { command = "/x" }`,
 		"bad mount ensure":      `mount "/m" { device = "/dev/x" ensure = "weird" }`,
@@ -366,5 +367,124 @@ func TestParseHCLPackageEnsureDefaults(t *testing.T) {
 	}
 	if state.Services[0].Ensure != "running" {
 		t.Errorf("service ensure default = %q, want running", state.Services[0].Ensure)
+	}
+}
+
+// The fields that make a directive replaceable in place must survive parsing: if
+// they are dropped, `line_in_file` falls back to appending and a document that
+// declares "PermitRootLogin no" leaves the host permitting root login.
+func TestParseLineInFileMatching(t *testing.T) {
+
+	document := []byte(`
+line_in_file "permit_root_login" {
+  path   = "/etc/ssh/sshd_config"
+  line   = "PermitRootLogin no"
+  regexp = "^\\s*#?\\s*PermitRootLogin"
+  after  = "^# Authentication"
+}
+
+line_in_file "drop_legacy" {
+  path   = "/etc/ssh/sshd_config"
+  regexp = "^UsePrivilegeSeparation"
+  ensure = "absent"
+}
+
+git "app" {
+  repository  = "https://example.com/app.git"
+  path        = "/opt/app"
+  revision    = "v1.4.0"
+  force_reset = true
+}
+`)
+
+	state, err := Parse(document, nil)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	if len(state.Lines) != 2 {
+		t.Fatalf("got %d line_in_file resources, want 2", len(state.Lines))
+	}
+	if state.Lines[0].Regexp != `^\s*#?\s*PermitRootLogin` || state.Lines[0].After != "^# Authentication" {
+		t.Errorf("unexpected line matching fields: %+v", state.Lines[0])
+	}
+	// A removal expressed by pattern alone declares no line of its own.
+	if state.Lines[1].Line != "" || state.Lines[1].Ensure != "absent" {
+		t.Errorf("unexpected pattern-only removal: %+v", state.Lines[1])
+	}
+	if len(state.Gits) != 1 || !state.Gits[0].ForceReset {
+		t.Errorf("unexpected gits: %+v", state.Gits)
+	}
+}
+
+// A pattern typo has to fail at author time. Left to the agent it fails on every
+// host in the fleet at converge time instead, once per drift tick.
+func TestParseLineInFileValidation(t *testing.T) {
+
+	cases := map[string]string{
+		"invalid regexp":       `line_in_file "l" { path = "/a" line = "x" regexp = "([" }`,
+		"invalid after":        `line_in_file "l" { path = "/a" line = "x" after = "([" }`,
+		"invalid before":       `line_in_file "l" { path = "/a" line = "x" before = "([" }`,
+		"two insert anchors":   `line_in_file "l" { path = "/a" line = "x" after = "^a" before = "^b" }`,
+		"present needs a line": `line_in_file "l" { path = "/a" regexp = "^x" }`,
+	}
+
+	for name, document := range cases {
+		if _, err := Parse([]byte(document), nil); err == nil {
+			t.Errorf("%s: Parse succeeded, want validation error", name)
+		}
+	}
+}
+
+// A pinned package and an explicitly enabled service have to survive parsing: a
+// dropped version silently installs whatever the mirror offers, and a dropped
+// `enabled` reverts to deriving boot persistence from ensure, which is the state
+// this field exists to be able to override.
+func TestParsePackageVersionAndServiceEnabled(t *testing.T) {
+
+	document := []byte(`
+package "nginx" {
+  version = "1.24.0-1~deb12u1"
+}
+
+service "nginx" {
+  ensure  = "running"
+  enabled = false
+}
+
+service "socket-activated" {
+  ensure  = "stopped"
+  enabled = true
+}
+
+service "plain" {}
+`)
+
+	state, err := Parse(document, nil)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	if got := state.Packages[0].Version; got != "1.24.0-1~deb12u1" {
+		t.Errorf("package version = %q, want the declared pin", got)
+	}
+
+	// running but deliberately not persisted.
+	want, declared := state.Services[0].BootPersistent()
+	if want || !declared {
+		t.Errorf("nginx BootPersistent() = (%v, %v), want (false, true)", want, declared)
+	}
+	// enabled but not started.
+	want, declared = state.Services[1].BootPersistent()
+	if !want || !declared {
+		t.Errorf("socket-activated BootPersistent() = (%v, %v), want (true, true)", want, declared)
+	}
+	// Nothing declared: derived from ensure, and marked as derived.
+	want, declared = state.Services[2].BootPersistent()
+	if !want || declared {
+		t.Errorf("plain BootPersistent() = (%v, %v), want (true, false)", want, declared)
+	}
+	if state.Services[2].Enabled != nil {
+		t.Error("an undeclared enabled must stay nil, not default to a boolean")
 	}
 }

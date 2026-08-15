@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -29,8 +30,68 @@ type MessageBus struct {
 // replay (the events page history).
 const eventStreamName = "EVENTS"
 
+// Connecting with the library's defaults is what makes a broker restart fatal and
+// silent: nats.go gives up after 60 reconnect attempts, and with no handlers the
+// connection closes without a word. An agent in that state keeps its process, its
+// systemd unit and its heartbeat loop, so it is green everywhere an operator would
+// look, and receives nothing forever. Every one of these options exists to make
+// the outage either survivable or loud.
+func connectOptions(name string) []nats.Option {
+	return []nats.Option{
+		// Named so `nats server report connections` can tell an agent from the
+		// controlplane instead of listing anonymous clients.
+		nats.Name(name),
+		// Forever, rather than the default 60 attempts: a broker that is down for
+		// an hour is an outage to ride out, not a reason to stop being a fleet.
+		nats.MaxReconnects(-1),
+		nats.ReconnectWait(2 * time.Second),
+		// With unlimited retries the wait needs jitter, or every agent in the fleet
+		// retries on the same tick and the broker comes back to a thundering herd.
+		nats.ReconnectJitter(500*time.Millisecond, 2*time.Second),
+		// A queue big enough to hold a converge's worth of publishes across a short
+		// reconnect, so results are not dropped for a blip.
+		nats.ReconnectBufSize(8 * 1024 * 1024),
+		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
+			slog.Warn("message bus disconnected, reconnecting", slog.Any("error", err))
+		}),
+		nats.ReconnectHandler(func(conn *nats.Conn) {
+			// Subscriptions are re-established by the library, so this is the line
+			// that says the fleet is whole again.
+			slog.Info("message bus reconnected", slog.String("url", conn.ConnectedUrl()))
+		}),
+		nats.ClosedHandler(func(conn *nats.Conn) {
+			// Only reachable now by an explicit Close or an unrecoverable error,
+			// since reconnects never run out. A closed connection cannot be
+			// recovered from in-process, and a process that stays up in that state
+			// is the failure this whole set exists to prevent: exit, and let the
+			// supervisor restart something that reconnects from scratch.
+			slog.Error("message bus connection closed, exiting so the supervisor can restart", slog.Any("error", conn.LastError()))
+			exitClosed()
+		}),
+		nats.ErrorHandler(func(_ *nats.Conn, subscription *nats.Subscription, err error) {
+			subject := ""
+			if subscription != nil {
+				subject = subscription.Subject
+			}
+			// Slow consumers land here: the callback is not keeping up and messages
+			// are being dropped, which otherwise looks like a fleet that went quiet.
+			slog.Error("message bus error", slog.String("subject", subject), slog.Any("error", err))
+		}),
+	}
+}
+
+// exitClosed is what a permanently closed connection does. A variable so a test
+// can observe the decision without ending the test binary.
+var exitClosed = func() { os.Exit(1) }
+
 func NewMessageBus(url string) (*MessageBus, error) {
-	conn, err := nats.Connect(url)
+	return NewNamedMessageBus(url, "konfig")
+}
+
+// NewNamedMessageBus connects with a client name, so the broker's own reporting
+// can tell the controlplane and the agents apart.
+func NewNamedMessageBus(url, name string) (*MessageBus, error) {
+	conn, err := nats.Connect(url, connectOptions(name)...)
 	if err != nil {
 		return nil, err
 	}

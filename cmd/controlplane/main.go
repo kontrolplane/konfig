@@ -63,6 +63,10 @@ type Controlplane struct {
 	storage    storage.Storage
 	messageBus *messagebus.MessageBus
 
+	// events buffers fleet events on their way to the bus, so publishing never
+	// runs on the ingest goroutine (see emitEvent).
+	events chan *types.Event
+
 	// agentToken, when non-empty, is the shared secret an agent must present in
 	// its register and heartbeat messages before it is admitted to the fleet.
 	agentToken string
@@ -103,7 +107,7 @@ type Controlplane struct {
 	// driftInterval is how often the drift check re-applies desired state to every
 	// online agent (DRIFT_INTERVAL, seconds; default driftCheckInterval). 0 turns
 	// the drift check off entirely, leaving converges to git sync, reactors, and
-	// schedules — self-healing then only happens when one of those fires.
+	// schedules: self-healing then only happens when one of those fires.
 	driftInterval time.Duration
 
 	// sshConfig is the controlplane's SSH identity for agentless hosts. When it
@@ -164,13 +168,22 @@ const (
 
 // NewControlplane creates a controlplane backed by the given storage and message bus.
 func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *Controlplane {
-	return &Controlplane{
+	cp := &Controlplane{
 		storage:        store,
 		messageBus:     messageBus,
+		events:         make(chan *types.Event, eventQueueSize),
 		lastDispatched: map[string]types.DesiredState{},
 		installTokens:  map[int64]cachedInstallationToken{},
 		driftInterval:  driftCheckInterval,
 	}
+
+	// The drain runs for the life of the process. With no bus (unit tests) there
+	// is nothing to publish to, and emitEvent returns before it queues anything.
+	if messageBus != nil {
+		go cp.publishEvents()
+	}
+
+	return cp
 }
 
 // SetAgentToken sets the shared secret agents must present to be admitted. An
@@ -278,6 +291,11 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	// Prometheus scrape target (public, like /health).
 	router.HandleFunc("/metrics", cp.metricsHandler).Methods("GET")
 
+	// Build identity (public, like /health): what an operator checks mid-rollout,
+	// and what lets a console notice it is talking to a controlplane older than
+	// the one it was built against.
+	router.HandleFunc("/version", cp.versionHandler).Methods("GET")
+
 	// Which sign-in methods this deployment offers. Public and registered in
 	// every mode (it is read before a session exists), so the login page offers
 	// what actually works here instead of a GitHub button on a stack that has no
@@ -322,6 +340,10 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/organisation/members", handlers.GetMembers(db)).Methods("GET")
 	protected.HandleFunc("/organisation/members/{user_id}", handlers.UpdateMemberRole(db)).Methods("PATCH")
 	protected.HandleFunc("/organisation/members/{user_id}", handlers.RemoveMember(db)).Methods("DELETE")
+
+	// Read-only: entries are appended by the controlplane on the request path and
+	// pruned by retention. There is deliberately no write or delete route.
+	protected.HandleFunc("/audit", handlers.ListAudit(db)).Methods("GET")
 
 	protected.HandleFunc("/teams", handlers.ListTeams(db)).Methods("GET")
 	protected.HandleFunc("/teams", handlers.CreateTeam(db)).Methods("POST")
@@ -492,6 +514,14 @@ func orgToken(orgId uuid.UUID) string {
 // emitEvent publishes a fleet event on the org's events subject. A failure to
 // publish is logged, not fatal: events are a notification stream, not a
 // system-of-record.
+//
+// The publish is handed to a worker rather than done inline. Ingest runs on the
+// single NATS subscription callback, and with JetStream a publish is a
+// synchronous round trip to the broker: emitting inline put a broker RTT in front
+// of every message the fleet sends, so a thousand agents' heartbeats and results
+// queued behind one acknowledgement each. The queue is bounded and drops rather
+// than blocks, because backpressure on a notification stream must never become
+// backpressure on ingest.
 func (cp *Controlplane) emitEvent(category, name, agentId string, orgId uuid.UUID, data map[string]interface{}) {
 	// Events are best-effort: with no message bus (unit tests) there is nothing
 	// to publish to, and a fleet event is never worth a panic.
@@ -507,8 +537,27 @@ func (cp *Controlplane) emitEvent(category, name, agentId string, orgId uuid.UUI
 		Data:      data,
 		Timestamp: time.Now(),
 	}
-	if err := cp.messageBus.PublishEvent(event); err != nil {
-		slog.Error("failed to publish event", slog.String("category", category), slog.String("event", name), slog.Any("error", err))
+	select {
+	case cp.events <- event:
+	default:
+		// The stream is behind by a whole buffer. Dropping is the honest failure:
+		// the alternative is holding up the fleet's ingest to deliver a notification.
+		slog.Warn("event queue full, dropping event", slog.String("category", category), slog.String("event", name))
+	}
+}
+
+// eventQueueSize is how many events may be waiting to publish before ingest
+// starts dropping them. Large enough to absorb a fleet-wide converge's results,
+// small enough that a broker outage cannot grow it without bound.
+const eventQueueSize = 4096
+
+// publishEvents drains the queue onto the bus. One worker, so events keep the
+// order they were emitted in.
+func (cp *Controlplane) publishEvents() {
+	for event := range cp.events {
+		if err := cp.messageBus.PublishEvent(event); err != nil {
+			slog.Error("failed to publish event", slog.String("category", event.Category), slog.String("event", event.Name), slog.Any("error", err))
+		}
 	}
 }
 
@@ -594,6 +643,23 @@ func (cp *Controlplane) handleReactorEvent(event *types.Event) {
 	}
 
 	for _, reactor := range reactors {
+		// A reactor firing is itself fleet activity worth seeing: without this, an
+		// automated action is invisible on the stream the reactor engine reads, and
+		// "what restarted traefik forty times last week" has no answer.
+		//
+		// Never emitted for a reactor-category trigger. A reactor declared with no
+		// category matches everything, so it would match its own fired event and
+		// loop at bus speed - and a webhook action carries no cooldown to slow it.
+		if event.Category != "reactor" {
+			cp.emitEvent("reactor", "fired", event.AgentId, organisationId, map[string]interface{}{
+				"reactor":          reactor.Name,
+				"reactor_id":       reactor.Id.String(),
+				"action":           reactor.Action,
+				"trigger_category": event.Category,
+				"trigger_event":    event.Name,
+				"trigger_id":       event.Id,
+			})
+		}
 		go cp.fireReactor(reactor, event)
 	}
 }
@@ -1080,15 +1146,22 @@ func (cp *Controlplane) revealSecrets(agent *types.Agent, merged map[string]stri
 			}
 		case strings.HasPrefix(item, "env://"):
 			name := strings.TrimPrefix(item, "env://")
-			value, ok := os.LookupEnv(name)
-			if !ok {
-				err = fmt.Errorf("environment variable %q is not set", name)
+			// Allow-listed: the config repo choosing which of the controlplane's
+			// own variables to read is exfiltration, not integration.
+			if err = envValueAllowed(name, secretEnvAllowList()); err == nil {
+				value, ok := os.LookupEnv(name)
+				if !ok {
+					err = fmt.Errorf("environment variable %q is not set", name)
+				}
+				plaintext = value
 			}
-			plaintext = value
 		case strings.HasPrefix(item, "file://"):
-			var raw []byte
-			raw, err = os.ReadFile(strings.TrimPrefix(item, "file://"))
-			plaintext = strings.TrimRight(string(raw), "\n")
+			var path string
+			if path, err = fileValuePath(strings.TrimPrefix(item, "file://"), secretFileRoot()); err == nil {
+				var raw []byte
+				raw, err = os.ReadFile(path)
+				plaintext = strings.TrimRight(string(raw), "\n")
+			}
 		default:
 			continue
 		}
@@ -1484,6 +1557,10 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	agentId := vars["id"]
 
+	if !cp.requireManager(w, r, types.AuditAgentApply, agentId) {
+		return
+	}
+
 	agent, err := cp.storage.GetAgent(agentId)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
@@ -1569,6 +1646,10 @@ func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 
 	vars := mux.Vars(r)
 	agentId := vars["id"]
+
+	if !cp.requireManager(w, r, types.AuditAgentDelete, agentId) {
+		return
+	}
 
 	orgId := uuid.Nil
 	if agent, err := cp.storage.GetAgent(agentId); err == nil {
@@ -1720,14 +1801,27 @@ func stateTaskReport(task *types.Task) string {
 	return task.Error
 }
 
+// stateTaskWindow is how many recent converges per agent are read when looking
+// for the last one that did work. Only dry runs and reconnect fast-path no-ops
+// are skipped, and neither runs in a long streak (the 5-minute drift check is
+// never fast), so the answer is almost always the first row; the window is the
+// bound that keeps this from degenerating into "read the whole task history".
+const stateTaskWindow = 10
+
 // latestRealStateTask returns an agent's most recent converge that actually did
 // work: not a dry-run (konfig test), and not a reconnect fast-path no-op (whose
 // report carries no per-resource lines). Nil when the agent has not converged.
 func (cp *Controlplane) latestRealStateTask(agentId string) *types.Task {
-	tasks, err := cp.storage.ListTasksByAgent(agentId)
+	tasks, err := cp.storage.RecentStateTasks(agentId, stateTaskWindow)
 	if err != nil {
 		return nil
 	}
+	return firstRealStateTask(tasks)
+}
+
+// firstRealStateTask picks the newest converge in a window of one agent's state
+// tasks (newest first) that did work; nil when none of them did.
+func firstRealStateTask(tasks []*types.Task) *types.Task {
 	for _, task := range tasks { // newest first
 		if task.TaskType != "state" {
 			continue
@@ -1735,8 +1829,7 @@ func (cp *Controlplane) latestRealStateTask(agentId string) *types.Task {
 		if test, _ := task.Payload["test"].(bool); test {
 			continue
 		}
-		applied, notApplied := convergeCounts(stateTaskReport(task))
-		if applied+notApplied == 0 {
+		if convergeCounts(stateTaskReport(task)).total() == 0 {
 			continue
 		}
 		return task
@@ -1744,10 +1837,29 @@ func (cp *Controlplane) latestRealStateTask(agentId string) *types.Task {
 	return nil
 }
 
-// convergeCounts counts resources in their desired state (applied or already
-// managed) versus not (failed or skipped) from a converge report, ignoring the
-// summary and note lines.
-func convergeCounts(report string) (applied, notApplied int) {
+// convergeTally is one converge report counted by outcome. changed and managed
+// are both "in the desired state", but they answer different questions: managed
+// means the host already matched and this run did nothing to it, which is what
+// lets a console say "unchanged" instead of claiming work it did not do.
+type convergeTally struct {
+	changed    int
+	managed    int
+	notApplied int
+}
+
+// applied is the resource count in the desired state, however it got there.
+func (t convergeTally) applied() int { return t.changed + t.managed }
+
+// total is the resource lines the report carried at all; zero means this was not
+// a real converge (a fast-path no-op, a command's output).
+func (t convergeTally) total() int { return t.applied() + t.notApplied }
+
+// convergeCounts tallies a converge report by outcome, ignoring the summary and
+// note lines. The grammar is the one parseConvergeOutcomes reads: "unchanged" is
+// the literal verdict for a resource already in its desired state, "failed" and
+// "skipped" open a problem, and anything else is a resource this run acted on.
+func convergeCounts(report string) convergeTally {
+	tally := convergeTally{}
 	for _, line := range strings.Split(report, "\n") {
 		idx := strings.Index(line, ": ")
 		if idx == -1 {
@@ -1758,40 +1870,62 @@ func convergeCounts(report string) (applied, notApplied int) {
 			continue
 		}
 		rest := line[idx+2:]
-		if strings.HasPrefix(rest, "failed") || strings.HasPrefix(rest, "skipped") {
-			notApplied++
-		} else {
-			applied++
+		switch {
+		case strings.HasPrefix(rest, "failed"), strings.HasPrefix(rest, "skipped"):
+			tally.notApplied++
+		case strings.HasPrefix(rest, "unchanged"):
+			tally.managed++
+		default:
+			tally.changed++
 		}
 	}
-	return applied, notApplied
+	return tally
 }
 
-// agentsConvergeSummary returns each agent's applied/not-applied resource counts
-// from its last real converge, so the fleet list and overview can show at a
-// glance how much of each agent is in its desired state.
+// agentsConvergeSummary returns each agent's resource counts from its last real
+// converge, split into changed, already-managed, and not-applied, so the fleet
+// list and overview can show at a glance how much of each agent is in its
+// desired state and whether the last run actually did anything.
+//
+// One bounded query for the whole fleet: this used to call latestRealStateTask
+// per agent, so a dashboard load was N reads of N complete task histories.
 func (cp *Controlplane) agentsConvergeSummary(w http.ResponseWriter, r *http.Request) {
 
-	agents, err := cp.storage.ListAgents()
+	tasks, err := cp.storage.RecentStateTasks("", stateTaskWindow)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
+	// Grouped in arrival order, so each agent's window stays newest-first.
+	windows := map[string][]*types.Task{}
+	for _, task := range tasks {
+		windows[task.AgentId] = append(windows[task.AgentId], task)
+	}
+
+	// changed and managed are reported separately rather than as one "applied":
+	// on a steady fleet every converge is all-managed, and a console that only
+	// knows the sum has to describe a run that did nothing as work.
 	type summary struct {
-		Applied     int        `json:"applied"`
+		Changed     int        `json:"changed"`
+		Managed     int        `json:"managed"`
 		NotApplied  int        `json:"not_applied"`
 		ConvergedAt *time.Time `json:"converged_at"`
 	}
 	out := map[string]summary{}
-	for _, agent := range agents {
-		task := cp.latestRealStateTask(agent.Id)
+	for agentId, window := range windows {
+		task := firstRealStateTask(window)
 		if task == nil {
 			continue
 		}
-		applied, notApplied := convergeCounts(stateTaskReport(task))
+		tally := convergeCounts(stateTaskReport(task))
 		convergedAt := task.CreatedAt
-		out[agent.Id] = summary{Applied: applied, NotApplied: notApplied, ConvergedAt: &convergedAt}
+		out[agentId] = summary{
+			Changed:     tally.changed,
+			Managed:     tally.managed,
+			NotApplied:  tally.notApplied,
+			ConvergedAt: &convergedAt,
+		}
 	}
 
 	handlers.JSON(w, http.StatusOK, out)
@@ -2474,6 +2608,12 @@ func (cp *Controlplane) inlineFileSources(organisationId uuid.UUID, state *types
 // authentication is on the fan-out is scoped to the caller's organisation.
 func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 
+	// Authorised before the body is read: a member's fleet-wide command is
+	// rejected without konfig parsing what they asked for.
+	if !cp.requireManager(w, r, types.AuditRunFunction, "fleet") {
+		return
+	}
+
 	var request struct {
 		Selector types.Selector         `json:"selector"`
 		Function string                 `json:"function"`
@@ -2943,7 +3083,7 @@ func main() {
 		slog.Info("using in-memory storage")
 	}
 
-	messageBus, err := messagebus.NewMessageBus(natsURL)
+	messageBus, err := messagebus.NewNamedMessageBus(natsURL, "konfig-controlplane")
 	if err != nil {
 		slog.Error("failed to connect to NATS", slog.Any("error", err))
 		os.Exit(1)

@@ -7,6 +7,7 @@ package sshexec
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -77,16 +78,52 @@ func Dial(config Config, host types.SSHHost) (*Client, error) {
 
 func (c *Client) Close() error { return c.client.Close() }
 
+// runTimeout bounds a remote command. dialTimeout only covers reaching the host:
+// once a session is open, an ssh.Session has no deadline of its own, so a remote
+// command that never returns (a prompt nobody answers, a hung package manager)
+// held the converge, and with it the controlplane goroutine driving it, for as
+// long as the process lived.
+const runTimeout = 15 * time.Minute
+
 // Run runs command and returns its combined output. A non-zero exit is an error
 // with the output preserved.
 func (c *Client) Run(command string) (string, error) {
+	return c.run(command, nil)
+}
+
+// run is Run with optional stdin, under the session deadline. x/crypto/ssh takes
+// no context, so the wait is what gets bounded: closing the session on timeout is
+// what unblocks CombinedOutput, and the goroutine ends with it.
+func (c *Client) run(command string, stdin io.Reader) (string, error) {
+
 	session, err := c.client.NewSession()
 	if err != nil {
 		return "", fmt.Errorf("opening ssh session: %w", err)
 	}
 	defer session.Close()
-	output, err := session.CombinedOutput(command)
-	return string(output), err
+
+	if stdin != nil {
+		session.Stdin = stdin
+	}
+
+	type outcome struct {
+		output []byte
+		err    error
+	}
+	// Buffered, so the goroutine is never left blocked on a send after a timeout.
+	done := make(chan outcome, 1)
+	go func() {
+		output, err := session.CombinedOutput(command)
+		done <- outcome{output, err}
+	}()
+
+	select {
+	case result := <-done:
+		return string(result.output), result.err
+	case <-time.After(runTimeout):
+		session.Close()
+		return "", fmt.Errorf("remote command timed out after %s", runTimeout)
+	}
 }
 
 // PushFile writes content to remotePath with the given chmod mode (octal, e.g.
@@ -94,15 +131,8 @@ func (c *Client) Run(command string) (string, error) {
 // file never runs, and quotes the path with single quotes (paths are
 // controlplane-controlled, not user input).
 func (c *Client) PushFile(remotePath string, content []byte, mode string) error {
-	session, err := c.client.NewSession()
-	if err != nil {
-		return fmt.Errorf("opening ssh session: %w", err)
-	}
-	defer session.Close()
-
-	session.Stdin = bytes.NewReader(content)
 	command := fmt.Sprintf(`tmp="$(mktemp)" && cat > "$tmp" && chmod %s "$tmp" && mv "$tmp" '%s'`, mode, remotePath)
-	if output, err := session.CombinedOutput(command); err != nil {
+	if output, err := c.run(command, bytes.NewReader(content)); err != nil {
 		return fmt.Errorf("writing %s: %w: %s", remotePath, err, output)
 	}
 	return nil

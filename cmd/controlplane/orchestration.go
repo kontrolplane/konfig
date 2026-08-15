@@ -31,6 +31,12 @@ func (cp *Controlplane) runOrchestration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// An orchestration fans arbitrary functions across tiers of the fleet, so it
+	// is a manager's to trigger like the other three write paths.
+	if !cp.requireManager(w, r, types.AuditOrchestrateRun, id.String()) {
+		return
+	}
+
 	orchestration, err := queries.GetOrchestration(cp.authDB, id, organisationId)
 	if err != nil {
 		http.Error(w, "orchestration not found", http.StatusNotFound)
@@ -95,10 +101,24 @@ func (cp *Controlplane) executeOrchestration(runId, organisationId uuid.UUID, or
 		}
 	}
 
+	// complete ends the run: it persists the final status and publishes the
+	// completion event, so the two never disagree about how a run ended.
+	complete := func(status types.OrchestrationRunStatus, runErr error) {
+		persist(status)
+		cp.emitEvent("orchestration", "completed", "", organisationId, completedEventData(runId, orchestration, results, status, runErr))
+	}
+
+	// Published before anything is ordered or dispatched, so a consumer tracking
+	// runs in flight always sees the start of the run it later sees complete -
+	// including a run that dies on its own requisite cycle.
+	started := orchestrationEventData(runId, orchestration)
+	started["steps"] = len(orchestration.Steps)
+	cp.emitEvent("orchestration", "started", "", organisationId, started)
+
 	ordered, err := orderSteps(orchestration.Steps)
 	if err != nil {
 		slog.Error("orchestration failed", slog.String("orchestration", orchestration.Name), slog.Any("error", err))
-		persist(types.OrchestrationRunFailed)
+		complete(types.OrchestrationRunFailed, err)
 		return
 	}
 
@@ -112,6 +132,9 @@ func (cp *Controlplane) executeOrchestration(runId, organisationId uuid.UUID, or
 			result.Status = types.StepStatusSkipped
 			slog.Info("orchestration step skipped", slog.Any("run_id", runId), slog.String("step", step.Name), slog.String("unsatisfied_requisite", blocked))
 			persist(types.OrchestrationRunRunning)
+			skipped := stepEventData(runId, orchestration, step, *result)
+			skipped["unsatisfied_requisite"] = blocked
+			cp.emitEvent("orchestration", "step", "", organisationId, skipped)
 			continue
 		}
 
@@ -130,6 +153,10 @@ func (cp *Controlplane) executeOrchestration(runId, organisationId uuid.UUID, or
 		}
 		slog.Info("orchestration step finished", slog.Any("run_id", runId), slog.String("step", step.Name), slog.Any("status", result.Status), slog.Int("returned", returned), slog.Int("total", total))
 		persist(types.OrchestrationRunRunning)
+		// One event per step outcome: a long rolling restart is otherwise a single
+		// silence between started and completed, and the step that failed is the
+		// thing an operator (or a reactor rolling something back) reacts to.
+		cp.emitEvent("orchestration", "step", "", organisationId, stepEventData(runId, orchestration, step, *result))
 
 		if !ok && !step.ContinueOnFailure {
 			// Fail-fast: everything not yet run is skipped.
@@ -138,16 +165,89 @@ func (cp *Controlplane) executeOrchestration(runId, organisationId uuid.UUID, or
 					results[i].Status = types.StepStatusSkipped
 				}
 			}
-			persist(types.OrchestrationRunFailed)
+			complete(types.OrchestrationRunFailed, nil)
 			return
 		}
 	}
 
 	if runFailed {
-		persist(types.OrchestrationRunFailed)
+		complete(types.OrchestrationRunFailed, nil)
 	} else {
-		persist(types.OrchestrationRunSucceeded)
+		complete(types.OrchestrationRunSucceeded, nil)
 	}
+}
+
+// orchestrationEventData is the identity every orchestration event carries: the
+// name an operator reads, and the run id that ties started/step/completed
+// together and points at the run's stored record.
+func orchestrationEventData(runId uuid.UUID, orchestration types.Orchestration) map[string]interface{} {
+	return map[string]interface{}{
+		"orchestration":    orchestration.Name,
+		"orchestration_id": orchestration.Id.String(),
+		"run_id":           runId.String(),
+	}
+}
+
+// stepEventData describes one step's outcome. The function is named but its args
+// are not: a step's args are a command line or a file's content, which has no
+// business on a broadcast stream (see scheduleEventData). job_id is the handle to
+// the per-agent results, so the detail stays where it is durable.
+func stepEventData(runId uuid.UUID, orchestration types.Orchestration, step types.Step, result types.StepResult) map[string]interface{} {
+
+	data := orchestrationEventData(runId, orchestration)
+	data["step"] = step.Name
+	data["function"] = step.Function
+	data["status"] = string(result.Status)
+	data["returned"] = result.Returned
+	data["total"] = result.Total
+	if result.JobId != "" {
+		data["job_id"] = result.JobId
+	}
+	return data
+}
+
+// completedEventData summarises a finished run: the outcome, the tally per step
+// status, and the first step that failed - which is the one line a webhook wants
+// to say ("deploy_web failed at restart_web"). runErr is set only when the run
+// never got as far as its steps (a requisite cycle).
+func completedEventData(runId uuid.UUID, orchestration types.Orchestration, results []types.StepResult, status types.OrchestrationRunStatus, runErr error) map[string]interface{} {
+
+	data := orchestrationEventData(runId, orchestration)
+	data["status"] = string(status)
+	data["steps"] = len(results)
+
+	outcomes := stepOutcomes(results)
+	data["succeeded"] = outcomes[types.StepStatusSucceeded]
+	data["failed"] = outcomes[types.StepStatusFailed]
+	data["skipped"] = outcomes[types.StepStatusSkipped]
+
+	if failed := firstFailedStep(results); failed != "" {
+		data["failed_step"] = failed
+	}
+	if runErr != nil {
+		data["error"] = runErr.Error()
+	}
+	return data
+}
+
+// stepOutcomes tallies a run's step results by status.
+func stepOutcomes(results []types.StepResult) map[types.StepStatus]int {
+	outcomes := map[types.StepStatus]int{}
+	for _, result := range results {
+		outcomes[result.Status]++
+	}
+	return outcomes
+}
+
+// firstFailedStep names the step that failed first (in declared order), or "" when
+// none did.
+func firstFailedStep(results []types.StepResult) string {
+	for _, result := range results {
+		if result.Status == types.StepStatusFailed {
+			return result.Name
+		}
+	}
+	return ""
 }
 
 // executeStep dispatches one step as a job, waits for it to return, and reports

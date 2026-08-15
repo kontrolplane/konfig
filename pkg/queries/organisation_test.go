@@ -56,7 +56,7 @@ func agentToken(t *testing.T, db *sql.DB, organisation string) string {
 
 // A new organisation is always enrollable: it gets its own token without an
 // operator generating one, and a configured AGENT_ENROLMENT_TOKEN goes to the
-// first organisation that asks — so the agents in a compose stack, carrying that
+// first organisation that asks, so the agents in a compose stack, carrying that
 // same value, land in the organisation created on first login.
 func TestFindOrCreateOAuthUserIssuesAgentTokens(t *testing.T) {
 

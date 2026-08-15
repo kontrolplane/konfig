@@ -24,8 +24,8 @@ SELECT EXISTS (SELECT 1 FROM organisations WHERE agent_token = $1);
 // enrolmentTokenFor picks the agent enrolment token a new organisation is
 // created with. Every organisation gets one, so it can enrol agents without an
 // operator generating a token first. A configured AGENT_ENROLMENT_TOKEN is
-// handed to the first organisation to ask for it — that is how a compose stack
-// wires its agents to the organisation created on first login — and every other
+// handed to the first organisation to ask for it (that is how a compose stack
+// wires its agents to the organisation created on first login), and every other
 // organisation gets its own random token, since a token identifies exactly one
 // organisation.
 func enrolmentTokenFor(tx *sql.Tx, configured string) (string, error) {
@@ -303,7 +303,7 @@ RETURNING name;
 // never fought over.
 //
 // New organisations are issued a token as they are created, so the only
-// token-less rows are ones created before that was true — which is exactly the
+// token-less rows are ones created before that was true, which is exactly the
 // case this closes, so an existing deployment picks the configured token up
 // without an operator visiting the console.
 func ClaimAgentEnrolmentToken(db *sql.DB, token string) (string, bool, error) {

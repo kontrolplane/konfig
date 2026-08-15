@@ -46,7 +46,7 @@ func documentReferences(data []byte) map[string]cty.Value {
 }
 
 // manifestReferences maps every object konfig.hcl declares to its own name, so
-// `orchestration.rolling-deploy` evaluates to "rolling-deploy" — the string the
+// `orchestration.rolling-deploy` evaluates to "rolling-deploy", the string the
 // quoted form would have carried.
 func manifestReferences(data []byte) map[string]cty.Value {
 	return references(data, manifestKinds, func(_, name string) string { return name })

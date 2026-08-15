@@ -45,7 +45,9 @@ func LoadDispatchedStates(db *sql.DB) (map[string]types.DesiredState, error) {
 			return nil, err
 		}
 		var state types.DesiredState
-		if err := json.Unmarshal(resources, &state); err != nil {
+		// Rows written before the JSON tags were renamed still carry the old keys,
+		// and this baseline is what the partial diff compares a fresh state against.
+		if err := types.UnmarshalStoredState(resources, &state); err != nil {
 			return nil, err
 		}
 		states[agentId] = state

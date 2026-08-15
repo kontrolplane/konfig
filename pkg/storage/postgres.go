@@ -280,13 +280,26 @@ func (p *Postgres) GetTask(id string) (*types.Task, error) {
 	return task, err
 }
 
+// MaxTasksByAgent caps ListTasksByAgent. Task history is append-only and never
+// bounded by anything but RETENTION_DAYS (which defaults to keep-everything), so
+// an agent that has been converging every five minutes for a month holds ~9,000
+// rows, each carrying its full result text. The read is a "what happened here"
+// history view: the newest page of it answers the question, and the cap keeps a
+// single request from materialising megabytes.
+const MaxTasksByAgent = 500
+
+// MaxJobs caps ListJobs, for the same reason: a fleet on a 5-minute schedule
+// creates 288 jobs a day, and the endpoint had no LIMIT at all.
+const MaxJobs = 500
+
 const listTasksByAgentQuery = `
 SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_at
-FROM tasks WHERE agent_id = $1 ORDER BY created_at DESC`
+FROM tasks WHERE agent_id = $1 ORDER BY created_at DESC LIMIT $2`
 
-// ListTasksByAgent returns the tasks dispatched to the given agent, newest first.
+// ListTasksByAgent returns the tasks dispatched to the given agent, newest
+// first, at most MaxTasksByAgent of them.
 func (p *Postgres) ListTasksByAgent(agentId string) ([]*types.Task, error) {
-	return p.queryTasks(listTasksByAgentQuery, agentId)
+	return p.queryTasks(listTasksByAgentQuery, agentId, MaxTasksByAgent)
 }
 
 const listTasksByJobQuery = `
@@ -298,14 +311,86 @@ func (p *Postgres) ListTasksByJob(jobId string) ([]*types.Task, error) {
 	return p.queryTasks(listTasksByJobQuery, jobId)
 }
 
+// latestStateTasksQuery is the same lateral shape as recentStateTasksQuery below,
+// with a window of one. DISTINCT ON (agent_id) reads correctly but has to walk
+// every state task in the table before it can dedupe them - measured at ~100ms
+// over 400k rows, on a dashboard read - whereas the lateral does one indexed
+// lookup per agent and stops at the first row.
 const latestStateTasksQuery = `
-SELECT DISTINCT ON (agent_id) id, agent_id, job_id, task_type, payload, status, result, error, created_at
-FROM tasks WHERE task_type = 'state' ORDER BY agent_id, created_at DESC`
+SELECT latest.id, latest.agent_id, latest.job_id, latest.task_type, latest.payload, latest.status, latest.result, latest.error, latest.created_at
+FROM agents
+JOIN LATERAL (
+	SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_at
+	FROM tasks
+	WHERE tasks.agent_id = agents.id
+		AND tasks.task_type = 'state'
+	ORDER BY tasks.created_at DESC
+	LIMIT 1
+) AS latest ON true
+ORDER BY latest.agent_id`
 
 // LatestStateTasks returns the most recent converge (state) task per agent, so
 // the dashboard can roll up fleet convergence health without one call per agent.
+// Includes dry runs: this is "the last thing this agent was asked to converge".
 func (p *Postgres) LatestStateTasks() ([]*types.Task, error) {
 	return p.queryTasks(latestStateTasksQuery)
+}
+
+// recentStateTasksQuery reads the newest applied converges per agent in one
+// round trip. The lateral join is the point: for each agent row it does a single
+// index lookup on (task_type, agent_id, created_at DESC) and stops after `limit`
+// rows, so the cost is bounded by fleet size times limit rather than by the
+// whole task history. The alternative shapes both scan: DISTINCT ON returns only
+// one row per agent (too few - the newest converge may be a dry run or a no-op),
+// and a window function has to read every state task before it can rank them.
+const recentStateTasksQuery = `
+SELECT recent.id, recent.agent_id, recent.job_id, recent.task_type, recent.payload, recent.status, recent.result, recent.error, recent.created_at
+FROM agents
+JOIN LATERAL (
+	SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_at
+	FROM tasks
+	WHERE tasks.agent_id = agents.id
+		AND tasks.task_type = 'state'
+		AND tasks.payload->>'test' IS DISTINCT FROM 'true'
+	ORDER BY tasks.created_at DESC
+	LIMIT $1
+) AS recent ON true
+ORDER BY recent.agent_id, recent.created_at DESC`
+
+const recentStateTasksByAgentQuery = `
+SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_at
+FROM tasks
+WHERE agent_id = $2
+	AND task_type = 'state'
+	AND payload->>'test' IS DISTINCT FROM 'true'
+	-- One primary-key lookup, so the deleted-agent case matches the fleet query
+	-- above (which only sees tasks reachable from an agents row).
+	AND EXISTS (SELECT 1 FROM agents WHERE agents.id = $2)
+ORDER BY created_at DESC
+LIMIT $1`
+
+// RecentStateTasks returns the most recent applied converge (state) tasks per
+// agent, newest first within each agent and at most limit per agent, skipping
+// dry runs (`konfig test`, which carry test = true in their payload). An empty
+// agentId covers every known agent in one query; otherwise it is scoped to that
+// agent. Tasks whose agent has since been deleted are not returned.
+//
+// This is the bounded replacement for "read an agent's entire task history to
+// find one row". The caller still picks the row it wants out of the returned
+// window - only it knows the converge report grammar - which is why this returns
+// a window rather than a single task: the newest applied converge can still be a
+// reconnect fast-path no-op that reports no per-resource lines.
+func (p *Postgres) RecentStateTasks(agentId string, limit int) ([]*types.Task, error) {
+
+	if limit <= 0 {
+		return []*types.Task{}, nil
+	}
+
+	if agentId != "" {
+		return p.queryTasks(recentStateTasksByAgentQuery, limit, agentId)
+	}
+
+	return p.queryTasks(recentStateTasksQuery, limit)
 }
 
 func (p *Postgres) queryTasks(query string, args ...any) ([]*types.Task, error) {
@@ -407,12 +492,14 @@ func (p *Postgres) GetJob(id string) (*types.Job, error) {
 }
 
 const listJobsQuery = `
-SELECT id, function, args, targets, created_at FROM jobs ORDER BY created_at DESC`
+SELECT id, function, args, targets, created_at FROM jobs ORDER BY created_at DESC LIMIT $1`
 
-// ListJobs returns all jobs, newest first.
+// ListJobs returns the newest jobs first, at most MaxJobs of them. The caller
+// builds a report per job, so an unbounded list is also an unbounded number of
+// follow-up task queries.
 func (p *Postgres) ListJobs() ([]*types.Job, error) {
 
-	rows, err := p.db.Query(listJobsQuery)
+	rows, err := p.db.Query(listJobsQuery, MaxJobs)
 	if err != nil {
 		return nil, err
 	}
@@ -487,7 +574,8 @@ func (p *Postgres) GetDesiredState(agentId string) (types.DesiredState, error) {
 	}
 
 	var state types.DesiredState
-	err = json.Unmarshal(resources, &state)
+	// Rows written before the JSON tags were renamed still carry the old keys.
+	err = types.UnmarshalStoredState(resources, &state)
 	if err != nil {
 		return types.DesiredState{}, err
 	}

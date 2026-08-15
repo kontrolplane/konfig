@@ -126,7 +126,8 @@ func (m *Memory) GetTask(id string) (*types.Task, error) {
 	return task, nil
 }
 
-// ListTasksByAgent returns the tasks dispatched to the given agent, newest first.
+// ListTasksByAgent returns the tasks dispatched to the given agent, newest
+// first, at most MaxTasksByAgent of them (the same bound postgres applies).
 func (m *Memory) ListTasksByAgent(agentId string) ([]*types.Task, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -139,7 +140,16 @@ func (m *Memory) ListTasksByAgent(agentId string) ([]*types.Task, error) {
 	}
 
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].CreatedAt.After(tasks[j].CreatedAt) })
-	return tasks, nil
+	return truncate(tasks, MaxTasksByAgent), nil
+}
+
+// truncate keeps at most limit items, so memory storage applies the same bounds
+// as the postgres LIMIT clauses rather than quietly returning more.
+func truncate[T any](items []T, limit int) []T {
+	if limit > 0 && len(items) > limit {
+		return items[:limit]
+	}
+	return items
 }
 
 // ListTasksByJob returns the tasks belonging to the given job, newest first.
@@ -158,7 +168,9 @@ func (m *Memory) ListTasksByJob(jobId string) ([]*types.Task, error) {
 	return tasks, nil
 }
 
-// LatestStateTasks returns the most recent converge (state) task per agent.
+// LatestStateTasks returns the most recent converge (state) task per agent,
+// ordered by agent id, skipping agents that no longer exist (postgres reaches
+// tasks through the agents table).
 func (m *Memory) LatestStateTasks() ([]*types.Task, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -168,14 +180,68 @@ func (m *Memory) LatestStateTasks() ([]*types.Task, error) {
 		if task.TaskType != "state" {
 			continue
 		}
+		if _, known := m.agents[task.AgentId]; !known {
+			continue
+		}
 		if current, ok := latest[task.AgentId]; !ok || task.CreatedAt.After(current.CreatedAt) {
 			latest[task.AgentId] = task
 		}
 	}
 
+	agentIds := make([]string, 0, len(latest))
+	for id := range latest {
+		agentIds = append(agentIds, id)
+	}
+	sort.Strings(agentIds)
+
 	tasks := make([]*types.Task, 0, len(latest))
-	for _, task := range latest {
-		tasks = append(tasks, task)
+	for _, id := range agentIds {
+		tasks = append(tasks, latest[id])
+	}
+	return tasks, nil
+}
+
+// RecentStateTasks returns the most recent applied converge (state) tasks per
+// agent, newest first within each agent and at most limit per agent, skipping
+// dry runs. An empty agentId covers every known agent. Grouped by agent and
+// ordered by agent id to match the postgres lateral join, including its
+// restriction to agents that still exist.
+func (m *Memory) RecentStateTasks(agentId string, limit int) ([]*types.Task, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if limit <= 0 {
+		return []*types.Task{}, nil
+	}
+
+	byAgent := make(map[string][]*types.Task)
+	for _, task := range m.tasks {
+		if task.TaskType != "state" {
+			continue
+		}
+		if agentId != "" && task.AgentId != agentId {
+			continue
+		}
+		if _, known := m.agents[task.AgentId]; !known {
+			continue
+		}
+		if test, _ := task.Payload["test"].(bool); test {
+			continue
+		}
+		byAgent[task.AgentId] = append(byAgent[task.AgentId], task)
+	}
+
+	agentIds := make([]string, 0, len(byAgent))
+	for id := range byAgent {
+		agentIds = append(agentIds, id)
+	}
+	sort.Strings(agentIds)
+
+	tasks := make([]*types.Task, 0)
+	for _, id := range agentIds {
+		group := byAgent[id]
+		sort.Slice(group, func(i, j int) bool { return group[i].CreatedAt.After(group[j].CreatedAt) })
+		tasks = append(tasks, truncate(group, limit)...)
 	}
 	return tasks, nil
 }
@@ -199,7 +265,8 @@ func (m *Memory) GetJob(id string) (*types.Job, error) {
 	return job, nil
 }
 
-// ListJobs returns all jobs, newest first.
+// ListJobs returns the newest jobs first, at most MaxJobs of them (the same
+// bound postgres applies).
 func (m *Memory) ListJobs() ([]*types.Job, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -210,7 +277,7 @@ func (m *Memory) ListJobs() ([]*types.Job, error) {
 	}
 
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].CreatedAt.After(jobs[j].CreatedAt) })
-	return jobs, nil
+	return truncate(jobs, MaxJobs), nil
 }
 
 // FailStaleTasks marks non-terminal (pending or running) tasks created before

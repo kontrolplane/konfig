@@ -17,6 +17,11 @@ var githubAPI = "https://api.github.com"
 // appConfigured reports whether a GitHub App is set up for cloning private
 // repos. Without it, installation-based sync is disabled and only public repos
 // and local paths clone.
+// githubClient bounds every call to GitHub's API. http.DefaultClient has no
+// timeout at all, so an unresponsive api.github.com held the handler (and, on the
+// sync path, the poll loop) open indefinitely.
+var githubClient = &http.Client{Timeout: 30 * time.Second}
+
 func (cp *Controlplane) appConfigured() bool {
 	return cp.authConfig.GithubAppId != "" && cp.authConfig.GithubAppPrivateKey != ""
 }
@@ -62,7 +67,7 @@ func fetchInstallationToken(appId, privateKeyPEM string, installationId int64) (
 	request.Header.Set("Authorization", "Bearer "+appToken)
 	request.Header.Set("Accept", "application/vnd.github+json")
 
-	response, err := http.DefaultClient.Do(request)
+	response, err := githubClient.Do(request)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("requesting installation token: %w", err)
 	}
@@ -107,7 +112,7 @@ func (cp *Controlplane) installationTokenFor(installationId int64) (string, erro
 // gitAuthHeaderEnv returns the git env that clones an authenticated HTTPS repo
 // with the installation token. The token rides an http.extraHeader passed via
 // GIT_CONFIG_* env (git 2.31+), so it never appears in the process argv or in
-// the stored repo URL — only in the controlplane's environment for the clone.
+// the stored repo URL, only in the controlplane's environment for the clone.
 func gitAuthHeaderEnv(token string) []string {
 	credentials := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 	return []string{
@@ -142,7 +147,7 @@ func (cp *Controlplane) appInstallURL() (string, error) {
 	request.Header.Set("Authorization", "Bearer "+appToken)
 	request.Header.Set("Accept", "application/vnd.github+json")
 
-	response, err := http.DefaultClient.Do(request)
+	response, err := githubClient.Do(request)
 	if err != nil {
 		return "", fmt.Errorf("requesting app metadata: %w", err)
 	}
@@ -195,7 +200,7 @@ func (cp *Controlplane) installationForOwner(owner string) (int64, error) {
 	request.Header.Set("Authorization", "Bearer "+appToken)
 	request.Header.Set("Accept", "application/vnd.github+json")
 
-	response, err := http.DefaultClient.Do(request)
+	response, err := githubClient.Do(request)
 	if err != nil {
 		return 0, fmt.Errorf("listing app installations: %w", err)
 	}

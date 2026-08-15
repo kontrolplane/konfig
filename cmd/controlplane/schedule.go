@@ -37,6 +37,9 @@ func (cp *Controlplane) watchSchedules() {
 		}
 
 		for _, schedule := range schedules {
+			// Logged, not published as a schedule.failed event: an unparseable cron
+			// never matches, so it would repeat on every sweep for as long as the
+			// manifest is broken. Validation is the place that catches this.
 			parsed, err := cron.Parse(schedule.Cron)
 			if err != nil {
 				slog.Error("schedule has an invalid cron", slog.String("schedule", schedule.Name), slog.String("cron", schedule.Cron), slog.Any("error", err))
@@ -53,8 +56,15 @@ func (cp *Controlplane) watchSchedules() {
 			// restart) does not fire the same occurrence twice. Stored in UTC to
 			// match the rest of the schema's TIMESTAMP columns; otherwise the
 			// read-back skews by the host offset and dedup misfires.
-			if err := queries.TouchScheduleLastRun(cp.authDB, schedule.Id, now.UTC()); err != nil {
+			// The write is the claim: whoever updates the row fires, everyone else
+			// steps aside. Without that, two sweeps overlapping a restart could both
+			// read a due schedule and both dispatch it.
+			claimed, err := queries.TouchScheduleLastRun(cp.authDB, schedule.Id, now.UTC())
+			if err != nil {
 				slog.Error("recording schedule last run failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
+				continue
+			}
+			if !claimed {
 				continue
 			}
 
@@ -74,23 +84,41 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 		orchestrationId, err := uuid.Parse(schedule.Target.OrchestrationId)
 		if err != nil {
 			slog.Error("schedule has an invalid orchestration id", slog.String("schedule", schedule.Name), slog.Any("error", err))
+			cp.emitScheduleFailed(schedule, err)
 			return
 		}
 		orchestration, err := queries.GetOrchestration(cp.authDB, orchestrationId, schedule.OrganisationId)
 		if err != nil {
 			slog.Error("schedule failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
+			cp.emitScheduleFailed(schedule, err)
 			return
 		}
-		if _, err := cp.startOrchestrationRun(schedule.OrganisationId, orchestration); err != nil {
+		run, err := cp.startOrchestrationRun(schedule.OrganisationId, orchestration)
+		if err != nil {
 			slog.Error("starting scheduled run failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
+			cp.emitScheduleFailed(schedule, err)
+			return
 		}
+		data := scheduleEventData(schedule)
+		data["orchestration"] = orchestration.Name
+		data["run_id"] = run.Id.String()
+		cp.emitEvent("schedule", "fired", "", schedule.OrganisationId, data)
 
 	case types.ScheduleKindRun:
 		job, online, dispatch, batchSize, err := cp.prepareJob(schedule.OrganisationId, schedule.Target.Selector, schedule.Target.Function, schedule.Target.Args, schedule.Target.Batch)
 		if err != nil {
 			slog.Error("schedule failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
+			cp.emitScheduleFailed(schedule, err)
 			return
 		}
+		// Published once the job exists, so the event carries the job id that ties
+		// the fire to its per-agent results rather than only announcing intent.
+		data := scheduleEventData(schedule)
+		data["function"] = schedule.Target.Function
+		data["job_id"] = job.Id
+		data["targets"] = job.Targets
+		cp.emitEvent("schedule", "fired", "", schedule.OrganisationId, data)
+
 		if batchSize == 0 {
 			for _, agent := range online {
 				if _, err := dispatch(agent); err != nil {
@@ -101,4 +129,34 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 			go cp.runBatched(job.Id, online, batchSize, dispatch)
 		}
 	}
+}
+
+// scheduleEventData is the identity every schedule event carries. The name and
+// cron are what an operator recognises ("nightly_converge, 0 3 * * *"); the id is
+// what a consumer correlates on across fires.
+//
+// The target's args are deliberately absent, and callers add only the target's
+// shape (which orchestration, which function). A run schedule's args are the
+// function's arguments - a `command` line, a package name, a file's content - and
+// an event is a broadcast object: it goes to every SSE reader in the org, to any
+// webhook a reactor points at, and into the replay backlog. The job id is the
+// handle to that detail, where the API still guards it.
+func scheduleEventData(schedule types.Schedule) map[string]interface{} {
+	return map[string]interface{}{
+		"schedule":    schedule.Name,
+		"schedule_id": schedule.Id.String(),
+		"cron":        schedule.Cron,
+		"kind":        schedule.Kind,
+	}
+}
+
+// emitScheduleFailed reports a schedule that was due but could not run: its
+// orchestration was deleted from the manifest, or its selector or function no
+// longer resolves. Nothing else notices - the schedule simply stops doing its
+// work, and a nightly converge that has silently not run for a week is the
+// failure mode this event exists to page on.
+func (cp *Controlplane) emitScheduleFailed(schedule types.Schedule, err error) {
+	data := scheduleEventData(schedule)
+	data["error"] = err.Error()
+	cp.emitEvent("schedule", "failed", "", schedule.OrganisationId, data)
 }

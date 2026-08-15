@@ -43,6 +43,18 @@ type File struct {
 type Package struct {
 	Name   string `json:"name"`
 	Ensure string `json:"ensure"` // present | absent
+	// Version pins the package. Empty means "any version", which is what konfig
+	// has always done: the host installs whatever its mirror offers today and a
+	// later converge never notices it moved. A pinned package is checked on every
+	// converge like any other resource, so an out-of-band upgrade is drift.
+	//
+	// The string is spelled the way the host's package manager spells it, for the
+	// same reason a `service` label is (`docs/configuration.md#naming`): konfig
+	// passes it to apt/apk/dnf rather than inventing a version grammar of its own.
+	// A declared "1.24.0" is still counted as satisfied by an installed
+	// "1.24.0-1~deb12u1", since the release suffix is the packager's, not the
+	// declaration's.
+	Version string `json:"version,omitempty"`
 	Requisites
 }
 
@@ -51,7 +63,31 @@ type Package struct {
 type Service struct {
 	Name   string `json:"name"`
 	Ensure string `json:"ensure"` // running | stopped
+	// Enabled is boot persistence, declared and converged separately from whether
+	// the service is running right now. Unset derives it from Ensure: `running`
+	// means the service is expected back after a reboot, `stopped` says nothing
+	// about boot at all.
+	//
+	// It exists because enablement used to be a side effect of starting, applied
+	// once and never checked again: `systemctl disable nginx` on a host left the
+	// service running, so the next converge reported "unchanged" while the host
+	// had quietly stopped being reproducible. Declared explicitly, it also covers
+	// the two states the side effect could not express — enabled but not started
+	// (a socket-activated unit, a reboot-deferred rollout), and running but
+	// deliberately not persisted.
+	Enabled *bool `json:"enabled,omitempty"`
 	Requisites
+}
+
+// BootPersistent reports whether this service should start at boot, and whether
+// that is something the declaration actually asked for. An unset `enabled` on a
+// `running` service is an implication, not a request: it is converged, but a unit
+// that cannot be enabled at all is not worth failing the resource over.
+func (s Service) BootPersistent() (want bool, declared bool) {
+	if s.Enabled != nil {
+		return *s.Enabled, true
+	}
+	return s.Ensure != "stopped", false
 }
 
 // Id returns the resource identifier used in requisite references.
@@ -129,6 +165,11 @@ type Git struct {
 	Repository string `json:"repository"`
 	Path       string `json:"path"`
 	Revision   string `json:"revision,omitempty"` // branch, tag, or sha; default remote HEAD
+	// ForceReset discards local modifications (git reset --hard) before checking
+	// out. Off by default because it destroys work: a single edit in a deploy
+	// checkout otherwise fails the checkout on every converge forever, which is
+	// the failure this exists for.
+	ForceReset bool `json:"force_reset,omitempty"`
 	Requisites
 }
 
@@ -183,10 +224,21 @@ type KernelModule struct {
 func (k KernelModule) Id() string { return "kernel_module." + k.Name }
 
 // LineInFile ensures a single line is present or absent in the file at Path.
+//
+// Regexp selects which existing line the resource owns, so a directive is
+// replaced in place instead of a second one being appended: `PermitRootLogin no`
+// declared against a file holding `PermitRootLogin yes` must overwrite it,
+// because sshd honours the first occurrence and appending leaves the host at the
+// opposite of the declaration. Without Regexp the match is literal, which is what
+// konfig has always done. After/Before anchor where a line is inserted when
+// nothing matched (both are patterns too).
 type LineInFile struct {
 	Name   string `json:"name"`
 	Path   string `json:"path"`
 	Line   string `json:"line"`
+	Regexp string `json:"regexp,omitempty"`
+	After  string `json:"after,omitempty"`
+	Before string `json:"before,omitempty"`
 	Ensure string `json:"ensure"` // present | absent
 	Requisites
 }

@@ -6,6 +6,7 @@ package config
 
 import (
 	"fmt"
+	"regexp"
 
 	"github.com/kontrolplane/konfig/pkg/types"
 
@@ -70,6 +71,7 @@ type hclFile struct {
 type hclPackage struct {
 	Name      string   `hcl:"name,label"`
 	Ensure    string   `hcl:"ensure,optional"`
+	Version   string   `hcl:"version,optional"`
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
@@ -78,6 +80,7 @@ type hclPackage struct {
 type hclService struct {
 	Name      string   `hcl:"name,label"`
 	Ensure    string   `hcl:"ensure,optional"`
+	Enabled   *bool    `hcl:"enabled,optional"`
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
@@ -132,6 +135,7 @@ type hclGit struct {
 	Repository string   `hcl:"repository"`
 	Path       string   `hcl:"path"`
 	Revision   string   `hcl:"revision,optional"`
+	ForceReset bool     `hcl:"force_reset,optional"`
 	Require    []string `hcl:"require,optional"`
 	Watch      []string `hcl:"watch,optional"`
 	OnChanges  []string `hcl:"on_changes,optional"`
@@ -178,7 +182,10 @@ type hclKernelModule struct {
 type hclLineInFile struct {
 	Name      string   `hcl:"name,label"`
 	Path      string   `hcl:"path"`
-	Line      string   `hcl:"line"`
+	Line      string   `hcl:"line,optional"` // optional so `ensure = "absent"` can delete by regexp alone
+	Regexp    string   `hcl:"regexp,optional"`
+	After     string   `hcl:"after,optional"`
+	Before    string   `hcl:"before,optional"`
 	Ensure    string   `hcl:"ensure,optional"`
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
@@ -237,6 +244,13 @@ func validate(state types.DesiredState) error {
 	for _, pkg := range state.Packages {
 		if pkg.Ensure != "present" && pkg.Ensure != "absent" {
 			return fmt.Errorf("package resource %q has invalid ensure %q (want present or absent)", pkg.Name, pkg.Ensure)
+		}
+		// A version on a package being removed reads as "remove this version",
+		// which is not what happens: the package goes, whatever it was. Caught here
+		// so the manifest fails the sync rather than converging as something other
+		// than it says.
+		if pkg.Version != "" && pkg.Ensure == "absent" {
+			return fmt.Errorf("package resource %q sets both version %q and ensure absent: a removal takes no version", pkg.Name, pkg.Version)
 		}
 	}
 
@@ -310,8 +324,26 @@ func validate(state types.DesiredState) error {
 		if err := ensurePresentAbsent("line_in_file", line.Name, line.Ensure); err != nil {
 			return err
 		}
-		if line.Path == "" || line.Line == "" {
-			return fmt.Errorf("line_in_file resource %q needs a path and a line", line.Name)
+		if line.Path == "" {
+			return fmt.Errorf("line_in_file resource %q needs a path", line.Name)
+		}
+		// A removal can be expressed by pattern alone ("delete any PermitRootLogin
+		// directive"); everything else needs the line it is declaring.
+		if line.Line == "" && !(line.Ensure == "absent" && line.Regexp != "") {
+			return fmt.Errorf("line_in_file resource %q needs a line", line.Name)
+		}
+		// Compile the patterns here so a typo is caught by `konfig validate` at
+		// author time rather than on every agent in the fleet at converge time.
+		for field, pattern := range map[string]string{"regexp": line.Regexp, "after": line.After, "before": line.Before} {
+			if pattern == "" {
+				continue
+			}
+			if _, err := regexp.Compile(pattern); err != nil {
+				return fmt.Errorf("line_in_file resource %q has an invalid %s pattern %q: %w", line.Name, field, pattern, err)
+			}
+		}
+		if line.After != "" && line.Before != "" {
+			return fmt.Errorf("line_in_file resource %q sets both after and before (pick one insert anchor)", line.Name)
 		}
 	}
 
@@ -390,6 +422,7 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 		pkg := types.Package{
 			Name:       block.Name,
 			Ensure:     orDefault(block.Ensure, defaultPackageEnsure),
+			Version:    block.Version,
 			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
 		}
 		state.Packages = append(state.Packages, pkg)
@@ -399,6 +432,7 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 		service := types.Service{
 			Name:       block.Name,
 			Ensure:     orDefault(block.Ensure, defaultServiceEnsure),
+			Enabled:    block.Enabled,
 			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
 		}
 		state.Services = append(state.Services, service)
@@ -455,6 +489,7 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Repository: block.Repository,
 			Path:       block.Path,
 			Revision:   block.Revision,
+			ForceReset: block.ForceReset,
 			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
 		})
 	}
@@ -502,6 +537,9 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Name:       block.Name,
 			Path:       block.Path,
 			Line:       block.Line,
+			Regexp:     block.Regexp,
+			After:      block.After,
+			Before:     block.Before,
 			Ensure:     orDefault(block.Ensure, defaultPresentEnsure),
 			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
 		})

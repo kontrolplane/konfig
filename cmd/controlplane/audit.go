@@ -135,3 +135,43 @@ func (cp *Controlplane) auditMachine(organisationId uuid.UUID, kind types.ActorK
 		Outcome:        types.AuditSuccess,
 	})
 }
+
+// requireManager authorises a fleet-mutating request: only an owner or admin may
+// change what runs on a host.
+//
+// These four routes (`POST /run`, `POST /agents/{id}/apply`,
+// `POST /orchestrations/{id}/run`, `DELETE /agents/{id}`) needed only a valid
+// session, so the role model was inverted where it mattered most: a `member`
+// could not upload a file-store artifact or change the git source, both of which
+// are manager-gated, but could run an arbitrary root command on every host in the
+// organisation, push desired state to any one of them, or deregister them. A
+// member reads the fleet now; changing it is a manager's.
+//
+// The role is read from the database rather than from a JWT claim, following the
+// same path `pkg/handlers.requireManager` takes. That is deliberate: a role
+// revoked in the console then applies to the next request, instead of when the
+// holder's token happens to expire.
+func (cp *Controlplane) requireManager(w http.ResponseWriter, r *http.Request, action, target string) bool {
+
+	// Authentication is off in memory mode, where there is no user to have a role
+	// and every route is open by design (see checkAuthConfig).
+	if cp.authDB == nil {
+		return true
+	}
+
+	user, err := queries.GetUser(cp.authDB, middlewares.GetUserIdentifier(r.Context()))
+	if err != nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return false
+	}
+
+	if !types.IsOrgManager(user.Role) {
+		// Recorded as denied, which the audit log keeps distinct from failed: a
+		// rejected attempt at a fleet-wide command is the more interesting entry.
+		cp.auditRequest(r, action, target, types.AuditDenied, map[string]interface{}{"role": user.Role})
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return false
+	}
+
+	return true
+}

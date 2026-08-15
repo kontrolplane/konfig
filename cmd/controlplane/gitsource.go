@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io/fs"
@@ -109,9 +112,9 @@ func (cp *Controlplane) bootstrapGitSource() {
 // token of its own, so a stack whose agents carry that value out of the same
 // .env enrol into this deployment's organisation with no console step. Agents
 // re-resolve their organisation on every heartbeat, so one claimed later moves
-// them within a beat — no restart. A no-op when the token is unset or already
-// held by an organisation; retried for a while because the organisation may be
-// created after startup (a first login mints one).
+// them within a beat, with no restart. A no-op when the token is unset or
+// already held by an organisation; retried for a while because the organisation
+// may be created after startup (a first login mints one).
 func (cp *Controlplane) bootstrapAgentToken() {
 
 	token := strings.TrimSpace(cp.authConfig.AgentEnrolmentToken)
@@ -175,7 +178,7 @@ func (cp *Controlplane) watchGitSources() {
 // immediately instead of waiting for the drift check.
 func (cp *Controlplane) runGitSync(source types.GitSource) {
 
-	sha, changed, err := cp.syncGitSource(source)
+	sha, counts, err := cp.syncGitSource(source)
 
 	syncError := ""
 	if err != nil {
@@ -187,9 +190,103 @@ func (cp *Controlplane) runGitSync(source types.GitSource) {
 		slog.Error("recording git sync status failed", slog.Any("error", updateErr))
 	}
 
-	if err == nil && changed && cp.convergeOnSync {
+	cp.emitSyncEvent(source, sha, counts, err)
+
+	if err == nil && counts.changed() && cp.convergeOnSync {
 		cp.convergeOrganisation(source.OrganisationId)
 	}
+}
+
+// reconcileCounts tallies what one reconcile pass did to one kind of object. A
+// sync used to report a bare "something changed", which does not let an operator
+// (or a webhook on the sync event) tell a one-line motd edit from a sync that
+// deleted forty profiles, so each reconciler counts its own writes.
+type reconcileCounts struct {
+	Created int `json:"created,omitempty"`
+	Updated int `json:"updated,omitempty"`
+	Deleted int `json:"deleted,omitempty"`
+}
+
+// record tallies one write: a create when the object was absent, else an update.
+func (c *reconcileCounts) record(created bool) {
+	if created {
+		c.Created++
+		return
+	}
+	c.Updated++
+}
+
+// changed reports whether the pass wrote anything.
+func (c reconcileCounts) changed() bool {
+	return c.Created > 0 || c.Updated > 0 || c.Deleted > 0
+}
+
+// syncCounts is a whole sync's tally, keyed by kind ("files", "profiles", …).
+// Kinds that did not change are left out, so the sync event names only what
+// actually moved rather than a wall of zeros.
+type syncCounts map[string]reconcileCounts
+
+// add records one kind's tally, ignoring a kind that did not change.
+func (s syncCounts) add(kind string, counts reconcileCounts) {
+	if counts.changed() {
+		s[kind] = counts
+	}
+}
+
+// changed reports whether the sync wrote anything at all: the signal that the
+// fleet's effective config moved and its agents should be converged.
+func (s syncCounts) changed() bool {
+	return len(s) > 0
+}
+
+// syncEventName names the event a sync outcome publishes as.
+func syncEventName(syncErr error) string {
+	if syncErr != nil {
+		return "sync_failed"
+	}
+	return "synced"
+}
+
+// syncEventData is the payload of a config.synced / config.sync_failed event: the
+// commit the fleet's config now comes from, and what the sync did with it.
+//
+// The repo URL is deliberately absent: it is the one field of a git source that
+// can carry an embedded credential (https://user:token@host/...), and an org has
+// exactly one source, so the event's org already identifies the repo. The error
+// text is the same string stored in the sync status and shown in the console; the
+// clone path redacts an installation token out of git's output before it becomes
+// an error, so it does not reappear here.
+func syncEventData(source types.GitSource, sha string, counts syncCounts, syncErr error) map[string]interface{} {
+
+	data := map[string]interface{}{
+		"branch":  source.Branch,
+		"sha":     sha,
+		"changed": counts.changed(),
+	}
+	if len(counts) > 0 {
+		data["counts"] = counts
+	}
+	if syncErr != nil {
+		data["error"] = syncErr.Error()
+	}
+	return data
+}
+
+// emitSyncEvent publishes the outcome of a git sync. Config lands on the fleet by
+// sync, so this is the event the flagship reactor pattern needs: "config sync
+// failed → webhook the on-call channel", or "config synced → post the commit".
+//
+// A successful no-op sync stays silent. Every org is polled every couple of
+// minutes and almost every poll finds the same commit, so publishing those would
+// bury the stream (and fire every `config` reactor) with the news that nothing
+// happened. A failure always publishes: a source that has been failing for an
+// hour is exactly what nobody notices.
+func (cp *Controlplane) emitSyncEvent(source types.GitSource, sha string, counts syncCounts, syncErr error) {
+
+	if syncErr == nil && !counts.changed() {
+		return
+	}
+	cp.emitEvent("config", syncEventName(syncErr), "", source.OrganisationId, syncEventData(source, sha, counts, syncErr))
 }
 
 // convergeOrganisation dispatches a partial converge to every online agent in
@@ -233,7 +330,50 @@ func (cp *Controlplane) githubAppInstall(w http.ResponseWriter, r *http.Request)
 		cp.redirectToSource(w, r, "error", "could not resolve the github app install url")
 		return
 	}
-	http.Redirect(w, r, installURL, http.StatusFound)
+
+	// Only a manager may bind an installation to the organisation, for the same
+	// reason only a manager may set the git source: the installation is what the
+	// controlplane clones private config with.
+	if !cp.requireManager(w, r, types.AuditGitSourceSet, "github-app") {
+		return
+	}
+
+	// The state nonce GitHub hands back on the setup redirect, so the callback can
+	// tell an install this browser just completed from a link somebody was sent.
+	state, err := randomInstallState()
+	if err != nil {
+		cp.redirectToSource(w, r, "error", "could not start the github app install")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     installStateCookie,
+		Value:    state,
+		Path:     "/",
+		MaxAge:   600,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+
+	separator := "?"
+	if strings.Contains(installURL, "?") {
+		separator = "&"
+	}
+	http.Redirect(w, r, installURL+separator+"state="+url.QueryEscape(state), http.StatusFound)
+}
+
+// installStateCookie carries the nonce between the install redirect and GitHub's
+// setup callback.
+const installStateCookie = "github_app_install_state"
+
+// randomInstallState generates the nonce, the same shape the OAuth login uses.
+func randomInstallState() (string, error) {
+
+	buffer := make([]byte, 32)
+	if _, err := rand.Read(buffer); err != nil {
+		return "", err
+	}
+
+	return base64.RawURLEncoding.EncodeToString(buffer), nil
 }
 
 // githubAppSetup is GitHub's post-install redirect. It records the installation
@@ -243,6 +383,23 @@ func (cp *Controlplane) githubAppInstall(w http.ResponseWriter, r *http.Request)
 func (cp *Controlplane) githubAppSetup(w http.ResponseWriter, r *http.Request) {
 
 	organisationId := middlewares.GetOrganisationIdentifier(r.Context())
+
+	// A GET that acted on the caller's organisation with no nonce and no role
+	// check: a link was enough to rebind, or clear, somebody else's installation,
+	// and clearing it silently stops a private repo syncing. Both halves of the
+	// fix are here, and the state cookie is cleared either way so a nonce cannot
+	// be replayed.
+	if !cp.requireManager(w, r, types.AuditGitSourceSet, "github-app") {
+		return
+	}
+
+	state, err := r.Cookie(installStateCookie)
+	http.SetCookie(w, &http.Cookie{Name: installStateCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	if err != nil || state.Value == "" || state.Value != r.URL.Query().Get("state") {
+		slog.Warn("github app setup rejected: state mismatch", slog.Any("organisation_id", organisationId))
+		cp.redirectToSource(w, r, "error", "this github app install did not start here; try connecting it again from the source page")
+		return
+	}
 
 	installationId, err := strconv.ParseInt(r.URL.Query().Get("installation_id"), 10, 64)
 	if err != nil {
@@ -262,26 +419,42 @@ func (cp *Controlplane) githubAppSetup(w http.ResponseWriter, r *http.Request) {
 	cp.redirectToSource(w, r, "connected", "1")
 }
 
+// cloneTimeout bounds a clone of somebody else's git host. Generous, because a
+// large repository over a slow link is real, and finite, because the sync loop
+// cannot make progress while one clone hangs.
+const cloneTimeout = 10 * time.Minute
+
 // syncGitSource shallow-clones the repo, reconciles the org file store to the
 // repo's files/ directory (upload changed, prune removed: the repo is
 // authoritative), and reconciles profiles/values/modules to konfig.hcl. It
-// returns the synced commit sha and whether anything changed. The manifest is
-// parsed before any write, so a broken repo leaves the org untouched. Syncs
-// are serialised per org: a webhook-triggered sync cannot interleave with the
-// poll loop's.
-func (cp *Controlplane) syncGitSource(source types.GitSource) (string, bool, error) {
+// returns the synced commit sha and the per-kind tally of what it wrote (empty
+// when the repo already matched). The manifest is parsed before any write, so a
+// broken repo leaves the org untouched. Syncs are serialised per org: a
+// webhook-triggered sync cannot interleave with the poll loop's.
+func (cp *Controlplane) syncGitSource(source types.GitSource) (string, syncCounts, error) {
 
 	lock, _ := cp.syncLocks.LoadOrStore(source.OrganisationId, &sync.Mutex{})
 	lock.(*sync.Mutex).Lock()
 	defer lock.(*sync.Mutex).Unlock()
 
+	// Tallied as the sync goes, so a sync that fails halfway still reports the
+	// writes it did land.
+	counts := syncCounts{}
+
 	dir, err := os.MkdirTemp("", "konfig-git-")
 	if err != nil {
-		return "", false, err
+		return "", counts, err
 	}
 	defer os.RemoveAll(dir)
 
-	clone := exec.Command("git", "clone", "--depth", "1", "--branch", source.Branch, source.Repo, dir)
+	// A clone reaches a host konfig does not control, over a protocol that can
+	// stall mid-transfer, on the sync loop's own goroutine: unbounded, one
+	// unresponsive forge stopped every org's config from reconciling.
+	ctx, cancel := context.WithTimeout(context.Background(), cloneTimeout)
+	defer cancel()
+
+	clone := exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--branch", source.Branch, source.Repo, dir)
+	clone.WaitDelay = 10 * time.Second
 
 	// A private repo carries a GitHub App installation: fetch a short-lived token
 	// and clone with it (via an env-passed auth header, so the token stays out of
@@ -308,38 +481,38 @@ func (cp *Controlplane) syncGitSource(source types.GitSource) (string, bool, err
 	if installationId != 0 && cp.appConfigured() {
 		installationToken, err := cp.installationTokenFor(installationId)
 		if err != nil {
-			return "", false, fmt.Errorf("github app token: %w", err)
+			return "", counts, fmt.Errorf("github app token: %w", err)
 		}
 		token = installationToken
 		clone.Env = append(os.Environ(), gitAuthHeaderEnv(token)...)
 	}
 
 	if output, err := clone.CombinedOutput(); err != nil {
-		return "", false, fmt.Errorf("git clone: %s", redactToken(strings.TrimSpace(string(output)), token))
+		return "", counts, fmt.Errorf("git clone: %s", redactToken(strings.TrimSpace(string(output)), token))
 	}
 
 	sha, err := gitHeadSha(dir)
 	if err != nil {
-		return "", false, err
+		return "", counts, err
 	}
 
 	uploads, err := gatherFiles(filepath.Join(dir, "files"))
 	if err != nil {
-		return sha, false, err
+		return sha, counts, err
 	}
 
 	manifest, found, err := config.ParseManifest(dir)
 	if err != nil {
-		return sha, false, fmt.Errorf("parsing %s: %w", config.ManifestFile, err)
+		return sha, counts, fmt.Errorf("parsing %s: %w", config.ManifestFile, err)
 	}
 
-	changed := false
+	files := reconcileCounts{}
 
 	// Upload new or changed artifacts, then prune the ones the repo no longer
 	// carries: files/ is authoritative, like the manifest.
 	existing, err := queries.ListFiles(cp.authDB, source.OrganisationId)
 	if err != nil {
-		return sha, false, err
+		return sha, counts, err
 	}
 	existingHash := map[string]string{}
 	for _, artifact := range existing {
@@ -349,38 +522,40 @@ func (cp *Controlplane) syncGitSource(source types.GitSource) (string, bool, err
 	inRepo := map[string]bool{}
 	for _, upload := range uploads {
 		inRepo[upload.Name] = true
+		_, known := existingHash[upload.Name]
 		if existingHash[upload.Name] == upload.Hash {
 			continue
 		}
 		upload.OrganisationId = source.OrganisationId
 		if _, err := queries.PutFile(cp.authDB, upload); err != nil {
-			return sha, changed, fmt.Errorf("storing %q: %w", upload.Name, err)
+			counts.add("files", files)
+			return sha, counts, fmt.Errorf("storing %q: %w", upload.Name, err)
 		}
-		changed = true
+		files.record(!known)
 	}
 	for name := range existingHash {
 		if !inRepo[name] {
 			if err := queries.DeleteFile(cp.authDB, source.OrganisationId, name); err != nil {
-				return sha, changed, fmt.Errorf("pruning %q: %w", name, err)
+				counts.add("files", files)
+				return sha, counts, fmt.Errorf("pruning %q: %w", name, err)
 			}
-			changed = true
+			files.Deleted++
 		}
 	}
+	counts.add("files", files)
 
 	if found {
-		reconciled, err := cp.reconcileManifest(source.OrganisationId, manifest)
-		if err != nil {
-			return sha, changed, err
+		if err := cp.reconcileManifestCounts(source.OrganisationId, manifest, counts); err != nil {
+			return sha, counts, err
 		}
-		changed = changed || reconciled
 	}
 
-	slog.Info("git sync complete", slog.Any("organisation_id", source.OrganisationId), slog.Int("files", len(uploads)), slog.Int("profiles", len(manifest.Profiles)), slog.String("sha", sha[:min(7, len(sha))]), slog.Bool("changed", changed))
-	return sha, changed, nil
+	slog.Info("git sync complete", slog.Any("organisation_id", source.OrganisationId), slog.Int("files", len(uploads)), slog.Int("profiles", len(manifest.Profiles)), slog.String("sha", sha[:min(7, len(sha))]), slog.Bool("changed", counts.changed()))
+	return sha, counts, nil
 }
 
 // reconcileDeletes returns the ids of existing entries (keyed by name) that the
-// manifest no longer declares — the ones to delete so git stays authoritative.
+// manifest no longer declares: the ones to delete so git stays authoritative.
 // This is the one dangerous step, so it is pure and unit-tested.
 func reconcileDeletes(existing map[string]uuid.UUID, declared map[string]bool) []uuid.UUID {
 	var deletes []uuid.UUID
@@ -393,54 +568,62 @@ func reconcileDeletes(existing map[string]uuid.UUID, declared map[string]bool) [
 }
 
 // reconcileManifest makes the org's profiles, values, modules, reactors,
-// orchestrations, and schedules match the manifest: upsert by name, then delete
-// any DB entry the manifest no longer declares. Git is authoritative, so this
-// is the only writer of these objects. It reports whether anything actually
-// changed (identical upserts are skipped). Orchestrations reconcile before
-// schedules so a schedule's orchestration name resolves to a live id.
+// orchestrations, and schedules match the manifest, reporting whether anything
+// actually changed. See reconcileManifestCounts, which it wraps.
 func (cp *Controlplane) reconcileManifest(org uuid.UUID, manifest config.Manifest) (bool, error) {
 
-	changed := false
+	counts := syncCounts{}
+	err := cp.reconcileManifestCounts(org, manifest, counts)
+	return counts.changed(), err
+}
+
+// reconcileManifestCounts is the reconcile pass: upsert by name, then delete any
+// DB entry the manifest no longer declares. Git is authoritative, so this is the
+// only writer of these objects. Identical upserts are skipped, so what it tallies
+// into counts (per kind, one entry per kind that moved) is the real change set
+// the sync event reports. Orchestrations reconcile before schedules so a
+// schedule's orchestration name resolves to a live id.
+func (cp *Controlplane) reconcileManifestCounts(org uuid.UUID, manifest config.Manifest, counts syncCounts) error {
 
 	profiles, err := cp.reconcileProfiles(org, manifest.Profiles)
-	changed = changed || profiles
+	counts.add("profiles", profiles)
 	if err != nil {
-		return changed, err
+		return err
 	}
 
 	values, err := cp.reconcileValues(org, manifest.Values)
-	changed = changed || values
+	counts.add("values", values)
 	if err != nil {
-		return changed, err
+		return err
 	}
 
 	modules, err := cp.reconcileModules(org, manifest.Modules)
-	changed = changed || modules
+	counts.add("modules", modules)
 	if err != nil {
-		return changed, err
+		return err
 	}
 
 	reactors, err := cp.reconcileReactors(org, manifest.Reactors)
-	changed = changed || reactors
+	counts.add("reactors", reactors)
 	if err != nil {
-		return changed, err
+		return err
 	}
 
 	orchestrations, orchestrationIds, err := cp.reconcileOrchestrations(org, manifest.Orchestrations)
-	changed = changed || orchestrations
+	counts.add("orchestrations", orchestrations)
 	if err != nil {
-		return changed, err
+		return err
 	}
 
 	schedules, err := cp.reconcileSchedules(org, manifest.Schedules, orchestrationIds)
-	changed = changed || schedules
+	counts.add("schedules", schedules)
 	if err != nil {
-		return changed, err
+		return err
 	}
 
 	sshHosts, err := cp.reconcileSSHHosts(org, manifest.SSHHosts)
-	changed = changed || sshHosts
-	return changed, err
+	counts.add("ssh_hosts", sshHosts)
+	return err
 }
 
 // sshHostParams projects an SSH host onto its mutable fields (see profileParams).
@@ -448,11 +631,13 @@ func sshHostParams(h types.SSHHost) queries.UpdateSSHHostParams {
 	return queries.UpdateSSHHostParams{Name: h.Name, Address: h.Address, User: h.User, Port: h.Port, Facts: h.Facts}
 }
 
-func (cp *Controlplane) reconcileSSHHosts(org uuid.UUID, desired []types.SSHHost) (bool, error) {
+func (cp *Controlplane) reconcileSSHHosts(org uuid.UUID, desired []types.SSHHost) (reconcileCounts, error) {
+
+	counts := reconcileCounts{}
 
 	existing, err := queries.ListSSHHosts(cp.authDB, org)
 	if err != nil {
-		return false, err
+		return counts, err
 	}
 	current := map[string]types.SSHHost{}
 	ids := map[string]uuid.UUID{}
@@ -461,11 +646,11 @@ func (cp *Controlplane) reconcileSSHHosts(org uuid.UUID, desired []types.SSHHost
 		ids[h.Name] = h.Id
 	}
 
-	changed := false
 	declared := map[string]bool{}
 	for _, h := range desired {
 		declared[h.Name] = true
-		if have, ok := current[h.Name]; ok {
+		have, known := current[h.Name]
+		if known {
 			if reflect.DeepEqual(sshHostParams(have), sshHostParams(h)) {
 				continue
 			}
@@ -476,18 +661,18 @@ func (cp *Controlplane) reconcileSSHHosts(org uuid.UUID, desired []types.SSHHost
 			})
 		}
 		if err != nil {
-			return changed, fmt.Errorf("ssh host %q: %w", h.Name, err)
+			return counts, fmt.Errorf("ssh host %q: %w", h.Name, err)
 		}
-		changed = true
+		counts.record(!known)
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
 		if err := queries.DeleteSSHHost(cp.authDB, id, org); err != nil {
-			return changed, fmt.Errorf("deleting ssh host %s: %w", id, err)
+			return counts, fmt.Errorf("deleting ssh host %s: %w", id, err)
 		}
-		changed = true
+		counts.Deleted++
 	}
-	return changed, nil
+	return counts, nil
 }
 
 // profileParams projects a profile onto its mutable fields, the shape both
@@ -498,11 +683,13 @@ func profileParams(p types.Profile) queries.UpdateProfileParams {
 	}
 }
 
-func (cp *Controlplane) reconcileProfiles(org uuid.UUID, desired []types.Profile) (bool, error) {
+func (cp *Controlplane) reconcileProfiles(org uuid.UUID, desired []types.Profile) (reconcileCounts, error) {
+
+	counts := reconcileCounts{}
 
 	existing, err := queries.ListProfiles(cp.authDB, org)
 	if err != nil {
-		return false, err
+		return counts, err
 	}
 	current := map[string]types.Profile{}
 	ids := map[string]uuid.UUID{}
@@ -511,11 +698,11 @@ func (cp *Controlplane) reconcileProfiles(org uuid.UUID, desired []types.Profile
 		ids[p.Name] = p.Id
 	}
 
-	changed := false
 	declared := map[string]bool{}
 	for _, p := range desired {
 		declared[p.Name] = true
-		if have, ok := current[p.Name]; ok {
+		have, known := current[p.Name]
+		if known {
 			if reflect.DeepEqual(profileParams(have), profileParams(p)) {
 				continue
 			}
@@ -526,18 +713,18 @@ func (cp *Controlplane) reconcileProfiles(org uuid.UUID, desired []types.Profile
 			})
 		}
 		if err != nil {
-			return changed, fmt.Errorf("profile %q: %w", p.Name, err)
+			return counts, fmt.Errorf("profile %q: %w", p.Name, err)
 		}
-		changed = true
+		counts.record(!known)
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
 		if err := queries.DeleteProfile(cp.authDB, id, org); err != nil {
-			return changed, fmt.Errorf("deleting profile %s: %w", id, err)
+			return counts, fmt.Errorf("deleting profile %s: %w", id, err)
 		}
-		changed = true
+		counts.Deleted++
 	}
-	return changed, nil
+	return counts, nil
 }
 
 // valueParams projects a value onto its mutable fields (see profileParams).
@@ -545,11 +732,13 @@ func valueParams(v types.Value) queries.UpdateValueParams {
 	return queries.UpdateValueParams{Name: v.Name, Selector: v.Selector, Data: v.Data, Priority: v.Priority}
 }
 
-func (cp *Controlplane) reconcileValues(org uuid.UUID, desired []types.Value) (bool, error) {
+func (cp *Controlplane) reconcileValues(org uuid.UUID, desired []types.Value) (reconcileCounts, error) {
+
+	counts := reconcileCounts{}
 
 	existing, err := queries.ListValues(cp.authDB, org)
 	if err != nil {
-		return false, err
+		return counts, err
 	}
 	current := map[string]types.Value{}
 	ids := map[string]uuid.UUID{}
@@ -558,11 +747,11 @@ func (cp *Controlplane) reconcileValues(org uuid.UUID, desired []types.Value) (b
 		ids[v.Name] = v.Id
 	}
 
-	changed := false
 	declared := map[string]bool{}
 	for _, v := range desired {
 		declared[v.Name] = true
-		if have, ok := current[v.Name]; ok {
+		have, known := current[v.Name]
+		if known {
 			if reflect.DeepEqual(valueParams(have), valueParams(v)) {
 				continue
 			}
@@ -573,18 +762,18 @@ func (cp *Controlplane) reconcileValues(org uuid.UUID, desired []types.Value) (b
 			})
 		}
 		if err != nil {
-			return changed, fmt.Errorf("value %q: %w", v.Name, err)
+			return counts, fmt.Errorf("value %q: %w", v.Name, err)
 		}
-		changed = true
+		counts.record(!known)
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
 		if err := queries.DeleteValue(cp.authDB, id, org); err != nil {
-			return changed, fmt.Errorf("deleting value %s: %w", id, err)
+			return counts, fmt.Errorf("deleting value %s: %w", id, err)
 		}
-		changed = true
+		counts.Deleted++
 	}
-	return changed, nil
+	return counts, nil
 }
 
 // moduleParams projects a module onto its mutable fields (see profileParams).
@@ -592,11 +781,13 @@ func moduleParams(m types.Module) queries.UpdateModuleParams {
 	return queries.UpdateModuleParams{Name: m.Name, Document: m.Document, Parameters: m.Parameters}
 }
 
-func (cp *Controlplane) reconcileModules(org uuid.UUID, desired []types.Module) (bool, error) {
+func (cp *Controlplane) reconcileModules(org uuid.UUID, desired []types.Module) (reconcileCounts, error) {
+
+	counts := reconcileCounts{}
 
 	existing, err := queries.ListModules(cp.authDB, org)
 	if err != nil {
-		return false, err
+		return counts, err
 	}
 	current := map[string]types.Module{}
 	ids := map[string]uuid.UUID{}
@@ -605,11 +796,11 @@ func (cp *Controlplane) reconcileModules(org uuid.UUID, desired []types.Module) 
 		ids[m.Name] = m.Id
 	}
 
-	changed := false
 	declared := map[string]bool{}
 	for _, m := range desired {
 		declared[m.Name] = true
-		if have, ok := current[m.Name]; ok {
+		have, known := current[m.Name]
+		if known {
 			if reflect.DeepEqual(moduleParams(have), moduleParams(m)) {
 				continue
 			}
@@ -620,18 +811,18 @@ func (cp *Controlplane) reconcileModules(org uuid.UUID, desired []types.Module) 
 			})
 		}
 		if err != nil {
-			return changed, fmt.Errorf("module %q: %w", m.Name, err)
+			return counts, fmt.Errorf("module %q: %w", m.Name, err)
 		}
-		changed = true
+		counts.record(!known)
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
 		if err := queries.DeleteModule(cp.authDB, id, org); err != nil {
-			return changed, fmt.Errorf("deleting module %s: %w", id, err)
+			return counts, fmt.Errorf("deleting module %s: %w", id, err)
 		}
-		changed = true
+		counts.Deleted++
 	}
-	return changed, nil
+	return counts, nil
 }
 
 // reactorParams projects a reactor onto its mutable fields (see profileParams).
@@ -642,11 +833,13 @@ func reactorParams(r types.Reactor) queries.UpdateReactorParams {
 	}
 }
 
-func (cp *Controlplane) reconcileReactors(org uuid.UUID, desired []types.Reactor) (bool, error) {
+func (cp *Controlplane) reconcileReactors(org uuid.UUID, desired []types.Reactor) (reconcileCounts, error) {
+
+	counts := reconcileCounts{}
 
 	existing, err := queries.ListReactors(cp.authDB, org)
 	if err != nil {
-		return false, err
+		return counts, err
 	}
 	current := map[string]types.Reactor{}
 	ids := map[string]uuid.UUID{}
@@ -655,11 +848,11 @@ func (cp *Controlplane) reconcileReactors(org uuid.UUID, desired []types.Reactor
 		ids[r.Name] = r.Id
 	}
 
-	changed := false
 	declared := map[string]bool{}
 	for _, r := range desired {
 		declared[r.Name] = true
-		if have, ok := current[r.Name]; ok {
+		have, known := current[r.Name]
+		if known {
 			if reflect.DeepEqual(reactorParams(have), reactorParams(r)) {
 				continue
 			}
@@ -671,18 +864,18 @@ func (cp *Controlplane) reconcileReactors(org uuid.UUID, desired []types.Reactor
 			})
 		}
 		if err != nil {
-			return changed, fmt.Errorf("reactor %q: %w", r.Name, err)
+			return counts, fmt.Errorf("reactor %q: %w", r.Name, err)
 		}
-		changed = true
+		counts.record(!known)
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
 		if err := queries.DeleteReactor(cp.authDB, id, org); err != nil {
-			return changed, fmt.Errorf("deleting reactor %s: %w", id, err)
+			return counts, fmt.Errorf("deleting reactor %s: %w", id, err)
 		}
-		changed = true
+		counts.Deleted++
 	}
-	return changed, nil
+	return counts, nil
 }
 
 // orchestrationShape is the comparable projection of an orchestration's
@@ -694,11 +887,13 @@ type orchestrationShape struct {
 
 // reconcileOrchestrations reconciles the org's orchestrations and returns the
 // name-to-id map of everything declared, for schedule target resolution.
-func (cp *Controlplane) reconcileOrchestrations(org uuid.UUID, desired []types.Orchestration) (bool, map[string]uuid.UUID, error) {
+func (cp *Controlplane) reconcileOrchestrations(org uuid.UUID, desired []types.Orchestration) (reconcileCounts, map[string]uuid.UUID, error) {
+
+	counts := reconcileCounts{}
 
 	existing, err := queries.ListOrchestrations(cp.authDB, org)
 	if err != nil {
-		return false, nil, err
+		return counts, nil, err
 	}
 	current := map[string]types.Orchestration{}
 	ids := map[string]uuid.UUID{}
@@ -707,39 +902,39 @@ func (cp *Controlplane) reconcileOrchestrations(org uuid.UUID, desired []types.O
 		ids[o.Name] = o.Id
 	}
 
-	changed := false
 	declared := map[string]bool{}
 	resolved := map[string]uuid.UUID{}
 	for _, o := range desired {
 		declared[o.Name] = true
-		if have, ok := current[o.Name]; ok {
+		have, known := current[o.Name]
+		if known {
 			resolved[o.Name] = have.Id
 			if reflect.DeepEqual(orchestrationShape{have.Name, have.Steps}, orchestrationShape{o.Name, o.Steps}) {
 				continue
 			}
 			err = queries.UpdateOrchestration(cp.authDB, have.Id, org, o.Name, o.Steps)
 			if err != nil {
-				return changed, nil, fmt.Errorf("orchestration %q: %w", o.Name, err)
+				return counts, nil, fmt.Errorf("orchestration %q: %w", o.Name, err)
 			}
 		} else {
 			id, err := queries.CreateOrchestration(cp.authDB, queries.CreateOrchestrationParams{
 				OrganisationId: org, Name: o.Name, Steps: o.Steps,
 			})
 			if err != nil {
-				return changed, nil, fmt.Errorf("orchestration %q: %w", o.Name, err)
+				return counts, nil, fmt.Errorf("orchestration %q: %w", o.Name, err)
 			}
 			resolved[o.Name] = id
 		}
-		changed = true
+		counts.record(!known)
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
 		if err := queries.DeleteOrchestration(cp.authDB, id, org); err != nil {
-			return changed, nil, fmt.Errorf("deleting orchestration %s: %w", id, err)
+			return counts, nil, fmt.Errorf("deleting orchestration %s: %w", id, err)
 		}
-		changed = true
+		counts.Deleted++
 	}
-	return changed, resolved, nil
+	return counts, resolved, nil
 }
 
 // scheduleParams projects a schedule onto its mutable fields (see profileParams).
@@ -747,11 +942,13 @@ func scheduleParams(s types.Schedule) queries.UpdateScheduleParams {
 	return queries.UpdateScheduleParams{Name: s.Name, Cron: s.Cron, Kind: s.Kind, Target: s.Target}
 }
 
-func (cp *Controlplane) reconcileSchedules(org uuid.UUID, desired []config.ManifestSchedule, orchestrations map[string]uuid.UUID) (bool, error) {
+func (cp *Controlplane) reconcileSchedules(org uuid.UUID, desired []config.ManifestSchedule, orchestrations map[string]uuid.UUID) (reconcileCounts, error) {
+
+	counts := reconcileCounts{}
 
 	existing, err := queries.ListSchedules(cp.authDB, org)
 	if err != nil {
-		return false, err
+		return counts, err
 	}
 	current := map[string]types.Schedule{}
 	ids := map[string]uuid.UUID{}
@@ -760,7 +957,6 @@ func (cp *Controlplane) reconcileSchedules(org uuid.UUID, desired []config.Manif
 		ids[s.Name] = s.Id
 	}
 
-	changed := false
 	declared := map[string]bool{}
 	for _, ms := range desired {
 		s := ms.Schedule
@@ -771,7 +967,8 @@ func (cp *Controlplane) reconcileSchedules(org uuid.UUID, desired []config.Manif
 		}
 
 		declared[s.Name] = true
-		if have, ok := current[s.Name]; ok {
+		have, known := current[s.Name]
+		if known {
 			if reflect.DeepEqual(scheduleParams(have), scheduleParams(s)) {
 				continue
 			}
@@ -782,18 +979,18 @@ func (cp *Controlplane) reconcileSchedules(org uuid.UUID, desired []config.Manif
 			})
 		}
 		if err != nil {
-			return changed, fmt.Errorf("schedule %q: %w", s.Name, err)
+			return counts, fmt.Errorf("schedule %q: %w", s.Name, err)
 		}
-		changed = true
+		counts.record(!known)
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
 		if err := queries.DeleteSchedule(cp.authDB, id, org); err != nil {
-			return changed, fmt.Errorf("deleting schedule %s: %w", id, err)
+			return counts, fmt.Errorf("deleting schedule %s: %w", id, err)
 		}
-		changed = true
+		counts.Deleted++
 	}
-	return changed, nil
+	return counts, nil
 }
 
 // maxRepoFileBytes caps one artifact synced from the config repo, matching the
@@ -887,7 +1084,10 @@ func gatherFiles(filesDir string) ([]queries.PutFileParams, error) {
 
 // gitHeadSha returns the checked-out commit sha of a cloned repo.
 func gitHeadSha(dir string) (string, error) {
-	cmd := exec.Command("git", "-C", dir, "rev-parse", "HEAD")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "HEAD")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse: %s", strings.TrimSpace(string(output)))
@@ -910,24 +1110,28 @@ func (cp *Controlplane) syncGitSourceNow(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	sha, changed, err := cp.syncGitSource(source)
+	sha, counts, err := cp.syncGitSource(source)
 	syncError := ""
 	if err != nil {
 		syncError = err.Error()
 	}
 	queries.UpdateGitSourceStatus(cp.authDB, organisationId, sha, syncError)
 
+	// An operator-triggered sync is on the stream like a polled one: the reactor
+	// or console does not care which loop noticed the commit.
+	cp.emitSyncEvent(source, sha, counts, err)
+
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 
-	if changed && cp.convergeOnSync {
+	if counts.changed() && cp.convergeOnSync {
 		cp.convergeOrganisation(organisationId)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(fmt.Sprintf(`{"status":"success","sha":%q,"changed":%v}`+"\n", sha, changed)))
+	w.Write([]byte(fmt.Sprintf(`{"status":"success","sha":%q,"changed":%v}`+"\n", sha, counts.changed())))
 }
 
 // gitSourceWebhook triggers a sync when a config repo pushes. The URL path

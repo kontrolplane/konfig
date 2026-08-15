@@ -68,8 +68,8 @@ service "nftables" {
 	}
 }
 
-// A name that is not a bare identifier — a mount is labelled by its mount point
-// — is still reachable, with index syntax.
+// A name that is not a bare identifier (a mount is labelled by its mount point)
+// is still reachable, with index syntax.
 func TestDocumentReferencesIndexSyntax(t *testing.T) {
 
 	document := []byte(`

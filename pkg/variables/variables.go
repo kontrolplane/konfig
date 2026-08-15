@@ -30,8 +30,8 @@ type ServerServiceConfiguration struct {
 	// Optional agent enrolment token: when AGENT_ENROLMENT_TOKEN is set, one
 	// organisation owns it, so agents configured with the same value out of the
 	// same .env enrol into that organisation with no console step. Exactly one
-	// org may hold a token, so it is claimed once — by the organisation created
-	// on first login, or by an existing token-less one at startup — and left
+	// org may hold a token, so it is claimed once (by the organisation created
+	// on first login, or by an existing token-less one at startup) and left
 	// alone afterwards. Unset leaves every org with its own generated token.
 	AgentEnrolmentToken string `env:"AGENT_ENROLMENT_TOKEN"`
 	// Optional username/password login, enabled only when both are set. Lets the

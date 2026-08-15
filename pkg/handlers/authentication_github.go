@@ -29,6 +29,10 @@ const (
 
 // GithubLogin redirects the browser to GitHub's consent screen. A random state
 // is stashed in a short-lived cookie and re-checked on callback (CSRF guard).
+// githubClient bounds the OAuth round trips. http.DefaultClient has no timeout,
+// so a GitHub outage held a sign-in request open for as long as the browser waited.
+var githubClient = &http.Client{Timeout: 30 * time.Second}
+
 func GithubLogin(cfg variables.ServerServiceConfiguration) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 
@@ -160,7 +164,7 @@ func exchangeGithubCode(ctx context.Context, cfg variables.ServerServiceConfigur
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Accept", "application/json")
 
-	response, err := http.DefaultClient.Do(request)
+	response, err := githubClient.Do(request)
 	if err != nil {
 		return "", err
 	}
@@ -252,7 +256,7 @@ func githubGet(ctx context.Context, endpoint, token string, dst any) error {
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/vnd.github+json")
 
-	response, err := http.DefaultClient.Do(request)
+	response, err := githubClient.Do(request)
 	if err != nil {
 		return err
 	}

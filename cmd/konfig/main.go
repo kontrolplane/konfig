@@ -62,6 +62,10 @@ func main() {
 		err = cmdSeal(args)
 	case "validate":
 		err = cmdValidate(args)
+	case "fmt":
+		err = cmdFmt(args)
+	case "version", "--version":
+		err = cmdVersion(args)
 	case "completion":
 		err = cmdCompletion(args)
 	case "-h", "--help", "help":
@@ -94,8 +98,6 @@ usage:
   konfig orchestrations run <name>              run one and follow its steps
   konfig orchestrations runs [id]               list runs, or show one
   konfig schedules                              list cron schedules (declared in the config repo)
-
-functions: ping | command <cmd> | package <name> [absent] | service <name> [stopped] | file <path> | converge
   konfig apply -f <file> --agent <id>           push a config document
   konfig apply --profile <name>                 converge a profile now
   konfig test --agent <id> | --profile <name>   dry-run (what would change)
@@ -110,7 +112,12 @@ functions: ping | command <cmd> | package <name> [absent] | service <name> [stop
   konfig ssh-hosts                              list the SSH inventory (declared in the config repo)
   konfig seal [--value <secret>]                seal a secret to an ENC[...] value (stdin if no --value)
   konfig validate [-d <dir>]                    validate a config repo locally (no controlplane)
+  konfig fmt [-d <dir>] [-check] [-diff]        format the config repo's HCL (no controlplane)
+  konfig version [-o json]                      print version, commit, and build date
   konfig completion bash                        print bash completion
+
+functions (for konfig run):
+  ping | command <cmd> | package <name> [absent] | service <name> [stopped] | file <path> | converge
 
 common flags: --endpoint, --token, -o json
 env: KONFIG_ENDPOINT, KONFIG_TOKEN
@@ -1402,7 +1409,7 @@ func cmdCompletion(args []string) error {
 const bashCompletion = `# konfig bash completion: source this or add to ~/.bashrc:
 #   source <(konfig completion bash)
 _konfig() {
-  local commands="agents state run jobs events reactors orchestrations schedules apply test files git-source ssh-hosts validate completion help"
+  local commands="agents state run jobs events reactors orchestrations schedules apply test files git-source ssh-hosts validate fmt version completion help"
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=( $(compgen -W "$commands" -- "${COMP_WORDS[1]}") )
   fi

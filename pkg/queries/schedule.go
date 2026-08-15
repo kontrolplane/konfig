@@ -114,13 +114,37 @@ func UpdateSchedule(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args Upd
 }
 
 // TouchScheduleLastRun records that a schedule fired at the given time.
-func TouchScheduleLastRun(db *sql.DB, id uuid.UUID, when time.Time) error {
-	_, err := db.Exec(`UPDATE schedules SET last_run_at = $2 WHERE id = $1;`, id, when)
+func TouchScheduleLastRun(db *sql.DB, id uuid.UUID, when time.Time) (bool, error) {
+
+	// Conditional, and the condition is the dedup: the sweep reads the schedule,
+	// decides it is due, and writes the fire time, which is a read-then-write that
+	// two sweeps (a rolling restart's overlap, or two controlplanes) can both pass
+	// before either writes. Making the write itself the claim means exactly one of
+	// them updates a row, and only that one fires. The window matches the sweep's
+	// own dedup: a row touched within it is already claimed for this minute.
+	result, err := db.Exec(`
+		UPDATE schedules
+		SET last_run_at = $2
+		WHERE id = $1
+		  AND (last_run_at IS NULL OR last_run_at <= $3);`,
+		id, when, when.Add(-scheduleClaimWindow))
 	if err != nil {
-		return fmt.Errorf("touching schedule last run: %w", err)
+		return false, fmt.Errorf("touching schedule last run: %w", err)
 	}
-	return nil
+
+	rows, err := result.RowsAffected()
+	if err != nil {
+		// A driver that cannot count rows must not silently suppress the firing.
+		return true, nil
+	}
+
+	return rows > 0, nil
 }
+
+// scheduleClaimWindow is how recently a schedule must have fired for another
+// sweep's claim to be refused. It mirrors the sweep's dedup window in
+// cmd/controlplane/schedule.go, which is what makes the two agree.
+const scheduleClaimWindow = 45 * time.Second
 
 // DeleteSchedule removes a schedule from the org.
 func DeleteSchedule(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
