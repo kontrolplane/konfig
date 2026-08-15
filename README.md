@@ -39,16 +39,17 @@ Applying this config **converges** each machine: konfig installs what is missing
 
 ## highlights
 
-- **Declarative resources**. konfig converges each resource idempotently: `file`, `package`, `service`, `command`, `user`, `group`, `cron`, `git`, `archive`, `sysctl`, `mount`, `kernel_module`, `line_in_file`, `block_in_file`.
-- **Config as code**. An org points at a [git repo](docs/file-store.md); the controlplane reconciles every agent to match it. [profiles, values, and modules](docs/profiles-values-modules.md) - and [reactors, orchestrations, and schedules](docs/orchestration.md) - are declared in a `konfig.hcl` manifest and managed only in git, one source of truth, PR-reviewed.
-- **Fact-based targeting**. A [profile](docs/profiles-values-modules.md)'s selector applies config to agents by their facts; values and modules keep data and reusable bundles DRY.
-- **Fleet execution**. `konfig run --fact role=edge command '...'` fans out over NATS with streaming results and rolling batches; agentless [ssh hosts](docs/deployment.md#agentless-ssh-hosts) join the same fan-out and converge with no resident agent.
-- **Secrets sealed in git**. [`konfig seal`](docs/secrets.md) encrypts a value to your org's key and prints an `ENC[...]` string safe to commit; the controlplane opens it only while rendering an agent's state, never over the API. External `env://` and `file://` references work too.
-- **File store**. Ship file content by reference (`source = "konfig://..."`); artifacts sync from the repo's `files/` directory.
-- **Events**. A live [event stream](docs/events.md) of fleet activity with optional history replay; beacons and reactors turn a service going down into an automatic re-converge.
-- **Requisites**. `require`, `watch`, and `on_changes` order a converge and trigger change-driven actions like service restarts.
-- **HCL config**, interpolated with the agent's facts and values (`content = "host ${hostname} in ${value.env}"`).
-- **One controlplane, three ways to use it**: a CLI, an HTTP API, and a web UI.
+konfig converges fourteen kinds of resource: `file`, `package`, `service`, `command`, `user`, `group`, `cron`, `git`, `archive`, `sysctl`, `mount`, `kernel_module`, `line_in_file`, and `block_in_file`. Each one is checked before it is touched, so a converge that finds nothing to do costs almost nothing. A `package` can pin a `version` and a `service` can say whether it starts at boot, which means an upgrade somebody applied by hand and a unit somebody disabled are both drift, and both are corrected on the next run. `require`, `watch`, and `on_changes` order the run and drive what follows a change, like restarting a service when its config file moves.
+
+Config lives in git and nowhere else. An org points at a repository, and one `konfig.hcl` declares its profiles, values, and modules alongside its reactors, orchestrations, and schedules; the controlplane reconciles the org to match on every sync. None of it can be written over the API or the console, so there is no second source of truth to drift from: delete a block and the object goes with it. Which hosts a profile applies to is decided by the facts they report rather than by a list you keep, so a machine picks up the right config by existing. Values keep shared data out of the documents that use it, and modules make a bundle of config reusable with parameters.
+
+Anything you can declare, you can also run right now. `konfig run --fact role=edge command '...'` reaches the fleet over NATS, streaming each result as it lands and rolling out in batches if you ask it to. Across 1000 agents the first result arrives in about 20 ms and the job finishes in about 130 ms, roughly 20 ms more than the same run across 100. Machines that cannot run an agent are reached over SSH and join the same fan-out.
+
+The fleet can also act on its own. A beacon watches one condition on a host and emits an event when it changes; a reactor turns that event into a converge, a function call, or a webhook, with no human in the loop. `demonstration/` kills Traefik on a real host and watches konfig put it back in about a second. For work that has to happen in order across different tiers, an orchestration runs its steps in sequence ("migrate the database, then rolling-restart the web tier"), gated on each other and batched, and a schedule fires one on a cron.
+
+Secrets can live in the same repository as everything else. `konfig seal` encrypts a value to the org's public key and prints an `ENC[...]` string that is safe to commit; the controlplane opens it only while rendering a host's state, never over the API, and scrubs it from the reports that come back. `env://` and `file://` references reach a secret manager you already run, limited to what the deployment allows.
+
+The agent stays small and quiet: about 6.5 MB on disk, 10 MB resident, one outbound NATS connection and no listening port, so a managed machine needs no inbound firewall rule. Re-applying config it already matches costs around 20 µs instead of 800, and every command it runs has a deadline, so a package manager waiting on a lock cannot quietly take a host out of the fleet. You drive all of it from a CLI, an HTTP API, or a web console that shows what each host is running, where every resource came from, and what changed the last time it converged.
 
 ## quickstart
 
