@@ -65,8 +65,6 @@ curl -X POST "localhost:10720/agents/<agent-id>/apply" --data-binary @config.hcl
 konfig run --fact role=edge command 'systemctl reload traefik'
 ```
 
-See [getting started](docs/getting-started.md) for a full walkthrough.
-
 ## architecture
 
 konfig is two Go binaries: the **controlplane** and the **agent**. NATS connects them, PostgreSQL stores the controlplane's data, and a React web client sits on top. Each agent holds a single outbound NATS connection, so managed machines need no inbound ports.

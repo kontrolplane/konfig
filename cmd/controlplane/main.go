@@ -1784,12 +1784,32 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 // converged yet. Only ids in known are kept, so the report's summary and beacon
 // lines are ignored.
 func (cp *Controlplane) latestConvergeOutcomes(agentId string, known map[string]types.ResourceSource) (map[string]string, *time.Time) {
-	task := cp.latestRealStateTask(agentId)
-	if task == nil {
+
+	tasks, err := cp.storage.RecentStateTasks(agentId, stateTaskWindow)
+	if err != nil {
 		return map[string]string{}, nil
 	}
-	convergedAt := task.CreatedAt
-	return parseConvergeOutcomes(stateTaskReport(task), known), &convergedAt
+
+	newest, counted, _ := latestConverge(tasks)
+	if newest == nil {
+		return map[string]string{}, nil
+	}
+	convergedAt := newest.CreatedAt
+
+	// Same reasoning as the fleet summary: a fast-path converge carries no
+	// per-resource lines because the agent found the state it received identical
+	// to the one it last converged clean. Every resource in that state is
+	// therefore unchanged, which is a great deal more useful to show than the
+	// empty state tab this used to render.
+	if counted == nil {
+		outcomes := make(map[string]string, len(known))
+		for id := range known {
+			outcomes[id] = "unchanged"
+		}
+		return outcomes, &convergedAt
+	}
+
+	return parseConvergeOutcomes(stateTaskReport(counted), known), &convergedAt
 }
 
 // stateTaskReport is the per-resource report a state task carries: in Result on
@@ -1808,20 +1828,24 @@ func stateTaskReport(task *types.Task) string {
 // bound that keeps this from degenerating into "read the whole task history".
 const stateTaskWindow = 10
 
-// latestRealStateTask returns an agent's most recent converge that actually did
-// work: not a dry-run (konfig test), and not a reconnect fast-path no-op (whose
-// report carries no per-resource lines). Nil when the agent has not converged.
-func (cp *Controlplane) latestRealStateTask(agentId string) *types.Task {
-	tasks, err := cp.storage.RecentStateTasks(agentId, stateTaskWindow)
-	if err != nil {
-		return nil
-	}
-	return firstRealStateTask(tasks)
-}
+// latestConverge picks two things out of a window of one agent's state tasks
+// (newest first): the most recent converge of any kind, which is when the agent
+// last confirmed its state, and the most recent one that reported per-resource
+// lines, which is where the counts come from.
+//
+// They are usually different tasks, and treating them as one is what made a
+// healthy fleet read as "not converged". A reconnect or heartbeat re-dispatch of
+// a state the agent already converged clean takes the fast path: it hashes the
+// state, finds it identical, skips the check pass, and reports "no-op" with no
+// resource lines. On an idle fleet those are almost every converge, so a window
+// of ten could hold nothing else, the old helper returned nil, and the console
+// had no summary to show for an agent that was converging perfectly every ten
+// seconds.
+//
+// A dry run is skipped entirely: `konfig test` reports what *would* change, and
+// counting it would describe a fleet nobody applied.
+func latestConverge(tasks []*types.Task) (newest *types.Task, counted *types.Task, tally convergeTally) {
 
-// firstRealStateTask picks the newest converge in a window of one agent's state
-// tasks (newest first) that did work; nil when none of them did.
-func firstRealStateTask(tasks []*types.Task) *types.Task {
 	for _, task := range tasks { // newest first
 		if task.TaskType != "state" {
 			continue
@@ -1829,12 +1853,17 @@ func firstRealStateTask(tasks []*types.Task) *types.Task {
 		if test, _ := task.Payload["test"].(bool); test {
 			continue
 		}
-		if convergeCounts(stateTaskReport(task)).total() == 0 {
-			continue
+
+		if newest == nil {
+			newest = task
 		}
-		return task
+
+		if found := convergeCounts(stateTaskReport(task)); found.total() > 0 {
+			return newest, task, found
+		}
 	}
-	return nil
+
+	return newest, nil, convergeTally{}
 }
 
 // convergeTally is one converge report counted by outcome. changed and managed
@@ -1887,8 +1916,8 @@ func convergeCounts(report string) convergeTally {
 // list and overview can show at a glance how much of each agent is in its
 // desired state and whether the last run actually did anything.
 //
-// One bounded query for the whole fleet: this used to call latestRealStateTask
-// per agent, so a dashboard load was N reads of N complete task histories.
+// One bounded query for the whole fleet: this used to read each agent's whole
+// task history separately, so a dashboard load was N reads of N histories.
 func (cp *Controlplane) agentsConvergeSummary(w http.ResponseWriter, r *http.Request) {
 
 	tasks, err := cp.storage.RecentStateTasks("", stateTaskWindow)
@@ -1914,12 +1943,26 @@ func (cp *Controlplane) agentsConvergeSummary(w http.ResponseWriter, r *http.Req
 	}
 	out := map[string]summary{}
 	for agentId, window := range windows {
-		task := firstRealStateTask(window)
-		if task == nil {
+		newest, counted, tally := latestConverge(window)
+		if newest == nil {
 			continue
 		}
-		tally := convergeCounts(stateTaskReport(task))
-		convergedAt := task.CreatedAt
+
+		// A fast-path converge reports no resource lines, so the counts come from
+		// the state konfig last dispatched to this agent: the fast path is only
+		// taken when the agent hashed that exact state and found it already
+		// applied, which makes every resource in it managed. Without this an idle
+		// fleet reported "not converged" while converging every ten seconds.
+		if counted == nil {
+			if dispatched, ok := cp.getLastDispatched(agentId); ok {
+				tally.managed = len(dispatched.ResourceIds())
+			}
+		}
+
+		// The time comes from the newest converge of any kind, since that is when
+		// the agent last confirmed its state; the counts come from the newest one
+		// that reported any, since a no-op has none to give.
+		convergedAt := newest.CreatedAt
 		out[agentId] = summary{
 			Changed:     tally.changed,
 			Managed:     tally.managed,

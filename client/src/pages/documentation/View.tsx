@@ -820,11 +820,6 @@ export function View() {
   return (
     <div className="pb-4">
       <header className="border-b border-border pb-8">
-        <div className="flex items-center gap-2.5 font-mono text-[11px] uppercase tracking-[0.2em] text-muted-foreground">
-          konfig
-          <span aria-hidden className="h-px w-6 bg-border" />
-          guide
-        </div>
         <h1 className="mt-3 text-[32px] font-semibold leading-none tracking-tight text-foreground">
           documentation
         </h1>
@@ -832,17 +827,6 @@ export function View() {
           how to declare, apply, and target machine configuration with konfig: from a first converge
           through resources and profiles to secrets, the config repo, and fleet automation.
         </p>
-        {/* wraps rather than overflowing: the strap line is four words wide and
-            the console is used on a narrow window as often as a wide one. */}
-        <div className="mt-5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
-          <span>declarative</span>
-          <span aria-hidden className="h-3 w-px bg-border" />
-          <span>hcl</span>
-          <span aria-hidden className="h-3 w-px bg-border" />
-          <span>nats</span>
-          <span aria-hidden className="h-3 w-px bg-border" />
-          <span>idempotent</span>
-        </div>
       </header>
 
       <div className="mt-10 flex flex-col gap-12 lg:flex-row lg:items-start">
@@ -852,12 +836,6 @@ export function View() {
           aria-labelledby="contents-label"
           className="lg:sticky lg:top-6 lg:max-h-[calc(100vh-3rem)] lg:w-56 lg:shrink-0 lg:overflow-y-auto"
         >
-          <p
-            id="contents-label"
-            className="mb-4 font-mono text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground"
-          >
-            on this page
-          </p>
           <ul>
             {sections.map((s) => (
               <li key={s.id}>

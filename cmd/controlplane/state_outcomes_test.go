@@ -147,3 +147,131 @@ func TestAgentsConvergeSummaryShape(t *testing.T) {
 		t.Error("converged_at should carry the task's time")
 	}
 }
+
+// noopReport is what the agent's fast path writes: it hashed the state it was
+// sent, found it identical to the one it last converged clean, skipped the check
+// pass, and so has no per-resource lines to report.
+const noopReport = "no-op: desired state unchanged since last converge (fast path)"
+
+func stateTask(id string, minutesAgo int, report string) *types.Task {
+	return &types.Task{
+		Id:        id,
+		AgentId:   "agent-1",
+		TaskType:  "state",
+		Result:    report,
+		CreatedAt: time.Now().Add(-time.Duration(minutesAgo) * time.Minute),
+	}
+}
+
+// TestLatestConvergeSeesAFastPathFleet is the regression for an agent that was
+// converging perfectly every ten seconds and reading as "not converged" in the
+// console. On a steady fleet the fast path is almost every converge, so a window
+// of ten can hold nothing else; the old helper skipped every one of them looking
+// for resource lines and returned nothing at all.
+func TestLatestConvergeSeesAFastPathFleet(t *testing.T) {
+
+	t.Run("only fast-path no-ops still count as converged", func(t *testing.T) {
+		newest, counted, tally := latestConverge([]*types.Task{
+			stateTask("t3", 0, noopReport),
+			stateTask("t2", 1, noopReport),
+			stateTask("t1", 2, noopReport),
+		})
+
+		if newest == nil {
+			t.Fatal("no converge found: an agent converging every ten seconds reads as never converged")
+		}
+		if newest.Id != "t3" {
+			t.Errorf("newest = %s, want the most recent converge t3", newest.Id)
+		}
+		if counted != nil {
+			t.Errorf("counted = %s, want none: a no-op has no resource lines", counted.Id)
+		}
+		if tally.total() != 0 {
+			t.Errorf("tally = %+v, want empty", tally)
+		}
+	})
+
+	t.Run("the newest converge times it, the newest counted one sizes it", func(t *testing.T) {
+		real := "summary: 0 changed, 0 failed, 0 skipped, 2 unchanged\nfile.motd: unchanged\npackage.curl: unchanged"
+
+		newest, counted, tally := latestConverge([]*types.Task{
+			stateTask("noop-2", 0, noopReport),
+			stateTask("noop-1", 1, noopReport),
+			stateTask("real", 5, real),
+		})
+
+		// The time an operator wants is the last time the agent confirmed its
+		// state, not the last time something changed.
+		if newest == nil || newest.Id != "noop-2" {
+			t.Errorf("newest = %v, want the most recent converge", newest)
+		}
+		if counted == nil || counted.Id != "real" {
+			t.Errorf("counted = %v, want the newest converge with resource lines", counted)
+		}
+		if tally.managed != 2 {
+			t.Errorf("managed = %d, want 2 from the counted converge", tally.managed)
+		}
+	})
+
+	t.Run("a dry run is never mistaken for a converge", func(t *testing.T) {
+		dryRun := stateTask("test", 0, "summary: 2 changed, 0 failed, 0 skipped, 0 unchanged\nfile.motd: would change")
+		dryRun.Payload = map[string]interface{}{"test": true}
+
+		newest, counted, _ := latestConverge([]*types.Task{dryRun})
+		if newest != nil || counted != nil {
+			t.Error("a dry run was counted: `konfig test` describes a fleet nobody applied")
+		}
+	})
+
+	t.Run("nothing at all", func(t *testing.T) {
+		if newest, counted, _ := latestConverge(nil); newest != nil || counted != nil {
+			t.Error("an agent with no state tasks should report no converge")
+		}
+	})
+}
+
+// And end to end: the endpoint the fleet list reads must answer for an agent
+// whose whole history is fast-path no-ops, sizing it from the state konfig last
+// dispatched, since the report cannot say.
+func TestConvergeSummaryForAFastPathAgent(t *testing.T) {
+
+	memory := storage.NewMemory()
+	if err := memory.CreateAgent(&types.Agent{Id: "agent-1", Name: "web-01"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := memory.CreateTask(&types.Task{
+		Id: "task-1", AgentId: "agent-1", TaskType: "state",
+		Result: noopReport, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cp := NewControlplane(memory, nil)
+	cp.setLastDispatched("agent-1", types.DesiredState{
+		Files:    []types.File{{Name: "motd", Path: "/etc/motd"}},
+		Packages: []types.Package{{Name: "curl"}},
+		Services: []types.Service{{Name: "ssh"}},
+	})
+
+	recorder := httptest.NewRecorder()
+	cp.agentsConvergeSummary(recorder, httptest.NewRequest(http.MethodGet, "/agents/converge-summary", nil))
+
+	var out map[string]map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decoding: %v (body %s)", err, recorder.Body.String())
+	}
+
+	summary, ok := out["agent-1"]
+	if !ok {
+		t.Fatalf("no summary for an agent whose converges were all fast-path no-ops: %v", out)
+	}
+	if summary["changed"] != float64(0) || summary["not_applied"] != float64(0) {
+		t.Errorf("summary = %v, want nothing changed and nothing out of place", summary)
+	}
+	if summary["managed"] != float64(3) {
+		t.Errorf("managed = %v, want the 3 resources konfig last dispatched", summary["managed"])
+	}
+	if summary["converged_at"] == nil {
+		t.Error("converged_at is nil: the agent did converge, it just had nothing to do")
+	}
+}

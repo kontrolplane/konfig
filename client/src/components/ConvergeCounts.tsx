@@ -32,33 +32,29 @@ export function ConvergeCounts({
   const managed = summary.managed ?? 0
   const notApplied = summary.not_applied ?? 0
 
-  // A summary arrived and carried nothing this console can read. That is not the
-  // same as an agent that never converged, and must not borrow its words: an
-  // operator reading "not converged" against a healthy host goes hunting drift
-  // that is not there. Say the counts are missing, which is all that is known.
-  if (changed + managed + notApplied === 0) {
-    return (
-      <span
-        className={cn('text-xs text-muted-foreground', className)}
-        title="the controlplane returned a converge summary without resource counts"
-      >
-        convergence unavailable
-      </span>
-    )
-  }
-
-  // Nothing changed and nothing is out of place: the whole outcome is one word.
-  // The resource count follows it quietly, because "unchanged" on its own cannot
-  // distinguish a host with a hundred managed resources from one with none.
+  // Nothing changed and nothing is out of place, which on a steady fleet is
+  // almost every converge. The resource count follows the word quietly, because
+  // "unchanged" alone cannot distinguish a host with a hundred managed resources
+  // from one with none. A converge the controlplane could not size (an agent it
+  // has not dispatched to since it restarted) still says "unchanged": the run
+  // happened and found nothing to do, and that is the part worth reporting.
   if (changed === 0 && notApplied === 0) {
     return (
       <div
         className={cn('flex flex-wrap items-center gap-x-1.5 text-xs', className)}
-        title={`unchanged: ${managed} resource${managed === 1 ? '' : 's'} already in the desired state`}
+        title={
+          managed === 0
+            ? 'the last converge found nothing to change'
+            : `unchanged: ${managed} resource${managed === 1 ? '' : 's'} already in the desired state`
+        }
       >
         <span className="font-medium text-muted-foreground">unchanged</span>
-        <span className="text-muted-foreground/60">&middot;</span>
-        <span className="tabular-nums text-muted-foreground/60">{managed} managed</span>
+        {managed > 0 && (
+          <>
+            <span className="text-muted-foreground/60">&middot;</span>
+            <span className="tabular-nums text-muted-foreground/60">{managed} managed</span>
+          </>
+        )}
       </div>
     )
   }

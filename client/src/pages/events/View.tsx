@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { DateTooltip } from '@/components/DateTooltip'
 import { ListCard, ListEmpty } from '@/components/List'
 import { PageHeader } from '@/components/PageHeader'
+import { PayloadView } from '@/components/PayloadView'
 import { StateReport } from '@/components/StateReport'
 import {
   Dialog,
@@ -34,7 +35,8 @@ const MAX_EVENTS = 200
 
 const COLUMNS = 4
 
-// The categories the controlplane emits (docs/events.md). Fixed rather than
+// The categories the controlplane emits (its emitEvent call sites, plus the
+// beacons in cmd/agent). Fixed rather than
 // derived from what has arrived, so the filter does not shift under the cursor
 // as events come in.
 const CATEGORIES = [
@@ -211,11 +213,10 @@ function EventDetail({ event }: { event: FleetEvent }) {
           <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
             payload
           </h3>
-          {/* Wrapped, not scrolled sideways: an event payload carries the whole
-              converge report on one line, and a horizontal scrollbar hides it. */}
-          <pre className="max-h-[28rem] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs leading-relaxed">
-            {JSON.stringify(event.data ?? {}, null, 2)}
-          </pre>
+          {/* An event's data carries the whole converge report in one field, so
+              the field values are laid out as text rather than as a JSON string
+              with its newlines escaped. The raw json is a click away. */}
+          <PayloadView payload={event.data} className="max-h-[28rem]" />
         </div>
       </div>
     </>

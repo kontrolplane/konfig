@@ -20,7 +20,7 @@ make up            # full stack via Docker Compose
 make build         # → bin/controlplane, bin/agent, bin/konfig
 ```
 
-See [docs/getting-started.md](docs/getting-started.md) for a walkthrough.
+See the quickstart in the [README](README.md) for a walkthrough.
 
 ## project layout
 
@@ -31,7 +31,6 @@ See [docs/getting-started.md](docs/getting-started.md) for a walkthrough.
 | `cmd/konfig` | CLI |
 | `pkg/` | Shared packages (config, storage, queries, handlers, types, …) |
 | `client/` | React web UI |
-| `docs/` | Documentation |
 
 ## making a change
 
@@ -39,7 +38,7 @@ See [docs/getting-started.md](docs/getting-started.md) for a walkthrough.
 2. Branch off `main`.
 3. Keep the change focused - one concern per pull request. Match the surrounding code's style and comment density.
 4. Add or update tests for the behaviour you change.
-5. Update the docs under `docs/` when you change user-facing behaviour.
+5. Update the README when you change user-facing behaviour.
 
 ## standards
 

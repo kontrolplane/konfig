@@ -1,22 +1,14 @@
 import {
   AlertTriangle,
-  Archive,
-  Boxes,
   CircleCheck,
   CircleDot,
   CircleSlash,
   CircleX,
-  Clock,
   FileText,
-  FolderGit2,
-  HardDrive,
   Layers,
   type LucideIcon,
   Pencil,
   Puzzle,
-  SlidersHorizontal,
-  Terminal,
-  Users,
 } from 'lucide-react'
 import { type ComponentProps, type ReactNode, useMemo } from 'react'
 import { Badge } from '@/components/ui/badge'
@@ -27,22 +19,16 @@ import { DateTooltip } from '@/components/DateTooltip'
 import { cn } from '@/lib/utils'
 import type { ResourceOutcome, ResourceSource } from '@/lib/api/types'
 import { highlightCode, type CodeLanguage } from '@/lib/highlight'
+import { buildStateSections, type StateRow } from '@/lib/state'
 import { useAgentState } from '../agent'
 
-// One item in a compact resource list: a name, an optional detail (a path), the
-// layer it was inherited from, the outcome of the last converge, summary chips,
-// and an optional code body.
-interface Row {
-  name: string
-  detail?: string
+// A resource row (src/lib/state.ts reads those off the document) with what this
+// page adds to it: the layer it was inherited from, and the outcome of the last
+// converge. The payload view renders the same rows without either, which is the
+// whole difference between the two.
+type Row = StateRow & {
   source?: ResourceSource
   outcome?: ResourceOutcome
-  badges: string[]
-  body?: string
-  // Highlights the body with the shared tokeniser, the same one the docs and the
-  // config documents use. Omit it for bodies that are a bare url or path, where
-  // colouring adds nothing.
-  language?: CodeLanguage
 }
 
 // One resource-kind list on the page, ready to render.
@@ -51,10 +37,6 @@ interface Section {
   label: string
   rows: Row[]
 }
-
-// The fields a section supplies per item; the rest of the Row is derived from
-// the resource id.
-type RowFields = Omit<Row, 'name' | 'source' | 'outcome'>
 
 type BadgeVariant = ComponentProps<typeof Badge>['variant']
 
@@ -155,7 +137,7 @@ function RowSection({ icon: Icon, label, rows }: Section) {
         <ul className="grid grid-cols-[minmax(0,1fr)_auto_auto]">
           {rows.map((row, i) => (
             <li
-              key={row.name}
+              key={row.id}
               className={cn(
                 'col-span-full grid grid-cols-subgrid',
                 i > 0 && 'border-t border-border',
@@ -278,107 +260,18 @@ export function View() {
 
   if (!state) return empty
 
-  // Only truthy values become chips, so optional fields stay out of the way.
-  const chips = (...values: (string | undefined)[]) => values.filter((v): v is string => !!v)
-
-  // Boot persistence reads as words, not as "enabled: false": the interesting
-  // case is a service that runs now and will not come back after a reboot, and
-  // that has to be legible at a glance in a list of chips.
-  const enabledChip = (enabled: boolean) => (enabled ? 'enabled at boot' : 'not enabled at boot')
-
-  // Declares one resource-kind list. `kind` is the prefix the agent reports
-  // provenance and outcomes under ("file", "cmd", …); naming it once per section
-  // is what stops a section from pairing one kind's source with another's
-  // outcome, and keeps the fourteen sections below to their differences.
-  const section = <T extends { name: string }>(
-    icon: LucideIcon,
-    label: string,
-    kind: string,
-    items: T[],
-    fields: (item: T) => RowFields,
-  ): Section => ({
-    icon,
-    label,
-    rows: items.map((item) => ({
-      name: item.name,
-      source: state.sources?.[`${kind}.${item.name}`],
-      outcome: state.outcomes?.[`${kind}.${item.name}`],
-      ...fields(item),
+  // The document as sections of resources, then decorated with the provenance and
+  // converge outcome the agent reports per resource id. The reading itself is
+  // shared with the payload view, so a dispatched state and the state this page
+  // shows can never describe the same resource differently.
+  const sections: Section[] = buildStateSections(state).map((s) => ({
+    ...s,
+    rows: s.rows.map((row) => ({
+      ...row,
+      source: state.sources?.[row.id],
+      outcome: state.outcomes?.[row.id],
     })),
-  })
-
-  // Every resource kind the server can return, in the order the page shows them.
-  const sections: Section[] = [
-    section(FileText, 'files', 'file', state.files, (f) => ({
-      detail: f.path,
-      badges: chips([f.owner, f.group].filter(Boolean).join(':') || undefined, f.mode),
-      body: f.content || undefined,
-      language: 'conf',
-    })),
-    section(Boxes, 'packages', 'package', state.packages, (p) => ({
-      badges: chips(p.ensure, p.version && `pinned ${p.version}`),
-    })),
-    // `enabled` is only chipped when the document declared it: derived boot
-    // persistence is not a fact about this resource, it is a default.
-    section(Layers, 'services', 'service', state.services, (s) => ({
-      badges: chips(s.ensure, s.enabled === undefined ? undefined : enabledChip(s.enabled)),
-    })),
-    section(Terminal, 'commands', 'cmd', state.commands, (c) => ({
-      badges: chips(
-        c.creates && `creates ${c.creates}`,
-        c.unless && 'unless',
-        c.only_if && 'only_if',
-      ),
-      body: c.run,
-      language: 'bash',
-    })),
-    section(Users, 'users', 'user', state.users, (u) => ({
-      badges: chips(u.ensure, u.uid && `uid ${u.uid}`, u.shell),
-    })),
-    section(Users, 'groups', 'group', state.groups, (g) => ({
-      badges: chips(g.ensure, g.gid && `gid ${g.gid}`),
-    })),
-    section(Clock, 'crons', 'cron', state.crons, (c) => ({
-      badges: chips(c.ensure, c.schedule, c.user),
-      body: c.command,
-      language: 'bash',
-    })),
-    section(FolderGit2, 'git', 'git', state.gits, (g) => ({
-      badges: chips(g.path, g.revision, g.force_reset ? 'force reset' : undefined),
-      body: g.repository,
-    })),
-    section(Archive, 'archives', 'archive', state.archives, (a) => ({
-      detail: a.path,
-      badges: [],
-      body: a.source,
-    })),
-    section(SlidersHorizontal, 'sysctls', 'sysctl', state.sysctls, (s) => ({ badges: [s.value] })),
-    section(HardDrive, 'mounts', 'mount', state.mounts, (m) => ({
-      badges: chips(m.ensure, m.device, m.fs_type),
-    })),
-    section(Puzzle, 'kernel modules', 'kernel_module', state.kernel_modules, (k) => ({
-      badges: [k.ensure],
-    })),
-    section(FileText, 'lines in file', 'line_in_file', state.lines, (l) => ({
-      detail: l.path,
-      // A matched line is rewritten in place; an unmatched one is appended at the
-      // anchor. Which of the two happens is the whole behaviour of the resource.
-      badges: chips(
-        l.ensure,
-        l.regexp && `matches ${l.regexp}`,
-        l.after && `after ${l.after}`,
-        l.before && `before ${l.before}`,
-      ),
-      body: l.line,
-      language: 'conf',
-    })),
-    section(FileText, 'blocks in file', 'block_in_file', state.blocks, (b) => ({
-      detail: b.path,
-      badges: chips(b.ensure),
-      body: b.block,
-      language: 'conf',
-    })),
-  ]
+  }))
 
   if (sections.every((s) => s.rows.length === 0)) return empty
 

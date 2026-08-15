@@ -14,7 +14,7 @@ Closes #
 ## Checklist
 
 - [ ] Tests added or updated for the changed behaviour
-- [ ] Docs under `docs/` updated for user-facing changes
+- [ ] User-facing changes are described where a reader will find them
 - [ ] `go build ./... && go vet ./... && go test ./...` pass
 - [ ] `gofmt -l pkg cmd` is empty
 - [ ] Client checks pass (if `client/` changed): `typecheck`, `lint`, `build`

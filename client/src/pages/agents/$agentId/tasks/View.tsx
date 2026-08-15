@@ -14,6 +14,7 @@ import {
 import type { Task } from '@/lib/api/types'
 import { DateTooltip } from '@/components/DateTooltip'
 import { Pagination } from '@/components/Pagination'
+import { PayloadView } from '@/components/PayloadView'
 import { StatusBadge } from '@/components/StatusBadge'
 import { StateReport } from '@/components/StateReport'
 import { Button } from '@/components/ui/button'
@@ -84,8 +85,8 @@ function Block({ label, children }: { label: string; children: React.ReactNode }
 }
 
 // Full detail for a single task: the complete result / error report (structured
-// for a state run), plus the payload, which is collapsed for a state task since
-// it carries the whole desired state.
+// for a state run), plus the payload the task was dispatched with, laid out as
+// the state document or the arguments it is rather than as raw JSON.
 function TaskDetail({ task }: { task: Task }) {
   const body = task.error || task.result
   const failed = Boolean(task.error)
@@ -124,9 +125,7 @@ function TaskDetail({ task }: { task: Task }) {
         </Block>
 
         <Block label="payload">
-          <pre className="max-h-[28rem] overflow-auto rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs leading-relaxed">
-            {JSON.stringify(task.payload, null, 2)}
-          </pre>
+          <PayloadView payload={task.payload} className="max-h-[28rem]" />
         </Block>
       </div>
     </>

@@ -22,13 +22,13 @@ export default tseslint.config(
     rules: {
       ...reactHooks.configs.recommended.rules,
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
-      // Enforce the frontend standard (docs/frontend.md §10).
+      // The frontend standard this client was ported with.
       // §4: server calls go through the typed client in src/lib/api, never raw fetch.
       'no-restricted-globals': [
         'error',
         {
           name: 'fetch',
-          message: 'Use the typed api client in src/lib/api, not fetch. See docs/frontend.md §4.',
+          message: 'Use the typed api client in src/lib/api, not fetch.',
         },
       ],
       // §8: never vh units - they break mobile/iPad layouts; use dvh/svh.
@@ -37,11 +37,11 @@ export default tseslint.config(
         'error',
         {
           selector: 'Literal[value=/(^|\\s)(h|min-h|max-h)-screen(\\s|$)/]',
-          message: 'Never use vh/h-screen - use dvh/svh. See docs/frontend.md §8.',
+          message: 'Never use vh/h-screen - use dvh/svh.',
         },
         {
           selector: 'Literal[value=/\\[[0-9.]+vh\\]/]',
-          message: 'Never use vh units - use dvh/svh. See docs/frontend.md §8.',
+          message: 'Never use vh units - use dvh/svh.',
         },
       ],
     },
@@ -55,15 +55,15 @@ export default tseslint.config(
         'error',
         {
           selector: 'ExportDefaultDeclaration',
-          message: 'Use a named export, not a default export. See docs/frontend.md §3.',
+          message: 'Use a named export, not a default export.',
         },
         {
           selector: 'Literal[value=/(^|\\s)(h|min-h|max-h)-screen(\\s|$)/]',
-          message: 'Never use vh/h-screen - use dvh/svh. See docs/frontend.md §8.',
+          message: 'Never use vh/h-screen - use dvh/svh.',
         },
         {
           selector: 'Literal[value=/\\[[0-9.]+vh\\]/]',
-          message: 'Never use vh units - use dvh/svh. See docs/frontend.md §8.',
+          message: 'Never use vh units - use dvh/svh.',
         },
       ],
     },

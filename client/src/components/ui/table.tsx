@@ -66,7 +66,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
 }
 
 function TableHead({ className, ...props }: React.ComponentProps<"th">) {
-  // Documented extension (see docs/frontend.md §8 "tables"): the canonical header
+  // A deliberate extension for "tables": the canonical header
   // style - px-4 py-3, 12px semibold uppercase muted - is baked into the primitive
   // so every table shares one style without each call site repeating the classes.
   return (
@@ -87,7 +87,7 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
     <td
       data-slot="table-cell"
       className={cn(
-        // Documented extension (docs/frontend.md §8): canonical cell padding px-4 py-3.
+        // A deliberate extension: canonical cell padding px-4 py-3.
         "px-4 py-3 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
         className
       )}

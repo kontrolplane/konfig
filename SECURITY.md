@@ -23,7 +23,7 @@ konfig is configuration-management software that executes changes on managed hos
 - **Credentials cross the network.** Terminate TLS in front of the controlplane's HTTP API and secure the NATS connection (token + TLS) in production.
 - **File-store content is verified by sha256** on the agent, so a tampered transfer is detected: but integrity is not confidentiality; use a secured transport.
 
-See [docs/deployment.md](docs/deployment.md#security-notes) for the full deployment security checklist.
+The controlplane's environment variables, and what each one exposes if it is left unset, are described in `pkg/variables`.
 
 ## supported versions
 

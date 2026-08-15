@@ -39,8 +39,7 @@ konfig run --endpoint $E --fact role=db package curl    # apt / apk / dnf, all a
 ```
 
 Agents report `distro`, `distro_version`, `kernel`, `cpus`, `package_manager`,
-and `init` automatically (see [configuration](../../docs/configuration.md#variables)),
-which is what makes this targeting work.
+and `init` automatically, which is what makes this targeting work.
 
 ## caveats
 
@@ -50,6 +49,6 @@ which is what makes this targeting work.
   systemd host to manage Fedora services.
 - **Alpine `service`** needs an OpenRC init script for the service in question;
   `rc-service` and the OpenRC runtime are set up, but a bare binary still needs
-  its own init script (as the [self-healing demonstration](../../docs/demonstration.md) provides for SysV).
+  its own init script (as the self-healing demonstration in `demonstration/` provides for SysV).
 - This harness is no-auth (no postgres), so profiles/reactors/orchestrations/
   schedules (org-scoped) aren't exercised here, so use the auth stack for those.

@@ -49,8 +49,8 @@ type Package struct {
 	// converge like any other resource, so an out-of-band upgrade is drift.
 	//
 	// The string is spelled the way the host's package manager spells it, for the
-	// same reason a `service` label is (`docs/configuration.md#naming`): konfig
-	// passes it to apt/apk/dnf rather than inventing a version grammar of its own.
+	// same reason a `service` label is the host's name for the unit: konfig passes
+	// it to apt/apk/dnf rather than inventing a version grammar of its own.
 	// A declared "1.24.0" is still counted as satisfied by an installed
 	// "1.24.0-1~deb12u1", since the release suffix is the packager's, not the
 	// declaration's.
