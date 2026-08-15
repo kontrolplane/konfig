@@ -172,6 +172,57 @@ konfig validate -d .
 valid: 5 profiles, 3 values, 4 modules
 ```
 
+### `konfig fmt [-d <dir>] [-check] [-diff] [-w]`
+
+Rewrite a config repo's HCL to its canonical form - no controlplane needed, so it runs in CI next to `validate`. The formatting is `hclwrite`'s, the same one `terraform fmt` applies: two-space indent, one space around `=`, and attribute values aligned within a block.
+
+It formats `konfig.hcl` and every `.hcl` file under the repo, found by walking the tree rather than by following the manifest, so a document not yet referenced from `konfig.hcl` is formatted too. Skipped: dot directories (`.git`), symlinks, and `files/` - those are [file-store](file-store.md) artifacts delivered to agents byte for byte, so an `.hcl` artifact there is content, not konfig config.
+
+| Flag | Meaning |
+|------|---------|
+| `-d <dir>` | config repository directory (default `.`) |
+| (none) | rewrite the files in place, naming each one changed |
+| `-check` | write nothing; list the files that need formatting and exit non-zero |
+| `-diff` | print a unified diff of what would change, and write nothing |
+| `-w` | write as well, so `-diff -w` both shows and applies. `-check` never writes |
+
+A file that is already canonical is never rewritten, so nothing churns its mtime. A file that does not parse is reported and left completely alone rather than half-formatted (`hclwrite`'s formatter re-spaces tokens without understanding them, so on broken input it would produce misleading output); `fmt` then exits non-zero.
+
+```sh
+konfig fmt                 # rewrite in place
+konfig fmt -check          # CI: exit non-zero if anything is unformatted
+konfig fmt -diff           # show what would change
+```
+
+`-diff` output carries `a/` and `b/` prefixes, so it is a patch `git apply` accepts:
+
+```
+--- a/profiles/baseline.hcl
++++ b/profiles/baseline.hcl
+@@ -23,7 +23,7 @@
+ file "auto_upgrades" {
+-  path   = "/etc/apt/apt.conf.d/20auto-upgrades"
++  path = "/etc/apt/apt.conf.d/20auto-upgrades"
+```
+
+### `konfig version [-o json]`
+
+Print the binary's version, commit, and build date - what a bug report needs to say which binary it came from, and what makes a CLI/controlplane skew diagnosable.
+
+```sh
+konfig version
+konfig v0.4.0
+commit:   45ee84e
+built:    2026-08-13T15:21:37Z
+go:       go1.25.0 darwin/arm64
+```
+
+`make build` stamps the values in with `-ldflags -X` (override with `VERSION=v1.0.0 make build`). A binary built any other way - `go install`, `go build`, `go run` - falls back to the module's embedded build info, so it still reports the module pseudo-version, the commit, and the commit time; `modified: true` means the tree had uncommitted changes. `-o json` emits the same fields for scripts:
+
+```sh
+konfig version -o json | jq -r .commit
+```
+
 ### `konfig completion bash`
 
 Print a bash completion script:

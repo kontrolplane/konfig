@@ -29,6 +29,8 @@ Set on the controlplane process.
 | `CONVERGE_ON_SYNC` | `false` disables converging agents right after a git sync that changed config; the drift check then applies changes |
 | `RETENTION_DAYS` | If > 0, prune task, job, and orchestration-run history older than this many days (hourly sweep). Unset or 0 keeps everything |
 | `DRIFT_INTERVAL` | Seconds between drift checks that re-apply desired state to every online agent (default 300). `0` disables the drift check, leaving converges to git sync, reactors, and schedules |
+| `SECRETS_ENV_ALLOW` | Environment variables a `value` may read with `env://NAME`, comma separated (a trailing `*` is a prefix). Empty means none: the config repo is untrusted input, so an unrestricted `env://` lets a pull request read the controlplane's own environment. konfig's own secrets (master key, signing token, app private key, tokens, DSN) are refused even when listed |
+| `SECRETS_FILE_ROOT` | The one directory a `value` may read inside with `file://PATH`. Empty means none. Symlinks are resolved before the containment check, so a link planted in the root cannot point out of it |
 | `KONFIG_SSH_KEY` / `KONFIG_SSH_KNOWN_HOSTS` | Paths to the controlplane's SSH private key and a `known_hosts` file. Both enable agentless execution on `ssh_host` inventory; unset means SSH hosts are never dispatched to |
 | `KONFIG_MASTER_KEY` | Base64 32-byte key that enables [sealed secrets](secrets.md), encrypting each org's sealing private key at rest. Unset disables secrets (`ENC[...]` values are never opened) |
 | `KONFIG_APPLIER_BINARY` | Path to an agent binary the controlplane copies to `ssh_host` inventory to converge it agentlessly (`/usr/local/lib/konfig/konfig-agent` in the image). Unset means SSH hosts sit out a converge; ping and command still run |
@@ -47,6 +49,7 @@ Set on each agent process.
 | `AGENT_TOKEN` | Enrolment token: an **org** token joins that org; the global token leaves the agent unassigned |
 | `AGENT_FACTS` | Custom facts, `key=value` comma/newline separated (also `/etc/konfig/facts`) |
 | `KONFIG_CACHE_DIR` | Where `konfig://` artifacts are cached (default: the OS user cache dir, e.g. `~/.cache/konfig/artifacts` on Linux) |
+| `KONFIG_COMMAND_TIMEOUT` | Seconds any one command the agent runs may take before it is killed and the resource reported as timed out (default 900). Converges run inline, so an unbounded command stops the agent taking further work while it keeps heartbeating; raise this for a fleet whose installs are legitimately slower |
 
 The agent holds a single outbound NATS connection. It needs no inbound ports and no HTTP path back to the controlplane.
 

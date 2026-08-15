@@ -159,17 +159,61 @@ file "traefik_dir" {
 
 Install or remove a package via the host's package manager (apk/apt/dnf/yum, auto-detected).
 
+| Field | Notes |
+|-------|-------|
+| `ensure` | `present` (default) or `absent`. |
+| `version` | Pin the package to this version. Omit for "any version", which installs whatever the host's mirror offers and never notices it moving. |
+
 ```hcl
 package "traefik" { ensure = "present" }   # or "absent"
+
+package "nginx" {
+  version = "1.24.0"                      # pinned: an out-of-band upgrade is drift
+}
 ```
+
+A pinned package is checked on every converge like any other resource, so an
+upgrade someone applied by hand is reported and converged back. Write the version
+the way the host's package manager writes it, for the same reason a `service`
+label is the host's name (see [naming](#naming)): konfig passes it to
+apt/apk/dnf rather than inventing a version grammar. The release suffix and a
+dpkg epoch are the packager's, not yours, so a declared `1.24.0` is satisfied by
+an installed `1.24.0-1~deb12u1`, and `2.4.1` by `1:2.4.1-3`. If a pin cannot be
+satisfied at all - the mirror has dropped that build, or the version is spelled
+differently - the resource **fails** with both strings rather than reinstalling on
+every converge forever.
 
 ### `service`
 
-Keep a service running or stopped via the host's init system (systemd/OpenRC/SysV, auto-detected).
+Keep a service running or stopped via the host's init system (systemd/OpenRC/SysV, auto-detected), and keep its boot persistence where you declared it.
+
+| Field | Notes |
+|-------|-------|
+| `ensure` | `running` (default) or `stopped`: the state right now. |
+| `enabled` | Whether the service starts at boot. Unset derives it from `ensure`: `running` expects it back after a reboot, `stopped` says nothing about boot. |
 
 ```hcl
-service "traefik" { ensure = "running" }   # or "stopped"
+service "traefik" { ensure = "running" }   # running, and enabled at boot
+
+service "nginx" {
+  ensure  = "running"
+  enabled = false                         # running now, gone after a reboot
+}
+
+service "backup.timer" {
+  ensure  = "stopped"
+  enabled = true                          # armed for boot without starting it now
+}
 ```
+
+Running and enabled are two separate facts about a host, so konfig converges them
+separately: `systemctl disable nginx` on a running host is drift, and the next
+converge reports `enabled` and puts it back. A unit that cannot be enabled at all
+is not treated as drift - a systemd unit with no `[Install]` section (`static`)
+counts as satisfied, since it is available whenever something pulls it in. An
+explicit `enabled` on a host that cannot express boot persistence (a SysV host, a
+masked unit) **fails** the resource, because a declaration that silently does
+nothing is worse than one that says it cannot be honoured.
 
 > `service` needs the host's init system (systemd, OpenRC, or the SysV `service` command) with the named service defined. A bare container usually has nothing to manage, so run the agent on a real host (or ship an init script, as the [self-healing demonstration](demonstration.md) does) to converge `service` resources. `package` and `file` need no init system.
 
@@ -221,9 +265,18 @@ cron "backup" {
 }
 ```
 
+konfig only owns the entry carrying its marker; everything else in the crontab is preserved. A crontab that cannot be *read* (a denied spool, no `crontab` binary, a user that does not exist) fails the resource instead of being treated as an empty crontab, because writing back what was read would delete every unmanaged entry.
+
 ### `git`
 
 Clone a repository to a path and keep it at a revision.
+
+| Field | Notes |
+|-------|-------|
+| `repository` | Clone URL (required). |
+| `path` | Working tree (required). |
+| `revision` | Branch, tag, or sha; default is remote HEAD. |
+| `force_reset` | `git reset --hard` before checkout, discarding local modifications to tracked files. Default `false`. |
 
 ```hcl
 git "app" {
@@ -233,9 +286,18 @@ git "app" {
 }
 ```
 
+Without `force_reset`, a tracked file edited on the host - a hotfix applied by hand during an incident - makes `checkout` refuse, and the resource then fails on every converge until someone cleans the tree by hand. With it, the edit is discarded and the declared revision wins; the report reads `reset` even when HEAD did not move, so throwing work away is never silent. Untracked files are left alone.
+
 ### `archive`
 
 Fetch a tarball, verify its checksum, and extract it (zip-slip guarded).
+
+| Field | Notes |
+|-------|-------|
+| `source` | `http(s)` URL of the tarball (required). |
+| `path` | Extraction directory (required). |
+| `sha256` | Expected digest; also the version marker (see below). |
+| `creates` | Skip the extraction when this path already exists. |
 
 ```hcl
 archive "traefik_bin" {
@@ -245,6 +307,8 @@ archive "traefik_bin" {
   creates = "/opt/traefik/traefik"
 }
 ```
+
+A successful extraction leaves a stamp file (`.konfig-archive-<name>`) in `path` recording the digest it came from, so changing `sha256` for a new release re-extracts rather than converging as `unchanged` forever - a populated directory alone cannot tell last month's version from this one. With no `sha256` declared there is nothing to compare, and the destination's presence remains the only guard.
 
 ### `sysctl` / `mount` / `kernel_module`
 
@@ -267,11 +331,34 @@ kernel_module "br_netfilter" { ensure = "present" }   # or "absent"
 
 Manage a single line, or a marked block, inside an existing file, in place.
 
+| Field | Notes |
+|-------|-------|
+| `path` | Target file (required). |
+| `line` | The line to ensure. Required, except for a removal expressed by `regexp` alone. |
+| `regexp` | Pattern selecting the line this resource owns ([Go regexp](https://pkg.go.dev/regexp/syntax)). With it, a matching line is rewritten in place; without it the match is literal. |
+| `after` | Insert after the first line matching this pattern, when nothing matched. |
+| `before` | Insert before the first line matching this pattern, when nothing matched. |
+| `ensure` | `present` (default) or `absent`. |
+
 ```hcl
 line_in_file "forwarding" {
   path   = "/etc/sysctl.conf"
   line   = "net.ipv4.ip_forward = 1"
   ensure = "present"
+}
+
+# Replace whatever the file says, rather than appending a second directive.
+line_in_file "permit_root_login" {
+  path   = "/etc/ssh/sshd_config"
+  line   = "PermitRootLogin no"
+  regexp = "^\\s*#?\\s*PermitRootLogin"
+}
+
+# Removal by pattern: drop the directive whatever its value.
+line_in_file "drop_password_auth" {
+  path   = "/etc/ssh/sshd_config"
+  regexp = "^\\s*PasswordAuthentication"
+  ensure = "absent"
 }
 
 block_in_file "traefik_hosts" {
@@ -281,6 +368,10 @@ block_in_file "traefik_hosts" {
   ensure = "present"
 }
 ```
+
+`regexp` is what makes `line_in_file` safe on a directive-style config. Without it the match is literal, so declaring `PermitRootLogin no` against a file that says `PermitRootLogin yes` *appends* a second directive - and sshd honours the first, leaving the host at the opposite of the declaration while the converge reports success. With it, the first match is rewritten in place and any further match is dropped, so exactly one directive survives. When nothing matches, the line is inserted at the `after`/`before` anchor (falling back to the end of the file if the anchor is not found either); use at most one anchor. An invalid pattern fails at `konfig validate`, not on the fleet.
+
+> Existing documents are unaffected: with no `regexp`, matching stays literal and append-only, exactly as before.
 
 ### `beacon`
 

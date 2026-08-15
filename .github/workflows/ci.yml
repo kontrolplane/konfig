@@ -26,11 +26,24 @@ jobs:
           --health-retries 10
     env:
       KONFIG_TEST_DATABASE_URL: postgres://postgres:konfig@localhost:5432/konfig?sslmode=disable
+      KONFIG_TEST_NATS_URL: nats://localhost:4222
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25"
+      - name: start a JetStream NATS
+        # The event stream and its replay are backed by JetStream, which needs the
+        # -js flag. A service container takes no command, so this runs as a step
+        # instead. Without it every JetStream-gated test skips, which is how the
+        # replay path shipped with exactly one executed test (subject formatting).
+        run: |
+          docker run -d --name nats -p 4222:4222 nats:2-alpine -js
+          for i in $(seq 1 30); do
+            docker logs nats 2>&1 | grep -q "Server is ready" && exit 0
+            sleep 1
+          done
+          echo "nats did not become ready" && docker logs nats && exit 1
       - run: go build ./...
       - run: go vet ./...
       - run: go test ./...
@@ -53,6 +66,11 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm run lint
+      # The client carries logic that decides what an operator believes: the
+      # selector matcher mirrors pkg/targeting, and the value maths decide which
+      # set wins a key. A test that never runs is the coverage inversion this
+      # repository already learned about with the JetStream suite.
+      - run: npm test
 
   benchmark:
     runs-on: ubuntu-latest

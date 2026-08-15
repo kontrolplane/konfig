@@ -59,9 +59,11 @@ services:
       - JWT_TOKEN_EXPIRY=${JWT_TOKEN_EXPIRY}
       - AGENT_TOKEN=${AGENT_TOKEN}
       # Enables sealed secrets (encrypts each org's sealing private key at rest).
-      # A fixed demo key so the stack works out of the box; generate your own for
-      # anything real with: head -c 32 /dev/urandom | base64
-      - KONFIG_MASTER_KEY=${KONFIG_MASTER_KEY:-GAmv9j/4ZnU8CT12j1DyaclnTMZ8FAMLT2fRemRRZ1I=}
+      # No default: this key opens every organisation's secrets, so a committed one
+      # would be shared by every deployment that ran the README unchanged. `make up`
+      # generates one into .env; unset, secrets are simply off and a sealed value
+      # fails to open rather than opening with a key everybody has.
+      - KONFIG_MASTER_KEY=${KONFIG_MASTER_KEY:-}
       # Username/password login for the CLI and web client (the seeded owner).
       # Blank both to offer github sign-in only, which is what `make up-github`
       # does; the login page renders whichever methods are configured

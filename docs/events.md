@@ -3,7 +3,8 @@
 konfig has three pieces that fit together into one story:
 
 - an **event** is a fact the controlplane publishes about the fleet: "an agent
-  went offline", "a job returned", "a beacon fired".
+  went offline", "a job returned", "a beacon fired", and about its own actions:
+  "a config sync failed", "a schedule fired", "an orchestration step failed".
 - a **beacon** is an agent-side watcher you configure. When something changes on
   the agent (a file changed, a service went down, disk got full), it emits an
   event.
@@ -45,6 +46,14 @@ both read that endpoint.
 | `agent` | `deregistered` | an agent is deleted from the fleet | - |
 | `job` | `returned` | a fan-out job task returns (or an offline target is recorded) | `job_id`, `status`, `result`, `error` |
 | `state` | `result` | a state run (converge) completes on an agent | `status`, `result`, `error` |
+| `config` | `synced` | a git sync reconciled something into the organisation | `sha`, `branch`, `changed`, `counts` |
+| `config` | `sync_failed` | a git sync failed: clone, manifest parse, or a write | `sha`, `branch`, `error`, `counts` |
+| `schedule` | `fired` | a schedule matched its cron and triggered its target | `schedule`, `cron`, `kind`, and what it triggered |
+| `schedule` | `failed` | a due schedule could not run at all | `schedule`, `cron`, `kind`, `error` |
+| `orchestration` | `started` | an orchestration run begins (API, schedule, or console) | `orchestration`, `run_id`, `steps` |
+| `orchestration` | `step` | one step of a run finished or was skipped | `step`, `status`, `job_id`, `returned`, `total` |
+| `orchestration` | `completed` | a run reached a terminal status | `status`, `failed_step`, `succeeded`/`failed`/`skipped` |
+| `reactor` | `fired` | a reactor matched an event and ran its action | `reactor`, `action`, `trigger_category`, `trigger_event` |
 | `beacon` | `agent_booted` | an agent process starts | - |
 | `beacon` | `file_changed` | a watched file's size or mtime changed | `path`, `beacon` |
 | `beacon` | `service_down` / `service_up` | a watched service stopped / recovered | `service`, `beacon` |
@@ -53,6 +62,63 @@ both read that endpoint.
 The `beacon` events start life on the agent (see [beacons](#beacons)). The
 controlplane authorises them by the agent's org token and republishes them on
 the org's events subject.
+
+### the controlplane's own events
+
+`config`, `schedule` and `orchestration` events are about the controlplane
+rather than one host: they are **org-scoped and carry no `agent_id`**. That
+matters for reactors, whose `converge` and `run` actions target the event's own
+agent and therefore do nothing on these; `webhook` is the action that fits.
+
+- **`config.synced` / `config.sync_failed`** fire one per git sync, on every
+  path into it: the two-minute poll, the repo webhook, and
+  `POST /git-source/sync`. `sha` is the commit the fleet's config now comes from
+  and `counts` is the per-kind change set, so a payload reads "at `a1b2c3d`, 2
+  profiles created, 1 deleted":
+
+  ```json
+  { "sha": "a1b2c3d…", "branch": "main", "changed": true,
+    "counts": { "files": { "updated": 1 }, "profiles": { "created": 2, "deleted": 1 } } }
+  ```
+
+  Kinds are `files`, `profiles`, `values`, `modules`, `reactors`,
+  `orchestrations`, `schedules`, `ssh_hosts`; only the ones that moved appear,
+  and each carries only its non-zero `created`/`updated`/`deleted`. A sync that
+  found the repo unchanged **publishes nothing**: every org is polled every
+  couple of minutes and almost every poll is a no-op, so those would bury the
+  stream and fire every `config` reactor to report that nothing happened. A
+  failure always publishes, and carries the same `error` text the source page
+  shows, plus the counts of whatever it wrote before failing (a half-reconciled
+  org is the thing to know about).
+
+  The repo URL is deliberately not in the payload: it is the one git source
+  field that can carry an embedded credential, and an organisation has exactly
+  one source, so the event's org already identifies the repo.
+
+- **`schedule.fired`** says the schedule matched its cron and its target is
+  running: `schedule`, `schedule_id`, `cron`, `kind`, plus what it triggered
+  (`orchestration` and `run_id` for an orchestration schedule, `function`,
+  `job_id` and `targets` for a run). **`schedule.failed`** is a schedule that was
+  due and could not run at all (its orchestration was removed from the manifest,
+  its selector or function no longer resolves), which nothing else notices: a
+  nightly converge that has silently not run for a week is what this exists to
+  page on. A cron the parser rejects only logs: it never matches, so it would
+  repeat every sweep; `konfig validate` is where that gets caught.
+
+- **`orchestration.started` / `step` / `completed`** all carry `orchestration`,
+  `orchestration_id` and `run_id`, so a consumer can stitch a run together.
+  `started` comes before ordering, so a run that dies on its own
+  requisite cycle still has a start; `step` carries the step's `status`
+  (`succeeded`, `failed`, `skipped` with the `unsatisfied_requisite` that
+  blocked it), its `job_id`, and `returned`/`total`; `completed` carries the run
+  `status`, the per-outcome counts, and `failed_step`, the one line a webhook
+  wants ("`deploy_web` failed at `restart_web`").
+
+None of these payloads carry a function's `args`. A step or a run schedule holds
+its command line, package name or file content there, and an event is a
+broadcast object: it reaches every stream reader in the org, any webhook a
+reactor points at, and the replay backlog. The `job_id` is the handle to that
+detail, where it stays behind the API's authorisation.
 
 ### tailing events
 
@@ -87,7 +153,8 @@ scrolling.
   buffer and resuming prepends what arrived, so pausing drops nothing.
 
 The page shows the events of **the organisation you signed in as**, and every
-event comes from an agent. A console that stays empty usually means the fleet is
+event either comes from an agent or is the controlplane acting on that
+organisation's config. A console that stays empty usually means the fleet is
 enrolled in a different organisation than the account you are signed in as: see
 [enrolling agents](deployment.md#enrolling-agents-into-an-organisation).
 
@@ -187,6 +254,14 @@ reactor "notify" {
   action      = "webhook"
   webhook_url = "https://example.com/hook"
 }
+
+# a sync that fails leaves the fleet on stale config, and nothing else says so
+reactor "sync_alarm" {
+  category    = "config"
+  event       = "sync_failed"
+  action      = "webhook"
+  webhook_url = "https://hooks.example.com/on-call"
+}
 ```
 
 That first example is the whole self-healing loop in one line: the beacon fires
@@ -201,5 +276,7 @@ produces a `state.result`. Webhooks are not debounced (they do not generate
 konfig events).
 
 > Reactors match on `category`/`event` only, not on event `data`, and a
-> `run`/`converge` action targets the event's own agent. Data-field matching
-> and selector-targeted actions are the upgrade path if a real need appears.
+> `run`/`converge` action targets the event's own agent, so on an org-scoped
+> event (`config`, `schedule`, `orchestration`) those two actions have no target
+> and do nothing; `webhook` is the action for those. Data-field matching and
+> selector-targeted actions are the upgrade path if a real need appears.
