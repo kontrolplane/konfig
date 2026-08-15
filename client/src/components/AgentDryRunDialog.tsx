@@ -45,7 +45,9 @@ export function AgentDryRunDialog({ agentId }: { agentId: string }) {
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-lg">
+        {/* As wide as the task-detail dialog: a dry run's report carries a
+            unified diff per changed file, which a small dialog cannot show. */}
+        <DialogContent className="sm:max-w-5xl">
           <DialogHeader>
             <DialogTitle>dry run</DialogTitle>
             <DialogDescription>

@@ -3,7 +3,7 @@ import type { Include, Module } from '@/lib/api/types'
 // What is wrong with one `include` block, checked against the module it names.
 // The controlplane renders a module with the args a profile passes plus each
 // parameter's default, so an arg that is not a parameter is silently ignored and
-// a required parameter with no arg renders empty — both are typos the console
+// a required parameter with no arg renders empty. Both are typos the console
 // can catch by reading what is already on screen.
 export interface IncludeIssue {
   kind: 'unknown-module' | 'unknown-arg' | 'missing-arg'
@@ -42,7 +42,7 @@ export function includeIssues(include: Include, module?: Module): IncludeIssue[]
 
 // Where an artifact is referenced from. A `file` resource pulls an artifact with
 // `source = "konfig://<name>"`, so the documents that mention it are exactly the
-// profiles and modules that use it — found by reading the documents already on
+// profiles and modules that use it, found by reading the documents already on
 // hand rather than parsing HCL.
 export interface ArtifactUse {
   kind: 'profile' | 'module'

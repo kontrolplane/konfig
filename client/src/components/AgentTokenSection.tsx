@@ -19,7 +19,7 @@ export function AgentTokenSection() {
   const queryClient = useQueryClient()
   const { data: me } = useQuery(userQuery())
   const manager = isManager(me?.role)
-  const { data: agentToken } = useQuery(agentTokenQuery())
+  const { data: agentToken, isError: tokenFailed } = useQuery(agentTokenQuery())
 
   const [revealed, setRevealed] = useState(false)
 
@@ -37,52 +37,66 @@ export function AgentTokenSection() {
       title="agent enrolment token"
       description="set this as an agent's AGENT_TOKEN to enrol it in this organisation."
     >
-      <div className="space-y-1.5">
-        <Label>token</Label>
-        <div className="flex items-center gap-2">
-          <Input
-            readOnly
-            type={revealed ? 'text' : 'password'}
-            value={agentToken ?? ''}
-            className="font-mono text-xs"
-            onFocus={(e) => e.target.select()}
-          />
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!agentToken}
-            aria-label={revealed ? 'hide token' : 'reveal token'}
-            onClick={() => setRevealed((v) => !v)}
-          >
-            {revealed ? <EyeOff /> : <Eye />}
-            {revealed ? 'hide' : 'reveal'}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!agentToken}
-            onClick={() => copyToClipboard(agentToken ?? '', 'token copied')}
-          >
-            <Copy />
-            copy
-          </Button>
-          {manager && (
-            <ConfirmDialog
-              title="regenerate agent token"
-              description="regenerate the enrolment token? the old token stops working immediately; already-enrolled agents keep their organisation."
-              confirmLabel="regenerate"
-              onConfirm={() => regenerateToken.mutateAsync()}
-              trigger={
-                <Button type="button" size="sm" variant="outline">
-                  regenerate
-                </Button>
-              }
+      {tokenFailed ? (
+        /* A failed fetch is not an unissued token: a blank field would read as
+           "this organisation has no token yet", sending the operator to
+           regenerate one and breaking every agent still holding the real one.
+           Regenerating is withheld here for the same reason. */
+        <p className="py-2 text-sm text-muted-foreground">
+          could not load the agent token. the request to the controlplane failed; reload to try
+          again.
+        </p>
+      ) : (
+        <div className="space-y-1.5">
+          <Label htmlFor="agent_token">token</Label>
+          <div className="flex items-center gap-2">
+            <Input
+              id="agent_token"
+              readOnly
+              type={revealed ? 'text' : 'password'}
+              value={agentToken ?? ''}
+              className="font-mono text-xs"
+              onFocus={(e) => e.target.select()}
             />
-          )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!agentToken}
+              aria-label={revealed ? 'hide token' : 'reveal token'}
+              onClick={() => setRevealed((v) => !v)}
+            >
+              {revealed ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
+              {revealed ? 'hide' : 'reveal'}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!agentToken}
+              onClick={() => copyToClipboard(agentToken ?? '', 'token copied')}
+            >
+              <Copy aria-hidden />
+              copy
+            </Button>
+            {manager && (
+              /* Destructive trigger, not outline: this revokes fleet-wide
+                 enrolment rather than editing a field. */
+              <ConfirmDialog
+                title="regenerate agent token"
+                description="the old token stops working immediately: any host still configured with it can no longer enrol. agents that have already enrolled keep their organisation."
+                confirmLabel="regenerate"
+                onConfirm={() => regenerateToken.mutateAsync()}
+                trigger={
+                  <Button type="button" size="sm" variant="destructive">
+                    regenerate
+                  </Button>
+                }
+              />
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </SettingsSection>
   )
 }

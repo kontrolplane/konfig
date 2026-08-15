@@ -40,7 +40,7 @@ export function Layout() {
         to="/agents"
         className="mb-4 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
       >
-        <ArrowLeft className="size-4" />
+        <ArrowLeft aria-hidden className="size-4" />
         agents
       </Link>
 
@@ -62,7 +62,7 @@ export function Layout() {
       ) : (
         <>
           <div className="mb-1 flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-semibold">{agent.name}</h1>
+            <h1 className="min-w-0 truncate text-xl font-semibold">{agent.name}</h1>
             <StatusBadge status={agent.status} />
             {HEADER_FACTS.map((key) =>
               agent.facts?.[key] ? (
@@ -80,7 +80,7 @@ export function Layout() {
                 disabled={fetching}
                 onClick={() => queryClient.invalidateQueries()}
               >
-                <RefreshCw className={cn('size-4', fetching && 'animate-spin')} />
+                <RefreshCw aria-hidden className={cn('size-4', fetching && 'animate-spin')} />
               </Button>
             </div>
           </div>
@@ -91,29 +91,44 @@ export function Layout() {
               className="inline-flex items-center gap-1.5 align-middle hover:text-foreground"
             >
               <code className="text-[13px]">{agent.id}</code>
-              <Copy className="size-3 shrink-0" />
+              <Copy aria-hidden className="size-3 shrink-0" />
+              {/* The id itself is the button's visible label, so name the action
+                  for screen readers that would otherwise just hear the id. */}
+              <span className="sr-only">copy agent id</span>
             </button>{' '}
-            &middot; last seen <DateTooltip date={agent.last_seen} />
+            <span className="text-muted-foreground/40">&middot;</span> last seen{' '}
+            <DateTooltip date={agent.last_seen} />
           </p>
 
-          <nav className="mb-6 flex gap-1 border-b border-border">
-            {tabs.map((t) => (
-              <Link
-                key={t.label}
-                to={t.to}
-                params={{ agentId }}
-                activeOptions={{ exact: t.exact }}
-                className="-mb-px inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
-                activeProps={{ className: 'border-foreground font-medium text-foreground' }}
-              >
-                {t.label}
-                {t.label === 'state' && notApplied > 0 && (
-                  <span className="rounded-full bg-destructive/10 px-1.5 text-xs font-medium tabular-nums text-destructive">
-                    {notApplied}
-                  </span>
-                )}
-              </Link>
-            ))}
+          <nav aria-label="agent sections" className="mb-6 border-b border-border">
+            <ul className="-mb-px flex gap-1">
+              {/* each item is flex so the anchor fills its row and the active 2px
+                  underline lands on the nav's border, not a baseline above it. */}
+              {tabs.map((t) => (
+                <li key={t.label} className="flex">
+                  <Link
+                    to={t.to}
+                    params={{ agentId }}
+                    activeOptions={{ exact: t.exact }}
+                    className="inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
+                    activeProps={{
+                      className: 'border-foreground font-medium text-foreground',
+                      'aria-current': 'page',
+                    }}
+                  >
+                    {t.label}
+                    {t.label === 'state' && notApplied > 0 && (
+                      <span className="rounded-full bg-destructive/10 px-1.5 text-xs font-medium tabular-nums text-destructive">
+                        {notApplied}
+                        {/* The red pill alone reads as a bare number out of
+                            context, so spell out what it counts. */}
+                        <span className="sr-only"> resources not applied</span>
+                      </span>
+                    )}
+                  </Link>
+                </li>
+              ))}
+            </ul>
           </nav>
 
           <Outlet />

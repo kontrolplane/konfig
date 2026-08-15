@@ -2,7 +2,7 @@ import { Card } from '@/components/ui/card'
 
 // A tiled key/value map: how the agent overview shows host facts. Tiles wrap into
 // as many columns as the width allows, and each value truncates with the full
-// text on hover — right for short facts, where the label carries the meaning.
+// text on hover: right for short facts, where the label carries the meaning.
 export function KeyValueGrid({ entries }: { entries: { label: string; value: string }[] }) {
   return (
     <Card className="p-4">

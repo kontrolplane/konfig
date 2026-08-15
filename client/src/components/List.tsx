@@ -8,9 +8,9 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { TableCell, TableRow } from '@/components/ui/table'
 
 // Shared chrome for the configuration list pages (profiles, values, modules,
-// files, reactors, orchestrations, schedules). They all render the same shape —
+// files, reactors, orchestrations, schedules). They all render the same shape:
 // a search box, one full-width table on a card, a skeleton while loading, an
-// empty state, and rows that navigate — so it lives here once instead of being
+// empty state, and rows that navigate, so it lives here once instead of being
 // re-typed on every page.
 
 // The card a list table sits on. Same surface as the agent cards, with the
@@ -51,7 +51,7 @@ export function ListSearch({
 
 // A row that navigates on click. The name cell holds the real link (see
 // RowName), so the keyboard and screen-reader path is an anchor and this row
-// click is only a mouse convenience — no second tab stop.
+// click is only a mouse convenience, with no second tab stop.
 export function RowLink({
   to,
   params,
@@ -65,7 +65,7 @@ export function RowLink({
 
   function onClick(event: MouseEvent<HTMLTableRowElement>) {
     // Leave modified clicks (open in a new tab/window) and any click that landed
-    // on a control of its own — the name link, a delete button — to the browser
+    // on a control of its own (the name link, a delete button) to the browser
     // and that control; otherwise the row would hijack them.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     if ((event.target as HTMLElement).closest('a,button,input,[role="menuitem"]')) return

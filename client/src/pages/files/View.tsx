@@ -43,7 +43,7 @@ export function View() {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState('')
 
-  const { data: files, isLoading } = useQuery(filesQuery())
+  const { data: files, isLoading, isError } = useQuery(filesQuery())
   // Which config actually pulls each artifact: a `file` resource references one
   // as konfig://<name>, so the documents name their own dependencies.
   const { data: profiles, isSuccess: profilesKnown } = useQuery(profilesQuery())
@@ -81,7 +81,7 @@ export function View() {
 
       {all.length > 0 && (
         <ListSearch value={search} onChange={setSearch} placeholder="search artifacts">
-          <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground sm:ml-2">
+          <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground sm:ml-2">
             {formatBytes(total)} stored
           </span>
         </ListSearch>
@@ -96,13 +96,28 @@ export function View() {
               <TableHead className="text-right">size</TableHead>
               <TableHead className="text-right">used by</TableHead>
               <TableHead>added</TableHead>
-              {manager && <TableHead className="w-10" />}
+              {/* The delete column holds an action, not data, so it stays out of
+                  the row's spoken columns rather than announcing a blank header. */}
+              {manager && <TableHead aria-hidden className="w-10" />}
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading && <ListLoading colSpan={columns} />}
 
-            {!isLoading && all.length === 0 && (
+            {/* A failed fetch is not an empty store: saying "no artifacts yet"
+                here would send an operator to re-sync a git source that is fine. */}
+            {isError && (
+              <TableRow className="hover:bg-transparent">
+                <TableCell
+                  colSpan={columns}
+                  className="whitespace-normal py-10 text-center text-sm text-muted-foreground"
+                >
+                  artifacts could not be loaded; the request to the controlplane failed.
+                </TableCell>
+              </TableRow>
+            )}
+
+            {!isLoading && !isError && all.length === 0 && (
               <ListEmpty
                 colSpan={columns}
                 icon={FileBracesCorner}
@@ -120,8 +135,13 @@ export function View() {
               return (
                 <TableRow key={file.id}>
                   <TableCell className="font-medium">{file.name}</TableCell>
+                  {/* A sha256 is 64 characters: it truncates to keep the row one
+                      line, with the whole digest still readable on hover for
+                      comparing against what the agent reports. */}
                   <RowFill>
-                    <code className="text-xs text-muted-foreground">{file.hash}</code>
+                    <code className="text-xs text-muted-foreground" title={file.hash}>
+                      {file.hash}
+                    </code>
                   </RowFill>
                   <TableCell className="text-right tabular-nums text-muted-foreground">
                     {formatBytes(file.size)}
@@ -163,15 +183,18 @@ export function View() {
                   </TableCell>
                   {manager && (
                     <TableCell className="text-right">
+                      {/* A git sync prunes the store to what the repo holds, so
+                          deleting here is a real loss until the next sync restores
+                          it: the destructive variant says so up front rather than
+                          only on hover. */}
                       <ConfirmDialog
                         trigger={
                           <Button
                             size="icon-sm"
-                            variant="ghost"
+                            variant="destructive"
                             aria-label={`delete ${file.name}`}
-                            className="text-muted-foreground hover:text-destructive"
                           >
-                            <Trash2 className="size-4" />
+                            <Trash2 aria-hidden />
                           </Button>
                         }
                         title="delete artifact"

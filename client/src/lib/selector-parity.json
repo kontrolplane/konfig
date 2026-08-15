@@ -1,0 +1,117 @@
+{
+  "_comment": [
+    "Shared selector fixtures. client/src/lib/selector.ts re-implements",
+    "pkg/targeting.Matches so the console can predict which agents a profile,",
+    "schedule or orchestration step reaches; a divergence mispredicts a converge",
+    "with no symptom on either side. Both implementations run these cases:",
+    "selector.test.ts in the client, TestSelectorParity in pkg/targeting. Add a",
+    "case here and both sides must agree, or one of them fails."
+  ],
+  "cases": [
+    {
+      "name": "an empty selector matches everything",
+      "selector": [],
+      "facts": { "role": "web" },
+      "matches": true
+    },
+    {
+      "name": "equals matches",
+      "selector": [{ "fact": "role", "operator": "equals", "value": "web" }],
+      "facts": { "role": "web" },
+      "matches": true
+    },
+    {
+      "name": "equals needs the fact present",
+      "selector": [{ "fact": "role", "operator": "equals", "value": "web" }],
+      "facts": { "env": "prod" },
+      "matches": false
+    },
+    {
+      "name": "not_equals is satisfied by an absent fact",
+      "selector": [{ "fact": "role", "operator": "not_equals", "value": "web" }],
+      "facts": { "env": "prod" },
+      "matches": true
+    },
+    {
+      "name": "not_equals rejects a matching value",
+      "selector": [{ "fact": "role", "operator": "not_equals", "value": "web" }],
+      "facts": { "role": "web" },
+      "matches": false
+    },
+    {
+      "name": "every requirement must hold",
+      "selector": [
+        { "fact": "role", "operator": "equals", "value": "web" },
+        { "fact": "env", "operator": "equals", "value": "prod" }
+      ],
+      "facts": { "role": "web", "env": "staging" },
+      "matches": false
+    },
+    {
+      "name": "matches is a glob",
+      "selector": [{ "fact": "hostname", "operator": "matches", "value": "web-*" }],
+      "facts": { "hostname": "web-01" },
+      "matches": true
+    },
+    {
+      "name": "a glob star does not cross a separator",
+      "selector": [{ "fact": "path", "operator": "matches", "value": "a/*" }],
+      "facts": { "path": "a/b/c" },
+      "matches": false
+    },
+    {
+      "name": "a glob is anchored at both ends",
+      "selector": [{ "fact": "hostname", "operator": "matches", "value": "web" }],
+      "facts": { "hostname": "web-01" },
+      "matches": false
+    },
+    {
+      "name": "a question mark is exactly one character",
+      "selector": [{ "fact": "hostname", "operator": "matches", "value": "web-0?" }],
+      "facts": { "hostname": "web-012" },
+      "matches": false
+    },
+    {
+      "name": "a character class matches inside it",
+      "selector": [{ "fact": "hostname", "operator": "matches", "value": "web-[0-9]" }],
+      "facts": { "hostname": "web-7" },
+      "matches": true
+    },
+    {
+      "name": "a dot in a glob is a literal, not a regexp wildcard",
+      "selector": [{ "fact": "hostname", "operator": "matches", "value": "web.01" }],
+      "facts": { "hostname": "webX01" },
+      "matches": false
+    },
+    {
+      "name": "in matches one of the values",
+      "selector": [{ "fact": "role", "operator": "in", "values": ["web", "edge"] }],
+      "facts": { "role": "edge" },
+      "matches": true
+    },
+    {
+      "name": "in rejects a value it does not list",
+      "selector": [{ "fact": "role", "operator": "in", "values": ["web", "edge"] }],
+      "facts": { "role": "db" },
+      "matches": false
+    },
+    {
+      "name": "exists is satisfied by an empty value",
+      "selector": [{ "fact": "role", "operator": "exists" }],
+      "facts": { "role": "" },
+      "matches": true
+    },
+    {
+      "name": "exists needs the fact at all",
+      "selector": [{ "fact": "role", "operator": "exists" }],
+      "facts": { "env": "prod" },
+      "matches": false
+    },
+    {
+      "name": "an unknown operator matches nothing",
+      "selector": [{ "fact": "role", "operator": "startswith", "value": "web" }],
+      "facts": { "role": "web" },
+      "matches": false
+    }
+  ]
+}

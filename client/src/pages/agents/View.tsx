@@ -1,15 +1,16 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Search, Server } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { ChevronRight, Server } from 'lucide-react'
 import { agentsQuery, convergeSummaryQuery } from '@/lib/queries/agents'
 import type { Agent, AgentStatus, ConvergeSummary } from '@/lib/api/types'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { ConvergeCounts } from '@/components/ConvergeCounts'
 import { DateTooltip } from '@/components/DateTooltip'
+import { ListSearch } from '@/components/List'
+import { PageHeader } from '@/components/PageHeader'
+import { StatusBadge } from '@/components/StatusBadge'
 import { Card } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -21,37 +22,45 @@ import { Skeleton } from '@/components/ui/skeleton'
 
 const STATUSES: AgentStatus[] = ['online', 'offline', 'unreachable']
 
-// The leading status light: a coloured dot (with a soft ring) that reads the
-// agent's liveness at a glance in place of a tier icon or a text badge.
-const STATUS_DOT: Record<AgentStatus, string> = {
-  online: 'bg-green-500 ring-green-500/20',
-  offline: 'bg-muted-foreground/40 ring-muted-foreground/10',
-  unreachable: 'bg-amber-500 ring-amber-500/20',
+// The Select hands back a bare string; match it against the statuses we offer so
+// the filter stays typed without asserting.
+function toStatusFilter(value: string): AgentStatus | 'all' {
+  return STATUSES.find((s) => s === value) ?? 'all'
 }
 
 function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary }) {
   const facts = agent.facts ?? {}
 
   return (
-    <Link to="/agents/$agentId" params={{ agentId: agent.id }} className="group block">
+    <Link
+      to="/agents/$agentId"
+      params={{ agentId: agent.id }}
+      className="group block rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
       <Card className="p-0 transition-all hover:bg-muted/30 hover:shadow-sm hover:ring-foreground/25">
-        <div className="flex items-center gap-3 px-4 py-3.5">
-          <span
-            className={cn('size-2.5 shrink-0 rounded-full ring-4', STATUS_DOT[agent.status])}
-            title={agent.status}
-          />
-
+        {/* Wraps rather than clips on a phone: an operator checking the fleet from
+            a handset still gets the whole row, stacked. */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3.5">
           <span className="min-w-0 truncate font-medium">{agent.name}</span>
-          {facts.ip && <code className="shrink-0 text-xs text-muted-foreground">{facts.ip}</code>}
+          {facts.ip && (
+            <code className="min-w-0 truncate text-xs text-muted-foreground">{facts.ip}</code>
+          )}
 
-          <div className="ml-auto flex shrink-0 items-center gap-4">
+          <div className="ml-auto flex shrink-0 items-center gap-3">
+            {/* Liveness as a text badge, not a coloured dot: colour alone does not
+                survive a monochrome display or a colour-blind operator, and status
+                colour is owned by StatusBadge. */}
+            <StatusBadge status={agent.status} />
             <div className="text-right">
               <ConvergeCounts summary={summary} className="justify-end" />
               <div className="mt-0.5 whitespace-nowrap text-xs text-muted-foreground">
                 last seen <DateTooltip date={agent.last_seen} />
               </div>
             </div>
-            <ChevronRight className="size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground" />
+            <ChevronRight
+              aria-hidden
+              className="size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground"
+            />
           </div>
         </div>
       </Card>
@@ -69,9 +78,17 @@ function FleetConvergence({ summaries }: { summaries: Record<string, ConvergeSum
   let notApplied = 0
   let converged = 0
   for (const s of list) {
-    applied += s.applied
-    notApplied += s.not_applied
-    if (s.not_applied === 0) converged += 1
+    // Coverage, not activity: a resource the last converge changed and one it
+    // found already correct are both in the desired state now, which is the
+    // question this bar answers.
+    //
+    // Coerced, because a controlplane older than the changed/managed split sends
+    // neither field: the sum was NaN, which cleared the total's zero check and
+    // put a "NaN applied" legend under an unfillable bar. Missing counts leave
+    // the total at zero, and the card hides itself as it does before any converge.
+    applied += (s.changed ?? 0) + (s.managed ?? 0)
+    notApplied += s.not_applied ?? 0
+    if ((s.not_applied ?? 0) === 0) converged += 1
   }
   const total = applied + notApplied
   if (total === 0) return null
@@ -86,18 +103,20 @@ function FleetConvergence({ summaries }: { summaries: Record<string, ConvergeSum
           {converged}/{list.length} agents fully converged
         </span>
       </div>
-      <div className="flex h-2.5 overflow-hidden rounded-full bg-muted">
-        <div className="bg-green-500" style={{ width: `${(applied / total) * 100}%` }} />
+      {/* The bar is a second reading of the counts spelled out underneath it, so
+          it stays out of the accessibility tree instead of repeating them. */}
+      <div aria-hidden className="flex h-2.5 overflow-hidden rounded-full bg-muted">
+        <div className="bg-primary" style={{ width: `${(applied / total) * 100}%` }} />
         <div className="bg-destructive" style={{ width: `${(notApplied / total) * 100}%` }} />
       </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium">
-        <span className="inline-flex items-center gap-1.5 text-green-600 dark:text-green-500">
-          <span className="size-2 rounded-full bg-green-500" />
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium tabular-nums">
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden className="size-2 rounded-full bg-primary" />
           {applied} applied
         </span>
         {notApplied > 0 && (
           <span className="inline-flex items-center gap-1.5 text-destructive">
-            <span className="size-2 rounded-full bg-destructive" />
+            <span aria-hidden className="size-2 rounded-full bg-destructive" />
             {notApplied} not applied
           </span>
         )}
@@ -111,7 +130,7 @@ export function View() {
   const [status, setStatus] = useState<AgentStatus | 'all'>('all')
   const query = useDebouncedValue(searchInput.trim().toLowerCase(), 300)
 
-  const { data, isLoading } = useQuery(agentsQuery())
+  const { data, isLoading, isError } = useQuery(agentsQuery())
   const { data: summaries } = useQuery(convergeSummaryQuery())
 
   // The server has no pagination or filters; the whole fleet is small enough
@@ -127,33 +146,16 @@ export function View() {
 
   return (
     <div>
-      <div className="mb-4">
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-xl font-semibold">agents</h1>
-          {all.length > 0 && (
-            <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
-              {all.length}
-            </span>
-          )}
-        </div>
-        <p className="mt-1 text-[13px] text-muted-foreground">
-          every machine registered with the control plane.
-        </p>
-      </div>
+      <PageHeader
+        title="agents"
+        count={all.length}
+        description="every machine registered with the control plane."
+      />
 
       {showToolbar && (
-        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="search agents"
-              className="h-8 pl-8"
-            />
-          </div>
-          <Select value={status} onValueChange={(v) => setStatus(v as AgentStatus | 'all')}>
-            <SelectTrigger className="h-8 w-40">
+        <ListSearch value={searchInput} onChange={setSearchInput} placeholder="search agents">
+          <Select value={status} onValueChange={(v) => setStatus(toStatusFilter(v))}>
+            <SelectTrigger className="h-8 w-40" aria-label="filter by status">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -165,7 +167,7 @@ export function View() {
               ))}
             </SelectContent>
           </Select>
-        </div>
+        </ListSearch>
       )}
 
       {!isLoading && summaries && <FleetConvergence summaries={summaries} />}
@@ -178,10 +180,18 @@ export function View() {
         </div>
       )}
 
-      {!isLoading && agents.length === 0 && !hasFilter && (
+      {/* An unreachable control plane would otherwise render as "no agents yet",
+          which reads as an empty fleet, the opposite of what happened. */}
+      {isError && (
+        <Card className="py-10 text-center text-sm text-muted-foreground">
+          could not load agents. the request to the control plane failed.
+        </Card>
+      )}
+
+      {!isLoading && !isError && agents.length === 0 && !hasFilter && (
         <Card className="flex flex-col items-center gap-3 py-16 text-center">
           <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-            <Server className="size-5" />
+            <Server aria-hidden className="size-5" />
           </div>
           <div className="space-y-1">
             <p className="font-medium">no agents yet</p>
@@ -192,18 +202,20 @@ export function View() {
         </Card>
       )}
 
-      {!isLoading && agents.length === 0 && hasFilter && (
+      {!isLoading && !isError && agents.length === 0 && hasFilter && (
         <Card className="py-10 text-center text-sm text-muted-foreground">
           no agents match your filters.
         </Card>
       )}
 
       {agents.length > 0 && (
-        <div className="space-y-3">
+        <ul className="space-y-3">
           {agents.map((a) => (
-            <AgentCard key={a.id} agent={a} summary={summaries?.[a.id]} />
+            <li key={a.id}>
+              <AgentCard agent={a} summary={summaries?.[a.id]} />
+            </li>
           ))}
-        </div>
+        </ul>
       )}
     </div>
   )

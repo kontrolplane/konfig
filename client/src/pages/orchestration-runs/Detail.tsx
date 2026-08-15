@@ -16,47 +16,54 @@ import {
 } from '@/components/Detail'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
 
-const runVariant: Record<OrchestrationRunStatus, 'default' | 'secondary' | 'destructive'> = {
-  succeeded: 'default',
-  running: 'secondary',
-  failed: 'destructive',
+const runVariant: Record<OrchestrationRunStatus, 'success' | 'info' | 'error'> = {
+  succeeded: 'success',
+  running: 'info',
+  failed: 'error',
 }
 
-const stepVariant: Record<StepStatus, 'default' | 'secondary' | 'destructive' | 'outline'> = {
-  succeeded: 'default',
-  running: 'secondary',
+const stepVariant: Record<StepStatus, 'success' | 'info' | 'secondary' | 'error' | 'warning'> = {
+  succeeded: 'success',
+  running: 'info',
   pending: 'secondary',
-  failed: 'destructive',
-  skipped: 'outline',
+  failed: 'error',
+  // A skipped step is not a failure but not a pass either: something upstream
+  // decided it should not run, which an operator still has to account for.
+  skipped: 'warning',
 }
 
 // The bar under a step: agents that have returned over the agents the step
 // fanned out to. A number alone hides whether a long run is moving.
 const barColour: Record<StepStatus, string> = {
-  succeeded: 'bg-green-500',
-  running: 'bg-blue-500',
+  succeeded: 'bg-primary',
+  running: 'bg-primary/60',
   pending: 'bg-muted-foreground/30',
   failed: 'bg-destructive',
-  skipped: 'bg-amber-500',
+  skipped: 'bg-muted-foreground/40',
 }
 
-function StepRow({ step, index, first }: { step: StepResult; index: number; first: boolean }) {
+function StepRow({ step, index }: { step: StepResult; index: number }) {
   const done = step.total > 0 ? Math.min(step.returned / step.total, 1) : 0
 
   return (
-    <div className={cn('px-4 py-3', !first && 'border-t border-border')}>
+    <li className="px-4 py-3">
       <div className="flex items-center gap-3 text-sm">
-        <span className="w-4 shrink-0 text-xs tabular-nums text-muted-foreground">{index + 1}</span>
+        <span aria-hidden className="w-5 shrink-0 text-xs tabular-nums text-muted-foreground">
+          {index + 1}
+        </span>
         <span className="min-w-0 flex-1 truncate font-medium">{step.name}</span>
-        <span className="shrink-0 tabular-nums text-xs text-muted-foreground">
+        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
           {step.returned}/{step.total}
+          <span className="sr-only"> agents returned</span>
         </span>
         <Badge variant={stepVariant[step.status]} className="shrink-0">
           {step.status}
         </Badge>
       </div>
-      <div className="mt-2 h-1 overflow-hidden rounded-full bg-muted">
+      {/* The count beside the status already carries this for a screen reader. */}
+      <div aria-hidden className="mt-2 h-1 overflow-hidden rounded-full bg-muted">
         <div
           className={cn('h-full transition-all', barColour[step.status])}
           style={{ width: `${Math.round(done * 100)}%` }}
@@ -64,25 +71,47 @@ function StepRow({ step, index, first }: { step: StepResult; index: number; firs
       </div>
       {step.job_id && (
         <p className="mt-1.5 text-xs text-muted-foreground">
-          job <code className="text-[11px]">{step.job_id}</code>
+          job <code className="break-all text-[11px]">{step.job_id}</code>
         </p>
       )}
-    </div>
+    </li>
   )
 }
 
 export function View() {
   const { runId } = useParams({ strict: false })
 
-  const { data: run, isPending } = useQuery({
+  const {
+    data: run,
+    isPending,
+    isError,
+  } = useQuery({
     ...orchestrationRunQuery(runId ?? ''),
     // A running orchestration is the one thing in this section that changes on
     // its own, so poll while it does and stop when it settles.
     refetchInterval: (query) => (query.state.data?.status === 'running' ? 1000 : false),
   })
-  const { data: orchestrations } = useQuery(orchestrationsQuery())
+  const {
+    data: orchestrations,
+    isPending: definitionsPending,
+    isError: definitionsFailed,
+  } = useQuery(orchestrationsQuery())
 
   if (isPending) return <DetailSkeleton />
+  // A failed fetch is not a missing run: an operator chasing a failed deploy
+  // must not be told the run is gone when the control plane is simply down.
+  if (isError)
+    return (
+      <Card className="flex flex-col items-center gap-2 py-16 text-center">
+        <p className="font-medium">could not load this run</p>
+        <p className="text-sm text-muted-foreground">
+          the control plane did not respond.{' '}
+          <Link to="/orchestration-runs" className="underline underline-offset-4">
+            back to orchestration runs
+          </Link>
+        </p>
+      </Card>
+    )
   if (!run)
     return (
       <DetailNotFound backTo="/orchestration-runs" backLabel="orchestration runs">
@@ -132,6 +161,10 @@ export function View() {
                     />
                   </Link>
                 </DetailCard>
+              ) : definitionsPending ? (
+                <Skeleton className="h-11" />
+              ) : definitionsFailed ? (
+                <DetailEmpty>the orchestration this ran could not be loaded.</DetailEmpty>
               ) : (
                 <DetailEmpty>
                   the orchestration this ran has been removed from the git source.
@@ -142,14 +175,16 @@ export function View() {
             {failed.length > 0 && (
               <DetailSection label="failed steps">
                 <DetailCard>
-                  {failed.map((step) => (
-                    <div key={step.name} className="px-4 py-2.5 text-sm">
-                      <span className="font-medium">{step.name}</span>
-                      <span className="ml-2 text-xs tabular-nums text-muted-foreground">
-                        {step.returned}/{step.total} returned
-                      </span>
-                    </div>
-                  ))}
+                  <ul className="divide-y divide-border">
+                    {failed.map((step) => (
+                      <li key={step.name} className="flex items-baseline gap-2 px-4 py-2.5 text-sm">
+                        <span className="min-w-0 flex-1 truncate font-medium">{step.name}</span>
+                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                          {step.returned}/{step.total} returned
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
                 </DetailCard>
               </DetailSection>
             )}
@@ -161,9 +196,12 @@ export function View() {
             <DetailEmpty>this run recorded no steps.</DetailEmpty>
           ) : (
             <Card className="gap-0 p-0">
-              {run.steps.map((step, i) => (
-                <StepRow key={step.name} step={step} index={i} first={i === 0} />
-              ))}
+              {/* Steps run in order, so the numbering is the list itself. */}
+              <ol className="divide-y divide-border">
+                {run.steps.map((step, i) => (
+                  <StepRow key={step.name} step={step} index={i} />
+                ))}
+              </ol>
             </Card>
           )}
         </DetailSection>

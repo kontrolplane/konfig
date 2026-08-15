@@ -37,11 +37,15 @@ const COLUMNS = 5
 
 const STATUSES: OrchestrationRunStatus[] = ['running', 'succeeded', 'failed']
 
-// statusVariant maps a run's status to a Badge variant.
-function statusVariant(run: OrchestrationRun): 'default' | 'secondary' | 'destructive' {
-  if (run.status === 'succeeded') return 'default'
-  if (run.status === 'running') return 'secondary'
-  return 'destructive'
+// The same colour language as StatusBadge uses for agents and tasks, so a
+// failure reads as a failure wherever an operator lands in the console.
+const statusVariant: Record<OrchestrationRunStatus, 'success' | 'info' | 'error'> = {
+  succeeded: 'success',
+  running: 'info',
+  // `error`, not `destructive`: the two render identically, but keeping all three
+  // in the outcome family matches this run's detail page, so a failure does not
+  // change appearance when an operator clicks through from the list.
+  failed: 'error',
 }
 
 // How far a run got: steps that finished one way or another, over the total.
@@ -53,10 +57,10 @@ function progress(run: OrchestrationRun): string {
 export function View() {
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<OrchestrationRunStatus | 'all'>('all')
-  const { data: runs, isLoading } = useQuery(orchestrationRunsQuery())
+  const { data: runs, isLoading, isError } = useQuery(orchestrationRunsQuery())
 
   // Runs accumulate, and the one being looked for is usually a failure or a
-  // named orchestration — the same filter pair the agents list uses.
+  // named orchestration: the same filter pair the agents list uses.
   const all = runs ?? []
   const query = search.trim().toLowerCase()
   const shown = all.filter(
@@ -103,18 +107,31 @@ export function View() {
               <TableHead>steps</TableHead>
               <TableHead>status</TableHead>
               <TableHead>started</TableHead>
-              <TableHead className="w-10" />
+              <TableHead aria-hidden className="w-10" />
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading && <ListLoading colSpan={COLUMNS} />}
 
-            {!isLoading && all.length === 0 && (
+            {/* A controlplane that cannot be reached would otherwise look
+                exactly like a fleet that has never run an orchestration. */}
+            {isError && (
+              <TableRow className="hover:bg-transparent">
+                <TableCell
+                  colSpan={COLUMNS}
+                  className="py-10 text-center text-sm text-muted-foreground"
+                >
+                  could not load runs. the controlplane did not answer.
+                </TableCell>
+              </TableRow>
+            )}
+
+            {!isLoading && !isError && all.length === 0 && (
               <ListEmpty
                 colSpan={COLUMNS}
                 icon={History}
                 title="no runs yet"
-                hint="trigger an orchestration, or wait for a schedule to fire one."
+                hint="runs appear here once an orchestration fires, from the konfig cli or a schedule."
               />
             )}
 
@@ -133,7 +150,7 @@ export function View() {
                   </span>
                 </RowFill>
                 <TableCell>
-                  <Badge variant={statusVariant(run)}>{run.status}</Badge>
+                  <Badge variant={statusVariant[run.status]}>{run.status}</Badge>
                 </TableCell>
                 <TableCell className="text-muted-foreground">
                   <DateTooltip date={run.created_at} />

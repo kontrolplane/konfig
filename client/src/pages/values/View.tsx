@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Braces } from 'lucide-react'
+import { AlertTriangle, Braces } from 'lucide-react'
 import { valuesQuery } from '@/lib/queries/values'
 import { agentsQuery } from '@/lib/queries/agents'
 import { selectorSummary } from '@/lib/selector'
 import { matchedAgents, overriddenKeys } from '@/lib/values'
 import { PageHeader } from '@/components/PageHeader'
+import { ConfigFlow } from '@/components/ConfigFlow'
 import { DateTooltip } from '@/components/DateTooltip'
 import {
   ListCard,
@@ -36,7 +37,7 @@ const KEY_PREVIEW = 2
 
 export function View() {
   const [search, setSearch] = useState('')
-  const { data: values, isLoading } = useQuery(valuesQuery())
+  const { data: values, isLoading, isError } = useQuery(valuesQuery())
   // The fleet's facts turn "agents" and "overridden" from potential into actual:
   // both columns then answer what happens today, not what could happen.
   const { data: agents, isSuccess: fleetKnown } = useQuery(agentsQuery())
@@ -57,14 +58,13 @@ export function View() {
       <PageHeader
         title="values"
         count={all.length}
-        description={
-          <>
-            key/value data merged onto matching agents, highest priority winning each key. read by
-            config templates as <code className="whitespace-nowrap text-xs">value.&lt;key&gt;</code>{' '}
-            and managed as code in your git source.
-          </>
-        }
+        description="shared key/value data targeted at agents by their facts, managed as code in your git source."
       />
+
+      {/* Where a value sits in the model it shares with profiles and modules.
+          The three are separate pages and one mechanism, so each of them draws
+          the same chain from its own position. */}
+      <ConfigFlow subject="values" className="mb-6" />
 
       {all.length > 0 && (
         <ListSearch
@@ -85,13 +85,27 @@ export function View() {
               <TableHead className="text-right">priority</TableHead>
               <TableHead className="text-right">overridden</TableHead>
               <TableHead>updated</TableHead>
-              <TableHead className="w-10" />
+              {/* The chevron column: an affordance, not data, so it is left out
+                  of the row's spoken columns rather than announced as blank. */}
+              <TableHead aria-hidden className="w-10" />
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading && <ListLoading colSpan={COLUMNS} />}
 
-            {!isLoading && all.length === 0 && (
+            {/* A failed fetch is not an empty fleet: saying "no values yet" here
+                would read as "your config declares none", sending the operator to
+                the git repo instead of to the controlplane. */}
+            {isError && (
+              <ListEmpty
+                colSpan={COLUMNS}
+                icon={AlertTriangle}
+                title="could not load values"
+                hint="the request to the controlplane failed; reload to try again."
+              />
+            )}
+
+            {!isLoading && !isError && all.length === 0 && (
               <ListEmpty
                 colSpan={COLUMNS}
                 icon={Braces}
@@ -134,7 +148,7 @@ export function View() {
                                 +{keys.length - KEY_PREVIEW}
                               </span>
                             </TooltipTrigger>
-                            <TooltipContent>
+                            <TooltipContent className="break-words">
                               <span className="font-mono text-xs">
                                 {keys.slice(KEY_PREVIEW).join(', ')}
                               </span>
@@ -178,7 +192,7 @@ export function View() {
                   <TableCell className="text-right tabular-nums text-muted-foreground">
                     {v.priority}
                   </TableCell>
-                  {/* Keys another set overrides on an agent both actually match —
+                  {/* Keys another set overrides on an agent both actually match:
                       the part of this set that never takes effect. */}
                   <TableCell className="text-right tabular-nums text-muted-foreground">
                     {overridden.length === 0 ? (
@@ -190,7 +204,7 @@ export function View() {
                             {overridden.length}
                           </span>
                         </TooltipTrigger>
-                        <TooltipContent>
+                        <TooltipContent className="break-words">
                           <span className="font-mono text-xs">{overridden.join(', ')}</span>{' '}
                           {overridden.length === 1 ? 'is' : 'are'} overridden on an agent this set
                           matches

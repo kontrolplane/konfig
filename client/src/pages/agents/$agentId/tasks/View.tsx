@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight, EyeOff, ListChecks } from 'lucide-react'
+import { useMemo, useState, type MouseEvent } from 'react'
+import { AlertTriangle, EyeOff, ListChecks } from 'lucide-react'
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from 'recharts'
 import { cn, relativeTime } from '@/lib/utils'
 import { isNoopTask, parseConvergeSummary } from '@/lib/converge'
@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/chart'
 import type { Task } from '@/lib/api/types'
 import { DateTooltip } from '@/components/DateTooltip'
+import { Pagination } from '@/components/Pagination'
 import { StatusBadge } from '@/components/StatusBadge'
 import { StateReport } from '@/components/StateReport'
 import { Button } from '@/components/ui/button'
@@ -37,11 +38,16 @@ import { useAgentTasks } from '../agent'
 
 // A failed task's error outranks its result. The row shows the first line (for
 // a state run, the "summary:" counts) truncated, with the full text on hover.
+//
+// A converge that changed nothing is the exception: "0 changed, 0 failed, 12
+// unchanged" spends three numbers, two of them zero, to say one word. It reads as
+// that word instead, so a scan down the column lands on the runs that did
+// something. The counts are still a hover away, and still in the report.
 function Outcome({ task }: { task: Task }) {
   const text = task.error || task.result
   if (!text) return <span className="text-muted-foreground">-</span>
   const lines = text.split('\n').filter((l) => l.trim() !== '')
-  const display = (lines[0] ?? text).replace(/^summary:\s*/i, '')
+  const display = isNoopTask(task) ? 'unchanged' : (lines[0] ?? text).replace(/^summary:\s*/i, '')
   // Preview only the first several lines: a state report can be dozens of
   // resources long, and the full text lives in the task detail dialog.
   const preview = lines.slice(0, 10)
@@ -58,18 +64,20 @@ function Outcome({ task }: { task: Task }) {
       </TooltipTrigger>
       <TooltipContent className="max-w-sm whitespace-pre-wrap break-words">
         {preview.join('\n')}
-        {more > 0 && `\n… +${more} more — open the task for the full report`}
+        {more > 0 && `\n… +${more} more; open the task for the full report`}
       </TooltipContent>
     </Tooltip>
   )
 }
 
+// h3 because the dialog's own title is the h2 above it, so the two column
+// labels nest under it rather than skipping a level.
 function Block({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="space-y-2.5">
-      <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+      <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
         {label}
-      </div>
+      </h3>
       {children}
     </div>
   )
@@ -145,7 +153,14 @@ function buildConverges(tasks: Task[]): ConvergePoint[] {
     if (t.task_type !== 'state') continue
     const summary = parseConvergeSummary(t.result || t.error || '')
     if (!summary) continue
-    points.push({ time: t.created_at, ...summary })
+    // A skipped resource is a consequence of a failure, and the failure is already
+    // a line on this chart, so the three outcomes stay three lines.
+    points.push({
+      time: t.created_at,
+      unchanged: summary.unchanged,
+      changed: summary.changed,
+      failed: summary.failed,
+    })
     if (points.length >= 30) break
   }
   return points.reverse()
@@ -181,9 +196,27 @@ function ConvergeChart({ points }: { points: ConvergePoint[] }) {
               />
             }
           />
-          <Line type="step" dataKey="unchanged" stroke="var(--color-unchanged)" strokeWidth={2} dot={false} />
-          <Line type="step" dataKey="changed" stroke="var(--color-changed)" strokeWidth={2} dot={false} />
-          <Line type="step" dataKey="failed" stroke="var(--color-failed)" strokeWidth={2} dot={false} />
+          <Line
+            type="step"
+            dataKey="unchanged"
+            stroke="var(--color-unchanged)"
+            strokeWidth={2}
+            dot={false}
+          />
+          <Line
+            type="step"
+            dataKey="changed"
+            stroke="var(--color-changed)"
+            strokeWidth={2}
+            dot={false}
+          />
+          <Line
+            type="step"
+            dataKey="failed"
+            stroke="var(--color-failed)"
+            strokeWidth={2}
+            dot={false}
+          />
           <ChartLegend content={<ChartLegendContent />} />
         </LineChart>
       </ChartContainer>
@@ -194,13 +227,14 @@ function ConvergeChart({ points }: { points: ConvergePoint[] }) {
 const PAGE_SIZE = 15
 
 export function View() {
-  const { data: tasks, isLoading } = useAgentTasks()
+  const { data: tasks, isLoading, isError } = useAgentTasks()
   const [selected, setSelected] = useState<Task | null>(null)
   const [page, setPage] = useState(0)
   // A converging agent writes one task per interval whether or not anything
-  // needed doing, so the history is mostly no-ops. Hiding them leaves the runs
-  // that changed or broke something, which is what the history is read for.
-  const [hideNoops, setHideNoops] = useState(false)
+  // needed doing, so the history is mostly unchanged runs. Hiding them leaves the
+  // runs that changed or broke something, which is what the history is read for
+  // — so that is the default, and the toggle says how many it is holding back.
+  const [hideUnchanged, setHideUnchanged] = useState(true)
 
   // Memoised so the derived lists below keep a stable identity: `tasks ?? []`
   // would hand them a fresh array on every render while the query is pending.
@@ -209,10 +243,10 @@ export function View() {
   // healthy baseline, and dropping it would make a quiet fleet look idle.
   const converges = useMemo(() => buildConverges(history), [history])
 
-  const noopCount = useMemo(() => history.filter(isNoopTask).length, [history])
+  const unchangedCount = useMemo(() => history.filter(isNoopTask).length, [history])
   const all = useMemo(
-    () => (hideNoops ? history.filter((task) => !isNoopTask(task)) : history),
-    [history, hideNoops],
+    () => (hideUnchanged ? history.filter((task) => !isNoopTask(task)) : history),
+    [history, hideUnchanged],
   )
 
   const pageCount = Math.max(1, Math.ceil(all.length / PAGE_SIZE))
@@ -221,7 +255,20 @@ export function View() {
   const pageTasks = all.slice(start, start + PAGE_SIZE)
 
   // The history is not empty, the filter emptied it.
-  const allHidden = hideNoops && history.length > 0 && all.length === 0
+  const allHidden = hideUnchanged && history.length > 0 && all.length === 0
+  // The poll keeps the last good history on screen through a blip, so only a
+  // failure with nothing cached is reported as one: otherwise a stale-but-real
+  // history would be replaced by an error the operator can do nothing with.
+  const loadFailed = isError && history.length === 0
+
+  // The type cell holds the real control, the same split RowLink makes in
+  // components/List.tsx: the keyboard and screen-reader path is that button, and
+  // the row click stays a mouse convenience. A click that landed on a control of
+  // its own is left to it rather than being opened twice.
+  function openTask(event: MouseEvent<HTMLTableRowElement>, task: Task) {
+    if (event.target instanceof HTMLElement && event.target.closest('a,button')) return
+    setSelected(task)
+  }
 
   return (
     <>
@@ -229,69 +276,91 @@ export function View() {
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
           task history
-          {all.length > 0 && <span className="text-muted-foreground/60">{all.length}</span>}
+          {all.length > 0 && (
+            <span className="tabular-nums text-muted-foreground/60">{all.length}</span>
+          )}
         </h2>
         {/* Only offered once there is something to hide. */}
-        {noopCount > 0 && (
+        {unchangedCount > 0 && (
           <Button
-            variant={hideNoops ? 'secondary' : 'ghost'}
+            variant={hideUnchanged ? 'secondary' : 'ghost'}
             size="sm"
             className="h-7 gap-1.5 px-2.5 text-xs"
+            aria-pressed={hideUnchanged}
             onClick={() => {
-              setHideNoops((on) => !on)
+              setHideUnchanged((on) => !on)
               // The page index means something different against a shorter list.
               setPage(0)
             }}
             title={
-              hideNoops
-                ? 'show converges that changed nothing'
-                : 'hide converges that changed nothing and failed nothing'
+              hideUnchanged
+                ? 'show the converges that changed nothing'
+                : 'hide the converges that changed nothing and failed nothing'
             }
           >
-            <EyeOff className="size-3.5" />
-            hide no-ops
-            <span className="tabular-nums text-muted-foreground">{noopCount}</span>
+            <EyeOff aria-hidden className="size-3.5" />
+            hide unchanged
+            <span className="tabular-nums text-muted-foreground">{unchangedCount}</span>
           </Button>
         )}
       </div>
       <div className="overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
         <Table>
           <TableHeader>
-            <TableRow className="hover:bg-transparent border-b border-border">
-              <TableHead className="px-4">created</TableHead>
-              <TableHead className="px-4">type</TableHead>
-              <TableHead className="px-4">status</TableHead>
-              <TableHead className="px-4">result</TableHead>
+            <TableRow className="border-b border-border hover:bg-transparent">
+              <TableHead>created</TableHead>
+              <TableHead>type</TableHead>
+              <TableHead>status</TableHead>
+              <TableHead>result</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading &&
               Array.from({ length: 3 }).map((_, i) => (
                 <TableRow key={i} className="hover:bg-transparent">
-                  <TableCell colSpan={4} className="px-4">
+                  <TableCell colSpan={4}>
                     <Skeleton className="h-5 w-full" />
                   </TableCell>
                 </TableRow>
               ))}
 
-            {!isLoading && all.length === 0 && (
+            {!isLoading && loadFailed && (
               <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={4} className="whitespace-normal px-4 py-12">
+                <TableCell colSpan={4} className="whitespace-normal py-12">
+                  <div className="mx-auto flex max-w-md flex-col items-center gap-3 text-center">
+                    <div className="flex size-10 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+                      <AlertTriangle aria-hidden className="size-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <p className="font-medium">could not load task history</p>
+                      <p className="text-sm text-muted-foreground">
+                        the request for this agent's tasks failed. it keeps retrying every few
+                        seconds, so the history appears as soon as the control plane answers.
+                      </p>
+                    </div>
+                  </div>
+                </TableCell>
+              </TableRow>
+            )}
+
+            {!isLoading && !loadFailed && all.length === 0 && (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={4} className="whitespace-normal py-12">
                   <div className="mx-auto flex max-w-md flex-col items-center gap-3 text-center">
                     <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
                       {allHidden ? (
-                        <EyeOff className="size-5" />
+                        <EyeOff aria-hidden className="size-5" />
                       ) : (
-                        <ListChecks className="size-5" />
+                        <ListChecks aria-hidden className="size-5" />
                       )}
                     </div>
                     <div className="space-y-1">
                       <p className="font-medium">
-                        {allHidden ? 'nothing but no-op converges' : 'no tasks yet'}
+                        {allHidden ? 'every run here was unchanged' : 'no tasks yet'}
                       </p>
                       <p className="text-sm text-muted-foreground">
                         {allHidden
-                          ? `all ${history.length} tasks in this agent's history converged with nothing to change.`
+                          ? `all ${history.length} tasks in this agent's history converged with nothing to change. turn off "hide unchanged" to see them.`
                           : 'tasks appear here when this agent converges or runs a command.'}
                       </p>
                     </div>
@@ -301,17 +370,28 @@ export function View() {
             )}
 
             {pageTasks.map((t) => (
-              <TableRow key={t.id} className="cursor-pointer" onClick={() => setSelected(t)}>
-                <TableCell className="px-4 py-3.5 text-muted-foreground">
+              <TableRow
+                key={t.id}
+                className="cursor-pointer"
+                onClick={(event) => openTask(event, t)}
+              >
+                <TableCell className="py-2.5 tabular-nums text-muted-foreground">
                   <DateTooltip date={t.created_at} />
                 </TableCell>
-                <TableCell className="px-4 py-3.5">
-                  <code className="text-xs">{t.task_type}</code>
+                <TableCell className="py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelected(t)}
+                    aria-label={`open ${t.task_type} task from ${relativeTime(t.created_at)}`}
+                    className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <code className="text-xs">{t.task_type}</code>
+                  </button>
                 </TableCell>
-                <TableCell className="px-4 py-3.5">
+                <TableCell className="py-2.5">
                   <StatusBadge status={t.status} />
                 </TableCell>
-                <TableCell className="px-4 py-3.5 text-muted-foreground">
+                <TableCell className="py-2.5 text-muted-foreground">
                   <Outcome task={t} />
                 </TableCell>
               </TableRow>
@@ -320,36 +400,9 @@ export function View() {
         </Table>
       </div>
 
-      {all.length > PAGE_SIZE && (
-        <div className="mt-3 flex items-center justify-between text-xs text-muted-foreground">
-          <span className="tabular-nums">
-            {start + 1}–{Math.min(all.length, start + PAGE_SIZE)} of {all.length}
-          </span>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={safePage === 0}
-              onClick={() => setPage(safePage - 1)}
-            >
-              <ChevronLeft className="size-4" />
-              prev
-            </Button>
-            <span className="tabular-nums">
-              page {safePage + 1} / {pageCount}
-            </span>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={safePage >= pageCount - 1}
-              onClick={() => setPage(safePage + 1)}
-            >
-              next
-              <ChevronRight className="size-4" />
-            </Button>
-          </div>
-        </div>
-      )}
+      {/* The shared pager, so this history reads and behaves like every other
+          paged list and its prev/next carry accessible names. */}
+      <Pagination page={safePage} limit={PAGE_SIZE} total={all.length} onPageChange={setPage} />
 
       <TaskDialog task={selected} onClose={() => setSelected(null)} />
     </>

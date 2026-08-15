@@ -4,7 +4,7 @@ import { useForm, Controller } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { toast } from 'sonner'
-import { Copy, Search, Trash2 } from 'lucide-react'
+import { Copy, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { isManager, type Member, type Role, type User } from '@/lib/api/types'
 import { organisationKeys, membersQuery } from '@/lib/queries/organisation'
@@ -24,6 +24,7 @@ import {
 } from '@/components/ui/select'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { ListSearch } from '@/components/List'
 import { SettingsSection } from '@/components/SettingsSection'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { MemberAvatar } from '@/components/MemberAvatar'
@@ -36,6 +37,11 @@ function inviteLink(token: string) {
 }
 function displayName(m: { first_name: string; last_name: string; email: string }) {
   return [m.first_name, m.last_name].filter(Boolean).join(' ') || m.email
+}
+// The select hands back a bare string; narrow it against the roles we offer so
+// an unknown value is dropped rather than sent on to the controlplane.
+function toRole(value: string): Role | undefined {
+  return ROLES.find((r) => r === value)
 }
 
 // Why a member's role/removal is locked for the current manager, or null if they
@@ -60,8 +66,12 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
   const { data: me } = useQuery(userQuery())
   const manager = isManager(me?.role)
 
-  const { data: members, isLoading: membersLoading } = useQuery(membersQuery())
-  const { data: invitations } = useQuery(invitationsQuery(manager))
+  const {
+    data: members,
+    isLoading: membersLoading,
+    isError: membersFailed,
+  } = useQuery(membersQuery())
+  const { data: invitations, isError: invitationsFailed } = useQuery(invitationsQuery(manager))
 
   const [link, setLink] = useState('')
   const [query, setQuery] = useState('')
@@ -175,9 +185,10 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
           </form>
           {link && (
             <div className="mt-3 space-y-1.5">
-              <Label>invite link</Label>
+              <Label htmlFor="invite_link">invite link</Label>
               <div className="flex items-center gap-2">
                 <Input
+                  id="invite_link"
                   readOnly
                   value={link}
                   className="font-mono text-xs"
@@ -189,7 +200,7 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
                   variant="outline"
                   onClick={() => copyToClipboard(link, 'link copied')}
                 >
-                  <Copy />
+                  <Copy aria-hidden />
                   copy
                 </Button>
               </div>
@@ -203,22 +214,22 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
 
       <SettingsSection
         title="members"
-        description={`${members?.length ?? 0} ${(members?.length ?? 0) === 1 ? 'person' : 'people'} in your organisation.`}
+        // Only claim a headcount once one is known: "0 people" while the request
+        // is still out would read as an empty organisation.
+        description={
+          members
+            ? `${members.length} ${members.length === 1 ? 'person' : 'people'} in your organisation.`
+            : undefined
+        }
       >
         {members && members.length > 0 && (
-          <div className="relative mb-4 max-w-xs">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="search members"
-              className="h-8 pl-8"
-            />
+          <div className="max-w-xs">
+            <ListSearch value={query} onChange={setQuery} placeholder="search members" />
           </div>
         )}
 
         {membersLoading ? (
-          <ul className="divide-y">
+          <ul className="divide-y divide-border">
             {Array.from({ length: 3 }).map((_, i) => (
               <li key={i} className="flex items-center gap-3 py-2.5">
                 <Skeleton className="size-8 shrink-0 rounded-lg" />
@@ -229,16 +240,23 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
               </li>
             ))}
           </ul>
+        ) : membersFailed ? (
+          /* A failed fetch is not an empty org: "no members yet" would suggest
+             access was lost rather than that the request never landed. */
+          <p className="py-2 text-sm text-muted-foreground">
+            could not load members. the request to the controlplane failed; reload to try again.
+          </p>
         ) : !members || members.length === 0 ? (
           <p className="py-2 text-sm text-muted-foreground">no members yet.</p>
         ) : filtered.length === 0 ? (
           <p className="py-2 text-sm text-muted-foreground">no members match your search.</p>
         ) : (
-          <ul className="divide-y">
+          <ul className="divide-y divide-border">
             {filtered.map((m) => {
               const isSelf = m.user_id === me?.id
               const reason = manager && !isSelf ? lockReason(m, me, ownerCount) : null
               const editable = manager && !isSelf && !reason
+              const nameOf = displayName(m)
               return (
                 <li key={m.user_id} className="flex items-center justify-between gap-3 py-2.5">
                   <div className="flex min-w-0 items-center gap-3">
@@ -250,7 +268,7 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
                     />
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="truncate text-sm font-medium">{displayName(m)}</span>
+                        <span className="truncate text-sm font-medium">{nameOf}</span>
                         {isSelf && <span className="text-xs text-muted-foreground">you</span>}
                       </div>
                       <div className="truncate text-xs text-muted-foreground">{m.email}</div>
@@ -260,9 +278,12 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
                     {editable ? (
                       <Select
                         value={m.role}
-                        onValueChange={(v) => changeRole.mutate({ id: m.user_id, role: v as Role })}
+                        onValueChange={(v) => {
+                          const role = toRole(v)
+                          if (role) changeRole.mutate({ id: m.user_id, role })
+                        }}
                       >
-                        <SelectTrigger className="h-8 w-28">
+                        <SelectTrigger className="h-8 w-28" aria-label={`role for ${nameOf}`}>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -273,6 +294,18 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
                           ))}
                         </SelectContent>
                       </Select>
+                    ) : reason ? (
+                      // The role control is gone as well as the remove button, so
+                      // the badge carries the same explanation: otherwise the row
+                      // just silently refuses to be edited.
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span tabIndex={0}>
+                            <RoleBadge role={m.role} />
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>{reason}</TooltipContent>
+                      </Tooltip>
                     ) : (
                       <RoleBadge role={m.role} />
                     )}
@@ -281,15 +314,19 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
                         title="remove member"
                         description={
                           <>
-                            remove <strong>{displayName(m)}</strong> from the organisation? they
-                            lose access to all of its agents and teams.
+                            remove <strong>{nameOf}</strong> from the organisation? they lose access
+                            to all of its agents and teams.
                           </>
                         }
                         confirmLabel="remove"
                         onConfirm={() => removeMember.mutateAsync(m.user_id)}
                         trigger={
-                          <Button variant="ghost" size="icon-sm" aria-label="remove member">
-                            <Trash2 />
+                          <Button
+                            variant="destructive"
+                            size="icon-sm"
+                            aria-label={`remove ${nameOf}`}
+                          >
+                            <Trash2 aria-hidden />
                           </Button>
                         }
                       />
@@ -301,12 +338,12 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
                           <TooltipTrigger asChild>
                             <span tabIndex={0}>
                               <Button
-                                variant="ghost"
+                                variant="destructive"
                                 size="icon-sm"
-                                aria-label="remove member"
+                                aria-label={`remove ${nameOf}`}
                                 disabled
                               >
-                                <Trash2 />
+                                <Trash2 aria-hidden />
                               </Button>
                             </span>
                           </TooltipTrigger>
@@ -322,62 +359,86 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
         )}
       </SettingsSection>
 
-      {manager && invitations && invitations.length > 0 && (
+      {manager && (invitationsFailed || (invitations && invitations.length > 0)) && (
         <SettingsSection
           title="pending invitations"
           description="links you have created that have not been accepted yet."
         >
-          <ul className="divide-y">
-            {invitations.map((inv) => {
-              const expired = new Date(inv.expires_at) < new Date()
-              return (
-                <li key={inv.id} className="flex items-center justify-between gap-3 py-2.5">
-                  <div className="flex min-w-0 items-center gap-3">
-                    <MemberAvatar email={inv.email} />
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium">{inv.email}</div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                        <RoleBadge role={inv.role} />
-                        {inv.team_name && <span>· {inv.team_name}</span>}
-                        {expired ? (
-                          <Badge variant="error">expired</Badge>
-                        ) : (
-                          <span title={new Date(inv.expires_at).toString()}>
-                            expires {new Date(inv.expires_at).toLocaleDateString()}
-                          </span>
-                        )}
+          {/* Surfaced rather than hidden: an operator who has just created a link
+              would otherwise read the missing section as "it was accepted". */}
+          {invitationsFailed && (
+            <p className="py-2 text-sm text-muted-foreground">
+              could not load invitations. the request to the controlplane failed; reload to try
+              again.
+            </p>
+          )}
+          {invitations && invitations.length > 0 && (
+            <ul className="divide-y divide-border">
+              {invitations.map((inv) => {
+                const expired = new Date(inv.expires_at) < new Date()
+                return (
+                  <li key={inv.id} className="flex items-center justify-between gap-3 py-2.5">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <MemberAvatar email={inv.email} />
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-medium">{inv.email}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                          <RoleBadge role={inv.role} />
+                          {inv.team_name && <span>· {inv.team_name}</span>}
+                          {expired ? (
+                            <Badge variant="error">expired</Badge>
+                          ) : (
+                            // Paired with the full timestamp, per the date-tooltip
+                            // rule; DateTooltip itself only phrases past instants.
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span tabIndex={0}>
+                                  expires {new Date(inv.expires_at).toLocaleDateString()}
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                {new Date(inv.expires_at).toLocaleString()}
+                              </TooltipContent>
+                            </Tooltip>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => copyToClipboard(inviteLink(inv.token), 'link copied')}
-                    >
-                      copy link
-                    </Button>
-                    <ConfirmDialog
-                      title="revoke invitation"
-                      description={
-                        <>
-                          revoke the invitation for <strong>{inv.email}</strong>? the existing link
-                          will stop working immediately.
-                        </>
-                      }
-                      confirmLabel="revoke"
-                      onConfirm={() => revokeInvite.mutateAsync(inv.id)}
-                      trigger={
-                        <Button variant="ghost" size="sm">
-                          revoke
-                        </Button>
-                      }
-                    />
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`copy link for ${inv.email}`}
+                        onClick={() => copyToClipboard(inviteLink(inv.token), 'link copied')}
+                      >
+                        copy link
+                      </Button>
+                      <ConfirmDialog
+                        title="revoke invitation"
+                        description={
+                          <>
+                            revoke the invitation for <strong>{inv.email}</strong>? the existing
+                            link will stop working immediately.
+                          </>
+                        }
+                        confirmLabel="revoke"
+                        onConfirm={() => revokeInvite.mutateAsync(inv.id)}
+                        trigger={
+                          <Button
+                            variant="destructive"
+                            size="sm"
+                            aria-label={`revoke invitation for ${inv.email}`}
+                          >
+                            revoke
+                          </Button>
+                        }
+                      />
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
         </SettingsSection>
       )}
 

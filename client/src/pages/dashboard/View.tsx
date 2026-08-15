@@ -18,8 +18,9 @@ import { agentsQuery, latestStateTasksQuery } from '@/lib/queries/agents'
 import { orchestrationRunsQuery } from '@/lib/queries/orchestrations'
 import { schedulesQuery } from '@/lib/queries/schedules'
 import { api } from '@/lib/api'
-import type { FleetEvent, OrchestrationRun, Schedule } from '@/lib/api/types'
+import type { FleetEvent, OrchestrationRun } from '@/lib/api/types'
 import { cn } from '@/lib/utils'
+import { PageHeader } from '@/components/PageHeader'
 import { DateTooltip } from '@/components/DateTooltip'
 import { Stat } from '@/components/Stat'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -59,7 +60,9 @@ function countBy<T>(items: T[], key: (item: T) => string): { key: string; count:
 
 // Categorical ramp: charts cycle the five --chart-* tokens so a slice's colour
 // is consistent by position across every breakdown. Semantic status colour
-// still lives in StatusBadge.
+// still lives in StatusBadge. A fleet with more than five distinct os strings
+// repeats colours, so the legend beneath each donut, not the colour, is what
+// identifies a slice.
 const chartVar = (index: number) => `var(--chart-${(index % 5) + 1})`
 
 // AttachedRow joins its cells into one connected surface: a single Card outline
@@ -86,7 +89,10 @@ function Panel({
   return (
     <div className="flex flex-col bg-card">
       <div className="px-5 pb-2 pt-4">
-        <h3 className="font-heading text-base font-medium leading-snug">{title}</h3>
+        {/* h2: these panels sit directly under the page title, and the card
+            titles around them render as divs, so nothing claims a level in
+            between. */}
+        <h2 className="font-heading text-base font-medium leading-snug">{title}</h2>
         <p className="text-xs text-muted-foreground">{description ?? ' '}</p>
       </div>
       <div className="px-5 pb-4">{children}</div>
@@ -127,13 +133,14 @@ function PieBreakdown({
           </ChartContainer>
           <ul className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
             {rows.map((row, index) => (
-              <li key={row.key} className="flex items-center gap-1.5">
+              <li key={row.key} className="flex min-w-0 items-center gap-1.5">
                 <span
-                  className="size-2 rounded-full"
+                  aria-hidden
+                  className="size-2 shrink-0 rounded-full"
                   style={{ backgroundColor: chartVar(index) }}
                 />
-                <span>{row.key}</span>
-                <span className="text-foreground">{row.count}</span>
+                <span className="min-w-0 break-words">{row.key}</span>
+                <span className="tabular-nums text-foreground">{row.count}</span>
               </li>
             ))}
           </ul>
@@ -144,16 +151,19 @@ function PieBreakdown({
 }
 
 // A dashboard card with a titled header and an optional "view all" link, wrapping
-// a compact table. Shared by the runs and schedules panels.
+// a compact table. Shared by every panel on the page. `status` sits left of the
+// link for panels that have live state to report (the events tail).
 function SectionCard({
   title,
   to,
+  status,
   empty,
   isEmpty,
   children,
 }: {
   title: string
   to?: string
+  status?: ReactNode
   empty: ReactNode
   isEmpty: boolean
   children: ReactNode
@@ -162,15 +172,21 @@ function SectionCard({
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
         <CardTitle>{title}</CardTitle>
-        {to && (
-          <CardAction>
-            <Link
-              to={to}
-              className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-            >
-              view all
-              <ArrowRight className="size-3" />
-            </Link>
+        {(status || to) && (
+          <CardAction className="flex items-center gap-2">
+            {status}
+            {to && (
+              // Four of these links sit on one page, so the name carries the
+              // panel it belongs to rather than four identical "view all"s.
+              <Link
+                to={to}
+                aria-label={`view all ${title}`}
+                className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+              >
+                view all
+                <ArrowRight aria-hidden className="size-3" />
+              </Link>
+            )}
           </CardAction>
         )}
       </CardHeader>
@@ -181,17 +197,20 @@ function SectionCard({
   )
 }
 
-function runStatusVariant(
-  status: OrchestrationRun['status'],
-): 'default' | 'secondary' | 'destructive' {
-  if (status === 'succeeded') return 'default'
-  if (status === 'running') return 'secondary'
-  return 'destructive'
+// The same mapping the runs list and a run's detail page use. It was
+// default/secondary/destructive here, so a succeeded run read as a solid primary
+// pill on the dashboard and a green success badge two clicks away - the one place
+// an operator compares fleet state at a glance was the one place the colour
+// language differed.
+function runStatusVariant(status: OrchestrationRun['status']): 'success' | 'info' | 'error' {
+  if (status === 'succeeded') return 'success'
+  if (status === 'running') return 'info'
+  return 'error'
 }
 
 // Recent orchestration runs: the five newest, with their outcome.
 function RecentRuns() {
-  const { data: runs } = useQuery(orchestrationRunsQuery())
+  const { data: runs, isError } = useQuery(orchestrationRunsQuery())
   const recent = (runs ?? []).slice(0, 5)
 
   return (
@@ -199,13 +218,22 @@ function RecentRuns() {
       title="orchestration runs"
       to="/orchestration-runs"
       isEmpty={recent.length === 0}
-      empty="no runs yet."
+      // A failed fetch would otherwise read as a fleet that has never run an
+      // orchestration, which sends the operator looking in the wrong place.
+      empty={isError ? 'could not load orchestration runs.' : 'no runs yet.'}
     >
       <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead>run</TableHead>
+            <TableHead>started</TableHead>
+            <TableHead className="text-right">status</TableHead>
+          </TableRow>
+        </TableHeader>
         <TableBody>
           {recent.map((run) => (
             <TableRow key={run.id}>
-              <TableCell className="px-6">
+              <TableCell>
                 <Link
                   to="/orchestration-runs/$runId"
                   params={{ runId: run.id }}
@@ -214,10 +242,10 @@ function RecentRuns() {
                   {run.name}
                 </Link>
               </TableCell>
-              <TableCell className="px-6 text-muted-foreground">
+              <TableCell className="text-muted-foreground">
                 <DateTooltip date={run.created_at} />
               </TableCell>
-              <TableCell className="px-6 text-right">
+              <TableCell className="text-right">
                 <Badge variant={runStatusVariant(run.status)}>{run.status}</Badge>
               </TableCell>
             </TableRow>
@@ -228,14 +256,9 @@ function RecentRuns() {
   )
 }
 
-// lastRun renders a schedule's last run time, or 'never' if it has not run yet.
-function lastRun(schedule: Schedule): string {
-  return schedule.last_run_at ? new Date(schedule.last_run_at).toLocaleString() : 'never'
-}
-
 // Schedules: cron-triggered runs and orchestrations, with their last fire time.
 function Schedules() {
-  const { data: schedules } = useQuery(schedulesQuery())
+  const { data: schedules, isError } = useQuery(schedulesQuery())
   const recent = (schedules ?? []).slice(0, 5)
 
   return (
@@ -243,18 +266,29 @@ function Schedules() {
       title="schedules"
       to="/automation/schedules"
       isEmpty={recent.length === 0}
-      empty="no schedules yet."
+      // Same trap as the runs panel: "no schedules yet" is a claim about the
+      // config repo, and a dead controlplane must not be able to make it.
+      empty={isError ? 'could not load schedules.' : 'no schedules yet.'}
     >
       <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead>schedule</TableHead>
+            <TableHead>cron</TableHead>
+            <TableHead className="text-right">last run</TableHead>
+          </TableRow>
+        </TableHeader>
         <TableBody>
           {recent.map((schedule) => (
             <TableRow key={schedule.id}>
-              <TableCell className="px-6 font-medium">{schedule.name}</TableCell>
-              <TableCell className="px-6">
+              <TableCell className="font-medium">{schedule.name}</TableCell>
+              <TableCell>
                 <code className="text-xs text-muted-foreground">{schedule.cron}</code>
               </TableCell>
-              <TableCell className="px-6 text-right text-muted-foreground">
-                <span className="font-mono text-xs">{lastRun(schedule)}</span>
+              <TableCell className="text-right text-muted-foreground">
+                {/* A cron that has never fired is the interesting case, so it is
+                    spelled out rather than shown as an empty cell. */}
+                {schedule.last_run_at ? <DateTooltip date={schedule.last_run_at} /> : 'never'}
               </TableCell>
             </TableRow>
           ))}
@@ -286,49 +320,49 @@ function EventsFeed() {
   }, [])
 
   return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between">
-        <CardTitle>events</CardTitle>
-        <CardAction>
-          <Link
-            to="/events"
-            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-          >
-            <Activity
-              className={cn('size-3', connected ? 'text-emerald-500' : 'text-muted-foreground')}
-            />
-            {connected ? 'live' : 'connecting…'}
-          </Link>
-        </CardAction>
-      </CardHeader>
-      <CardContent
-        className={cn(events.length === 0 ? 'py-6 text-sm text-muted-foreground' : 'px-0')}
-      >
-        {events.length === 0 ? (
-          'waiting for events…'
-        ) : (
-          <Table>
-            <TableBody>
-              {events.map((event) => (
-                <TableRow key={event.id}>
-                  <TableCell className="px-6 text-muted-foreground tabular-nums">
-                    {new Date(event.timestamp).toLocaleTimeString()}
-                  </TableCell>
-                  <TableCell className="px-6">
-                    <Badge variant="secondary">
-                      {event.category}.{event.name}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="px-6 text-right text-muted-foreground">
-                    {event.agent_id ?? ''}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </CardContent>
-    </Card>
+    <SectionCard
+      title="events"
+      to="/events"
+      // Stream state as a badge, matching the events page's own indicator, so a
+      // silent tail is distinguishable from a dropped connection.
+      status={
+        <Badge variant={connected ? 'default' : 'secondary'} className="gap-1.5">
+          <Activity aria-hidden className="size-3" />
+          {connected ? 'live' : 'connecting…'}
+        </Badge>
+      }
+      isEmpty={events.length === 0}
+      empty="waiting for events…"
+    >
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead>time</TableHead>
+            <TableHead>event</TableHead>
+            <TableHead className="text-right">agent</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {events.map((event) => (
+            <TableRow key={event.id}>
+              <TableCell className="text-muted-foreground tabular-nums">
+                {new Date(event.timestamp).toLocaleTimeString()}
+              </TableCell>
+              <TableCell>
+                <Badge variant="secondary">
+                  {event.category}.{event.name}
+                </Badge>
+              </TableCell>
+              {/* Fleet-wide events carry no agent, and under a column header a
+                  blank cell reads as a rendering fault. */}
+              <TableCell className="text-right text-muted-foreground">
+                {event.agent_id ?? '-'}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </SectionCard>
   )
 }
 
@@ -397,8 +431,20 @@ function ConvergeHistory() {
                 />
               }
             />
-            <Line type="monotone" dataKey="changed" stroke="var(--color-changed)" strokeWidth={2} dot={false} />
-            <Line type="monotone" dataKey="failed" stroke="var(--color-failed)" strokeWidth={2} dot={false} />
+            <Line
+              type="monotone"
+              dataKey="changed"
+              stroke="var(--color-changed)"
+              strokeWidth={2}
+              dot={false}
+            />
+            <Line
+              type="monotone"
+              dataKey="failed"
+              stroke="var(--color-failed)"
+              strokeWidth={2}
+              dot={false}
+            />
             <ChartLegend content={<ChartLegendContent />} />
           </LineChart>
         </ChartContainer>
@@ -407,16 +453,55 @@ function ConvergeHistory() {
   )
 }
 
-function Header() {
+// Every branch of the page (loading, unreachable, empty, populated) renders
+// through here so the one h1 and the spacing below it never shift as the fleet
+// data arrives.
+function Page({ children }: { children: ReactNode }) {
   return (
-    <p className="text-[13px] text-muted-foreground">
-      an overview of your agent fleet and its health.
-    </p>
+    <div>
+      <PageHeader title="dashboard" description="an overview of your agent fleet and its health." />
+      <div className="space-y-6">{children}</div>
+    </div>
+  )
+}
+
+// A fleet alarm that doubles as the jump to the agents list: the operator's next
+// question after a bad number is always "which machines?".
+function AlertBanner({ headline, detail }: { headline: ReactNode; detail: string }) {
+  return (
+    <Link
+      to="/agents"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive transition-colors hover:bg-destructive/10"
+    >
+      <AlertTriangle aria-hidden className="size-4 shrink-0" />
+      <span className="font-medium">{headline}</span>
+      <span className="text-destructive/70">{detail}</span>
+      <ArrowRight aria-hidden className="ml-auto size-4 shrink-0" />
+    </Link>
+  )
+}
+
+// A fleet can report twenty distinct os strings; joined they would wrap a stat
+// cell into a paragraph and knock the band's numbers out of line. Name the most
+// common few, count the rest, and keep the whole list on hover: the donut below
+// carries the full breakdown either way.
+function FactSummary({ rows }: { rows: { key: string; count: number }[] }) {
+  if (rows.length === 0) return <>-</>
+
+  const named = rows.slice(0, 3).map((row) => row.key)
+  const rest = rows.length - named.length
+  const full = rows.map((row) => row.key).join(', ')
+
+  return (
+    <span className="line-clamp-2 break-words" title={full}>
+      {named.join(', ')}
+      {rest > 0 && ` +${rest} more`}
+    </span>
   )
 }
 
 export function View() {
-  const { data: agents, isLoading } = useQuery(agentsQuery())
+  const { data: agents, isLoading, isError } = useQuery(agentsQuery())
   const { data: stateTasks } = useQuery(latestStateTasksQuery())
 
   const list = agents ?? []
@@ -449,8 +534,7 @@ export function View() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6">
-        <Header />
+      <Page>
         <Skeleton className="h-[112px] rounded-xl" />
         <div className="grid gap-4 lg:grid-cols-3">
           {Array.from({ length: 3 }).map((_, i) => (
@@ -458,14 +542,36 @@ export function View() {
           ))}
         </div>
         <Skeleton className="h-[220px] rounded-xl" />
-      </div>
+      </Page>
+    )
+  }
+
+  // A dead controlplane returns no agents, which is indistinguishable from an
+  // empty fleet, and "no agents yet" would send the operator off to check
+  // enrolment instead of the control plane.
+  if (isError) {
+    return (
+      <Page>
+        <Card>
+          <CardContent className="flex flex-col items-center justify-center gap-4 py-16 text-center">
+            <div className="rounded-full bg-destructive/10 p-3 text-destructive">
+              <AlertTriangle className="size-6" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-foreground">could not load the fleet</p>
+              <p className="text-sm text-muted-foreground">
+                the controlplane request failed; the dashboard fills in once it answers.
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      </Page>
     )
   }
 
   if (total === 0) {
     return (
-      <div className="space-y-6">
-        <Header />
+      <Page>
         <Card>
           <CardContent className="flex flex-col items-center justify-center gap-4 py-16 text-center">
             <div className="rounded-full bg-muted p-3 text-muted-foreground">
@@ -479,40 +585,32 @@ export function View() {
             </div>
           </CardContent>
         </Card>
-      </div>
+      </Page>
     )
   }
 
   return (
-    <div className="space-y-6">
-      <Header />
-
+    <Page>
       {offline + unreachable > 0 && (
-        <Link
-          to="/agents"
-          className="flex items-center gap-3 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive transition-colors hover:bg-destructive/10"
-        >
-          <AlertTriangle className="size-4 shrink-0" />
-          <span className="font-medium">
-            {offline + unreachable} of {total} {total === 1 ? 'agent' : 'agents'} not reporting
-          </span>
-          <span className="text-destructive/70">offline or unreachable.</span>
-          <ArrowRight className="ml-auto size-4" />
-        </Link>
+        <AlertBanner
+          headline={
+            <>
+              {offline + unreachable} of {total} {total === 1 ? 'agent' : 'agents'} not reporting
+            </>
+          }
+          detail="offline or unreachable."
+        />
       )}
 
       {convergeFailed > 0 && (
-        <Link
-          to="/agents"
-          className="flex items-center gap-3 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive transition-colors hover:bg-destructive/10"
-        >
-          <AlertTriangle className="size-4 shrink-0" />
-          <span className="font-medium">
-            {convergeFailed} of {total} {total === 1 ? 'agent' : 'agents'} failed to converge
-          </span>
-          <span className="text-destructive/70">last converge errored.</span>
-          <ArrowRight className="ml-auto size-4" />
-        </Link>
+        <AlertBanner
+          headline={
+            <>
+              {convergeFailed} of {total} {total === 1 ? 'agent' : 'agents'} failed to converge
+            </>
+          }
+          detail="last converge errored."
+        />
       )}
 
       <AttachedRow cols="grid-cols-2 sm:grid-cols-4">
@@ -550,14 +648,14 @@ export function View() {
           label="operating systems"
           value={byOperatingSystem.length}
           icon={<MonitorCog className="size-4" />}
-          sub={byOperatingSystem.map((row) => row.key).join(', ') || '-'}
+          sub={<FactSummary rows={byOperatingSystem} />}
           size="compact"
         />
         <Stat
           label="architectures"
           value={byArchitecture.length}
           icon={<Cpu className="size-4" />}
-          sub={byArchitecture.map((row) => row.key).join(', ') || '-'}
+          sub={<FactSummary rows={byArchitecture} />}
           size="compact"
         />
         <Stat
@@ -619,58 +717,44 @@ export function View() {
         />
       </AttachedRow>
 
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <CardTitle>agents</CardTitle>
-          <CardAction>
-            <Link
-              to="/agents"
-              className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-            >
-              view all
-              <ArrowRight className="size-3" />
-            </Link>
-          </CardAction>
-        </CardHeader>
-        <CardContent className="px-0">
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead className="px-6">name</TableHead>
-                <TableHead className="px-6">os / arch</TableHead>
-                <TableHead className="px-6">last seen</TableHead>
-                <TableHead className="px-6 text-right">status</TableHead>
+      <SectionCard title="agents" to="/agents" isEmpty={recent.length === 0} empty="no agents yet.">
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead>name</TableHead>
+              <TableHead>os / arch</TableHead>
+              <TableHead>last seen</TableHead>
+              <TableHead className="text-right">status</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {recent.map((agent) => (
+              <TableRow key={agent.id}>
+                <TableCell>
+                  <Link
+                    to="/agents/$agentId"
+                    params={{ agentId: agent.id }}
+                    className="font-medium hover:underline"
+                  >
+                    {agent.name}
+                  </Link>
+                </TableCell>
+                <TableCell className="text-muted-foreground">
+                  {agent.facts?.os && agent.facts?.arch
+                    ? `${agent.facts.os} / ${agent.facts.arch}`
+                    : '-'}
+                </TableCell>
+                <TableCell className="text-muted-foreground">
+                  <DateTooltip date={agent.last_seen} />
+                </TableCell>
+                <TableCell className="text-right">
+                  <StatusBadge status={agent.status} />
+                </TableCell>
               </TableRow>
-            </TableHeader>
-            <TableBody>
-              {recent.map((agent) => (
-                <TableRow key={agent.id}>
-                  <TableCell className="px-6">
-                    <Link
-                      to="/agents/$agentId"
-                      params={{ agentId: agent.id }}
-                      className="font-medium hover:underline"
-                    >
-                      {agent.name}
-                    </Link>
-                  </TableCell>
-                  <TableCell className="px-6 text-muted-foreground">
-                    {agent.facts?.os && agent.facts?.arch
-                      ? `${agent.facts.os} / ${agent.facts.arch}`
-                      : '-'}
-                  </TableCell>
-                  <TableCell className="px-6 text-muted-foreground">
-                    <DateTooltip date={agent.last_seen} />
-                  </TableCell>
-                  <TableCell className="px-6 text-right">
-                    <StatusBadge status={agent.status} />
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+            ))}
+          </TableBody>
+        </Table>
+      </SectionCard>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <RecentRuns />
@@ -678,6 +762,6 @@ export function View() {
       </div>
 
       <EventsFeed />
-    </div>
+    </Page>
   )
 }

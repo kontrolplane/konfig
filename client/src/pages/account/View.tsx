@@ -4,15 +4,19 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
+import { Check } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { User } from '@/lib/api/types'
 import { useAuth } from '@/lib/auth'
 import { userQuery, userKeys } from '@/lib/queries/user'
 import { fileToAvatarDataUrl, readableTextColor } from '@/lib/image'
+import { cn } from '@/lib/utils'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Skeleton } from '@/components/ui/skeleton'
+import { RoleBadge } from '@/components/RoleBadge'
 import { SettingsSection } from '@/components/SettingsSection'
 
 const profileSchema = z.object({
@@ -21,12 +25,19 @@ const profileSchema = z.object({
 })
 type ProfileValues = z.infer<typeof profileSchema>
 
+// These hex values are the choice itself (the operator is picking the literal
+// colour behind their initials), so they are inline rather than themed tokens.
+const BACKGROUNDS = [
+  { value: '#000000', label: 'black' },
+  { value: '#ffffff', label: 'white' },
+] as const
+
 export function View() {
   const { account, refresh } = useAuth()
   const queryClient = useQueryClient()
   const fileInput = useRef<HTMLInputElement>(null)
 
-  const { data: user } = useQuery(userQuery())
+  const { data: user, isPending, isError } = useQuery(userQuery())
 
   const form = useForm<ProfileValues>({
     resolver: zodResolver(profileSchema),
@@ -85,6 +96,10 @@ export function View() {
     .slice(0, 2)
     .toUpperCase()
   const memberSince = user ? new Date(user.created_at).toLocaleDateString() : ''
+  // Both picture mutations write the same avatar, so one line reports whichever
+  // failed: a silently unchanged swatch reads as the console ignoring the click.
+  const pictureError = updateAvatar.error ?? updateColor.error
+  const role = user?.role ?? account?.role
 
   return (
     <div className="space-y-6">
@@ -94,22 +109,24 @@ export function View() {
         title="picture"
         description="upload a square image, or pick a black or white background for your initials."
       >
-        <div className="flex items-center gap-5">
+        <div className="flex flex-wrap items-center gap-5">
           <Avatar
             className="size-20 shrink-0 rounded-lg"
             style={color ? { backgroundColor: color } : undefined}
           >
             <AvatarImage src={user?.avatar || undefined} alt="" />
             <AvatarFallback
-              className={`rounded-lg text-lg${color ? ' border border-border' : ''}`}
-              style={color ? { backgroundColor: color, color: readableTextColor(color) } : undefined}
+              className={cn('rounded-lg text-lg', color && 'border border-border')}
+              style={
+                color ? { backgroundColor: color, color: readableTextColor(color) } : undefined
+              }
             >
               {initials}
             </AvatarFallback>
           </Avatar>
 
           <div className="space-y-4">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 ref={fileInput}
                 type="file"
@@ -124,7 +141,7 @@ export function View() {
                 disabled={updateAvatar.isPending}
                 onClick={() => fileInput.current?.click()}
               >
-                change
+                change<span className="sr-only"> picture</span>
               </Button>
               {user?.avatar && (
                 <Button
@@ -134,30 +151,45 @@ export function View() {
                   disabled={updateAvatar.isPending}
                   onClick={() => updateAvatar.mutate('')}
                 >
-                  remove
+                  remove<span className="sr-only"> picture</span>
                 </Button>
               )}
             </div>
 
             <div className="space-y-2">
-              <span className="block text-xs text-muted-foreground">background</span>
-              <div className="flex items-center gap-2">
-                {(['#000000', '#ffffff'] as const).map((swatch) => (
-                  <button
-                    key={swatch}
-                    type="button"
-                    aria-label={swatch === '#000000' ? 'black' : 'white'}
-                    disabled={updateColor.isPending}
-                    onClick={() => {
-                      setColor(swatch)
-                      updateColor.mutate(swatch)
-                    }}
-                    style={{ backgroundColor: swatch }}
-                    className={`size-7 rounded-full border border-border ${
-                      color === swatch ? 'ring-2 ring-ring ring-offset-2 ring-offset-background' : ''
-                    }`}
-                  />
-                ))}
+              <span id="avatar-background" className="block text-xs text-muted-foreground">
+                background
+              </span>
+              <div
+                role="group"
+                aria-labelledby="avatar-background"
+                className="flex flex-wrap items-center gap-2"
+              >
+                {BACKGROUNDS.map(({ value, label }) => {
+                  const selected = color === value
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-label={label}
+                      aria-pressed={selected}
+                      disabled={updateColor.isPending}
+                      onClick={() => {
+                        setColor(value)
+                        updateColor.mutate(value)
+                      }}
+                      style={{ backgroundColor: value, color: readableTextColor(value) }}
+                      className={cn(
+                        'flex size-7 items-center justify-center rounded-full border border-border outline-none ring-offset-2 ring-offset-background transition-all focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50',
+                        selected && 'ring-2 ring-ring',
+                      )}
+                    >
+                      {/* A colour swatch cannot signal "chosen" with colour, so the
+                          tick carries the state for anyone not seeing the ring. */}
+                      {selected && <Check aria-hidden className="size-3.5" />}
+                    </button>
+                  )
+                })}
                 {color && (
                   <Button
                     type="button"
@@ -170,13 +202,22 @@ export function View() {
                       updateColor.mutate('')
                     }}
                   >
-                    reset
+                    reset<span className="sr-only"> background</span>
                   </Button>
                 )}
               </div>
             </div>
           </div>
         </div>
+
+        {pictureError && (
+          <p
+            role="alert"
+            className="mt-4 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
+          >
+            {pictureError instanceof Error ? pictureError.message : 'could not update your picture'}
+          </p>
+        )}
       </SettingsSection>
 
       <form onSubmit={form.handleSubmit((values) => updateProfile.mutate(values))}>
@@ -195,7 +236,10 @@ export function View() {
           }
         >
           {updateProfile.isError && (
-            <p className="mb-4 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            <p
+              role="alert"
+              className="mb-4 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            >
               {updateProfile.error instanceof Error ? updateProfile.error.message : 'update failed'}
             </p>
           )}
@@ -213,22 +257,44 @@ export function View() {
       </form>
 
       <SettingsSection title="details" description="read-only details from your github identity.">
+        {/* A failed fetch is not a blank identity: without this the rows below
+            would read as though github returned nothing for this account. */}
+        {isError && (
+          <p className="mb-4 text-sm text-muted-foreground">
+            could not load your details. the request to the controlplane failed; reload to try
+            again.
+          </p>
+        )}
         <dl className="space-y-3 text-sm">
           <div className="flex justify-between gap-4">
             <dt className="text-muted-foreground">email</dt>
-            <dd>{user?.email ?? account?.email}</dd>
+            <dd className="min-w-0 truncate">{user?.email ?? account?.email}</dd>
           </div>
           <div className="flex justify-between gap-4">
             <dt className="text-muted-foreground">organisation</dt>
-            <dd className="truncate font-mono text-xs">{account?.organisation_id}</dd>
+            <dd className="min-w-0 truncate font-mono text-xs">{account?.organisation_id}</dd>
           </div>
+          {role && (
+            <div className="flex items-center justify-between gap-4">
+              <dt className="text-muted-foreground">role</dt>
+              <dd>
+                <RoleBadge role={role} />
+              </dd>
+            </div>
+          )}
           <div className="flex justify-between gap-4">
             <dt className="text-muted-foreground">provider</dt>
-            <dd>{user?.provider}</dd>
+            <dd>{isPending ? <Skeleton className="h-4 w-16" /> : user?.provider}</dd>
           </div>
           <div className="flex justify-between gap-4">
             <dt className="text-muted-foreground">member since</dt>
-            <dd>{memberSince}</dd>
+            <dd>
+              {isPending ? (
+                <Skeleton className="h-4 w-24" />
+              ) : (
+                user && <time dateTime={user.created_at}>{memberSince}</time>
+              )}
+            </dd>
           </div>
         </dl>
       </SettingsSection>

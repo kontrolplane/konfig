@@ -10,7 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 // Shared building blocks for the config detail pages (modules, profiles, values,
 // reactors, orchestrations, schedules). They mirror the agent detail pages: a
 // back link, a title row carrying the entity's badges, a one-line meta strip
-// instead of a band of stat cards, and a wide two-column body — so the whole
+// instead of a band of stat cards, and a wide two-column body, so the whole
 // console reads the same way and every page uses the full content width.
 
 // The page chrome: back link, title row, meta strip, then the body.
@@ -108,16 +108,44 @@ export function DetailSection({
   )
 }
 
-// A divided key/value card — pass DetailRows as children.
-export function DetailCard({ children, className }: { children: ReactNode; className?: string }) {
-  return <Card className={cn('gap-0 divide-y divide-border p-0', className)}>{children}</Card>
+// A divided key/value card. Pass DetailRows as children.
+//
+// The `dl` lives inside the Card rather than on it because DetailRow emits
+// `dt`/`dd`, and those are only valid with a `dl` ancestor: without this every
+// detail page in the console rendered orphaned definition terms, so the
+// label/value pairing that is the whole point of these cards was invisible to
+// assistive tech. HTML5 permits a `div` between `dl` and its `dt`/`dd`, which is
+// exactly what DetailRow's row wrapper is, so no other markup has to change.
+//
+// `listClassName` replaces the divider default for the callers that lay their
+// rows out on a shared key column instead (a subgrid, so a long parameter name
+// and its default can both wrap). They previously supplied their own nested
+// `dl`, which would now be a `dl` inside a `dl`.
+export function DetailCard({
+  children,
+  className,
+  listClassName,
+}: {
+  children: ReactNode
+  className?: string
+  listClassName?: string
+}) {
+  return (
+    <Card className={cn('gap-0 p-0', className)}>
+      <dl className={listClassName ?? 'divide-y divide-border'}>{children}</dl>
+    </Card>
+  )
 }
 
 // One label/value row inside a DetailCard.
 export function DetailRow({ label, children }: { label: ReactNode; children: ReactNode }) {
   return (
     <div className="flex items-baseline justify-between gap-4 px-4 py-2.5 text-sm">
-      <dt className="shrink-0 text-muted-foreground">{label}</dt>
+      {/* min-w-0 rather than shrink-0: a long fact name (a templated path, a
+          fully-qualified module) was pinned to max-content and then clipped by
+          the Card's overflow, so the label an operator needed was the part that
+          disappeared. It wraps now, and the value keeps its own min-w-0. */}
+      <dt className="min-w-0 break-words text-muted-foreground">{label}</dt>
       <dd className="min-w-0 break-words text-right font-medium">{children}</dd>
     </div>
   )

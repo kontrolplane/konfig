@@ -4,7 +4,9 @@ import type { FleetEvent, Task } from '@/lib/api/types'
 // has to decide whether a run is worth an operator's attention.
 //
 // cmd/agent/state.go emits one of three shapes for a run that did not error:
-//   - "summary: N changed, M failed, K unchanged" ahead of the per-resource lines
+//   - "summary: N changed, M failed, K skipped, L unchanged" ahead of the
+//     per-resource lines (reports written before skipped was counted separately
+//     carry three counts, and task history still holds them)
 //   - "no-op: desired state unchanged since last converge (fast path)" when the
 //     dispatched state hashes equal to the last clean converge, so the check pass
 //     is skipped entirely
@@ -15,10 +17,18 @@ import type { FleetEvent, Task } from '@/lib/api/types'
 export interface ConvergeSummaryCounts {
   changed: number
   failed: number
+  // A resource whose requisite failed or was itself skipped. Absent from reports
+  // older than the agent that counts it separately, where a skip was filed as a
+  // failure; zero is the honest reading of those, since the failure count already
+  // includes them.
+  skipped: number
   unchanged: number
 }
 
-const SUMMARY = /(\d+)\s+changed,\s+(\d+)\s+failed,\s+(\d+)\s+unchanged/i
+// The skipped group is optional so a report from an older agent still parses:
+// dropping to "no summary at all" would make every historical converge unreadable
+// in the console rather than just less detailed.
+const SUMMARY = /(\d+)\s+changed,\s+(\d+)\s+failed,(?:\s+(\d+)\s+skipped,)?\s+(\d+)\s+unchanged/i
 
 // The counts off a report's summary line, wherever it sits: a partial converge
 // can open with a note line instead. Undefined when the report has no summary
@@ -26,12 +36,17 @@ const SUMMARY = /(\d+)\s+changed,\s+(\d+)\s+failed,\s+(\d+)\s+unchanged/i
 export function parseConvergeSummary(body: string): ConvergeSummaryCounts | undefined {
   const match = body.match(SUMMARY)
   if (!match) return undefined
-  return { changed: Number(match[1]), failed: Number(match[2]), unchanged: Number(match[3]) }
+  return {
+    changed: Number(match[1]),
+    failed: Number(match[2]),
+    skipped: match[3] === undefined ? 0 : Number(match[3]),
+    unchanged: Number(match[4]),
+  }
 }
 
 // A converge that touched nothing: nothing changed, and nothing failed or was
 // skipped, so the host already matched its desired state. On a steady fleet these
-// are almost all of the traffic — one per agent per interval, forever — and they
+// are almost all of the traffic (one per agent per interval, forever) and they
 // are what the "hide no-ops" filters drop so the real events stay visible.
 //
 // `failed` is separate from the body because a task or event carries its own
@@ -51,7 +66,7 @@ export function isNoopConverge(body: string, failed = false): boolean {
 
   // No summary line, so the only quiet shapes left are the fast-path no-op and a
   // beacons-only report. Anything else is a command's output, or a shape this
-  // does not know yet — either way, not something to hide.
+  // does not know yet. Either way, not something to hide.
   return /^no-op\b/i.test(trimmed) || /^beacons:\s*\d+\s+configured$/i.test(trimmed)
 }
 

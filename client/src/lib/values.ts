@@ -30,7 +30,7 @@ export interface KeyClash {
   agents: Agent[]
   // Whether the other set wins on those agents.
   wins: boolean
-  // A tie on priority, decided by name — worth spelling out.
+  // A tie on priority, decided by name, worth spelling out.
   tie: boolean
 }
 

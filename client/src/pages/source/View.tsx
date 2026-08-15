@@ -66,24 +66,42 @@ function Inventory() {
   const { data: schedules } = useQuery(schedulesQuery())
 
   return (
-    <Card className="gap-0 divide-y divide-border p-0">
-      <InventoryRow to="/profiles" label="profiles" count={profiles?.length} icon={Layers} />
-      <InventoryRow to="/values" label="values" count={values?.length} icon={Braces} />
-      <InventoryRow to="/modules" label="modules" count={modules?.length} icon={Package} />
-      <InventoryRow to="/files" label="files" count={files?.length} icon={FileBracesCorner} />
-      <InventoryRow to="/automation" label="reactors" count={reactors?.length} icon={Zap} />
-      <InventoryRow
-        to="/automation/orchestrations"
-        label="orchestrations"
-        count={orchestrations?.length}
-        icon={Workflow}
-      />
-      <InventoryRow
-        to="/automation/schedules"
-        label="schedules"
-        count={schedules?.length}
-        icon={CalendarClock}
-      />
+    <Card className="gap-0 p-0">
+      {/* A real list, so a screen reader announces how many kinds of thing the
+          repo produced before the operator walks them. */}
+      <ul className="divide-y divide-border">
+        <li>
+          <InventoryRow to="/profiles" label="profiles" count={profiles?.length} icon={Layers} />
+        </li>
+        <li>
+          <InventoryRow to="/values" label="values" count={values?.length} icon={Braces} />
+        </li>
+        <li>
+          <InventoryRow to="/modules" label="modules" count={modules?.length} icon={Package} />
+        </li>
+        <li>
+          <InventoryRow to="/files" label="files" count={files?.length} icon={FileBracesCorner} />
+        </li>
+        <li>
+          <InventoryRow to="/automation" label="reactors" count={reactors?.length} icon={Zap} />
+        </li>
+        <li>
+          <InventoryRow
+            to="/automation/orchestrations"
+            label="orchestrations"
+            count={orchestrations?.length}
+            icon={Workflow}
+          />
+        </li>
+        <li>
+          <InventoryRow
+            to="/automation/schedules"
+            label="schedules"
+            count={schedules?.length}
+            icon={CalendarClock}
+          />
+        </li>
+      </ul>
     </Card>
   )
 }
@@ -98,7 +116,7 @@ export function View() {
   const manager = isManager(account?.role)
   const queryClient = useQueryClient()
 
-  const { data: gitSource, isPending } = useQuery(gitSourceQuery())
+  const { data: gitSource, isPending, isError } = useQuery(gitSourceQuery())
 
   const [repo, setRepo] = useState('')
   const [branch, setBranch] = useState('')
@@ -168,8 +186,9 @@ export function View() {
               variant="outline"
               onClick={() => syncGit.mutate()}
               disabled={syncGit.isPending}
+              aria-busy={syncGit.isPending}
             >
-              <RefreshCw className={syncGit.isPending ? 'animate-spin' : ''} />
+              <RefreshCw aria-hidden className={syncGit.isPending ? 'animate-spin' : ''} />
               {syncGit.isPending ? 'syncing' : 'sync now'}
             </Button>
             <ConfirmDialog
@@ -202,6 +221,23 @@ export function View() {
           <Skeleton className="h-52" />
           <Skeleton className="h-64" />
         </div>
+      </div>
+    )
+  }
+
+  // A failed fetch is not an unlinked repository: showing the connect form here
+  // would tell the operator their source is gone and invite them to re-enter it
+  // while the controlplane is simply unreachable.
+  if (isError) {
+    return (
+      <div>
+        {header}
+        <Card className="flex flex-col items-center gap-2 py-16 text-center">
+          <p className="font-medium">could not load the git source</p>
+          <p className="text-sm text-muted-foreground">
+            the request to the controlplane failed; reload to try again.
+          </p>
+        </Card>
       </div>
     )
   }
@@ -292,7 +328,10 @@ export function View() {
             <p className="flex items-center gap-2 text-sm font-medium text-destructive">
               <AlertTriangle aria-hidden className="size-4 shrink-0" /> last sync failed
             </p>
-            <p className="break-words font-mono text-[11px] leading-relaxed text-destructive/90">
+            {/* Git writes its failures over several lines ("remote: …" then
+                "fatal: …"): keep them as written and wrap rather than overflow,
+                because this text is what the operator pastes into a ticket. */}
+            <p className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-destructive/90">
               {gitSource.last_error}
             </p>
             {looksLikeAuthError(gitSource.last_error) && gitSource.github_installation_id === 0 && (
@@ -327,6 +366,8 @@ export function View() {
                 >
                   <code className="break-all text-xs">{gitSource.repo}</code>
                   <ExternalLink aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+                  {/* The icon is the only hint that this leaves the console. */}
+                  <span className="sr-only">opens in a new tab</span>
                 </a>
               ) : (
                 <code className="break-all text-xs">{gitSource.repo}</code>
@@ -346,7 +387,11 @@ export function View() {
             </DetailRow>
             <DetailRow label="commit">
               {gitSource.last_sha ? (
-                <code className="text-xs font-normal">{gitSource.last_sha.slice(0, 7)}</code>
+                // Abbreviated to stay on one line, with the full 40 characters
+                // on hover: an operator comparing against the repo needs it.
+                <code className="text-xs font-normal" title={gitSource.last_sha}>
+                  {gitSource.last_sha.slice(0, 7)}
+                </code>
               ) : (
                 <span className="font-normal text-muted-foreground">—</span>
               )}

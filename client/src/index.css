@@ -63,6 +63,15 @@
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
+  /* Outcome colours. The palette is otherwise monochrome plus --destructive,
+     which left every "converged clean" / "drifting" / "running" state reaching
+     for a raw green-600 or amber-500 and hand-writing its own dark variant. A
+     fleet tool's whole job is reporting outcomes, so those three deserve tokens:
+     healthy, needs-attention, and in-flight. Chroma is kept near --destructive's
+     so a row of badges reads as one family rather than a traffic light. */
+  --success: oklch(0.596 0.145 163.225);
+  --warning: oklch(0.681 0.162 75.834);
+  --info: oklch(0.588 0.166 254.624);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
@@ -98,6 +107,12 @@
   --accent: oklch(0.269 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
+  /* Lightened the same way --destructive is on dark, so a badge tinted at /10
+     over a dark card keeps its text readable without each call site writing its
+     own `dark:` override - which is exactly what the palette values did. */
+  --success: oklch(0.723 0.158 163.225);
+  --warning: oklch(0.795 0.162 75.834);
+  --info: oklch(0.707 0.161 254.624);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.556 0 0);
@@ -137,6 +152,9 @@
   --color-input: var(--input);
   --color-border: var(--border);
   --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);

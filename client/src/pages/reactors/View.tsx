@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Zap } from 'lucide-react'
+import type { Reactor } from '@/lib/api/types'
 import { reactorsQuery } from '@/lib/queries/reactors'
-import { reactorPattern, reactorTarget } from '@/lib/reactor'
+import { actsOnNoAgent, reactorPattern, reactorTarget } from '@/lib/reactor'
 import { DateTooltip } from '@/components/DateTooltip'
 import {
   ListCard,
@@ -25,11 +26,52 @@ import {
   TableRow,
 } from '@/components/ui/table'
 
-const COLUMNS = 6
+const COLUMNS = 5
+
+// The pattern as the two fields it really is. An unset side is a wildcard, and
+// in a column an operator scans it should say so in words rather than in
+// konfig's "*": the same wording the reactor detail page gives its category and
+// event rows. reactorPattern stays the form the search box matches, so a "*.*"
+// query still finds the rule.
+function Pattern({ reactor }: { reactor: Reactor }) {
+  return (
+    <code className="text-xs">
+      {reactor.category || <span className="text-muted-foreground">any</span>}
+      <span className="text-muted-foreground/50">.</span>
+      {reactor.event || <span className="text-muted-foreground">any</span>}
+    </code>
+  )
+}
+
+// What firing means, as the row's second half: the action, then what it lands
+// on. Together with the pattern the row reads as the rule does ("on this event,
+// do this") instead of leaving an operator to join four columns in their head.
+function Effect({ reactor }: { reactor: Reactor }) {
+  const target = reactorTarget(reactor)
+
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <Badge variant="secondary" className="shrink-0">
+        {reactor.action}
+      </Badge>
+      {target ? (
+        <code className="min-w-0 truncate text-xs text-muted-foreground" title={target}>
+          {target}
+        </code>
+      ) : (
+        // A converge names no target of its own: it re-applies the desired state
+        // of whichever agent the matched event came from.
+        <span className="min-w-0 truncate text-xs text-muted-foreground">
+          {actsOnNoAgent(reactor) ? 'no agent to act on' : "the event's agent"}
+        </span>
+      )}
+    </span>
+  )
+}
 
 export function View() {
   const [search, setSearch] = useState('')
-  const { data: reactors, isLoading } = useQuery(reactorsQuery())
+  const { data: reactors, isLoading, isError } = useQuery(reactorsQuery())
 
   const query = search.trim().toLowerCase()
   const all = reactors ?? []
@@ -52,22 +94,40 @@ export function View() {
           <TableHeader>
             <TableRow className="border-b border-border hover:bg-transparent">
               <TableHead>name</TableHead>
-              <TableHead>on</TableHead>
-              <TableHead>action</TableHead>
-              <TableHead>target</TableHead>
+              {/* Named for how the rule reads rather than for the fields it
+                  stores: "on"/"action"/"target" made an operator reassemble the
+                  sentence the reactor already is. */}
+              <TableHead>when this event</TableHead>
+              <TableHead>do this</TableHead>
               <TableHead>updated</TableHead>
-              <TableHead className="w-10" />
+              {/* The chevron column is an affordance, not data, so it stays out
+                  of the header row a screen reader announces. */}
+              <TableHead aria-hidden className="w-10" />
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading && <ListLoading colSpan={COLUMNS} />}
 
-            {!isLoading && all.length === 0 && (
+            {/* A failed fetch is not an empty rule set: "no reactors yet" would
+                send an operator to their konfig.hcl instead of to the
+                controlplane they cannot reach. */}
+            {!isLoading && isError && (
+              <TableRow className="hover:bg-transparent">
+                <TableCell
+                  colSpan={COLUMNS}
+                  className="whitespace-normal py-10 text-center text-sm text-muted-foreground"
+                >
+                  reactors could not be loaded; the request to the controlplane failed.
+                </TableCell>
+              </TableRow>
+            )}
+
+            {!isLoading && !isError && all.length === 0 && (
               <ListEmpty
                 colSpan={COLUMNS}
                 icon={Zap}
                 title="no reactors yet"
-                hint="declare reactors in your config repo's konfig.hcl; the controlplane syncs them here."
+                hint="a reactor turns a fleet event into an action. declare one as a reactor block in your config repo's konfig.hcl; the controlplane syncs it here."
               />
             )}
 
@@ -85,17 +145,10 @@ export function View() {
                   {reactor.name}
                 </RowName>
                 <TableCell>
-                  <code className="text-xs text-muted-foreground">{reactorPattern(reactor)}</code>
-                </TableCell>
-                <TableCell>
-                  <Badge variant="secondary">{reactor.action}</Badge>
+                  <Pattern reactor={reactor} />
                 </TableCell>
                 <RowFill>
-                  {reactorTarget(reactor) ? (
-                    <code className="text-xs text-muted-foreground">{reactorTarget(reactor)}</code>
-                  ) : (
-                    <span className="text-xs text-muted-foreground">matching agents</span>
-                  )}
+                  <Effect reactor={reactor} />
                 </RowFill>
                 <TableCell className="text-muted-foreground">
                   <DateTooltip date={reactor.updated_at} />

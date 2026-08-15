@@ -8,37 +8,46 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { getTheme, setTheme, type Theme } from '@/lib/theme'
+import { PageHeader } from '@/components/PageHeader'
 import { SettingsSection } from '@/components/SettingsSection'
+
+const THEMES: Theme[] = ['light', 'dark', 'system']
+
+// The Select hands back a bare string; match it against the themes we offer so
+// the preference stays typed without asserting. 'dark' is the app-wide default.
+function toTheme(value: string): Theme {
+  return THEMES.find((t) => t === value) ?? 'dark'
+}
 
 export function View() {
   const [theme, setThemeState] = useState<Theme>(getTheme())
 
   function onThemeChange(value: string) {
-    const next = value as Theme
+    const next = toTheme(value)
     setThemeState(next)
     setTheme(next)
   }
 
   return (
     <div className="space-y-6">
-      <p className="text-[13px] text-muted-foreground">
-        manage how the konfig console looks and behaves.
-      </p>
+      <PageHeader title="settings" description="manage how the konfig console looks and behaves." />
 
       <SettingsSection
         title="appearance"
         description="theme applies immediately and is saved to this browser."
       >
         <div className="flex items-center justify-between gap-4">
-          <Label>theme</Label>
+          <Label htmlFor="theme">theme</Label>
           <Select value={theme} onValueChange={onThemeChange}>
-            <SelectTrigger className="w-40">
+            <SelectTrigger id="theme" className="w-40">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="light">light</SelectItem>
-              <SelectItem value="dark">dark</SelectItem>
-              <SelectItem value="system">system</SelectItem>
+              {THEMES.map((option) => (
+                <SelectItem key={option} value={option}>
+                  {option}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>

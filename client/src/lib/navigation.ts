@@ -1,6 +1,6 @@
 // Where a route sits in the console, as the trail shown in the header and the
 // browser's own title. One map so the two never disagree, and so every page has
-// both — a page that names itself only in its heading is hard to find again in a
+// both: a page that names itself only in its heading is hard to find again in a
 // tab strip or a history list.
 //
 // Detail routes carry their section's trail, not the entity: the entity's name

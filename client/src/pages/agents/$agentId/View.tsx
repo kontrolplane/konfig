@@ -1,16 +1,18 @@
-import type { ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { Copy } from 'lucide-react'
+import { Activity, ChevronRight, Clock, Copy, Cpu, MemoryStick, RefreshCw } from 'lucide-react'
 import { copyToClipboard } from '@/lib/utils'
 import { convergeSummaryQuery } from '@/lib/queries/agents'
 import { agentProfilesQuery } from '@/lib/queries/profiles'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
 import { ConvergeCounts } from '@/components/ConvergeCounts'
 import { DateTooltip } from '@/components/DateTooltip'
-import { StatusBadge } from '@/components/StatusBadge'
+import { DetailCard, DetailEmpty, DetailRow, DetailSection } from '@/components/Detail'
 import { KeyValueGrid } from '@/components/KeyValueGrid'
+import { Stat } from '@/components/Stat'
+import { StatusBadge } from '@/components/StatusBadge'
 import { useAgent, useAgentId } from './agent'
 
 // The built-in facts the agent always reports. hostname/ip read as identity; the
@@ -30,48 +32,28 @@ const SYSTEM_FACTS = [
 ]
 const BUILT_IN_FACTS = new Set([...IDENTITY_FACTS, ...SYSTEM_FACTS])
 
-// A titled group of related information.
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="space-y-3">
-      <h2 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-        {title}
-      </h2>
-      {children}
-    </section>
-  )
-}
-
-// One label/value row inside a divided card (identity, configuration).
-function Row({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex items-center justify-between gap-4 px-4 py-2.5 text-sm">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="text-right font-medium">{children}</dd>
-    </div>
-  )
-}
-
-// One cell of the liveness band. The cells share a single connected surface split
-// by a hairline grid, so the row reads as one instrument panel.
-function Cell({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1.5 bg-card px-5 py-4">
-      <div className="text-[11px] uppercase tracking-wider text-muted-foreground">{label}</div>
-      <div className="text-sm font-medium">{children}</div>
-    </div>
-  )
-}
-
 export function View() {
   const agentId = useAgentId()
   const { data: agent } = useAgent()
-  const { data: profiles } = useQuery(agentProfilesQuery(agentId))
-  const { data: summaries } = useQuery(convergeSummaryQuery())
+  const {
+    data: profiles,
+    isLoading: profilesLoading,
+    isError: profilesFailed,
+  } = useQuery(agentProfilesQuery(agentId))
+  const { data: summaries, isError: summariesFailed } = useQuery(convergeSummaryQuery())
   if (!agent) return null
 
   const summary = summaries?.[agentId]
   const facts = agent.facts ?? {}
+
+  // A failed summary fetch must not fall through to "not converged": that is a
+  // real fleet state, and an operator would go hunting drift on the host instead
+  // of an unreachable controlplane.
+  const converge = summariesFailed ? (
+    <span className="text-xs text-muted-foreground">convergence unavailable</span>
+  ) : (
+    <ConvergeCounts summary={summary} />
+  )
 
   // System facts, resolved to friendly labels and combined where it reads better
   // (os/arch, distro + version). Only the ones the agent actually reported show.
@@ -99,107 +81,137 @@ export function View() {
 
   return (
     <div className="space-y-6">
-      {/* Glance band: liveness, convergence, and capacity. The auto-fit grid
-          fills cleanly whether memory (linux-only) is present or not. */}
+      {/* Glance band: liveness, convergence, and capacity. One card outline wraps a
+          hairline grid (gap-px over bg-border) so the cells read as one instrument
+          panel rather than floating tiles, and the auto-fit columns fill cleanly
+          whether memory (linux-only) is present or not. */}
       <Card className="overflow-hidden p-0">
         <div className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-px bg-border">
-          <Cell label="status">
-            <StatusBadge status={agent.status} />
-          </Cell>
+          <Stat
+            size="compact"
+            label="status"
+            value={<StatusBadge status={agent.status} />}
+            icon={<Activity aria-hidden className="size-4" />}
+          />
           {facts.cpus && (
-            <Cell label="cpus">
-              <span className="font-mono">{facts.cpus}</span>
-            </Cell>
+            <Stat
+              size="compact"
+              label="cpus"
+              value={facts.cpus}
+              icon={<Cpu aria-hidden className="size-4" />}
+            />
           )}
           {facts.memory && (
-            <Cell label="memory">
-              <span className="font-mono">{facts.memory}</span>
-            </Cell>
+            <Stat
+              size="compact"
+              label="memory"
+              value={facts.memory}
+              icon={<MemoryStick aria-hidden className="size-4" />}
+            />
           )}
-          <Cell label="last seen">
-            <span className="font-normal">
-              <DateTooltip date={agent.last_seen} />
-            </span>
-          </Cell>
-          <Cell label="converge">
-            <ConvergeCounts summary={summary} className="font-normal" />
-          </Cell>
+          <Stat
+            size="compact"
+            label="last seen"
+            value={<DateTooltip date={agent.last_seen} />}
+            icon={<Clock aria-hidden className="size-4" />}
+          />
+          <Stat
+            size="compact"
+            label="converge"
+            value={converge}
+            icon={<RefreshCw aria-hidden className="size-4" />}
+          />
         </div>
       </Card>
 
       {/* Who this agent is, and what configuration applies to it. */}
       <div className="grid items-start gap-6 lg:grid-cols-2">
-        <Section title="identity">
-          <Card className="gap-0 divide-y divide-border p-0">
-            <Row label="agent id">
+        <DetailSection label="identity">
+          <DetailCard>
+            <DetailRow label="agent id">
               <button
+                type="button"
+                title="copy agent id"
                 onClick={() => copyToClipboard(agent.id, 'agent id copied')}
-                className="inline-flex items-center gap-1.5 text-muted-foreground hover:text-foreground"
+                className="inline-flex max-w-full items-center gap-1.5 text-muted-foreground hover:text-foreground"
               >
-                <code className="text-[13px]">{agent.id}</code>
-                <Copy className="size-3 shrink-0" />
+                <code className="break-all text-[13px]">{agent.id}</code>
+                <Copy aria-hidden className="size-3 shrink-0" />
               </button>
-            </Row>
+            </DetailRow>
             {facts.hostname && (
-              <Row label="hostname">
-                <span className="font-mono text-[13px]">{facts.hostname}</span>
-              </Row>
+              <DetailRow label="hostname">
+                <span className="break-all font-mono text-[13px]">{facts.hostname}</span>
+              </DetailRow>
             )}
+            {/* An agent can report several addresses as one comma-separated fact,
+                  so this value has to be free to wrap rather than widen the card. */}
             {facts.ip && (
-              <Row label="ip address">
-                <span className="font-mono text-[13px]">{facts.ip}</span>
-              </Row>
+              <DetailRow label="ip address">
+                <span className="break-all font-mono text-[13px]">{facts.ip}</span>
+              </DetailRow>
             )}
-          </Card>
-        </Section>
+          </DetailCard>
+        </DetailSection>
 
-        <Section title="configuration">
-          <Card className="gap-0 divide-y divide-border p-0">
-            <Row label="convergence">
-              <ConvergeCounts summary={summary} className="justify-end font-normal" />
-            </Row>
-            {profiles && profiles.length > 0 ? (
+        <DetailSection label="configuration">
+          <DetailCard>
+            <DetailRow label="convergence">
+              <div className="flex justify-end">{converge}</div>
+            </DetailRow>
+            {profilesLoading ? (
+              <div className="space-y-2 px-4 py-3">
+                <Skeleton className="h-5 w-40" />
+                <Skeleton className="h-5 w-28" />
+              </div>
+            ) : profilesFailed ? (
+              <p className="px-4 py-3 text-sm text-muted-foreground">
+                could not load the profiles for this agent; the request to the controlplane failed.
+              </p>
+            ) : profiles && profiles.length > 0 ? (
               profiles.map((p) => (
                 <Link
                   key={p.id}
                   to="/profiles/$profileId"
                   params={{ profileId: p.id }}
-                  className="flex items-center justify-between gap-4 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  className="group flex items-center gap-3 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
-                  <span className="min-w-0 truncate font-medium">{p.name}</span>
-                  <Badge variant="secondary">priority {p.priority}</Badge>
+                  <span className="min-w-0 flex-1 truncate font-medium">{p.name}</span>
+                  <Badge variant="secondary" className="shrink-0 font-normal tabular-nums">
+                    priority {p.priority}
+                  </Badge>
+                  <ChevronRight
+                    aria-hidden
+                    className="size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground"
+                  />
                 </Link>
               ))
             ) : (
               <div className="space-y-1 px-4 py-3">
-                <div className="text-sm text-muted-foreground">
-                  no profiles apply to this agent.
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  an agent only receives profiles if it enrolled with its organisation's agent
+                <p className="text-sm text-muted-foreground">no profiles apply to this agent.</p>
+                <p className="text-xs text-muted-foreground">
+                  an agent only receives profiles if it enrolled with its organisation&apos;s agent
                   token; a dev/global token leaves it outside any organisation.
-                </div>
+                </p>
               </div>
             )}
-          </Card>
-        </Section>
+          </DetailCard>
+        </DetailSection>
       </div>
 
       {/* The host's system, then any operator-defined facts. */}
-      <Section title="system">
+      <DetailSection label="system">
         {systemFacts.length > 0 ? (
           <KeyValueGrid entries={systemFacts} />
         ) : (
-          <Card className="px-4 py-3 text-sm text-muted-foreground">
-            no system facts reported yet.
-          </Card>
+          <DetailEmpty>no system facts reported yet.</DetailEmpty>
         )}
-      </Section>
+      </DetailSection>
 
       {customFacts.length > 0 && (
-        <Section title="custom facts">
+        <DetailSection label="custom facts">
           <KeyValueGrid entries={customFacts} />
-        </Section>
+        </DetailSection>
       )}
     </div>
   )

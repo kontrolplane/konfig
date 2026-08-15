@@ -7,6 +7,7 @@ import { agentsQuery } from '@/lib/queries/agents'
 import { agentsMatching, selectorSummary } from '@/lib/selector'
 import { includeIssues } from '@/lib/profiles'
 import { PageHeader } from '@/components/PageHeader'
+import { ConfigFlow } from '@/components/ConfigFlow'
 import { DateTooltip } from '@/components/DateTooltip'
 import {
   ListCard,
@@ -19,6 +20,7 @@ import {
   RowLink,
   RowName,
 } from '@/components/List'
+import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   Table,
@@ -37,7 +39,7 @@ const MODULE_PREVIEW = 2
 
 export function View() {
   const [search, setSearch] = useState('')
-  const { data: profiles, isLoading } = useQuery(profilesQuery())
+  const { data: profiles, isLoading, isError } = useQuery(profilesQuery())
   const { data: modules } = useQuery(modulesQuery())
   // Agent facts turn "agents" from a guess into what applies today; the matcher
   // mirrors pkg/targeting (see lib/selector.ts).
@@ -59,8 +61,13 @@ export function View() {
       <PageHeader
         title="profiles"
         count={all.length}
-        description="config documents targeted at agents by their facts, layered lowest priority first so a later profile wins a resource. managed as code in your git source."
+        description="config documents targeted at agents by their facts, managed as code in your git source."
       />
+
+      {/* Where a profile sits in the model it shares with values and modules.
+          The three are separate pages and one mechanism, so each of them draws
+          the same chain from its own position. */}
+      <ConfigFlow subject="profiles" className="mb-6" />
 
       {all.length > 0 && (
         <ListSearch
@@ -80,13 +87,26 @@ export function View() {
               <TableHead className="text-right">agents</TableHead>
               <TableHead className="text-right">priority</TableHead>
               <TableHead>updated</TableHead>
-              <TableHead className="w-10" />
+              <TableHead aria-hidden className="w-10" />
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading && <ListLoading colSpan={COLUMNS} />}
 
-            {!isLoading && all.length === 0 && (
+            {/* A failed fetch leaves the list empty too, so say so rather than
+                letting the empty state claim the config repo declares nothing. */}
+            {isError && (
+              <TableRow className="hover:bg-transparent">
+                <TableCell
+                  colSpan={COLUMNS}
+                  className="whitespace-normal py-10 text-center text-sm text-muted-foreground"
+                >
+                  profiles could not be loaded; the controlplane request failed.
+                </TableCell>
+              </TableRow>
+            )}
+
+            {!isLoading && !isError && all.length === 0 && (
               <ListEmpty
                 colSpan={COLUMNS}
                 icon={Layers}
@@ -152,12 +172,15 @@ export function View() {
                         {issues > 0 && (
                           <Tooltip>
                             <TooltipTrigger asChild>
-                              <span
+                              <Badge
+                                variant="warning"
                                 tabIndex={0}
-                                className="shrink-0 text-amber-600 dark:text-amber-500"
+                                aria-label={`${issues} include ${issues === 1 ? 'issue' : 'issues'}`}
+                                className="h-4 gap-1 px-1.5 tabular-nums"
                               >
-                                <AlertTriangle className="size-3" />
-                              </span>
+                                <AlertTriangle aria-hidden />
+                                {issues}
+                              </Badge>
                             </TooltipTrigger>
                             <TooltipContent>
                               {issues} include {issues === 1 ? 'issue' : 'issues'}: an unknown

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import type { ComponentType, ReactNode } from 'react'
-import { ArrowUpIcon, InfoIcon, Link2Icon, ShieldCheckIcon } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { ArrowUpIcon, InfoIcon, Link2Icon, ShieldCheckIcon, type LucideIcon } from 'lucide-react'
 import type { AgentStatus } from '@/lib/api/types'
 import { StatusBadge } from '@/components/StatusBadge'
 import { CodeBlock } from '@/components/CodeBlock'
@@ -18,7 +18,7 @@ function Callout({
   variant = 'note',
   children,
 }: {
-  icon?: ComponentType<{ className?: string }>
+  icon?: LucideIcon
   variant?: 'note' | 'security'
   children: ReactNode
 }) {
@@ -31,8 +31,8 @@ function Callout({
           : 'border-border bg-muted/40',
       )}
     >
-      <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-      <div className="text-[13.5px] leading-relaxed text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[12px] [&_code]:text-foreground [&_strong]:font-semibold [&_strong]:text-foreground">
+      <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+      <div className="text-[13px] leading-relaxed text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[12px] [&_code]:text-foreground [&_strong]:font-semibold [&_strong]:text-foreground">
         {children}
       </div>
     </div>
@@ -40,14 +40,16 @@ function Callout({
 }
 
 // One row of the agent status reference: the real status badge beside its
-// meaning, so the docs match exactly what the rest of the app renders.
+// meaning, so the docs match exactly what the rest of the app renders. A
+// term/description pair, so the badge is announced as the label of its meaning
+// rather than as loose text next to it; the rows live in a `dl` below.
 function StatusRow({ status, children }: { status: AgentStatus; children: ReactNode }) {
   return (
     <div className="flex items-baseline gap-3">
-      <span className="w-28 shrink-0">
+      <dt className="w-28 shrink-0">
         <StatusBadge status={status} />
-      </span>
-      <span className="text-[13px] leading-relaxed text-muted-foreground">{children}</span>
+      </dt>
+      <dd className="text-[13px] leading-relaxed text-muted-foreground">{children}</dd>
     </div>
   )
 }
@@ -144,11 +146,13 @@ service "traefik" {
           </li>
           <li>
             <strong>package</strong>: present or absent via the host's package manager
-            (apk/apt/dnf/yum, auto-detected).
+            (apk/apt/dnf/yum, auto-detected), optionally pinned to a <code>version</code> so an
+            out-of-band upgrade is drift.
           </li>
           <li>
             <strong>service</strong>: running or stopped via the host's init system
-            (systemd/openrc/sysv).
+            (systemd/openrc/sysv), plus <code>enabled</code> for boot persistence, converged
+            separately so a hand-disabled unit is drift rather than silence.
           </li>
           <li>
             <strong>command</strong>: the escape hatch: run a command, made idempotent with a{' '}
@@ -192,8 +196,8 @@ user "deploy" {
 
 git "app" {
   repository = "https://github.com/acme/app.git"
-  path = "/opt/app/src"
-  revision = "v1.4.0"   # branch, tag, or sha
+  path       = "/opt/app/src"
+  revision   = "v1.4.0"   # branch, tag, or sha
 }`}
         />
         <CodeBlock
@@ -256,7 +260,7 @@ service "traefik" {
           a requisite names the resource it depends on, as above. quoting the id (
           <code>require = ["package.traefik"]</code>) means the same thing, but a reference is
           checked as the document is parsed, so a typo fails there instead of at converge. a name
-          that is not a bare identifier — a <code>mount</code> is labelled by its mount point — is
+          that is not a bare identifier (a <code>mount</code> is labelled by its mount point) is
           reached with <code>mount["/srv/backups"]</code>.
         </p>
         <p>
@@ -572,10 +576,10 @@ GITHUB_APP_PRIVATE_KEY="$(cat acme-konfig.private-key.pem)"`}
         </p>
         <CodeBlock
           code={`beacon "root-disk" {
-  type       = "disk"      # file · service · disk
+  type        = "disk"     # file · service · disk
   mount_point = "/"
-  threshold  = 85          # emit disk_high above 85% used
-  interval   = 60          # seconds; default 10
+  threshold   = 85         # emit disk_high above 85% used
+  interval    = 60         # seconds; default 10
 }`}
         />
         <p>
@@ -732,7 +736,7 @@ NATS_URL=nats://token@nats:4222 AGENT_TOKEN=<org-token> \\
     body: (
       <>
         <p>each agent reports one status, surfaced on the agents list and detail pages:</p>
-        <div className="space-y-2.5">
+        <dl className="space-y-2.5">
           <StatusRow status="online">connected to the controlplane and converging.</StatusRow>
           <StatusRow status="unreachable">
             enrolled but not currently answering over nats.
@@ -740,7 +744,7 @@ NATS_URL=nats://token@nats:4222 AGENT_TOKEN=<org-token> \\
           <StatusRow status="offline">
             not connected; desired state is re-issued on reconnect.
           </StatusRow>
-        </div>
+        </dl>
         <Callout icon={ShieldCheckIcon} variant="security">
           desired state is persisted server-side, so an agent that drops offline re-converges to the
           same state as soon as it reconnects: no re-apply needed.
@@ -818,7 +822,7 @@ export function View() {
       <header className="border-b border-border pb-8">
         <div className="flex items-center gap-2.5 font-mono text-[11px] uppercase tracking-[0.2em] text-muted-foreground">
           konfig
-          <span className="h-px w-6 bg-border" />
+          <span aria-hidden className="h-px w-6 bg-border" />
           guide
         </div>
         <h1 className="mt-3 text-[32px] font-semibold leading-none tracking-tight text-foreground">
@@ -828,20 +832,30 @@ export function View() {
           how to declare, apply, and target machine configuration with konfig: from a first converge
           through resources and profiles to secrets, the config repo, and fleet automation.
         </p>
-        <div className="mt-5 flex items-center gap-2.5 font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
+        {/* wraps rather than overflowing: the strap line is four words wide and
+            the console is used on a narrow window as often as a wide one. */}
+        <div className="mt-5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
           <span>declarative</span>
-          <span className="h-3 w-px bg-border" />
+          <span aria-hidden className="h-3 w-px bg-border" />
           <span>hcl</span>
-          <span className="h-3 w-px bg-border" />
+          <span aria-hidden className="h-3 w-px bg-border" />
           <span>nats</span>
-          <span className="h-3 w-px bg-border" />
+          <span aria-hidden className="h-3 w-px bg-border" />
           <span>idempotent</span>
         </div>
       </header>
 
       <div className="mt-10 flex flex-col gap-12 lg:flex-row lg:items-start">
-        <nav className="lg:sticky lg:top-6 lg:w-56 lg:shrink-0">
-          <p className="mb-4 font-mono text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground">
+        {/* The contents outrun a short window, and a sticky element clipped by
+            the viewport cannot be scrolled to, so it scrolls itself. */}
+        <nav
+          aria-labelledby="contents-label"
+          className="lg:sticky lg:top-6 lg:max-h-[calc(100vh-3rem)] lg:w-56 lg:shrink-0 lg:overflow-y-auto"
+        >
+          <p
+            id="contents-label"
+            className="mb-4 font-mono text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground"
+          >
             on this page
           </p>
           <ul>
@@ -849,6 +863,9 @@ export function View() {
               <li key={s.id}>
                 <a
                   href={`#${s.id}`}
+                  // Scroll-spy shows the reader's place visually; name it too, so
+                  // it is not colour and weight alone.
+                  aria-current={activeId === s.id ? 'location' : undefined}
                   className={cn(
                     'block border-l-2 py-1.5 pl-4 text-[13px] transition-colors',
                     activeId === s.id
@@ -868,15 +885,25 @@ export function View() {
             <section
               key={s.id}
               id={s.id}
+              aria-labelledby={`${s.id}-heading`}
               className="scroll-mt-8 mt-12 border-t border-border pt-12 first:mt-0 first:border-t-0 first:pt-0"
             >
-              <a href={`#${s.id}`} className="group mb-4 flex w-fit items-center gap-2">
-                <h2 className="text-[22px] font-semibold tracking-tight text-foreground">
+              {/* The heading owns the anchor, not the other way round, so the
+                  section keeps its place in the document outline while still
+                  handing the reader a link to quote. */}
+              <h2
+                id={`${s.id}-heading`}
+                className="mb-4 text-[22px] font-semibold tracking-tight text-foreground"
+              >
+                <a href={`#${s.id}`} className="group inline-flex w-fit items-center gap-2">
                   {s.title}
-                </h2>
-                <Link2Icon className="size-4 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-              </a>
-              <div className="space-y-4 text-[14px] leading-7 text-muted-foreground [&_a]:font-medium [&_a]:text-foreground [&_a]:underline [&_a]:decoration-border [&_a]:underline-offset-4 hover:[&_a]:decoration-foreground [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[12.5px] [&_:not(pre)>code]:text-foreground [&_li]:relative [&_li]:pl-5 [&_li]:before:absolute [&_li]:before:left-0.5 [&_li]:before:top-[0.7em] [&_li]:before:size-[5px] [&_li]:before:rounded-full [&_li]:before:bg-muted-foreground/60 [&_strong]:font-semibold [&_strong]:text-foreground [&_ul]:space-y-2.5 [&_ul]:pl-0">
+                  <Link2Icon
+                    aria-hidden
+                    className="size-4 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                  />
+                </a>
+              </h2>
+              <div className="space-y-4 text-sm leading-7 text-muted-foreground [&_a]:font-medium [&_a]:text-foreground [&_a]:underline [&_a]:decoration-border [&_a]:underline-offset-4 hover:[&_a]:decoration-foreground [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[12.5px] [&_:not(pre)>code]:text-foreground [&_li]:relative [&_li]:pl-5 [&_li]:before:absolute [&_li]:before:left-0.5 [&_li]:before:top-[0.7em] [&_li]:before:size-[5px] [&_li]:before:rounded-full [&_li]:before:bg-muted-foreground/60 [&_strong]:font-semibold [&_strong]:text-foreground [&_ul]:space-y-2.5 [&_ul]:pl-0">
                 {s.body}
               </div>
             </section>
@@ -887,7 +914,7 @@ export function View() {
               href="#getting-started"
               className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground"
             >
-              <ArrowUpIcon className="size-3.5" />
+              <ArrowUpIcon aria-hidden className="size-3.5" />
               back to top
             </a>
           </div>

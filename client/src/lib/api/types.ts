@@ -14,6 +14,9 @@ export type AgentStatus = 'online' | 'offline' | 'unreachable'
 
 export interface Agent {
   id: string
+  // Which organisation the agent enrolled into; empty when it carries the global
+  // token and is unassigned.
+  organisation_id?: string
   name: string
   status: AgentStatus
   last_seen: string
@@ -26,6 +29,8 @@ export type TaskStatus = 'pending' | 'running' | 'completed' | 'failed'
 export interface Task {
   id: string
   agent_id: string
+  // The fan-out job this task belongs to, when it came from one.
+  job_id?: string
   task_type: string
   payload: Record<string, unknown>
   status: TaskStatus
@@ -34,38 +39,67 @@ export interface Task {
   created_at: string
 }
 
+// Ordering and refresh relationships, embedded in every resource the way
+// types.Requisites is in Go. The console does not render these yet, but the API
+// sends them, and a field the client cannot name is a field it can never show.
+export interface Requisites {
+  require?: string[]
+  watch?: string[]
+  on_changes?: string[]
+}
+
 // One file in an agent's desired state.
-export interface FileResource {
+export interface FileResource extends Requisites {
   name: string
   path: string
   content: string
   mode?: string
   owner?: string
   group?: string
+  // file (default) | directory | symlink | absent. A `file` resource is not only
+  // inline content, and the state tab cannot say which kind it is without this.
+  ensure?: 'file' | 'directory' | 'symlink' | 'absent'
+  // Content pulled from the file store (`konfig://name`) instead of inlined, and
+  // the hash it was dispatched as.
+  source?: string
+  source_hash?: string
+  // Renders the sourced content with the agent's facts and values.
+  render?: boolean
+  // Applies mode and ownership to a directory's contents.
+  recurse?: boolean
 }
 
 // One package in an agent's desired state.
-export interface PackageResource {
+export interface PackageResource extends Requisites {
   name: string
   ensure: 'present' | 'absent'
+  // A pinned version, spelled the way the host's package manager spells it.
+  // Absent means any version, which is what an unpinned package converges to.
+  version?: string
 }
 
 // One service in an agent's desired state.
-export interface ServiceResource {
+export interface ServiceResource extends Requisites {
   name: string
   ensure: 'running' | 'stopped'
+  // Boot persistence, converged separately from whether the service is running.
+  // Undefined means it is derived from `ensure` rather than declared, so the
+  // console shows a chip only when a document asked for it explicitly.
+  enabled?: boolean
 }
 
 // One service in an agent's desired state.
-export interface CommandResource {
+export interface CommandResource extends Requisites {
   name: string
   run: string
   creates?: string
   unless?: string
-  onlyif?: string
+  // only_if, not onlyif: the Go tag was renamed and this mirror was not, so the
+  // guard chip never rendered and a guarded command looked unguarded here.
+  only_if?: string
 }
 
-export interface UserResource {
+export interface UserResource extends Requisites {
   name: string
   ensure: 'present' | 'absent'
   uid?: string
@@ -75,13 +109,13 @@ export interface UserResource {
   authorized_keys?: string[]
 }
 
-export interface GroupResource {
+export interface GroupResource extends Requisites {
   name: string
   ensure: 'present' | 'absent'
   gid?: string
 }
 
-export interface CronResource {
+export interface CronResource extends Requisites {
   name: string
   ensure: 'present' | 'absent'
   command: string
@@ -89,14 +123,17 @@ export interface CronResource {
   user?: string
 }
 
-export interface GitResource {
+export interface GitResource extends Requisites {
   name: string
-  repo: string
+  repository: string
   path: string
-  rev?: string
+  revision?: string
+  // Discards local modifications before checking out. Off by default, because it
+  // destroys work; worth showing precisely because of that.
+  force_reset?: boolean
 }
 
-export interface ArchiveResource {
+export interface ArchiveResource extends Requisites {
   name: string
   source: string
   path: string
@@ -104,32 +141,38 @@ export interface ArchiveResource {
   creates?: string
 }
 
-export interface SysctlResource {
+export interface SysctlResource extends Requisites {
   name: string
   value: string
 }
 
-export interface MountResource {
+export interface MountResource extends Requisites {
   name: string
   device: string
-  fstype?: string
+  fs_type?: string
   options?: string
   ensure: 'mounted' | 'unmounted'
 }
 
-export interface KernelModuleResource {
+export interface KernelModuleResource extends Requisites {
   name: string
   ensure: 'present' | 'absent'
 }
 
-export interface LineResource {
+export interface LineResource extends Requisites {
   name: string
   path: string
   line: string
   ensure: 'present' | 'absent'
+  // The fields that decide whether a directive is replaced in place or appended:
+  // without them the state tab cannot show why one line_in_file rewrites and
+  // another adds a second directive.
+  regexp?: string
+  after?: string
+  before?: string
 }
 
-export interface BlockResource {
+export interface BlockResource extends Requisites {
   name: string
   path: string
   block: string
@@ -167,9 +210,12 @@ export interface DesiredState {
 
 export type ResourceOutcome = 'applied' | 'unchanged' | 'failed' | 'skipped'
 
-// An agent's applied vs not-applied resource counts from its last real converge.
+// An agent's last real converge, counted by outcome. `changed` and `managed` are
+// both in the desired state; keeping them apart is what lets a run that touched
+// nothing read as "unchanged" instead of as work the agent did not do.
 export interface ConvergeSummary {
-  applied: number
+  changed: number
+  managed: number
   not_applied: number
   converged_at: string | null
 }

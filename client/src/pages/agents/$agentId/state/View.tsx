@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Archive,
   Boxes,
   CircleCheck,
@@ -17,7 +18,7 @@ import {
   Terminal,
   Users,
 } from 'lucide-react'
-import { Fragment, type ReactNode } from 'react'
+import { type ComponentProps, type ReactNode, useMemo } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -44,37 +45,40 @@ interface Row {
   language?: CodeLanguage
 }
 
-// How each converge outcome is labelled and coloured. "managed" is the wire
-// value "unchanged": the resource was already in its desired state, the healthy
-// steady state, so it is green. "applied" (a change this run) is blue to stand
-// out as activity; failures red, skips amber.
-const OUTCOME: Record<ResourceOutcome, { label: string; className: string; Icon: LucideIcon }> = {
-  unchanged: {
-    label: 'managed',
-    className: 'bg-green-500/10 text-green-600 dark:text-green-500',
-    Icon: CircleCheck,
-  },
-  applied: {
-    label: 'applied',
-    className: 'bg-blue-500/10 text-blue-600 dark:text-blue-500',
-    Icon: CircleDot,
-  },
-  failed: { label: 'failed', className: 'bg-destructive/10 text-destructive', Icon: CircleX },
-  skipped: {
-    label: 'skipped',
-    className: 'bg-amber-500/10 text-amber-600 dark:text-amber-500',
-    Icon: CircleSlash,
-  },
+// One resource-kind list on the page, ready to render.
+interface Section {
+  icon: LucideIcon
+  label: string
+  rows: Row[]
 }
 
-// A coloured badge for a resource's converge outcome. With a count it reads
-// "3 managed" for the header summary; without, just the label.
+// The fields a section supplies per item; the rest of the Row is derived from
+// the resource id.
+type RowFields = Omit<Row, 'name' | 'source' | 'outcome'>
+
+type BadgeVariant = ComponentProps<typeof Badge>['variant']
+
+// How each converge outcome is labelled and badged. "managed" is the wire value
+// "unchanged": the resource was already in its desired state, the healthy steady
+// state, so it takes the success variant. "applied" is a change made this run, so
+// it reads as activity rather than health; failures and skips take error and
+// warning. Going through the Badge variants keeps the tints tracking the theme.
+const OUTCOME: Record<ResourceOutcome, { label: string; variant: BadgeVariant; Icon: LucideIcon }> =
+  {
+    unchanged: { label: 'managed', variant: 'success', Icon: CircleCheck },
+    applied: { label: 'applied', variant: 'info', Icon: CircleDot },
+    failed: { label: 'failed', variant: 'error', Icon: CircleX },
+    skipped: { label: 'skipped', variant: 'warning', Icon: CircleSlash },
+  }
+
+// A badge for a resource's converge outcome. With a count it reads "3 managed"
+// for the header summary; without, just the label.
 function OutcomeBadge({ outcome, count }: { outcome?: ResourceOutcome; count?: number }) {
   if (!outcome) return null
-  const { label, className, Icon } = OUTCOME[outcome]
+  const { label, variant, Icon } = OUTCOME[outcome]
   return (
-    <Badge variant="outline" className={cn('gap-1 border-transparent', className)}>
-      <Icon />
+    <Badge variant={variant} className={count !== undefined ? 'tabular-nums' : undefined}>
+      <Icon aria-hidden />
       {count !== undefined ? `${count} ${label}` : label}
     </Badge>
   )
@@ -90,8 +94,8 @@ function SourcePill({ source }: { source?: ResourceSource }) {
     return (
       <Tooltip>
         <TooltipTrigger asChild>
-          <Badge variant="outline" className="gap-1 font-normal" tabIndex={0}>
-            <Puzzle />
+          <Badge variant="outline" className="font-normal" tabIndex={0}>
+            <Puzzle aria-hidden />
             {source.module_name}
           </Badge>
         </TooltipTrigger>
@@ -104,49 +108,72 @@ function SourcePill({ source }: { source?: ResourceSource }) {
 
   if (source.origin === 'profile') {
     return (
-      <Badge variant="outline" className="gap-1 font-normal">
-        <Layers />
+      <Badge variant="outline" className="font-normal">
+        <Layers aria-hidden />
         {source.profile_name}
       </Badge>
     )
   }
 
   return (
-    <Badge variant="outline" className="gap-1 font-normal">
-      <Pencil />
+    <Badge variant="outline" className="font-normal">
+      <Pencil aria-hidden />
       manual
     </Badge>
   )
 }
 
-function RowSection({ icon, label, rows }: { icon: ReactNode; label: string; rows: Row[] }) {
+// A row's code body. Its own component so the tokeniser runs once per body
+// rather than on every render: the state query polls while the tab is open, and
+// a file resource's body is a whole rendered config file.
+function RowBody({ body, language }: { body: string; language?: CodeLanguage }) {
+  const html = useMemo(() => (language ? highlightCode(body) : ''), [body, language])
+
+  return (
+    <pre className="col-span-full overflow-x-auto border-t border-border bg-muted/30 px-4 py-3 font-mono text-xs">
+      {language ? (
+        <code className={`language-${language}`} dangerouslySetInnerHTML={{ __html: html }} />
+      ) : (
+        body
+      )}
+    </pre>
+  )
+}
+
+function RowSection({ icon: Icon, label, rows }: Section) {
   if (rows.length === 0) return null
   return (
     <section className="space-y-3">
-      <h2 className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        {icon} {label}
-        <span className="text-muted-foreground/60">{rows.length}</span>
-      </h2>
+      <h3 className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <Icon aria-hidden className="size-4" /> {label}
+        <span className="tabular-nums text-muted-foreground/60">{rows.length}</span>
+      </h3>
       {/* Grid on the card, each row a subgrid: the name column flexes while the
           source and outcome columns share tracks across every row, so provenance
           and status line up into scannable columns down the list. */}
       <Card className="overflow-hidden p-0">
-        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto]">
+        <ul className="grid grid-cols-[minmax(0,1fr)_auto_auto]">
           {rows.map((row, i) => (
-            <Fragment key={row.name}>
-              <div
-                className={cn(
-                  'col-span-full grid grid-cols-subgrid items-center gap-x-3 px-4 py-3',
-                  i > 0 && 'border-t border-border',
-                )}
-              >
+            <li
+              key={row.name}
+              className={cn(
+                'col-span-full grid grid-cols-subgrid',
+                i > 0 && 'border-t border-border',
+              )}
+            >
+              <div className="col-span-full grid grid-cols-subgrid items-center gap-x-3 px-4 py-3">
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-                  <span className="font-mono text-sm text-foreground">{row.name}</span>
+                  {/* A resource name or rendered path can be arbitrarily long
+                      (a templated path under a deep prefix), and must wrap here
+                      rather than scroll the page. */}
+                  <span className="break-all font-mono text-sm text-foreground">{row.name}</span>
                   {row.detail && (
-                    <span className="font-mono text-sm text-muted-foreground">{row.detail}</span>
+                    <span className="break-all font-mono text-sm text-muted-foreground">
+                      {row.detail}
+                    </span>
                   )}
                   {row.badges.length > 0 && (
-                    <span className="font-mono text-xs text-muted-foreground">
+                    <span className="break-words font-mono text-xs text-muted-foreground">
                       {row.badges.join('  ·  ')}
                     </span>
                   )}
@@ -162,28 +189,43 @@ function RowSection({ icon, label, rows }: { icon: ReactNode; label: string; row
                   <OutcomeBadge outcome={row.outcome} />
                 </div>
               </div>
-              {row.body && (
-                <pre className="col-span-full overflow-x-auto border-t border-border bg-muted/30 px-4 py-3 font-mono text-xs">
-                  {row.language ? (
-                    <code
-                      className={`language-${row.language}`}
-                      dangerouslySetInnerHTML={{ __html: highlightCode(row.body) }}
-                    />
-                  ) : (
-                    row.body
-                  )}
-                </pre>
-              )}
-            </Fragment>
+              {row.body && <RowBody body={row.body} language={row.language} />}
+            </li>
           ))}
-        </div>
+        </ul>
       </Card>
     </section>
   )
 }
 
+// The whole-card message the tab shows when it has no state to lay out: none
+// applied yet, or a fetch that failed.
+function Notice({
+  icon: Icon,
+  title,
+  children,
+}: {
+  icon: LucideIcon
+  title: string
+  children: ReactNode
+}) {
+  return (
+    <Card>
+      <CardContent className="flex flex-col items-center justify-center gap-4 py-16 text-center">
+        <div className="rounded-full bg-muted p-3 text-muted-foreground">
+          <Icon aria-hidden className="size-6" />
+        </div>
+        <div className="space-y-1">
+          <p className="text-sm font-medium text-foreground">{title}</p>
+          <p className="text-sm text-muted-foreground">{children}</p>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
 export function View() {
-  const { data: state, isLoading } = useAgentState()
+  const { data: state, isLoading, isError } = useAgentState()
 
   const header = (
     <div className="mb-4 space-y-1">
@@ -209,50 +251,136 @@ export function View() {
     )
   }
 
-  // Every resource kind the server can return; empty when nothing is applied.
-  const isEmpty =
-    !state ||
-    (state.files.length === 0 &&
-      state.packages.length === 0 &&
-      state.services.length === 0 &&
-      state.commands.length === 0 &&
-      state.users.length === 0 &&
-      state.groups.length === 0 &&
-      state.crons.length === 0 &&
-      state.gits.length === 0 &&
-      state.archives.length === 0 &&
-      state.sysctls.length === 0 &&
-      state.mounts.length === 0 &&
-      state.kernel_modules.length === 0 &&
-      state.lines.length === 0 &&
-      state.blocks.length === 0)
-
-  if (isEmpty) {
+  // A failed fetch must not read as "nothing applied": an operator checking
+  // whether a profile reached this agent would draw the opposite conclusion. A
+  // poll that fails while a state is already on screen keeps showing it.
+  if (isError && !state) {
     return (
       <div>
         {header}
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center gap-4 py-16 text-center">
-            <div className="rounded-full bg-muted p-3 text-muted-foreground">
-              <FileText className="size-6" />
-            </div>
-            <div className="space-y-1">
-              <p className="text-sm font-medium text-foreground">no desired state yet</p>
-              <p className="text-sm text-muted-foreground">
-                once a profile in your config repo matches this agent, its resources show up here.
-              </p>
-            </div>
-          </CardContent>
-        </Card>
+        <Notice icon={AlertTriangle} title="could not load the desired state">
+          the request to the control plane failed. refresh from the header to try again.
+        </Notice>
       </div>
     )
   }
 
+  // Shown both when the agent has no state at all and when every resource kind
+  // came back empty: to an operator those are the same answer.
+  const empty = (
+    <div>
+      {header}
+      <Notice icon={FileText} title="no desired state yet">
+        once a profile in your config repo matches this agent, its resources show up here.
+      </Notice>
+    </div>
+  )
+
+  if (!state) return empty
+
   // Only truthy values become chips, so optional fields stay out of the way.
   const chips = (...values: (string | undefined)[]) => values.filter((v): v is string => !!v)
 
-  const sourceOf = (id: string) => state.sources?.[id]
-  const outcomeOf = (id: string) => state.outcomes?.[id]
+  // Boot persistence reads as words, not as "enabled: false": the interesting
+  // case is a service that runs now and will not come back after a reboot, and
+  // that has to be legible at a glance in a list of chips.
+  const enabledChip = (enabled: boolean) => (enabled ? 'enabled at boot' : 'not enabled at boot')
+
+  // Declares one resource-kind list. `kind` is the prefix the agent reports
+  // provenance and outcomes under ("file", "cmd", …); naming it once per section
+  // is what stops a section from pairing one kind's source with another's
+  // outcome, and keeps the fourteen sections below to their differences.
+  const section = <T extends { name: string }>(
+    icon: LucideIcon,
+    label: string,
+    kind: string,
+    items: T[],
+    fields: (item: T) => RowFields,
+  ): Section => ({
+    icon,
+    label,
+    rows: items.map((item) => ({
+      name: item.name,
+      source: state.sources?.[`${kind}.${item.name}`],
+      outcome: state.outcomes?.[`${kind}.${item.name}`],
+      ...fields(item),
+    })),
+  })
+
+  // Every resource kind the server can return, in the order the page shows them.
+  const sections: Section[] = [
+    section(FileText, 'files', 'file', state.files, (f) => ({
+      detail: f.path,
+      badges: chips([f.owner, f.group].filter(Boolean).join(':') || undefined, f.mode),
+      body: f.content || undefined,
+      language: 'conf',
+    })),
+    section(Boxes, 'packages', 'package', state.packages, (p) => ({
+      badges: chips(p.ensure, p.version && `pinned ${p.version}`),
+    })),
+    // `enabled` is only chipped when the document declared it: derived boot
+    // persistence is not a fact about this resource, it is a default.
+    section(Layers, 'services', 'service', state.services, (s) => ({
+      badges: chips(s.ensure, s.enabled === undefined ? undefined : enabledChip(s.enabled)),
+    })),
+    section(Terminal, 'commands', 'cmd', state.commands, (c) => ({
+      badges: chips(
+        c.creates && `creates ${c.creates}`,
+        c.unless && 'unless',
+        c.only_if && 'only_if',
+      ),
+      body: c.run,
+      language: 'bash',
+    })),
+    section(Users, 'users', 'user', state.users, (u) => ({
+      badges: chips(u.ensure, u.uid && `uid ${u.uid}`, u.shell),
+    })),
+    section(Users, 'groups', 'group', state.groups, (g) => ({
+      badges: chips(g.ensure, g.gid && `gid ${g.gid}`),
+    })),
+    section(Clock, 'crons', 'cron', state.crons, (c) => ({
+      badges: chips(c.ensure, c.schedule, c.user),
+      body: c.command,
+      language: 'bash',
+    })),
+    section(FolderGit2, 'git', 'git', state.gits, (g) => ({
+      badges: chips(g.path, g.revision, g.force_reset ? 'force reset' : undefined),
+      body: g.repository,
+    })),
+    section(Archive, 'archives', 'archive', state.archives, (a) => ({
+      detail: a.path,
+      badges: [],
+      body: a.source,
+    })),
+    section(SlidersHorizontal, 'sysctls', 'sysctl', state.sysctls, (s) => ({ badges: [s.value] })),
+    section(HardDrive, 'mounts', 'mount', state.mounts, (m) => ({
+      badges: chips(m.ensure, m.device, m.fs_type),
+    })),
+    section(Puzzle, 'kernel modules', 'kernel_module', state.kernel_modules, (k) => ({
+      badges: [k.ensure],
+    })),
+    section(FileText, 'lines in file', 'line_in_file', state.lines, (l) => ({
+      detail: l.path,
+      // A matched line is rewritten in place; an unmatched one is appended at the
+      // anchor. Which of the two happens is the whole behaviour of the resource.
+      badges: chips(
+        l.ensure,
+        l.regexp && `matches ${l.regexp}`,
+        l.after && `after ${l.after}`,
+        l.before && `before ${l.before}`,
+      ),
+      body: l.line,
+      language: 'conf',
+    })),
+    section(FileText, 'blocks in file', 'block_in_file', state.blocks, (b) => ({
+      detail: b.path,
+      badges: chips(b.ensure),
+      body: b.block,
+      language: 'conf',
+    })),
+  ]
+
+  if (sections.every((s) => s.rows.length === 0)) return empty
 
   // The layers this state is composed from, for the "inherited from" overview:
   // each matching profile, the modules it includes, and whether a manual apply
@@ -285,40 +413,40 @@ export function View() {
       <Card className="mb-6 gap-0 divide-y divide-border p-0">
         {(profileEntries.length > 0 || hasManual) && (
           <div className="space-y-2 px-4 py-3">
-            <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               inherited from
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
+            </h3>
+            <ul className="flex flex-wrap items-center gap-2">
               {profileEntries.map(([name, modules]) => (
-                <div
+                <li
                   key={name}
-                  className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5"
+                  className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5"
                 >
-                  <Layers className="size-3.5 text-muted-foreground" />
-                  <span className="text-sm font-medium">{name}</span>
+                  <Layers aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="break-all text-sm font-medium">{name}</span>
                   {modules.size > 0 && (
                     <>
                       <span className="text-xs text-muted-foreground">includes</span>
                       {[...modules].map((module) => (
                         <span
                           key={module}
-                          className="flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs"
+                          className="flex min-w-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs"
                         >
-                          <Puzzle className="size-3" />
-                          {module}
+                          <Puzzle aria-hidden className="size-3 shrink-0" />
+                          <span className="break-all">{module}</span>
                         </span>
                       ))}
                     </>
                   )}
-                </div>
+                </li>
               ))}
               {hasManual && (
-                <div className="flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5">
-                  <Pencil className="size-3.5 text-muted-foreground" />
+                <li className="flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5">
+                  <Pencil aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                   <span className="text-sm font-medium">manual apply</span>
-                </div>
+                </li>
               )}
-            </div>
+            </ul>
           </div>
         )}
 
@@ -339,179 +467,9 @@ export function View() {
       </Card>
 
       <div className="space-y-6">
-        <RowSection
-          icon={<FileText className="size-4" />}
-          label="files"
-          rows={state.files.map((f) => ({
-            name: f.name,
-            detail: f.path,
-            source: sourceOf(`file.${f.name}`),
-            outcome: outcomeOf(`file.${f.name}`),
-            badges: chips([f.owner, f.group].filter(Boolean).join(':') || undefined, f.mode),
-            body: f.content || undefined,
-            language: 'conf',
-          }))}
-        />
-
-        <RowSection
-          icon={<Boxes className="size-4" />}
-          label="packages"
-          rows={state.packages.map((p) => ({
-            name: p.name,
-            source: sourceOf(`package.${p.name}`),
-            outcome: outcomeOf(`package.${p.name}`),
-            badges: [p.ensure],
-          }))}
-        />
-
-        <RowSection
-          icon={<Layers className="size-4" />}
-          label="services"
-          rows={state.services.map((s) => ({
-            name: s.name,
-            source: sourceOf(`service.${s.name}`),
-            outcome: outcomeOf(`service.${s.name}`),
-            badges: [s.ensure],
-          }))}
-        />
-
-        <RowSection
-          icon={<Terminal className="size-4" />}
-          label="commands"
-          rows={state.commands.map((c) => ({
-            name: c.name,
-            source: sourceOf(`cmd.${c.name}`),
-            outcome: outcomeOf(`cmd.${c.name}`),
-            badges: chips(
-              c.creates && `creates ${c.creates}`,
-              c.unless && 'unless',
-              c.onlyif && 'onlyif',
-            ),
-            body: c.run,
-            language: 'bash',
-          }))}
-        />
-
-        <RowSection
-          icon={<Users className="size-4" />}
-          label="users"
-          rows={state.users.map((u) => ({
-            name: u.name,
-            source: sourceOf(`user.${u.name}`),
-            outcome: outcomeOf(`user.${u.name}`),
-            badges: chips(u.ensure, u.uid && `uid ${u.uid}`, u.shell),
-          }))}
-        />
-
-        <RowSection
-          icon={<Users className="size-4" />}
-          label="groups"
-          rows={state.groups.map((g) => ({
-            name: g.name,
-            source: sourceOf(`group.${g.name}`),
-            outcome: outcomeOf(`group.${g.name}`),
-            badges: chips(g.ensure, g.gid && `gid ${g.gid}`),
-          }))}
-        />
-
-        <RowSection
-          icon={<Clock className="size-4" />}
-          label="crons"
-          rows={state.crons.map((c) => ({
-            name: c.name,
-            source: sourceOf(`cron.${c.name}`),
-            outcome: outcomeOf(`cron.${c.name}`),
-            badges: chips(c.ensure, c.schedule, c.user),
-            body: c.command,
-            language: 'bash',
-          }))}
-        />
-
-        <RowSection
-          icon={<FolderGit2 className="size-4" />}
-          label="git"
-          rows={state.gits.map((g) => ({
-            name: g.name,
-            source: sourceOf(`git.${g.name}`),
-            outcome: outcomeOf(`git.${g.name}`),
-            badges: chips(g.path, g.rev),
-            body: g.repo,
-          }))}
-        />
-
-        <RowSection
-          icon={<Archive className="size-4" />}
-          label="archives"
-          rows={state.archives.map((a) => ({
-            name: a.name,
-            detail: a.path,
-            source: sourceOf(`archive.${a.name}`),
-            outcome: outcomeOf(`archive.${a.name}`),
-            badges: chips(),
-            body: a.source,
-          }))}
-        />
-
-        <RowSection
-          icon={<SlidersHorizontal className="size-4" />}
-          label="sysctls"
-          rows={state.sysctls.map((s) => ({
-            name: s.name,
-            source: sourceOf(`sysctl.${s.name}`),
-            outcome: outcomeOf(`sysctl.${s.name}`),
-            badges: [s.value],
-          }))}
-        />
-
-        <RowSection
-          icon={<HardDrive className="size-4" />}
-          label="mounts"
-          rows={state.mounts.map((m) => ({
-            name: m.name,
-            source: sourceOf(`mount.${m.name}`),
-            outcome: outcomeOf(`mount.${m.name}`),
-            badges: chips(m.ensure, m.device, m.fstype),
-          }))}
-        />
-
-        <RowSection
-          icon={<Puzzle className="size-4" />}
-          label="kernel modules"
-          rows={state.kernel_modules.map((k) => ({
-            name: k.name,
-            source: sourceOf(`kernel_module.${k.name}`),
-            outcome: outcomeOf(`kernel_module.${k.name}`),
-            badges: [k.ensure],
-          }))}
-        />
-
-        <RowSection
-          icon={<FileText className="size-4" />}
-          label="lines in file"
-          rows={state.lines.map((l) => ({
-            name: l.name,
-            detail: l.path,
-            source: sourceOf(`line_in_file.${l.name}`),
-            outcome: outcomeOf(`line_in_file.${l.name}`),
-            badges: chips(l.ensure),
-            body: l.line,
-            language: 'conf',
-          }))}
-        />
-
-        <RowSection
-          icon={<FileText className="size-4" />}
-          label="blocks in file"
-          rows={state.blocks.map((b) => ({
-            name: b.name,
-            detail: b.path,
-            source: sourceOf(`block_in_file.${b.name}`),
-            outcome: outcomeOf(`block_in_file.${b.name}`),
-            badges: chips(b.ensure),
-            body: b.block,
-            language: 'conf',
-          }))}
-        />
+        {sections.map(({ icon, label, rows }) => (
+          <RowSection key={label} icon={icon} label={label} rows={rows} />
+        ))}
       </div>
     </div>
   )

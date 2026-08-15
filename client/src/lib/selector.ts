@@ -22,7 +22,7 @@ export function selectorSummary(selector: Selector): string {
 
 // Mirrors pkg/targeting.Matches: an agent matches when every requirement holds
 // (logical AND), and an empty selector matches every agent. Kept in step with
-// that file — the console only ever predicts what the controlplane decides.
+// that file: the console only ever predicts what the controlplane decides.
 export function matchesSelector(selector: Selector, facts: Record<string, string>): boolean {
   return selector.requirements.every((r) => requirementHolds(r, facts))
 }
