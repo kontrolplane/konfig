@@ -82,35 +82,6 @@ flowchart LR
   bus <==> agents
 ```
 
-**Down**: git is the source of truth. The controlplane reconciles it, renders each machine's desired state (resolving values and opening sealed secrets), and dispatches it over NATS; machines that cannot run an agent are converged over SSH instead. **Up**: agents report facts, results and beacon events, which feed the event stream and the reactors that turn "a service went down" into an automatic re-converge.
-
-Every agent holds one outbound NATS connection and listens on no port, so managed machines need no inbound firewall rule. [docs/architecture.md](docs/architecture.md) breaks the controlplane open into its parts.
-
-## performance
-
-Speed is a measured number, not a slogan. `make benchmark` spins up an ephemeral NATS + controlplane and drives N simulated agents through the real protocol (`-agents` sets N; CI runs 100 with thresholds so a fan-out latency regression fails the build). On a dev laptop, a fleet-wide `konfig run` across 100 agents streams its first result in ~10 ms and completes in ~110 ms; a fleet-wide converge (100 per-agent desired states rendered and dispatched) completes in ~110 ms. At 1000 agents, ten times the fleet, the first result arrives in ~20 ms and the job completes in ~130 ms: the extra 900 agents add roughly 20 ms. Result streaming polls every 100 ms, which dominates the completion figure. The fan-out itself is single-digit to low-tens of milliseconds.
-
-The agent stays small on purpose: a ~6.5 MB static binary (`CGO_ENABLED=0`, stripped) that idles at ~10 MB resident and holds exactly one outbound NATS connection with no listening port, so it fits on constrained hosts and needs no inbound firewall rule.
-
-Re-running a config that is already applied is near-free: an agent hashes the desired state it receives and, on a redundant reconnect/heartbeat re-dispatch of the exact state it last converged clean, skips the check pass entirely. Measured on the real agent code (`go test ./cmd/agent -bench NoOpConverge`), a no-op converge of 20 already-satisfied files drops from ~800 µs (full check pass) to ~20 µs (a hash compare): ~40× cheaper. The periodic drift check and beacons never take this path, so out-of-band drift is still caught.
-
-## documentation
-
-| Guide | |
-|-------|--|
-| [getting started](docs/getting-started.md) | Run the stack and apply your first config |
-| [architecture](docs/architecture.md) | Components, transports, converge flow |
-| [configuration & resources](docs/configuration.md) | HCL, every resource type, requisites |
-| [profiles, values & modules](docs/profiles-values-modules.md) | Fleet targeting by facts |
-| [file store & git source](docs/file-store.md) | Content by reference, config as code |
-| [secrets](docs/secrets.md) | Seal a secret into git, opened only at render time |
-| [events](docs/events.md) | The fleet event stream, beacons, and reactors |
-| [orchestration](docs/orchestration.md) | Ordered multi-agent workflows and cron schedules |
-| [self-healing demo](docs/demonstration.md) | Beacon to reactor to converge, hands-free |
-| [cli reference](docs/cli.md) | The `konfig` command |
-| [http api reference](docs/api.md) | Every endpoint |
-| [deployment](docs/deployment.md) | Production setup, environment, auth |
-
 ## project status
 
 konfig is pre-1.0 and under active development. See the [roadmap](ROADMAP.md) for what's built and what's next.
