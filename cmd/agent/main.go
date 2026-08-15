@@ -6,7 +6,6 @@ import (
 	"math/rand"
 	"net"
 	"os"
-	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
@@ -20,7 +19,7 @@ const (
 	defaultNatsURL    = "nats://localhost:4222"
 	heartbeatInterval = 10 * time.Second
 	// heartbeatJitter spreads heartbeats across the fleet so agents that started
-	// or reconnected together do not all beat on the same tick — a thundering herd
+	// or reconnected together do not all beat on the same tick: a thundering herd
 	// of writes on the controlplane and its database. Each interval is the base
 	// plus a random fraction of this, and a one-time startup offset desyncs the
 	// initial phase. note: jitter, not a controlplane-assigned schedule; add
@@ -226,7 +225,7 @@ func parseOSRelease(content string) (id, version string) {
 // kernelRelease returns the running kernel release (`uname -r`), or empty when
 // it cannot be determined.
 func kernelRelease() string {
-	output, err := exec.Command("uname", "-r").Output()
+	output, err := probeOutput("uname", "-r")
 	if err != nil {
 		return ""
 	}
@@ -373,11 +372,13 @@ func (a *Agent) runTask(message *types.Message) (string, error) {
 	}
 }
 
+// runShellCommand backs the fleet `command` function. It runs under the same
+// deadline as everything else the agent execs, which matters most here: this is
+// the one exec a single operator mistake reaches every host with, and an
+// unbounded one wedged every agent in the fleet at once.
 func (a *Agent) runShellCommand(command string) (string, error) {
 
-	shellCommand := exec.Command("sh", "-c", command)
-
-	output, err := shellCommand.CombinedOutput()
+	output, err := runCommandOutput("sh", "-c", command)
 	return string(output), err
 }
 
@@ -427,7 +428,7 @@ func main() {
 
 	agentToken := os.Getenv("AGENT_TOKEN")
 
-	messageBus, err := messagebus.NewMessageBus(natsURL)
+	messageBus, err := messagebus.NewNamedMessageBus(natsURL, "konfig-agent "+agentName)
 	if err != nil {
 		slog.Error("connecting to nats failed", slog.Any("error", err))
 		os.Exit(1)

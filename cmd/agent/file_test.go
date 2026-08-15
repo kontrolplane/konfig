@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -166,5 +167,230 @@ func TestReadFile(t *testing.T) {
 
 	if _, err := readFile(map[string]interface{}{"path": filepath.Join(t.TempDir(), "absent")}); err == nil {
 		t.Error("readFile of missing file = nil error, want error")
+	}
+}
+
+// TestTighteningModeNeverWidensContent is the disclosure regression. Writing with
+// os.WriteFile applied the mode only when it *created* the file, so tightening an
+// existing 0644 path to 0600 wrote the new content at 0644 and narrowed it
+// afterwards. The write goes through a temp file now, so the content is never
+// reachable under the old mode: what this can assert after the fact is that the
+// destination ends at the declared mode, that the content is the new one, and that
+// no temp file is left behind.
+func TestTighteningModeNeverWidensContent(t *testing.T) {
+
+	directory := t.TempDir()
+	path := filepath.Join(directory, "secret.conf")
+	if err := os.WriteFile(path, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, _, err := applyFileResource(types.File{
+		Name:    "secret",
+		Path:    path,
+		Content: "token = hunter2\n",
+		Mode:    "0600",
+	}, false)
+	if err != nil {
+		t.Fatalf("converge: %v", err)
+	}
+	if !changed {
+		t.Error("changed = false, want a change: both content and mode moved")
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %o, want 600", info.Mode().Perm())
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "token = hunter2\n" {
+		t.Errorf("content = %q, want the new content", content)
+	}
+	assertNoTemporaryFiles(t, directory)
+}
+
+// A mode that drifted on a file whose content is already correct still converges:
+// this is the same syscall order, from the other direction.
+func TestModeOnlyChangeConverges(t *testing.T) {
+
+	directory := t.TempDir()
+	path := filepath.Join(directory, "app.conf")
+	if err := os.WriteFile(path, []byte("same\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, _, err := applyFileResource(types.File{Name: "app", Path: path, Content: "same\n", Mode: "0640"}, false)
+	if err != nil {
+		t.Fatalf("converge: %v", err)
+	}
+	if !changed {
+		t.Error("changed = false, want the mode drift to be corrected")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Errorf("mode = %o, want 640", info.Mode().Perm())
+	}
+
+	// And a second converge is a no-op, so the rename path cannot report a change
+	// forever.
+	changed, _, err = applyFileResource(types.File{Name: "app", Path: path, Content: "same\n", Mode: "0640"}, false)
+	if err != nil {
+		t.Fatalf("second converge: %v", err)
+	}
+	if changed {
+		t.Error("changed = true on an already-converged file")
+	}
+	assertNoTemporaryFiles(t, directory)
+}
+
+// A write that cannot complete must leave the destination as it was, which is the
+// other half of atomicity: an unwritable directory fails before the rename, so the
+// original file is still the original file.
+func TestFailedWriteLeavesTheOriginal(t *testing.T) {
+
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory mode this test relies on")
+	}
+
+	directory := t.TempDir()
+	path := filepath.Join(directory, "keep.conf")
+	if err := os.WriteFile(path, []byte("original\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Readable and traversable, but not writable: the temp file cannot be created.
+	if err := os.Chmod(directory, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(directory, 0o700) })
+
+	_, _, err := applyFileResource(types.File{Name: "keep", Path: path, Content: "replacement\n", Mode: "0644"}, false)
+	if err == nil {
+		t.Fatal("converge succeeded, want the unwritable directory to fail the resource")
+	}
+
+	content, readErr := os.ReadFile(path)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(content) != "original\n" {
+		t.Errorf("content = %q, want the original to survive a failed write", content)
+	}
+}
+
+// TestRecurseDoesNotFollowSymlinks is the privilege-escalation regression. The
+// walk used os.Chmod and os.Chown, which follow a link, so anyone able to create
+// one inside a recursed tree could have konfig chmod any file on the host as root.
+func TestRecurseDoesNotFollowSymlinks(t *testing.T) {
+
+	root := t.TempDir()
+	tree := filepath.Join(root, "tree")
+	if err := os.MkdirAll(tree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// The file the attacker points at, outside the tree konfig was told about.
+	outside := filepath.Join(root, "shadow")
+	if err := os.WriteFile(outside, []byte("root:!:x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(tree, "innocent")); err != nil {
+		t.Fatal(err)
+	}
+	// A real file in the tree, to prove the walk still does its job.
+	inside := filepath.Join(tree, "real.conf")
+	if err := os.WriteFile(inside, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := applyFileResource(types.File{
+		Name:    "tree",
+		Path:    tree,
+		Ensure:  "directory",
+		Mode:    "0755",
+		Recurse: true,
+	}, false); err != nil {
+		t.Fatalf("converge: %v", err)
+	}
+
+	target, err := os.Stat(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.Mode().Perm() != 0o600 {
+		t.Errorf("the symlink's target is now %o, want 600: the walk followed the link", target.Mode().Perm())
+	}
+
+	// And the hazard is real on this platform rather than theoretical: os.Chmod,
+	// which the walk used to call on every entry, changes the target's mode.
+	if err := os.Chmod(filepath.Join(tree, "innocent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	followed, err := os.Stat(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if followed.Mode().Perm() != 0o755 {
+		t.Skip("os.Chmod does not follow symlinks here, so this platform never had the escalation")
+	}
+
+	real, err := os.Stat(inside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if real.Mode().Perm() != 0o755 {
+		t.Errorf("a real file in the tree is %o, want 755: the walk skipped too much", real.Mode().Perm())
+	}
+}
+
+// ownershipToApply decides what a new inode inherits. Without it, a file written
+// through a temp file would silently change owner to whoever the agent runs as.
+func TestOwnershipToApply(t *testing.T) {
+
+	directory := t.TempDir()
+	path := filepath.Join(directory, "owned.conf")
+	if err := os.WriteFile(path, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nothing declared, file exists: carry the ids it already has.
+	uid, gid, err := ownershipToApply(path, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uid != os.Getuid() || gid != os.Getgid() {
+		t.Errorf("ownershipToApply = (%d, %d), want the file's current (%d, %d)", uid, gid, os.Getuid(), os.Getgid())
+	}
+
+	// Nothing declared and no file yet: nothing to carry, so chown is skipped.
+	uid, gid, err = ownershipToApply(filepath.Join(directory, "absent.conf"), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uid != -1 || gid != -1 {
+		t.Errorf("ownershipToApply on a missing path = (%d, %d), want (-1, -1)", uid, gid)
+	}
+}
+
+// No .konfig-* file may survive a converge, successful or not.
+func assertNoTemporaryFiles(t *testing.T, directory string) {
+	t.Helper()
+
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".konfig-") {
+			t.Errorf("temporary file left behind: %s", entry.Name())
+		}
 	}
 }

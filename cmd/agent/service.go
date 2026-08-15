@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -13,8 +14,9 @@ import (
 func applyService(payload map[string]interface{}) (string, error) {
 
 	service := types.Service{
-		Name:   stringField(payload, "name"),
-		Ensure: stringField(payload, "ensure"),
+		Name:    stringField(payload, "name"),
+		Ensure:  stringField(payload, "ensure"),
+		Enabled: boolFieldPointer(payload, "enabled"),
 	}
 
 	changed, message, err := applyServiceResource(service, false)
@@ -28,8 +30,12 @@ func applyService(payload map[string]interface{}) (string, error) {
 }
 
 // applyServiceResource converges a service to its desired ensure state (running
-// or stopped). It checks the current state first, and in test mode reports
-// without changing anything.
+// or stopped) and to its boot persistence. It checks the current state first, and
+// in test mode reports without changing anything.
+//
+// Running and enabled are two separate facts about a host, converged separately:
+// a service can be running now and gone after a reboot, which is exactly the
+// state an operator who ran `systemctl disable` by hand leaves behind.
 func applyServiceResource(service types.Service, test bool) (bool, string, error) {
 
 	if service.Name == "" {
@@ -40,41 +46,83 @@ func applyServiceResource(service types.Service, test bool) (bool, string, error
 	if ensure == "" {
 		ensure = "running"
 	}
+	if ensure != "running" && ensure != "stopped" {
+		return false, "", fmt.Errorf("service resource has invalid ensure %q", ensure)
+	}
 
 	manager, err := detectServiceManager()
 	if err != nil {
 		return false, "", err
 	}
 
+	// Both halves are decided before either is applied, so the report names
+	// everything this converge is about to do rather than one action at a time.
+	var actions []string
+
 	running := manager.serviceRunning(service.Name)
-
-	switch ensure {
-	case "running":
-		if running {
-			return false, "", nil
-		}
-		if test {
-			return true, "would start", nil
-		}
-		err = manager.start(service.Name)
-
-	case "stopped":
-		if !running {
-			return false, "", nil
-		}
-		if test {
-			return true, "would stop", nil
-		}
-		err = manager.stop(service.Name)
-
-	default:
-		return false, "", fmt.Errorf("service resource has invalid ensure %q", ensure)
+	switch {
+	case ensure == "running" && !running:
+		actions = append(actions, "start")
+	case ensure == "stopped" && running:
+		actions = append(actions, "stop")
 	}
+
+	enableAction, err := manager.enablementAction(service)
 	if err != nil {
 		return false, "", err
 	}
+	if enableAction != "" {
+		actions = append(actions, enableAction)
+	}
 
-	return true, "", nil
+	if len(actions) == 0 {
+		return false, "", nil
+	}
+	if test {
+		return true, "would " + strings.Join(actions, " and "), nil
+	}
+
+	for _, action := range actions {
+		switch action {
+		case "start":
+			err = manager.start(service.Name)
+		case "stop":
+			err = manager.stop(service.Name)
+		case "enable":
+			err = manager.setEnabled(service.Name, true)
+		case "disable":
+			err = manager.setEnabled(service.Name, false)
+		}
+		if err != nil {
+			return false, "", err
+		}
+	}
+
+	// The past tense of what was done: "started", "started and enabled", or
+	// "disabled" on its own when the service was already in the right run state.
+	return true, pastTense(actions), nil
+}
+
+// pastTense renders the actions a converge took as the words a report uses.
+func pastTense(actions []string) string {
+
+	words := make([]string, 0, len(actions))
+	for _, action := range actions {
+		switch action {
+		case "start":
+			words = append(words, "started")
+		case "stop":
+			words = append(words, "stopped")
+		case "enable":
+			words = append(words, "enabled")
+		case "disable":
+			words = append(words, "disabled")
+		default:
+			words = append(words, action)
+		}
+	}
+
+	return strings.Join(words, " and ")
 }
 
 // restartService restarts a running service; used to satisfy a watch requisite
@@ -168,34 +216,174 @@ func (m serviceManager) serviceRunning(name string) bool {
 
 	switch m {
 	case serviceManagerSystemd:
-		err := exec.Command(string(m), "is-active", "--quiet", name).Run()
-		return err == nil
+		return probeSucceeds(string(m), "is-active", "--quiet", name)
 
 	case serviceManagerOpenRC:
-		err := exec.Command(string(m), name, "status").Run()
-		return err == nil
+		return probeSucceeds(string(m), name, "status")
 
 	default:
-		err := exec.Command(string(m), name, "status").Run()
-		return err == nil
+		return probeSucceeds(string(m), name, "status")
 	}
 }
 
-// start starts the service (and enables it on systemd so it survives reboots).
+// start starts the service.
+//
+// It no longer enables the unit as a side effect. That was applied once, with its
+// error discarded, and never checked again, so a host someone had disabled by hand
+// kept reporting "unchanged" with a service that would not come back after a
+// reboot. Boot persistence is its own decision now (enablementAction), converged
+// and reported like everything else.
 func (m serviceManager) start(name string) error {
+	return m.control("start", name)
+}
 
-	err := m.control("start", name)
-	if err != nil {
-		return err
+// setEnabled turns boot persistence on or off.
+func (m serviceManager) setEnabled(name string, on bool) error {
+
+	switch m {
+	case serviceManagerSystemd:
+		verb := "disable"
+		if on {
+			verb = "enable"
+		}
+		return runCommand(string(m), verb, name)
+	case serviceManagerOpenRC:
+		// OpenRC enables per runlevel; `default` is the one a host boots into.
+		verb := "del"
+		if on {
+			verb = "add"
+		}
+		return runCommand("rc-update", verb, name, "default")
+	default:
+		return fmt.Errorf("%s cannot change boot persistence for %q", m, name)
+	}
+}
+
+// serviceEnablement is what a host reports about one service's boot persistence.
+type serviceEnablement struct {
+	enabled bool
+	// changeable is whether enable/disable can move it. A systemd unit with no
+	// [Install] section cannot be enabled, and a masked one cannot be either.
+	changeable bool
+	// reason explains an unchangeable or unreadable state, for the error a
+	// declaration deserves.
+	reason string
+	// known is whether this manager can report boot persistence at all.
+	known bool
+}
+
+// enablement reads the service's current boot persistence.
+func (m serviceManager) enablement(name string) serviceEnablement {
+
+	switch m {
+	case serviceManagerSystemd:
+		// is-enabled exits non-zero for anything that is not enabled and prints the
+		// state either way, so the word is what matters, not the exit code.
+		output, _ := probeCombined(string(m), "is-enabled", name)
+		return classifySystemdEnablement(strings.TrimSpace(string(output)))
+
+	case serviceManagerOpenRC:
+		output, err := probeOutput("rc-update", "show", "default")
+		if err != nil {
+			return serviceEnablement{reason: "rc-update show default failed"}
+		}
+		return serviceEnablement{enabled: openrcEnabled(string(output), name), changeable: true, known: true}
+
+	default:
+		// SysV hosts express enablement through chkconfig or update-rc.d, which
+		// disagree on everything including whether they exist. konfig does not
+		// guess: a declaration says so (enablementAction), and an undeclared one
+		// leaves the host alone.
+		return serviceEnablement{reason: "no boot-persistence command konfig knows"}
+	}
+}
+
+// classifySystemdEnablement reads the word `systemctl is-enabled` prints.
+//
+// The states that matter are the two konfig can move (enabled, disabled) and the
+// ones it must not keep trying to: `static` and `generated` units have no
+// [Install] section, so enabling them fails, and reporting them as drift would
+// churn a resource on every converge forever. They count as satisfied, since such
+// a unit is available whenever something pulls it in.
+func classifySystemdEnablement(word string) serviceEnablement {
+
+	switch word {
+	case "enabled", "enabled-runtime", "alias", "indirect":
+		return serviceEnablement{enabled: true, changeable: true, known: true}
+	case "disabled":
+		return serviceEnablement{enabled: false, changeable: true, known: true}
+	case "static", "generated", "transient":
+		return serviceEnablement{enabled: true, known: true, reason: "the unit has no [Install] section, so it cannot be enabled or disabled"}
+	case "masked", "masked-runtime":
+		return serviceEnablement{enabled: false, known: true, reason: "the unit is masked"}
+	case "":
+		return serviceEnablement{reason: "systemctl reported no enablement state"}
+	default:
+		// A newer systemd can print a word this agent has never heard of. Guessing
+		// which side of enabled it falls on is how a fleet gets told it is fine on
+		// the strength of a word nobody read, so it stays unknown.
+		return serviceEnablement{reason: "systemctl reported an unknown state " + strconv.Quote(word)}
+	}
+}
+
+// openrcEnabled reports whether `rc-update show default` lists the service. Its
+// output is one service per line as "<name> | <runlevels>", indented.
+func openrcEnabled(output, name string) bool {
+
+	for _, line := range strings.Split(output, "\n") {
+		service, _, found := strings.Cut(line, "|")
+		if !found {
+			continue
+		}
+		if strings.TrimSpace(service) == name {
+			return true
+		}
 	}
 
-	if m == serviceManagerSystemd {
-		// Enable is best-effort: a running service is the goal, boot-persistence
-		// is a bonus that not every unit supports.
-		_ = exec.Command(string(m), "enable", name).Run()
-	}
+	return false
+}
 
-	return nil
+// enablementAction returns the action needed to bring boot persistence in line
+// with the declaration: "enable", "disable", or "" when nothing is needed.
+//
+// An explicit `enabled` is a request, so a host that cannot honour it is an
+// error. An unset one is only an implication of `ensure` (see
+// types.Service.BootPersistent), so the same host is left alone rather than
+// failing a resource over something the declaration never asked for.
+func (m serviceManager) enablementAction(service types.Service) (string, error) {
+
+	want, declared := service.BootPersistent()
+	state := m.enablement(service.Name)
+
+	switch {
+	case !state.known:
+		if declared {
+			return "", fmt.Errorf("service resource %q declares enabled = %v, but boot persistence cannot be read on this host: %s", service.Name, want, state.reason)
+		}
+		return "", nil
+
+	case state.enabled == want:
+		return "", nil
+
+	case !state.changeable:
+		if declared {
+			return "", fmt.Errorf("service resource %q cannot be %s: %s", service.Name, enabledWord(want), state.reason)
+		}
+		return "", nil
+
+	case want:
+		return "enable", nil
+
+	default:
+		return "disable", nil
+	}
+}
+
+func enabledWord(enabled bool) string {
+	if enabled {
+		return "enabled"
+	}
+	return "disabled"
 }
 
 // stop stops the service.
@@ -207,17 +395,10 @@ func (m serviceManager) stop(name string) error {
 // order differs between systemd (verb first) and OpenRC/SysV (service first).
 func (m serviceManager) control(action, name string) error {
 
-	var command *exec.Cmd
+	// systemd takes the verb first, OpenRC and SysV take the service first.
 	if m == serviceManagerSystemd {
-		command = exec.Command(string(m), action, name)
-	} else {
-		command = exec.Command(string(m), name, action)
+		return runCommand(string(m), action, name)
 	}
 
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s %s %s: %v: %s", m, name, action, err, string(output))
-	}
-
-	return nil
+	return runCommand(string(m), name, action)
 }

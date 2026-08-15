@@ -166,3 +166,88 @@ func BenchmarkNoOpConvergeFastPath(b *testing.B) {
 		applyState(map[string]interface{}{"state": desired, "fast": true})
 	}
 }
+
+// TestReportCountsSkippedSeparately pins the summary against its own lines. A
+// skipped resource used to be filed into the failed map, so a run with one real
+// failure and one skip led with "2 failed" above a report that said one of each,
+// and the console showed the header.
+func TestReportCountsSkippedSeparately(t *testing.T) {
+
+	directory := t.TempDir()
+
+	state := types.DesiredState{
+		Files: []types.File{
+			// Converges: the run has something that changed.
+			{Name: "ok", Path: filepath.Join(directory, "ok.conf"), Content: "x\n", Mode: "0644"},
+			// Fails: an invalid mode is rejected before anything is written.
+			{Name: "bad", Path: filepath.Join(directory, "bad.conf"), Content: "x\n", Mode: "not-a-mode"},
+			// Skipped: it requires the one that failed.
+			{
+				Name:       "blocked",
+				Path:       filepath.Join(directory, "blocked.conf"),
+				Content:    "x\n",
+				Mode:       "0644",
+				Requisites: types.Requisites{Require: []string{"file.bad"}},
+			},
+			// Skipped too, by the skip above rather than by the failure.
+			{
+				Name:       "downstream",
+				Path:       filepath.Join(directory, "downstream.conf"),
+				Content:    "x\n",
+				Mode:       "0644",
+				Requisites: types.Requisites{Require: []string{"file.blocked"}},
+			},
+		},
+	}
+
+	// A run with a failure in it reports through the error, which carries the same
+	// report text the success path returns.
+	_, err := runState(state, false)
+	if err == nil {
+		t.Fatal("a run containing a failed resource should report an error")
+	}
+	report := err.Error()
+
+	if !strings.Contains(report, "summary: 1 changed, 1 failed, 2 skipped, 0 unchanged") {
+		t.Errorf("summary does not match the lines below it:\n%s", report)
+	}
+	// The cause each skip names has to be the real one.
+	if !strings.Contains(report, "file.blocked: skipped (requisite file.bad failed)") {
+		t.Errorf("a skip behind a failure should name the failure:\n%s", report)
+	}
+	if !strings.Contains(report, "file.downstream: skipped (requisite file.blocked was skipped)") {
+		t.Errorf("a skip behind a skip should say so, not call it a failure:\n%s", report)
+	}
+	// And the counts have to add up to the resources in the run, which is what
+	// makes the header checkable against the body.
+	if !strings.Contains(report, "file.ok: ") {
+		t.Errorf("the converged resource is missing from the report:\n%s", report)
+	}
+}
+
+// TestGroupsAreBuiltBeforeUsers pins the tiebreak order. Nothing requires the
+// group here, so only the build order stops useradd from creating a group of its
+// own and leaving the declared gid unused.
+func TestGroupsAreBuiltBeforeUsers(t *testing.T) {
+
+	nodes := buildNodes(types.DesiredState{
+		Users:  []types.UserAccount{{Name: "deploy", Ensure: "present"}},
+		Groups: []types.Group{{Name: "deploy", Ensure: "present", GID: "2000"}},
+	})
+
+	group, user := -1, -1
+	for i, node := range nodes {
+		switch node.id {
+		case "group.deploy":
+			group = i
+		case "user.deploy":
+			user = i
+		}
+	}
+	if group == -1 || user == -1 {
+		t.Fatalf("both nodes should be built: group=%d user=%d", group, user)
+	}
+	if group > user {
+		t.Errorf("group.deploy is built at %d, after user.deploy at %d", group, user)
+	}
+}

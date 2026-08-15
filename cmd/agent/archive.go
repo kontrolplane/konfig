@@ -8,17 +8,26 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
+// archiveStampPrefix names the file recording which archive produced the current
+// contents of a destination. Without it a populated directory looks satisfied
+// forever, so bumping sha256 to roll out a new release is a silent no-op: the old
+// binary keeps running and the report reads "unchanged".
+const archiveStampPrefix = ".konfig-archive"
+
 // applyArchiveResource fetches a tarball, verifies it against the expected
-// sha256, and extracts it into Path. It is skipped when Creates already exists
-// (or, without a Creates guard, when Path is already populated).
+// sha256, and extracts it into Path. It is skipped when the destination already
+// holds this exact archive: the Creates guard (or a populated Path) plus, when a
+// sha256 is declared, a stamp matching it.
 func applyArchiveResource(archive types.Archive, test bool) (bool, string, error) {
 
 	if archive.Source == "" || archive.Path == "" {
@@ -38,12 +47,11 @@ func applyArchiveResource(archive types.Archive, test bool) (bool, string, error
 		return false, "", err
 	}
 
-	if archive.Sha256 != "" {
-		sum := sha256.Sum256(data)
-		got := hex.EncodeToString(sum[:])
-		if !strings.EqualFold(got, archive.Sha256) {
-			return false, "", fmt.Errorf("archive %q sha256 mismatch: got %s, want %s", archive.Name, got, archive.Sha256)
-		}
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+
+	if archive.Sha256 != "" && !strings.EqualFold(digest, archive.Sha256) {
+		return false, "", fmt.Errorf("archive %q sha256 mismatch: got %s, want %s", archive.Name, digest, archive.Sha256)
 	}
 
 	if err := os.MkdirAll(archive.Path, 0o755); err != nil {
@@ -54,12 +62,45 @@ func applyArchiveResource(archive types.Archive, test bool) (bool, string, error
 		return false, "", err
 	}
 
+	// Stamp what was extracted, not what was declared, so a document that later
+	// adds the sha256 of the tarball already on disk does not re-extract. A stamp
+	// that cannot be written is reported rather than swallowed: the resource would
+	// otherwise re-extract and read "changed" on every converge from now on.
+	if err := writeArchiveStamp(archive, digest); err != nil {
+		return true, fmt.Sprintf("extracted (version stamp not written: %v)", err), nil
+	}
+
 	return true, "extracted", nil
 }
 
-// archiveSatisfied reports whether the archive is already extracted: the Creates
-// guard exists, or (with no guard) the destination is already populated.
+// archiveSatisfied reports whether the destination already holds this archive.
+// Presence alone is not enough: a directory extracted from last month's release
+// looks just as populated as one holding the declared sha256, which is why a
+// version bump used to converge as "unchanged" forever.
 func archiveSatisfied(archive types.Archive) bool {
+
+	if !archiveExtracted(archive) {
+		return false
+	}
+
+	// With no declared digest there is nothing to compare a stamp against, so the
+	// destination's mere presence remains the only guard konfig has.
+	if archive.Sha256 == "" {
+		return true
+	}
+
+	stamped, err := os.ReadFile(archiveStampPath(archive))
+	if err != nil {
+		return false
+	}
+
+	return strings.EqualFold(strings.TrimSpace(string(stamped)), archive.Sha256)
+}
+
+// archiveExtracted reports whether an extraction has happened at all: the Creates
+// guard exists, or (with no guard) the destination holds something other than
+// konfig's own stamp.
+func archiveExtracted(archive types.Archive) bool {
 
 	if archive.Creates != "" {
 		_, err := os.Stat(archive.Creates)
@@ -67,13 +108,54 @@ func archiveSatisfied(archive types.Archive) bool {
 	}
 
 	entries, err := os.ReadDir(archive.Path)
-	return err == nil && len(entries) > 0
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), archiveStampPrefix) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// archiveStampPath is the stamp file for this resource, inside the destination so
+// it disappears when the destination does. It carries the resource name because
+// two archives can legitimately extract into one tree, and a shared stamp would
+// make them fight each other into re-extracting on every converge.
+func archiveStampPath(archive types.Archive) string {
+
+	safe := strings.NewReplacer("/", "_", `\`, "_", "..", "_").Replace(archive.Name)
+
+	return filepath.Join(archive.Path, archiveStampPrefix+"-"+safe)
+}
+
+// writeArchiveStamp records the digest that produced the current contents.
+func writeArchiveStamp(archive types.Archive, digest string) error {
+
+	return os.WriteFile(archiveStampPath(archive), []byte(digest+"\n"), 0o644)
+}
+
+// downloadClient bounds an archive fetch. Two different limits, because they catch
+// different failures: ResponseHeaderTimeout fails a server that accepts the
+// connection and then says nothing, while the overall Timeout covers a body that
+// trickles forever. The overall bound is generous because a release tarball over a
+// slow link is legitimately minutes long, and killing a real download is worse
+// than waiting for it.
+var downloadClient = &http.Client{
+	Timeout: 15 * time.Minute,
+	Transport: &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	},
 }
 
 // download fetches the URL and returns its body.
 func download(url string) ([]byte, error) {
 
-	response, err := http.Get(url)
+	response, err := downloadClient.Get(url)
 	if err != nil {
 		return nil, err
 	}

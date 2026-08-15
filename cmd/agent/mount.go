@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -57,7 +56,7 @@ func applyMountResource(mount types.Mount, test bool) (bool, string, error) {
 func isMounted(path string) bool {
 
 	if commandExists("mountpoint") {
-		return exec.Command("mountpoint", "-q", path).Run() == nil
+		return probeSucceeds("mountpoint", "-q", path)
 	}
 
 	data, err := os.ReadFile("/proc/mounts")

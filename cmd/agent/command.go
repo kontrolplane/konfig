@@ -3,8 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
-	"strings"
 
 	"github.com/kontrolplane/konfig/pkg/types"
 )
@@ -37,15 +35,19 @@ func applyCommandResource(command types.Command, test bool) (bool, string, error
 		return true, "would run", nil
 	}
 
-	output, err := exec.Command("sh", "-c", command.Run).CombinedOutput()
-	if err != nil {
-		return false, "", fmt.Errorf("%v: %s", err, strings.TrimSpace(string(output)))
+	if _, err := runCommandOutput("sh", "-c", command.Run); err != nil {
+		return false, "", err
 	}
 
 	return true, "ran", nil
 }
 
 // runGuard runs a guard command and reports whether it succeeded (exit 0).
+//
+// Bounded like the command it guards rather than like konfig's own probes: the
+// operator wrote both, so a guard that shells out to something slow is their
+// call, and only a guard that never returns is a problem.
 func runGuard(command string) bool {
-	return exec.Command("sh", "-c", command).Run() == nil
+	_, err := runCommandOutput("sh", "-c", command)
+	return err == nil
 }

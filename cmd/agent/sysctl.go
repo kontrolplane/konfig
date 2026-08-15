@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os/exec"
 	"strings"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -37,7 +36,7 @@ func applySysctlResource(sysctl types.Sysctl, test bool) (bool, string, error) {
 // readSysctl returns the current value of a kernel parameter, or "" on error.
 func readSysctl(key string) string {
 
-	output, err := exec.Command("sysctl", "-n", key).Output()
+	output, err := probeOutput("sysctl", "-n", key)
 	if err != nil {
 		return ""
 	}

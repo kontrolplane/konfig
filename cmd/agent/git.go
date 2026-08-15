@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -39,12 +38,27 @@ func applyGitResource(git types.Git, test bool) (bool, string, error) {
 
 	before := gitHead(git.Path)
 
+	// A tracked file edited on the host (a hotfix applied by hand, a config
+	// touched during an incident) makes checkout refuse, so without force_reset
+	// the resource fails on this host on every converge from then on and the
+	// deploy silently stops tracking the declared revision.
+	dirty := git.ForceReset && gitDirty(git.Path)
+
 	if test {
+		if dirty {
+			return true, "would reset", nil
+		}
 		// Without fetching we can only compare against a locally known rev.
 		if git.Revision != "" && gitResolve(git.Path, git.Revision) != before {
 			return true, "would update", nil
 		}
 		return false, "", nil
+	}
+
+	if dirty {
+		if err := runCommand("git", "-C", git.Path, "reset", "--hard", "--quiet"); err != nil {
+			return false, "", err
+		}
 	}
 
 	if err := runCommand("git", "-C", git.Path, "fetch", "--all", "--quiet"); err != nil {
@@ -57,13 +71,31 @@ func applyGitResource(git types.Git, test bool) (bool, string, error) {
 	}
 	// Fast-forward to the tracking branch when the rev is a branch; a tag or sha
 	// has no upstream, so this is best-effort.
-	_ = exec.Command("git", "-C", git.Path, "merge", "--ff-only", "--quiet", "@{u}").Run()
+	_ = runCommand("git", "-C", git.Path, "merge", "--ff-only", "--quiet", "@{u}")
 
 	after := gitHead(git.Path)
 	if after == before {
+		// Discarding local edits is a change to the host even when HEAD did not
+		// move; reporting "unchanged" would hide that work was thrown away.
+		if dirty {
+			return true, "reset", nil
+		}
 		return false, "", nil
 	}
 	return true, "updated", nil
+}
+
+// gitDirty reports whether tracked files in the working tree differ from HEAD.
+// Untracked files are ignored: they do not block a checkout and reset --hard
+// would not remove them anyway.
+func gitDirty(path string) bool {
+
+	output, err := probeOutput("git", "-C", path, "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return false
+	}
+
+	return strings.TrimSpace(string(output)) != ""
 }
 
 // gitHead returns the current commit sha of the working tree, or "" on error.
@@ -74,7 +106,7 @@ func gitHead(path string) string {
 // gitResolve returns the commit sha a revision resolves to, or "" if unknown.
 func gitResolve(path, rev string) string {
 
-	output, err := exec.Command("git", "-C", path, "rev-parse", rev).Output()
+	output, err := probeOutput("git", "-C", path, "rev-parse", rev)
 	if err != nil {
 		return ""
 	}

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/kontrolplane/konfig/pkg/types"
 )
@@ -17,7 +19,14 @@ func applyCronResource(cron types.Cron, test bool) (bool, string, error) {
 		return false, "", fmt.Errorf("cron resource is missing a name")
 	}
 
-	current := readCrontab(cron.User)
+	// A read that failed must never be treated as "no crontab": reconciling from
+	// "" and writing the result replaces the user's whole crontab with konfig's
+	// single entry, silently deleting every unmanaged one.
+	current, err := readCrontab(cron.User)
+	if err != nil {
+		return false, "", fmt.Errorf("cron resource %q: %w", cron.Name, err)
+	}
+
 	updated := reconcileCrontab(current, cron)
 
 	if updated == current {
@@ -75,14 +84,44 @@ func reconcileCrontab(current string, cron types.Cron) string {
 }
 
 // readCrontab returns the current crontab for the user (or the agent's own when
-// user is empty); a missing crontab yields the empty string.
-func readCrontab(username string) string {
+// user is empty). A user with no crontab yet is ("", nil); anything else - a
+// denied /var/spool/cron, an unreadable spool, no crontab binary - is an error,
+// because the caller writes back what it reads and would otherwise install a
+// crontab holding only konfig's entry.
+func readCrontab(username string) (string, error) {
 
-	output, err := exec.Command("crontab", crontabArgs(username, "-l")...).Output()
-	if err != nil {
-		return ""
+	ctx, cancel := probeContext()
+	defer cancel()
+
+	var stdout, stderr bytes.Buffer
+	command := exec.CommandContext(ctx, "crontab", crontabArgs(username, "-l")...)
+	command.WaitDelay = 5 * time.Second
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+
+	return interpretCrontabList(stdout.String(), stderr.String(), command.Run())
+}
+
+// interpretCrontabList separates "this user has no crontab" from a genuine
+// failure. Every widely deployed cron (vixie, cronie, busybox, macOS) exits
+// non-zero in both cases, so the exit status alone cannot tell them apart; the
+// "no crontab for <user>" message on stderr is the only signal. Split out from
+// readCrontab so it is testable without a spool.
+func interpretCrontabList(stdout, stderr string, err error) (string, error) {
+
+	if err == nil {
+		return stdout, nil
 	}
-	return string(output)
+
+	if strings.Contains(strings.ToLower(stderr), "no crontab") {
+		return "", nil
+	}
+
+	message := strings.TrimSpace(stderr)
+	if message == "" {
+		message = err.Error()
+	}
+	return "", fmt.Errorf("reading the current crontab: %s", message)
 }
 
 // writeCrontab installs the given content as the user's crontab, removing it
@@ -91,11 +130,17 @@ func writeCrontab(username, content string) error {
 
 	if content == "" {
 		// crontab -r fails when there is no crontab; that is already the goal.
-		_ = exec.Command("crontab", crontabArgs(username, "-r")...).Run()
+		ctx, cancel := probeContext()
+		defer cancel()
+		_ = exec.CommandContext(ctx, "crontab", crontabArgs(username, "-r")...).Run()
 		return nil
 	}
 
-	command := exec.Command("crontab", crontabArgs(username, "-")...)
+	ctx, cancel := commandContext()
+	defer cancel()
+
+	command := exec.CommandContext(ctx, "crontab", crontabArgs(username, "-")...)
+	command.WaitDelay = 10 * time.Second
 	command.Stdin = strings.NewReader(content)
 	output, err := command.CombinedOutput()
 	if err != nil {

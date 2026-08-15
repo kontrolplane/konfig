@@ -123,24 +123,114 @@ func applyPlainFile(file types.File, test bool) (bool, string, error) {
 		return false, "", err
 	}
 
-	err = os.WriteFile(file.Path, []byte(file.Content), fileMode)
-	if err != nil {
-		return false, "", err
-	}
-
-	// WriteFile only applies the mode when it creates the file; chmod covers
-	// pre-existing files.
-	err = os.Chmod(file.Path, fileMode)
-	if err != nil {
-		return false, "", err
-	}
-
-	err = applyFileOwnership(file.Path, file.Owner, file.Group)
-	if err != nil {
+	if err := writeFileAtomically(file, fileMode); err != nil {
 		return false, "", err
 	}
 
 	return true, "", nil
+}
+
+// writeFileAtomically writes the file's content through a temporary file in the
+// destination's own directory, sets the mode and ownership on it, and renames it
+// over the destination.
+//
+// The obvious version of this (WriteFile, then chmod, then chown) has two holes,
+// and the mode one is a disclosure: WriteFile applies its mode only when it
+// *creates* the file, so a resource tightening an existing 0644 path to 0600
+// wrote the rendered secret at 0644 and only narrowed it on the next syscall.
+// Anything reading the file in between - another process, a backup agent, a
+// different user's shell - got the content at the old mode. WriteFile also
+// truncates in place, so a reader arriving mid-write sees a partial file rather
+// than either version of it.
+//
+// Renaming into place closes both: the mode and owner are set while the content
+// still has a temporary name, and rename is atomic within a filesystem, so a
+// reader sees the old file or the new one and never something in between. The
+// temp file is created in the destination's directory for that reason, since a
+// rename across filesystems is not a rename.
+//
+// One deliberate difference from the old behaviour: a fresh inode does not
+// inherit the previous file's extended attributes or ACLs. konfig does not manage
+// either, and on an SELinux host a new file takes its context from policy, but a
+// context set by hand on the old file is not carried over.
+func writeFileAtomically(file types.File, mode os.FileMode) error {
+
+	directory := filepath.Dir(file.Path)
+
+	// Read before writing: with no owner or group declared, the file keeps the
+	// ownership it already had. In-place writes preserved it for free; a new inode
+	// would otherwise silently become the agent's own user, which for an agent
+	// running as root means quietly taking a `deploy`-owned file away from deploy.
+	uid, gid, err := ownershipToApply(file.Path, file.Owner, file.Group)
+	if err != nil {
+		return err
+	}
+
+	// The dot prefix keeps a half-written file out of shell globs, and out of the
+	// way of anything watching the directory for config.
+	temporary, err := os.CreateTemp(directory, ".konfig-"+filepath.Base(file.Path)+"-*")
+	if err != nil {
+		return err
+	}
+	name := temporary.Name()
+
+	// Any path out of here that is not the rename leaves nothing behind.
+	renamed := false
+	defer func() {
+		temporary.Close()
+		if !renamed {
+			os.Remove(name)
+		}
+	}()
+
+	if _, err := temporary.WriteString(file.Content); err != nil {
+		return err
+	}
+	// Flushed before the rename so a crash cannot leave the destination name
+	// pointing at an empty inode: the rename is atomic, the write behind it is not.
+	if err := temporary.Sync(); err != nil {
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+
+	// Explicitly, rather than through CreateTemp's 0600: the mode has to be the
+	// declared one before the file is reachable under its real name, and a create
+	// mode would be masked by the umask anyway.
+	if err := os.Chmod(name, mode); err != nil {
+		return err
+	}
+	if uid >= 0 || gid >= 0 {
+		if err := os.Chown(name, uid, gid); err != nil {
+			return err
+		}
+	}
+
+	if err := os.Rename(name, file.Path); err != nil {
+		return err
+	}
+	renamed = true
+
+	return nil
+}
+
+// ownershipToApply resolves the owner and group to set on a file being written,
+// in chown's terms (-1 leaves an id alone). A declared owner or group wins; with
+// neither declared, an existing file's current ids are carried onto the new inode,
+// and a file that does not exist yet has nothing to carry.
+func ownershipToApply(path, owner, group string) (int, int, error) {
+
+	if owner != "" || group != "" {
+		return resolveOwnership(owner, group)
+	}
+
+	uid, gid, err := fileOwnerIds(path)
+	if err != nil {
+		return -1, -1, nil
+	}
+
+	return uid, gid, nil
 }
 
 // applyDirectory ensures a directory exists at the path with the desired mode
@@ -183,16 +273,7 @@ func applyDirectory(file types.File, test bool) (bool, string, error) {
 	}
 
 	if file.Recurse {
-		err := filepath.Walk(file.Path, func(path string, _ os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			if chmodErr := os.Chmod(path, dirMode); chmodErr != nil {
-				return chmodErr
-			}
-			return applyFileOwnership(path, file.Owner, file.Group)
-		})
-		if err != nil {
+		if err := recurseOwnership(file, dirMode); err != nil {
 			return false, "", err
 		}
 	}
@@ -201,6 +282,50 @@ func applyDirectory(file types.File, test bool) (bool, string, error) {
 		return false, "", nil
 	}
 	return true, "", nil
+}
+
+// recurseOwnership applies the declared mode and ownership to everything under a
+// directory resource.
+//
+// It walks past symlinks without touching them, and chowns with Lchown. The
+// version before it did neither: os.Chmod and os.Chown follow a symlink to its
+// target, so any user who could create a link inside a `recurse = true` tree
+// could have konfig chmod and chown a file of their choosing, as root, on the
+// next converge. A link to /etc/shadow was a local privilege escalation with a
+// converge as the trigger. Nothing in the tree is worth following: a link's own
+// mode is meaningless on Linux, and its target is either inside the tree (and
+// walked on its own) or outside it (and none of this resource's business).
+func recurseOwnership(file types.File, dirMode os.FileMode) error {
+
+	desiredUid, desiredGid := -1, -1
+	if file.Owner != "" || file.Group != "" {
+		var err error
+		desiredUid, desiredGid, err = resolveOwnership(file.Owner, file.Group)
+		if err != nil {
+			return err
+		}
+	}
+
+	// WalkDir reads the type from the directory entry, so a symlink is identified
+	// without a stat that would follow it.
+	return filepath.WalkDir(file.Path, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+
+		if chmodErr := os.Chmod(path, dirMode); chmodErr != nil {
+			return chmodErr
+		}
+		if desiredUid < 0 && desiredGid < 0 {
+			return nil
+		}
+		// Lchown even though the entry is not a link: if something swaps it for one
+		// between the readdir and here, Lchown changes the link and not its target.
+		return os.Lchown(path, desiredUid, desiredGid)
+	})
 }
 
 // applySymlink ensures a symlink at the path points at Content (the target).

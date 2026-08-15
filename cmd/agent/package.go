@@ -34,8 +34,9 @@ var packageManagers = []packageManager{
 func applyPackage(payload map[string]interface{}) (string, error) {
 
 	pkg := types.Package{
-		Name:   stringField(payload, "name"),
-		Ensure: stringField(payload, "ensure"),
+		Name:    stringField(payload, "name"),
+		Ensure:  stringField(payload, "ensure"),
+		Version: stringField(payload, "version"),
 	}
 
 	changed, message, err := applyPackageResource(pkg, false)
@@ -74,16 +75,46 @@ func applyPackageResource(pkg types.Package, test bool) (bool, string, error) {
 
 	switch ensure {
 	case "present":
-		if installed {
+		// An unpinned package is satisfied by being installed at all; a pinned one
+		// has to be the declared version, so an out-of-band upgrade is drift like
+		// any other and a downgrade is converged back.
+		if installed && pkg.Version == "" {
 			return false, "", nil
 		}
+
+		// The version on the host before this converge, read only for a pinned
+		// package that is already installed: an unpinned converge costs no extra
+		// process, and there is nothing to compare against before a first install.
+		current := ""
+		if installed {
+			version, known := manager.installedVersion(pkg.Name)
+			if known && versionSatisfied(version, pkg.Version) {
+				return false, "", nil
+			}
+			current = version
+		}
+
 		if test {
-			return true, "would install", nil
+			if pkg.Version == "" {
+				return true, "would install", nil
+			}
+			return true, "would install " + pkg.Version, nil
 		}
 		if err = manager.refreshIndex(); err != nil {
 			return false, "", err
 		}
-		err = manager.run(manager.install, pkg.Name)
+		if err = manager.run(manager.install, manager.target(pkg.Name, pkg.Version)); err != nil {
+			return false, "", err
+		}
+		if pkg.Version == "" {
+			return true, "", nil
+		}
+		// A pin is checked after the fact, not assumed: see confirmVersion.
+		message, err := manager.confirmVersion(pkg, current)
+		if err != nil {
+			return false, "", err
+		}
+		return true, message, nil
 
 	case "absent":
 		if !installed {
@@ -102,6 +133,129 @@ func applyPackageResource(pkg types.Package, test bool) (bool, string, error) {
 	}
 
 	return true, "", nil
+}
+
+// confirmVersion re-reads the installed version after a pinned install and
+// reports what actually landed.
+//
+// This exists to turn one specific failure into an error instead of a silent
+// loop: a version the host spells differently from the declaration (a missing
+// epoch, a mirror that no longer carries the exact build) leaves the package
+// installed at a version that never satisfies the pin, so every converge from
+// then on reinstalls it and reports "changed" forever. Failing the resource once,
+// with both strings in the message, is what makes that fixable.
+func (m packageManager) confirmVersion(pkg types.Package, previous string) (string, error) {
+
+	current, known := m.installedVersion(pkg.Name)
+	if !known {
+		// The install succeeded and this host's manager will not tell us what it
+		// landed on. Report the change rather than inventing a version.
+		return "installed " + pkg.Version, nil
+	}
+	if !versionSatisfied(current, pkg.Version) {
+		return "", fmt.Errorf("package %q installed as %q, which does not satisfy the declared version %q: declare the version the way %s spells it", pkg.Name, current, pkg.Version, m.binary)
+	}
+	if previous != "" {
+		return "installed " + current + " (was " + previous + ")", nil
+	}
+	return "installed " + current, nil
+}
+
+// versionSatisfied reports whether an installed version satisfies a declared
+// one. Exact equality, plus two allowances for the parts of a version string the
+// packager owns rather than the declaration:
+//
+//   - a release suffix, so a declared "1.24.0" is satisfied by "1.24.0-1~deb12u1"
+//     or "1.24.0-1.el9"; the boundary is required, so "1.24.05" does not match
+//   - a dpkg epoch, so a declared "2.4.1" is satisfied by "1:2.4.1-3" without
+//     every declaration having to carry an epoch it did not choose
+func versionSatisfied(installed, declared string) bool {
+
+	installed = strings.TrimSpace(installed)
+	declared = strings.TrimSpace(declared)
+	if declared == "" {
+		return installed != ""
+	}
+
+	candidates := []string{installed}
+	if epoch := strings.Index(installed, ":"); epoch >= 0 {
+		candidates = append(candidates, installed[epoch+1:])
+	}
+
+	for _, candidate := range candidates {
+		if candidate == declared || strings.HasPrefix(candidate, declared+"-") {
+			return true
+		}
+	}
+
+	return false
+}
+
+// target is the package argument for an install: bare when no version is
+// declared, and pinned the way this manager spells a pin.
+func (m packageManager) target(name, version string) string {
+
+	version = strings.TrimSpace(version)
+	if version == "" {
+		return name
+	}
+
+	switch m.binary {
+	// apt and apk both take name=version.
+	case "apt-get", "apk":
+		return name + "=" + version
+	// dnf/yum take an NEVRA-ish name-version; `dnf install nginx-1.24.0` resolves
+	// to that build.
+	default:
+		return name + "-" + version
+	}
+}
+
+// installedVersion reports the version of an installed package, and whether the
+// host's manager could be read at all. It is only called for a pinned package,
+// so an unpinned converge costs no extra process.
+func (m packageManager) installedVersion(name string) (string, bool) {
+
+	switch m.binary {
+	case "apk":
+		// `apk info -v -e <pkg>` prints "<name>-<version>-r<rev>"; the name is the
+		// part konfig already knows, so what remains after it is the version.
+		output, err := probeOutput(m.binary, "info", "-v", "-e", name)
+		if err != nil {
+			return "", false
+		}
+		line := strings.TrimSpace(string(output))
+		if line == "" {
+			return "", false
+		}
+		return strings.TrimPrefix(line, name+"-"), true
+
+	case "apt-get":
+		// One dpkg-query call carries the status and the version, so a package in a
+		// config-files state cannot report the version it used to have.
+		output, err := probeOutput("dpkg-query", "-W", "-f", "${Status}\t${Version}", name)
+		if err != nil {
+			return "", false
+		}
+		status, version, found := strings.Cut(string(output), "\t")
+		if !found || !dpkgStatusInstalled(status) {
+			return "", false
+		}
+		return strings.TrimSpace(version), true
+
+	default:
+		// rpm prints the version and release, which is what a declared version is
+		// compared against (see versionSatisfied).
+		output, err := probeOutput("rpm", "-q", "--queryformat", "%{VERSION}-%{RELEASE}", name)
+		if err != nil {
+			return "", false
+		}
+		version := strings.TrimSpace(string(output))
+		if version == "" {
+			return "", false
+		}
+		return version, true
+	}
 }
 
 // detectPackageManager returns the first supported package manager found on the
@@ -133,7 +287,7 @@ func (m packageManager) packageInstalled(name string) (bool, error) {
 	switch m.binary {
 	case "apk":
 		// `apk info -e <pkg>` prints the name and exits 0 when installed.
-		output, _ := exec.Command(m.binary, "info", "-e", name).Output()
+		output, _ := probeOutput(m.binary, "info", "-e", name)
 		return strings.TrimSpace(string(output)) != "", nil
 
 	case "apt-get":
@@ -142,13 +296,12 @@ func (m packageManager) packageInstalled(name string) (bool, error) {
 		// install still has a status entry), so the exit code alone reports such
 		// packages as installed and konfig never (re)installs them. Check the
 		// actual status instead.
-		output, _ := exec.Command("dpkg-query", "-W", "-f", "${Status}", name).Output()
+		output, _ := probeOutput("dpkg-query", "-W", "-f", "${Status}", name)
 		return dpkgStatusInstalled(string(output)), nil
 
 	default:
 		// rpm-based hosts: `rpm -q <pkg>` exits 0 when installed.
-		err := exec.Command("rpm", "-q", name).Run()
-		return err == nil, nil
+		return probeSucceeds("rpm", "-q", name), nil
 	}
 }
 
@@ -161,13 +314,7 @@ func (m packageManager) refreshIndex() error {
 		return nil
 	}
 
-	command := exec.Command(m.binary, m.refresh...)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s %s: %v: %s", m.binary, strings.Join(m.refresh, " "), err, strings.TrimSpace(string(output)))
-	}
-
-	return nil
+	return runCommand(m.binary, m.refresh...)
 }
 
 // run executes a package-manager subcommand (install/remove) for the package.
@@ -175,11 +322,5 @@ func (m packageManager) run(subcommand []string, name string) error {
 
 	args := append(append([]string{}, subcommand...), name)
 
-	command := exec.Command(m.binary, args...)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s %s: %v: %s", m.binary, strings.Join(args, " "), err, strings.TrimSpace(string(output)))
-	}
-
-	return nil
+	return runCommand(m.binary, args...)
 }

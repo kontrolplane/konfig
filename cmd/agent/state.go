@@ -126,17 +126,22 @@ func runState(desired types.DesiredState, test bool) (string, error) {
 
 	changed := map[string]bool{}
 	failed := map[string]bool{}
+	// Skipped is its own outcome. It used to be filed into `failed`, so a report
+	// whose lines read one failure and one skip summarised itself as "2 failed",
+	// and the console led with a number its own detail contradicted. A skip still
+	// blocks whatever requires it (blockedRequisite reads both maps), it just is
+	// not counted, or reported, as a failure of its own.
+	skipped := map[string]bool{}
 	lines := []string{}
 	anyFailed := false
 
 	for _, node := range ordered {
 
-		// A failed require dependency skips this resource.
-		blockedBy := firstFailedRequire(node, failed)
+		// A requisite that failed, or was itself skipped, skips this resource.
+		blockedBy, why := blockedRequisite(node, failed, skipped)
 		if blockedBy != "" {
-			failed[node.id] = true
-			anyFailed = true
-			lines = append(lines, fmt.Sprintf("%s: skipped (requisite %s failed)", node.id, blockedBy))
+			skipped[node.id] = true
+			lines = append(lines, fmt.Sprintf("%s: skipped (requisite %s %s)", node.id, blockedBy, why))
 			continue
 		}
 
@@ -178,9 +183,12 @@ func runState(desired types.DesiredState, test bool) (string, error) {
 	report := strings.Join(lines, "\n")
 	if len(ordered) > 0 {
 		// A summary header so a partial run reads as "2 changed, 1 failed" at a
-		// glance rather than a wall of same-looking lines.
-		summary := fmt.Sprintf("summary: %d changed, %d failed, %d unchanged",
-			len(changed), len(failed), len(ordered)-len(changed)-len(failed))
+		// glance rather than a wall of same-looking lines. All four outcomes are
+		// printed, and they add up to the resources in the run: a reader can check
+		// the header against the lines below it, which is the point of a header.
+		summary := fmt.Sprintf("summary: %d changed, %d failed, %d skipped, %d unchanged",
+			len(changed), len(failed), len(skipped),
+			len(ordered)-len(changed)-len(failed)-len(skipped))
 		report = summary + "\n" + report
 	}
 
@@ -241,17 +249,11 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 		})
 	}
 
-	for _, account := range desired.Users {
-		resource := account
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			apply:     func(test bool) (bool, string, error) { return applyUserResource(resource, test) },
-		})
-	}
-
+	// Groups before users, because the order nodes are built in is the tiebreak
+	// when nothing orders them explicitly: a `user` whose primary group is declared
+	// beside it (the common "a group, then a same-named user in it" pattern) would
+	// otherwise be applied first, useradd would create a group of its own, and the
+	// declared group's gid would not be the one the user ended up in.
 	for _, group := range desired.Groups {
 		resource := group
 		nodes = append(nodes, &stateNode{
@@ -260,6 +262,17 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
 			apply:     func(test bool) (bool, string, error) { return applyGroupResource(resource, test) },
+		})
+	}
+
+	for _, account := range desired.Users {
+		resource := account
+		nodes = append(nodes, &stateNode{
+			id:        resource.Id(),
+			require:   resource.Require,
+			watch:     resource.Watch,
+			onChanges: resource.OnChanges,
+			apply:     func(test bool) (bool, string, error) { return applyUserResource(resource, test) },
 		})
 	}
 
@@ -433,15 +446,21 @@ func dependenciesSatisfied(node *stateNode, remaining map[string]bool) bool {
 	return true
 }
 
-func firstFailedRequire(node *stateNode, failed map[string]bool) string {
+// blockedRequisite reports the first requisite standing in this resource's way,
+// and whether it failed or was skipped, so the line the operator reads names the
+// real cause rather than calling a skip a failure.
+func blockedRequisite(node *stateNode, failed, skipped map[string]bool) (string, string) {
 
 	for _, dependency := range node.require {
 		if failed[dependency] {
-			return dependency
+			return dependency, "failed"
+		}
+		if skipped[dependency] {
+			return dependency, "was skipped"
 		}
 	}
 
-	return ""
+	return "", ""
 }
 
 func anyChanged(ids []string, changed map[string]bool) bool {
@@ -477,4 +496,16 @@ func stringField(payload map[string]interface{}, key string) string {
 
 	value, _ := payload[key].(string)
 	return value
+}
+
+// boolFieldPointer reads an optional boolean from an ad-hoc task payload. Absent
+// and present-but-not-a-boolean both yield nil, which is what keeps "unset" a
+// distinct third state from true and false (see types.Service.Enabled).
+func boolFieldPointer(payload map[string]interface{}, key string) *bool {
+
+	value, ok := payload[key].(bool)
+	if !ok {
+		return nil
+	}
+	return &value
 }
