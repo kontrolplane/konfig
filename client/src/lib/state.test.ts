@@ -67,3 +67,38 @@ describe('buildStateSections', () => {
     expect(countStateResources(sections)).toBe(3)
   })
 })
+
+describe('beacons', () => {
+  it('reads a beacon by what it watches, not by every field it could carry', () => {
+    // A beacon's meaningful field differs per type: a file has a path, a service
+    // a name, a disk a mount point and a threshold. Printing all of them would
+    // put three empty columns next to every row.
+    const sections = buildStateSections(
+      state({
+        beacons: [
+          { name: 'traefik_up', type: 'service', service: 'traefik' },
+          { name: 'root_disk', type: 'disk', mount_point: '/', threshold: 85, interval: 60 },
+        ],
+      }),
+    )
+
+    const beacons = sections.find((s) => s.label === 'beacons')
+    expect(beacons?.rows).toHaveLength(2)
+
+    const [service, disk] = beacons!.rows
+    expect(service.detail).toBe('traefik')
+    expect(service.badges).toContain('service')
+    // The agent's default poll, shown rather than left blank: the interval is
+    // what decides how fast a reactor can answer.
+    expect(service.badges).toContain('every 10s')
+
+    expect(disk.detail).toBe('/')
+    expect(disk.badges).toContain('above 85%')
+    expect(disk.badges).toContain('every 60s')
+  })
+
+  it('omits the section when a state arms nothing', () => {
+    const sections = buildStateSections(state({ beacons: [] }))
+    expect(sections.find((s) => s.label === 'beacons')?.rows ?? []).toHaveLength(0)
+  })
+})

@@ -30,6 +30,9 @@ import { View as ReactorsView } from '@/pages/reactors/View'
 import { View as ReactorDetailView } from '@/pages/reactors/Detail'
 import { View as OrchestrationsView } from '@/pages/orchestrations/View'
 import { View as OrchestrationDetailView } from '@/pages/orchestrations/Detail'
+import { View as JobsView } from '@/pages/jobs/View'
+import { View as SSHHostsView } from '@/pages/ssh-hosts/View'
+import { View as JobDetailView } from '@/pages/jobs/Detail'
 import { View as OrchestrationRunsView } from '@/pages/orchestration-runs/View'
 import { View as OrchestrationRunDetailView } from '@/pages/orchestration-runs/Detail'
 import { View as SchedulesView } from '@/pages/schedules/View'
@@ -95,10 +98,34 @@ const indexRoute = createRoute({
   path: '/',
   component: DashboardView,
 })
-const agentsRoute = createRoute({
+// The agents list's filter, carried in the URL.
+export interface AgentSearch {
+  q?: string
+  status?: string
+  fact?: string | string[]
+}
+
+export const agentsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/agents',
   component: AgentsView,
+  // The filter lives in the URL, so a filtered fleet view is a link: the
+  // dashboard can point at the twelve agents that failed rather than at a bare
+  // list of a thousand, and a saved view is a bookmark.
+  // Every key optional, so a plain <Link to="/agents"> stays valid: a filter is
+  // something a link may carry, never something it must.
+  validateSearch: (search: Record<string, unknown>): AgentSearch => {
+    const parsed: AgentSearch = {}
+    if (typeof search.q === 'string' && search.q) parsed.q = search.q
+    if (typeof search.status === 'string' && search.status) parsed.status = search.status
+    if (Array.isArray(search.fact)) {
+      const facts = search.fact.filter((value): value is string => typeof value === 'string')
+      if (facts.length) parsed.fact = facts
+    } else if (typeof search.fact === 'string' && search.fact) {
+      parsed.fact = search.fact
+    }
+    return parsed
+  },
 })
 // Detail is a layout (header + tabs) wrapping route-based tab children.
 const agentDetailRoute = createRoute({
@@ -200,6 +227,21 @@ const eventsRoute = createRoute({
   path: '/events',
   component: EventsView,
 })
+const sshHostsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/ssh-hosts',
+  component: SSHHostsView,
+})
+const jobsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/jobs',
+  component: JobsView,
+})
+const jobDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/jobs/$jobId',
+  component: JobDetailView,
+})
 const orchestrationRunsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/orchestration-runs',
@@ -281,6 +323,9 @@ const routeTree = rootRoute.addChildren([
       automationOrchestrationsRoute,
       automationSchedulesRoute,
     ]),
+    sshHostsRoute,
+    jobsRoute,
+    jobDetailRoute,
     orchestrationRunsRoute,
     orchestrationRunDetailRoute,
     eventsRoute,

@@ -11,14 +11,21 @@ import (
 	"github.com/kontrolplane/konfig/pkg/queries"
 )
 
-// GetAgentTeams lists the teams an agent is attached to.
+// GetAgentTeams lists the teams an agent is attached to, within the caller's
+// organisation.
 func GetAgentTeams(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+
+		user, err := currentUser(db, r)
+		if err != nil {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
 
 		vars := mux.Vars(r)
 		agentId := vars["id"]
 
-		teams, err := queries.GetAgentTeams(db, agentId)
+		teams, err := queries.GetAgentTeams(db, agentId, user.OrganisationId)
 		if err != nil {
 			slog.Error("fetching agent teams unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)

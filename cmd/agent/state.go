@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kontrolplane/konfig/pkg/types"
 )
@@ -42,16 +44,30 @@ type stateNode struct {
 	require   []string
 	watch     []string
 	onChanges []string
+	onFail    []string
+	guards    types.Requisites
 	apply     func(test bool) (bool, string, error)
 	isService bool
 	service   types.Service
+	// changes is what the resource moved, field by field. An applier fills it
+	// through recordChange during apply; a kind that has not been taught to
+	// report yet simply leaves it empty, which reads as "changed" with no detail
+	// rather than as a wrong detail.
+	changes []types.Change
+}
+
+// recordChange notes one field this resource moved. Called by an applier while
+// it applies, so the structured result carries what actually changed rather than
+// only that something did.
+func (n *stateNode) recordChange(field, from, to string) {
+	n.changes = append(n.changes, types.Change{Field: field, From: from, To: to})
 }
 
 // applyState runs a full state: it decodes the desired state from the task
 // payload, orders the resources by their requisites, applies them, and returns
-// a per-resource report. A truthy "test" flag makes it report what would change
-// without writing anything.
-func applyState(payload map[string]interface{}) (string, error) {
+// a structured per-resource report. A truthy "test" flag makes it report what
+// would change without writing anything.
+func applyState(payload map[string]interface{}) (types.StateReport, error) {
 
 	test, _ := payload["test"].(bool)
 
@@ -61,18 +77,18 @@ func applyState(payload map[string]interface{}) (string, error) {
 
 	raw, ok := payload["state"]
 	if !ok {
-		return "", fmt.Errorf("state task is missing its state")
+		return types.StateReport{}, fmt.Errorf("state task is missing its state")
 	}
 
 	blob, err := json.Marshal(raw)
 	if err != nil {
-		return "", err
+		return types.StateReport{}, err
 	}
 
 	var desired types.DesiredState
 	err = json.Unmarshal(blob, &desired)
 	if err != nil {
-		return "", fmt.Errorf("decoding state: %w", err)
+		return types.StateReport{}, fmt.Errorf("decoding state: %w", err)
 	}
 
 	digest := sha256.Sum256(blob)
@@ -83,7 +99,7 @@ func applyState(payload map[string]interface{}) (string, error) {
 	// drift check (never fast) and beacons remain the backstop for out-of-band
 	// drift, so skipping here only defers correction to that window.
 	if fast && !test && cleanStateHash.matches(stateHash) {
-		return "no-op: desired state unchanged since last converge (fast path)", nil
+		return types.StateReport{Text: "no-op: desired state unchanged since last converge (fast path)"}, nil
 	}
 
 	// A dry run reports what resources would change; it does not reconfigure the
@@ -105,23 +121,28 @@ func applyState(payload map[string]interface{}) (string, error) {
 	// meaningful rather than always reading "beacons: N configured".
 	if err == nil && len(desired.Beacons) > 0 {
 		line := fmt.Sprintf("beacons: %d configured", len(desired.Beacons))
-		if report == "" {
-			report = line
+		if report.Text == "" {
+			report.Text = line
 		} else {
-			report = report + "\n" + line
+			report.Text = report.Text + "\n" + line
 		}
 	}
 	return report, err
 }
 
 // runState orders the resources by requisite, applies each, and reports.
-func runState(desired types.DesiredState, test bool) (string, error) {
+//
+// It returns a structured report and, separately, whether anything failed. The
+// text is derived from the structure rather than the other way round: a consumer
+// that wants "which resources changed and what moved" reads Results, and one
+// that wants a paragraph reads Text, and neither has to parse the other.
+func runState(desired types.DesiredState, test bool) (types.StateReport, error) {
 
 	nodes := buildNodes(desired)
 
 	ordered, err := orderNodes(nodes)
 	if err != nil {
-		return "", err
+		return types.StateReport{}, err
 	}
 
 	changed := map[string]bool{}
@@ -132,30 +153,105 @@ func runState(desired types.DesiredState, test bool) (string, error) {
 	// blocks whatever requires it (blockedRequisite reads both maps), it just is
 	// not counted, or reported, as a failure of its own.
 	skipped := map[string]bool{}
-	lines := []string{}
-	anyFailed := false
+
+	report := types.StateReport{Results: make([]types.ResourceResult, 0, len(ordered))}
+
+	record := func(result types.ResourceResult) {
+		report.Results = append(report.Results, result)
+	}
 
 	for _, node := range ordered {
+
+		started := time.Now()
+		since := func() int64 { return time.Since(started).Milliseconds() }
+
+		// on_fail is the mirror of on_changes against the failed set: this resource
+		// runs *because* something failed, so a failed requisite is its trigger
+		// rather than its blocker, and it must be considered before the skip check
+		// below would drop it. It is what lets a converge roll back or raise an
+		// alarm itself instead of leaving an operator to notice.
+		if len(node.onFail) > 0 {
+			if !anyChanged(node.onFail, failed) {
+				record(types.ResourceResult{
+					Id:         node.id,
+					Verdict:    types.VerdictUnchanged,
+					Reason:     "no on_fail trigger",
+					DurationMs: since(),
+				})
+				continue
+			}
+			didChange, message, err := node.apply(test)
+			if err != nil {
+				// A handler that itself fails is a failure, but it must not be
+				// counted as the failure it was answering.
+				failed[node.id] = true
+				record(types.ResourceResult{
+					Id: node.id, Verdict: types.VerdictFailed, Reason: err.Error(), DurationMs: since(),
+				})
+				continue
+			}
+			if didChange {
+				changed[node.id] = true
+			}
+			reason, diff := splitDiff(message)
+			verdict := types.VerdictUnchanged
+			if didChange {
+				verdict = types.VerdictChanged
+			}
+			record(types.ResourceResult{
+				Id: node.id, Verdict: verdict, Reason: reason, Diff: diff,
+				Changes: node.changes, DurationMs: since(),
+			})
+			continue
+		}
 
 		// A requisite that failed, or was itself skipped, skips this resource.
 		blockedBy, why := blockedRequisite(node, failed, skipped)
 		if blockedBy != "" {
 			skipped[node.id] = true
-			lines = append(lines, fmt.Sprintf("%s: skipped (requisite %s %s)", node.id, blockedBy, why))
+			record(types.ResourceResult{
+				Id:         node.id,
+				Verdict:    types.VerdictSkipped,
+				Reason:     fmt.Sprintf("requisite %s %s", blockedBy, why),
+				DurationMs: since(),
+			})
+			continue
+		}
+
+		// Guards, on every kind rather than only on `command`. A satisfied guard is
+		// an unchanged no-op, never a skip: skipped is reserved for a resource
+		// blocked by a failed requisite, and conflating the two would make the
+		// four-way count lie about why a resource did nothing.
+		if reason := guardSkips(node.guards); reason != "" {
+			record(types.ResourceResult{
+				Id:         node.id,
+				Verdict:    types.VerdictUnchanged,
+				Reason:     reason,
+				DurationMs: since(),
+			})
 			continue
 		}
 
 		// onChanges: only apply when a watched-for-change dependency changed.
 		if len(node.onChanges) > 0 && !anyChanged(node.onChanges, changed) {
-			lines = append(lines, fmt.Sprintf("%s: unchanged (no on_changes trigger)", node.id))
+			record(types.ResourceResult{
+				Id:         node.id,
+				Verdict:    types.VerdictUnchanged,
+				Reason:     "no on_changes trigger",
+				DurationMs: since(),
+			})
 			continue
 		}
 
 		didChange, message, err := node.apply(test)
 		if err != nil {
 			failed[node.id] = true
-			anyFailed = true
-			lines = append(lines, fmt.Sprintf("%s: failed (%v)", node.id, err))
+			record(types.ResourceResult{
+				Id:         node.id,
+				Verdict:    types.VerdictFailed,
+				Reason:     err.Error(),
+				DurationMs: since(),
+			})
 			continue
 		}
 
@@ -164,8 +260,12 @@ func runState(desired types.DesiredState, test bool) (string, error) {
 			refreshed, refreshMessage, err := restartService(node.service, test)
 			if err != nil {
 				failed[node.id] = true
-				anyFailed = true
-				lines = append(lines, fmt.Sprintf("%s: failed (%v)", node.id, err))
+				record(types.ResourceResult{
+					Id:         node.id,
+					Verdict:    types.VerdictFailed,
+					Reason:     err.Error(),
+					DurationMs: since(),
+				})
 				continue
 			}
 			if refreshed {
@@ -177,26 +277,118 @@ func runState(desired types.DesiredState, test bool) (string, error) {
 		if didChange {
 			changed[node.id] = true
 		}
-		lines = append(lines, fmt.Sprintf("%s: %s", node.id, resultWord(didChange, message)))
+
+		// An applier reports a diff by appending it to its message after a
+		// newline (a `file` whose body differs). Splitting it out here is what
+		// turns it from prose the console has to sniff for into a field it can
+		// render, on a real converge as much as on a dry run.
+		reason, diff := splitDiff(message)
+		verdict := types.VerdictUnchanged
+		if didChange {
+			verdict = types.VerdictChanged
+		}
+		record(types.ResourceResult{
+			Id:         node.id,
+			Verdict:    verdict,
+			Reason:     reason,
+			Diff:       diff,
+			Changes:    node.changes,
+			DurationMs: since(),
+		})
 	}
 
-	report := strings.Join(lines, "\n")
-	if len(ordered) > 0 {
-		// A summary header so a partial run reads as "2 changed, 1 failed" at a
-		// glance rather than a wall of same-looking lines. All four outcomes are
-		// printed, and they add up to the resources in the run: a reader can check
-		// the header against the lines below it, which is the point of a header.
-		summary := fmt.Sprintf("summary: %d changed, %d failed, %d skipped, %d unchanged",
-			len(changed), len(failed), len(skipped),
-			len(ordered)-len(changed)-len(failed)-len(skipped))
-		report = summary + "\n" + report
-	}
+	report.Changed = len(changed)
+	report.Failed = len(failed)
+	report.Skipped = len(skipped)
+	report.Unchanged = len(ordered) - len(changed) - len(failed) - len(skipped)
+	report.Text = renderReport(report)
 
-	if anyFailed {
-		return "", fmt.Errorf("%s", report)
+	if report.AnyFailed() {
+		// The report goes back with the error rather than inside it. A converge
+		// where nine resources changed and one failed used to put the whole thing
+		// in the task's error field and leave result empty, so the console had a
+		// failure with no detail and the detail with no home.
+		return report, fmt.Errorf("%d of %d resource(s) failed", report.Failed, report.Total())
 	}
 
 	return report, nil
+}
+
+// guardSkips reports why a resource's guards say it need not run, or "" when
+// nothing stands in its way. The reasons read the way `command`'s always have,
+// so a report does not gain a second vocabulary for the same idea.
+func guardSkips(guards types.Requisites) string {
+
+	if guards.Creates != "" {
+		if _, err := os.Stat(guards.Creates); err == nil {
+			return "creates exists"
+		}
+	}
+	if guards.Unless != "" && runGuard(guards.Unless) {
+		return "unless"
+	}
+	if guards.OnlyIf != "" && !runGuard(guards.OnlyIf) {
+		return "only_if"
+	}
+	return ""
+}
+
+// splitDiff separates an applier's message from a unified diff appended to it.
+// A diff always begins on its own line with a hunk header, which is what makes
+// this unambiguous against a message that merely contains a newline.
+func splitDiff(message string) (string, string) {
+
+	index := strings.Index(message, "\n@@")
+	if index < 0 {
+		return message, ""
+	}
+	return strings.TrimSpace(message[:index]), strings.TrimSpace(message[index+1:])
+}
+
+// renderReport derives the flat text from the structure: the summary header
+// followed by a line per resource, byte-identical to what the agent reported
+// before results were structured, so a console or CLI reading prose keeps
+// working while it moves to the fields.
+func renderReport(report types.StateReport) string {
+
+	if len(report.Results) == 0 {
+		return ""
+	}
+
+	lines := make([]string, 0, len(report.Results)+1)
+	// All four outcomes are printed, and they add up to the resources in the
+	// run: a reader can check the header against the lines below it, which is the
+	// point of a header.
+	lines = append(lines, fmt.Sprintf("summary: %d changed, %d failed, %d skipped, %d unchanged",
+		report.Changed, report.Failed, report.Skipped, report.Unchanged))
+
+	for _, result := range report.Results {
+		line := result.Id + ": "
+		switch result.Verdict {
+		case types.VerdictFailed:
+			line += fmt.Sprintf("failed (%s)", result.Reason)
+		case types.VerdictSkipped:
+			line += fmt.Sprintf("skipped (%s)", result.Reason)
+		case types.VerdictUnchanged:
+			if result.Reason != "" && result.Reason != string(types.VerdictUnchanged) {
+				line += fmt.Sprintf("unchanged (%s)", result.Reason)
+				break
+			}
+			line += "unchanged"
+		default:
+			if result.Reason != "" {
+				line += result.Reason
+				break
+			}
+			line += "changed"
+		}
+		if result.Diff != "" {
+			line += "\n" + result.Diff
+		}
+		lines = append(lines, line)
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 func buildNodes(desired types.DesiredState) []*stateNode {
@@ -205,13 +397,21 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 
 	for _, file := range desired.Files {
 		resource := file
-		nodes = append(nodes, &stateNode{
+		// The node is built first so its applier can record changes into it: an
+		// applier reports what moved without knowing anything about the report it
+		// ends up in.
+		node := &stateNode{
 			id:        resource.Id(),
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
-			apply:     func(test bool) (bool, string, error) { return applyFileResource(resource, test) },
-		})
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
+		}
+		node.apply = func(test bool) (bool, string, error) {
+			return applyFileResource(resource, test, node.recordChange)
+		}
+		nodes = append(nodes, node)
 	}
 
 	for _, pkg := range desired.Packages {
@@ -221,6 +421,8 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
 			apply:     func(test bool) (bool, string, error) { return applyPackageResource(resource, test) },
 		})
 	}
@@ -232,6 +434,8 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
 			apply:     func(test bool) (bool, string, error) { return applyServiceResource(resource, test) },
 			isService: true,
 			service:   resource,
@@ -245,6 +449,8 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
 			apply:     func(test bool) (bool, string, error) { return applyCommandResource(resource, test) },
 		})
 	}
@@ -261,6 +467,8 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
 			apply:     func(test bool) (bool, string, error) { return applyGroupResource(resource, test) },
 		})
 	}
@@ -272,6 +480,8 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
 			apply:     func(test bool) (bool, string, error) { return applyUserResource(resource, test) },
 		})
 	}
@@ -283,6 +493,8 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
 			apply:     func(test bool) (bool, string, error) { return applyCronResource(resource, test) },
 		})
 	}
@@ -294,6 +506,8 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
 			apply:     func(test bool) (bool, string, error) { return applyGitResource(resource, test) },
 		})
 	}
@@ -305,6 +519,8 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
 			apply:     func(test bool) (bool, string, error) { return applyArchiveResource(resource, test) },
 		})
 	}
@@ -316,6 +532,8 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
 			apply:     func(test bool) (bool, string, error) { return applySysctlResource(resource, test) },
 		})
 	}
@@ -327,6 +545,8 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
 			apply:     func(test bool) (bool, string, error) { return applyMountResource(resource, test) },
 		})
 	}
@@ -338,6 +558,8 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
 			apply:     func(test bool) (bool, string, error) { return applyKernelModuleResource(resource, test) },
 		})
 	}
@@ -349,6 +571,8 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
 			apply:     func(test bool) (bool, string, error) { return applyLineInFileResource(resource, test) },
 		})
 	}
@@ -360,6 +584,8 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 			require:   resource.Require,
 			watch:     resource.Watch,
 			onChanges: resource.OnChanges,
+			onFail:    resource.OnFail,
+			guards:    resource.Requisites,
 			apply:     func(test bool) (bool, string, error) { return applyBlockInFileResource(resource, test) },
 		})
 	}

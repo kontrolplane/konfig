@@ -63,9 +63,14 @@ type hclFile struct {
 	Owner     string   `hcl:"owner,optional"`
 	Group     string   `hcl:"group,optional"`
 	Recurse   bool     `hcl:"recurse,optional"`
+	Validate  string   `hcl:"validate,optional"`
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
+	OnFail    []string `hcl:"on_fail,optional"`
+	Creates   string   `hcl:"creates,optional"`
+	Unless    string   `hcl:"unless,optional"`
+	OnlyIf    string   `hcl:"only_if,optional"`
 }
 
 type hclPackage struct {
@@ -75,6 +80,10 @@ type hclPackage struct {
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
+	OnFail    []string `hcl:"on_fail,optional"`
+	Creates   string   `hcl:"creates,optional"`
+	Unless    string   `hcl:"unless,optional"`
+	OnlyIf    string   `hcl:"only_if,optional"`
 }
 
 type hclService struct {
@@ -84,6 +93,10 @@ type hclService struct {
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
+	OnFail    []string `hcl:"on_fail,optional"`
+	Creates   string   `hcl:"creates,optional"`
+	Unless    string   `hcl:"unless,optional"`
+	OnlyIf    string   `hcl:"only_if,optional"`
 }
 
 type hclCommand struct {
@@ -95,6 +108,7 @@ type hclCommand struct {
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
+	OnFail    []string `hcl:"on_fail,optional"`
 }
 
 type hclUser struct {
@@ -108,6 +122,10 @@ type hclUser struct {
 	Require        []string `hcl:"require,optional"`
 	Watch          []string `hcl:"watch,optional"`
 	OnChanges      []string `hcl:"on_changes,optional"`
+	OnFail         []string `hcl:"on_fail,optional"`
+	Creates        string   `hcl:"creates,optional"`
+	Unless         string   `hcl:"unless,optional"`
+	OnlyIf         string   `hcl:"only_if,optional"`
 }
 
 type hclGroup struct {
@@ -117,6 +135,10 @@ type hclGroup struct {
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
+	OnFail    []string `hcl:"on_fail,optional"`
+	Creates   string   `hcl:"creates,optional"`
+	Unless    string   `hcl:"unless,optional"`
+	OnlyIf    string   `hcl:"only_if,optional"`
 }
 
 type hclCron struct {
@@ -128,6 +150,10 @@ type hclCron struct {
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
+	OnFail    []string `hcl:"on_fail,optional"`
+	Creates   string   `hcl:"creates,optional"`
+	Unless    string   `hcl:"unless,optional"`
+	OnlyIf    string   `hcl:"only_if,optional"`
 }
 
 type hclGit struct {
@@ -139,6 +165,10 @@ type hclGit struct {
 	Require    []string `hcl:"require,optional"`
 	Watch      []string `hcl:"watch,optional"`
 	OnChanges  []string `hcl:"on_changes,optional"`
+	OnFail     []string `hcl:"on_fail,optional"`
+	Creates    string   `hcl:"creates,optional"`
+	Unless     string   `hcl:"unless,optional"`
+	OnlyIf     string   `hcl:"only_if,optional"`
 }
 
 type hclArchive struct {
@@ -150,6 +180,9 @@ type hclArchive struct {
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
+	OnFail    []string `hcl:"on_fail,optional"`
+	Unless    string   `hcl:"unless,optional"`
+	OnlyIf    string   `hcl:"only_if,optional"`
 }
 
 type hclSysctl struct {
@@ -158,6 +191,10 @@ type hclSysctl struct {
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
+	OnFail    []string `hcl:"on_fail,optional"`
+	Creates   string   `hcl:"creates,optional"`
+	Unless    string   `hcl:"unless,optional"`
+	OnlyIf    string   `hcl:"only_if,optional"`
 }
 
 type hclMount struct {
@@ -169,6 +206,10 @@ type hclMount struct {
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
+	OnFail    []string `hcl:"on_fail,optional"`
+	Creates   string   `hcl:"creates,optional"`
+	Unless    string   `hcl:"unless,optional"`
+	OnlyIf    string   `hcl:"only_if,optional"`
 }
 
 type hclKernelModule struct {
@@ -177,6 +218,10 @@ type hclKernelModule struct {
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
+	OnFail    []string `hcl:"on_fail,optional"`
+	Creates   string   `hcl:"creates,optional"`
+	Unless    string   `hcl:"unless,optional"`
+	OnlyIf    string   `hcl:"only_if,optional"`
 }
 
 type hclLineInFile struct {
@@ -190,6 +235,10 @@ type hclLineInFile struct {
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
+	OnFail    []string `hcl:"on_fail,optional"`
+	Creates   string   `hcl:"creates,optional"`
+	Unless    string   `hcl:"unless,optional"`
+	OnlyIf    string   `hcl:"only_if,optional"`
 }
 
 type hclBlockInFile struct {
@@ -201,6 +250,10 @@ type hclBlockInFile struct {
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
+	OnFail    []string `hcl:"on_fail,optional"`
+	Creates   string   `hcl:"creates,optional"`
+	Unless    string   `hcl:"unless,optional"`
+	OnlyIf    string   `hcl:"only_if,optional"`
 }
 
 // Parse converts an HCL configuration document into a desired state. The vars
@@ -413,7 +466,8 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Owner:      block.Owner,
 			Group:      block.Group,
 			Recurse:    block.Recurse,
-			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			Validate:   block.Validate,
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		}
 		state.Files = append(state.Files, file)
 	}
@@ -423,7 +477,7 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Name:       block.Name,
 			Ensure:     orDefault(block.Ensure, defaultPackageEnsure),
 			Version:    block.Version,
-			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		}
 		state.Packages = append(state.Packages, pkg)
 	}
@@ -433,19 +487,22 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Name:       block.Name,
 			Ensure:     orDefault(block.Ensure, defaultServiceEnsure),
 			Enabled:    block.Enabled,
-			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		}
 		state.Services = append(state.Services, service)
 	}
 
 	for _, block := range root.Commands {
 		command := types.Command{
-			Name:       block.Name,
-			Run:        block.Run,
-			Creates:    block.Creates,
-			Unless:     block.Unless,
-			OnlyIf:     block.OnlyIf,
-			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			Name:    block.Name,
+			Run:     block.Run,
+			Creates: block.Creates,
+			Unless:  block.Unless,
+			OnlyIf:  block.OnlyIf,
+			// The guards stay on the resource rather than moving to Requisites:
+			// `command` has evaluated its own since before they were hoisted, and
+			// setting both would run each guard command twice per converge.
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, "", "", ""),
 		}
 		state.Commands = append(state.Commands, command)
 	}
@@ -468,7 +525,7 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Name:       block.Name,
 			Ensure:     orDefault(block.Ensure, defaultPresentEnsure),
 			GID:        block.GID,
-			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		})
 	}
 
@@ -479,7 +536,7 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Command:    block.Command,
 			Schedule:   block.Schedule,
 			User:       block.User,
-			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		})
 	}
 
@@ -490,18 +547,21 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Path:       block.Path,
 			Revision:   block.Revision,
 			ForceReset: block.ForceReset,
-			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		})
 	}
 
 	for _, block := range root.Archives {
 		state.Archives = append(state.Archives, types.Archive{
-			Name:       block.Name,
-			Source:     block.Source,
-			Path:       block.Path,
-			Sha256:     block.Sha256,
+			Name:   block.Name,
+			Source: block.Source,
+			Path:   block.Path,
+			Sha256: block.Sha256,
+			// archive's own `creates` guards extraction specifically (the stamp it
+			// writes), so it stays with the applier; unless/only_if are the hoisted
+			// pair and are evaluated by the runner.
 			Creates:    block.Creates,
-			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, "", block.Unless, block.OnlyIf),
 		})
 	}
 
@@ -509,7 +569,7 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 		state.Sysctls = append(state.Sysctls, types.Sysctl{
 			Name:       block.Name,
 			Value:      block.Value,
-			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		})
 	}
 
@@ -520,7 +580,7 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			FsType:     block.FsType,
 			Options:    block.Options,
 			Ensure:     orDefault(block.Ensure, defaultMountEnsure),
-			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		})
 	}
 
@@ -528,7 +588,7 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 		state.KernelModules = append(state.KernelModules, types.KernelModule{
 			Name:       block.Name,
 			Ensure:     orDefault(block.Ensure, defaultPresentEnsure),
-			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		})
 	}
 
@@ -541,7 +601,7 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			After:      block.After,
 			Before:     block.Before,
 			Ensure:     orDefault(block.Ensure, defaultPresentEnsure),
-			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		})
 	}
 
@@ -552,7 +612,7 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Block:      block.Block,
 			Marker:     block.Marker,
 			Ensure:     orDefault(block.Ensure, defaultPresentEnsure),
-			Requisites: types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		})
 	}
 
@@ -631,4 +691,18 @@ func orDefault(value, fallback string) string {
 	}
 
 	return value
+}
+
+// requisitesOf gathers the ordering and guard fields every resource kind
+// declares, so adding one is a change here rather than in fifteen literals.
+func requisitesOf(require, watch, onChanges, onFail []string, creates, unless, onlyIf string) types.Requisites {
+	return types.Requisites{
+		Require:   require,
+		Watch:     watch,
+		OnChanges: onChanges,
+		OnFail:    onFail,
+		Creates:   creates,
+		Unless:    unless,
+		OnlyIf:    onlyIf,
+	}
 }

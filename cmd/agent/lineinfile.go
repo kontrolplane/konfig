@@ -178,8 +178,9 @@ func insertLine(existing []string, line types.LineInFile) ([]string, error) {
 }
 
 // contentLines splits file content into lines, ignoring the trailing newline so a
-// round trip does not grow an empty last line. (diff.go has its own splitLines
-// with different empty-file semantics; this one must yield no lines at all.)
+// round trip does not grow an empty last line. (pkg/diff.Lines has the same
+// shape but returns nil for empty content; this one must yield no lines at all,
+// and the two are kept apart deliberately.)
 func contentLines(current string) []string {
 
 	body := strings.TrimSuffix(current, "\n")

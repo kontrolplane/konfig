@@ -2,6 +2,9 @@ import * as React from 'react'
 import { Link, useLocation } from '@tanstack/react-router'
 import {
   ActivityIcon,
+  HistoryIcon,
+  TerminalIcon,
+  ZapIcon,
   BookOpenIcon,
   BracesIcon,
   Building2Icon,
@@ -32,8 +35,19 @@ import {
 } from '@/components/ui/sidebar'
 
 const overview = [{ title: 'dashboard', to: '/', icon: LayoutPanelLeftIcon }] as const
+// What an operator *does*, as opposed to what the fleet is declared to be.
+//
+// The sidebar split fleet from configuration, which maps the data model cleanly
+// and left every action homeless: orchestration runs hid inside the automation
+// hub and were filed under configuration even though a run is history, jobs had
+// nowhere to live at all, and ssh hosts had no page - so a half-agentless fleet
+// rendered as half a fleet. Everything that happened *to* the fleet lives here;
+// everything declared *about* it stays under configuration.
 const fleet = [
   { title: 'agents', to: '/agents', icon: ServerIcon },
+  { title: 'ssh hosts', to: '/ssh-hosts', icon: TerminalIcon },
+  { title: 'jobs', to: '/jobs', icon: ZapIcon },
+  { title: 'runs', to: '/orchestration-runs', icon: HistoryIcon },
   { title: 'events', to: '/events', icon: ActivityIcon },
 ] as const
 const configuration = [

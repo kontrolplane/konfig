@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -34,6 +35,22 @@ func main() {
 		err = cmdLogin(args)
 	case "agents":
 		err = cmdAgents(args)
+	case "agent":
+		err = cmdAgent(args)
+	case "tasks":
+		err = cmdTasks(args)
+	case "profiles":
+		err = cmdProfiles(args)
+	case "values":
+		err = cmdValues(args)
+	case "modules":
+		err = cmdModules(args)
+	case "agent-profiles":
+		err = cmdAgentProfiles(args)
+	case "agent-token":
+		err = cmdAgentToken(args)
+	case "enrolments":
+		err = cmdEnrolments(args)
 	case "state":
 		err = cmdState(args)
 	case "run":
@@ -52,6 +69,8 @@ func main() {
 		err = cmdApply(args)
 	case "test":
 		err = cmdTest(args)
+	case "plan":
+		err = cmdPlan(args)
 	case "files":
 		err = cmdFiles(args)
 	case "git-source":
@@ -60,6 +79,8 @@ func main() {
 		err = cmdSSHHosts(args)
 	case "seal":
 		err = cmdSeal(args)
+	case "import":
+		err = cmdImport(args)
 	case "validate":
 		err = cmdValidate(args)
 	case "fmt":
@@ -79,7 +100,7 @@ func main() {
 
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+		os.Exit(exitCodeFor(err))
 	}
 }
 
@@ -89,9 +110,17 @@ func usage() {
 usage:
   konfig login --user <u> --password <p>        get a token via basic auth, save it
   konfig agents                                 list agents
+  konfig agent <id>                             show one agent: status, facts, last seen
+  konfig tasks <agent>                          an agent's task history (what ran here)
   konfig state <agent>                          show an agent's desired state
+  konfig agent-profiles <agent>                 the profiles currently matching an agent
+  konfig profiles | values | modules            list config objects (declared in the config repo)
+  konfig agent-token                            the org's agent enrolment token
+  konfig enrolments [pending|approve|revoke]    agent identities: enrolled, waiting, revoked
   konfig run --fact role=web <function> [args]  targeted execution
+  konfig run --fact role=web --targets          preview the matched agents, dispatch nothing
   konfig jobs [id]                              list jobs, or show one
+  konfig jobs cancel <id>                       stop a rolling run before its next wave
   konfig events                                 tail fleet events (Ctrl-C to stop)
   konfig reactors                               list event→action rules (declared in the config repo)
   konfig orchestrations                         list orchestrations (declared in the config repo)
@@ -101,6 +130,7 @@ usage:
   konfig apply -f <file> --agent <id>           push a config document
   konfig apply --profile <name>                 converge a profile now
   konfig test --agent <id> | --profile <name>   dry-run (what would change)
+  konfig plan --ref <branch|tag|sha>            what a git ref would change fleet-wide, before it merges
   konfig files                                  list file-store artifacts
   konfig files put <name> [-f <path>]           upload an artifact (stdin if no -f)
   konfig files get <name>                       print an artifact's content
@@ -111,13 +141,22 @@ usage:
   konfig git-source rm                          remove the git source
   konfig ssh-hosts                              list the SSH inventory (declared in the config repo)
   konfig seal [--value <secret>]                seal a secret to an ENC[...] value (stdin if no --value)
+  konfig import salt -d <dir> [-o <out>]        translate a salt state tree into konfig HCL
   konfig validate [-d <dir>]                    validate a config repo locally (no controlplane)
   konfig fmt [-d <dir>] [-check] [-diff]        format the config repo's HCL (no controlplane)
   konfig version [-o json]                      print version, commit, and build date
   konfig completion bash                        print bash completion
 
 functions (for konfig run):
-  ping | command <cmd> | package <name> [absent] | service <name> [stopped] | file <path> | converge
+  ping | command <cmd> | package <name> [absent] | service <name> [stopped] | file <path> |
+  converge | query <disk|memory|load|uptime|interfaces> [path]
+
+targeting (--fact is repeatable and ANDs; --agent narrows it further):
+  --fact role=web           equals, or a glob match when the value contains * ? [
+  --fact env!=prod          not equals
+  --fact 'env in a,b'       one of
+  --fact datacenter         the fact is set, whatever its value
+  --agent web-01            this agent by id
 
 common flags: --endpoint, --token, -o json
 env: KONFIG_ENDPOINT, KONFIG_TOKEN
@@ -299,7 +338,7 @@ func (o *opts) do(method, path string, body []byte) ([]byte, error) {
 
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return nil, err
+		return nil, unreachable(err, o.endpoint)
 	}
 	defer response.Body.Close()
 
@@ -307,8 +346,11 @@ func (o *opts) do(method, path string, body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if response.StatusCode == http.StatusUnauthorized {
+		return nil, unauthorized(response.Status, strings.TrimSpace(string(data)))
+	}
 	if response.StatusCode >= 400 {
-		return nil, fmt.Errorf("%s: %s", response.Status, strings.TrimSpace(string(data)))
+		return nil, failedErrorf("%s: %s", response.Status, strings.TrimSpace(string(data)))
 	}
 
 	return data, nil
@@ -368,7 +410,7 @@ func cmdState(args []string) error {
 	fs.Parse(args)
 
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: konfig state <agent>")
+		return usageErrorf("usage: konfig state <agent>")
 	}
 	agentId := fs.Arg(0)
 
@@ -436,12 +478,47 @@ func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	o := bindCommon(fs)
 	var facts factList
-	fs.Var(&facts, "fact", "target agents by a fact, e.g. --fact role=web (repeatable, all must match)")
+	var agentIds factList
+	fs.Var(&facts, "fact", "target by a fact: role=web, role!=web, 'env in a,b', or a bare key (repeatable, all must match)")
+	fs.Var(&agentIds, "agent", "target one agent by id (repeatable); combines with --fact")
 	batch := fs.String("batch", "", "rolling batch size, e.g. 5 or 10%")
+	targets := fs.Bool("targets", false, "print the agents this would reach and exit, dispatching nothing")
+	describe(fs, synopsis{
+		use:     "run [--fact k=v] [--agent id] <function> [args]",
+		summary: "run a function on every agent the targeting matches, streaming results as they return.",
+		examples: []string{
+			"konfig run --fact role=web command 'systemctl reload traefik'",
+			"konfig run --fact role=web --fact env=prod package traefik",
+			"konfig run --fact 'env in prod,staging' --batch 25% converge",
+			"konfig run --fact role=web --targets            # who would this hit?",
+			"konfig run --fact role=db query disk /var       # ask, do not change",
+		},
+		notes: []string{`targeting:
+  --fact is repeatable and every one must match (AND, never OR).
+  a value containing * ? [ switches the operator from equals to matches.
+  --fact env!=prod excludes; --fact 'env in a,b' is one of; a bare --fact key
+  matches any agent that reports the fact at all.
+  --agent narrows the match further; it never widens it.
+  with no targeting at all, every agent in the organisation is a target.
+
+functions: ping | command <cmd> | package <name> [absent] |
+           service <name> [stopped] | file <path> | converge |
+           query <disk|memory|load|uptime|interfaces> [path]
+
+query is the only read-only function: it answers a question about a host
+rather than changing it, and its results are grouped rather than listed
+per agent.`},
+	})
 	fs.Parse(args)
 
+	// --targets answers "who would this hit", which is the question worth asking
+	// before a fleet-wide command rather than after, so it needs no function.
+	if *targets {
+		return o.printTargets(facts, agentIds)
+	}
+
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: konfig run --fact role=web <function> [args]")
+		return usageErrorf("usage: konfig run --fact role=web <function> [args]")
 	}
 	function := fs.Arg(0)
 
@@ -463,13 +540,15 @@ func cmdRun(args []string) error {
 
 	// An empty selector is every agent in the organisation. That is a legitimate
 	// thing to want, but it should never be a surprise, so say so on stderr rather
-	// than letting a forgotten flag look like a narrow run.
-	if len(selector.Requirements) == 0 {
+	// than letting a forgotten flag look like a narrow run. --agent is targeting
+	// too, so it silences the warning.
+	if len(selector.Requirements) == 0 && len(agentIds) == 0 {
 		fmt.Fprintf(os.Stderr, "warning: no --fact given, targeting every agent in the organisation\n")
 	}
 
 	request := map[string]interface{}{
 		"selector": selector,
+		"agents":   []string(agentIds),
 		"function": function,
 		"args":     functionArgs(function, fs.Args()[1:]),
 		"batch":    *batch,
@@ -500,7 +579,10 @@ func cmdRun(args []string) error {
 	}
 	fmt.Println()
 
-	return o.streamJob(dispatch.Job.Id)
+	// A query's answer is the distribution across the fleet, not a sequence of
+	// arrivals, so its results are held and grouped rather than streamed one line
+	// per host.
+	return o.streamJobGrouped(dispatch.Job.Id, function == "query")
 }
 
 // functionArgs turns positional CLI arguments into the args map each execution
@@ -525,6 +607,17 @@ func functionArgs(function string, rest []string) map[string]interface{} {
 			args["path"] = rest[0]
 		}
 		return args
+	case "query":
+		args := map[string]interface{}{}
+		if len(rest) > 0 {
+			args["query"] = rest[0]
+		}
+		// `query disk /var`: the second word is what to look at, for the kinds
+		// that take a subject.
+		if len(rest) > 1 {
+			args["path"] = rest[1]
+		}
+		return args
 	}
 	return map[string]interface{}{}
 }
@@ -541,35 +634,95 @@ func (f *factList) Set(value string) error {
 // parseFacts turns --fact key=value targets into a selector; every fact must
 // match (logical AND). A value with glob characters uses the matches operator,
 // otherwise equals. No facts matches every agent.
+// parseFacts turns --fact arguments into a selector.
+//
+// The selector language has five operators and --fact could reach two of them,
+// so "everything except prod" - a routine compound match in salt - was
+// declarable in konfig.hcl and impossible ad hoc. The four forms below cover all
+// five:
+//
+//	role=web            equals, or matches when the value globs
+//	role!=web           not_equals
+//	env in prod,staging in
+//	datacenter          exists
+//
+// Order matters: != is checked before =, or `role!=web` parses as the fact
+// `role!` equal to `web`, which matches nothing and says nothing about why.
 func parseFacts(facts factList) (types.Selector, error) {
 
 	selector := types.Selector{Requirements: []types.Requirement{}}
 
 	for _, fact := range facts {
-		key, value, found := strings.Cut(fact, "=")
-		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(value)
-		if !found || key == "" {
-			return selector, fmt.Errorf("invalid fact %q (want key=value)", fact)
+		requirement, err := parseFact(fact)
+		if err != nil {
+			return selector, err
 		}
-
-		operator := types.OperatorEquals
-		if strings.ContainsAny(value, "*?[") {
-			operator = types.OperatorMatches
-		}
-		selector.Requirements = append(selector.Requirements, types.Requirement{
-			Fact:     key,
-			Operator: operator,
-			Value:    value,
-		})
+		selector.Requirements = append(selector.Requirements, requirement)
 	}
 
 	return selector, nil
 }
 
+func parseFact(fact string) (types.Requirement, error) {
+
+	trimmed := strings.TrimSpace(fact)
+
+	if key, value, found := strings.Cut(trimmed, "!="); found {
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		if key == "" {
+			return types.Requirement{}, fmt.Errorf("invalid fact %q (want key!=value)", fact)
+		}
+		return types.Requirement{Fact: key, Operator: types.OperatorNotEquals, Value: value}, nil
+	}
+
+	if key, value, found := strings.Cut(trimmed, "="); found {
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		if key == "" {
+			return types.Requirement{}, fmt.Errorf("invalid fact %q (want key=value)", fact)
+		}
+		// A glob switches to matches, so `--fact host=web-*` targets a prefix.
+		operator := types.OperatorEquals
+		if strings.ContainsAny(value, "*?[") {
+			operator = types.OperatorMatches
+		}
+		return types.Requirement{Fact: key, Operator: operator, Value: value}, nil
+	}
+
+	// `env in prod,staging`: the one form that needs a word, since a punctuation
+	// spelling of a set is worse to read than the word is to type.
+	if key, list, found := strings.Cut(trimmed, " in "); found {
+		key = strings.TrimSpace(key)
+		values := []string{}
+		for _, value := range strings.Split(list, ",") {
+			if value = strings.TrimSpace(value); value != "" {
+				values = append(values, value)
+			}
+		}
+		if key == "" || len(values) == 0 {
+			return types.Requirement{}, fmt.Errorf("invalid fact %q (want 'key in a,b,c')", fact)
+		}
+		return types.Requirement{Fact: key, Operator: types.OperatorIn, Values: values}, nil
+	}
+
+	// A bare name is an existence test. Refuse anything with a space in it: that
+	// is a mistyped operator, and reading it as a fact name would silently match
+	// nothing.
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t") {
+		return types.Requirement{}, fmt.Errorf("invalid fact %q (want key=value, key!=value, 'key in a,b,c', or a bare key)", fact)
+	}
+	return types.Requirement{Fact: trimmed, Operator: types.OperatorExists}, nil
+}
+
 // streamJob follows a job's SSE stream, printing each agent as it returns and a
 // final summary line.
 func (o *opts) streamJob(jobId string) error {
+	return o.streamJobGrouped(jobId, false)
+}
+
+// streamJobGrouped follows a job, printing each agent as it returns - or, for a
+// query, holding the results and printing the distribution at the end, since a
+// query's answer is the shape of the fleet rather than a sequence of arrivals.
+func (o *opts) streamJobGrouped(jobId string, grouped bool) error {
 
 	o.resolve()
 
@@ -591,6 +744,7 @@ func (o *opts) streamJob(jobId string) error {
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	event := ""
+	collected := []agentResult{}
 	for scanner.Scan() {
 		line := scanner.Text()
 
@@ -604,12 +758,36 @@ func (o *opts) streamJob(jobId string) error {
 			if event == "result" {
 				var result agentResult
 				json.Unmarshal([]byte(payload), &result)
-				printAgentResult(result)
+				if grouped {
+					collected = append(collected, result)
+				} else {
+					printAgentResult(result)
+				}
 			}
 			if event == "done" {
 				var report jobReport
 				json.Unmarshal([]byte(payload), &report)
+				if grouped {
+					groupQueryResults(collected)
+				}
 				fmt.Printf("done: %d/%d returned\n", report.Returned, report.Total)
+
+				// "3/5 returned" and exit 0 was the worst of the untrustworthy
+				// statuses: a fan-out where every agent failed looked like a
+				// success to anything reading $?. A run succeeds when every
+				// targeted agent returned and none of them failed.
+				failed := 0
+				for _, agent := range report.Agents {
+					if agent.Status == string(types.TaskStatusFailed) || agent.Error != "" {
+						failed++
+					}
+				}
+				switch {
+				case failed > 0:
+					return failedErrorf("%d of %d agent(s) failed", failed, report.Total)
+				case report.Returned < report.Total:
+					return failedErrorf("%d of %d agent(s) did not return", report.Total-report.Returned, report.Total)
+				}
 				return nil
 			}
 		}
@@ -631,6 +809,61 @@ type jobReport struct {
 	Returned int           `json:"returned"`
 	Total    int           `json:"total"`
 	Complete bool          `json:"complete"`
+}
+
+// groupQueryResults collapses a query's per-agent answers into "997 agents:
+// nginx 1.24.0" rather than printing 997 lines.
+//
+// This is the half that makes a fleet-wide query worth having: a thousand
+// structured blobs are no better than a thousand lines of grep, and the answer
+// an operator wants is the distribution - which value, on how many hosts, and
+// which hosts are the exception.
+func groupQueryResults(results []agentResult) {
+
+	// Rows are grouped by their whole content, so identical answers collapse and
+	// the odd host stands alone - the same rule the console's fleet dry run uses.
+	counts := map[string][]string{}
+	order := []string{}
+
+	for _, result := range results {
+		if result.Error != "" {
+			key := "error: " + result.Error
+			if _, seen := counts[key]; !seen {
+				order = append(order, key)
+			}
+			counts[key] = append(counts[key], result.AgentId)
+			continue
+		}
+		for _, line := range strings.Split(strings.TrimSpace(result.Result), "\n") {
+			if line == "" {
+				continue
+			}
+			if _, seen := counts[line]; !seen {
+				order = append(order, line)
+			}
+			counts[line] = append(counts[line], result.AgentId)
+		}
+	}
+
+	// Most common first: the distribution's shape is the answer, and the tail is
+	// what needs looking at.
+	sort.SliceStable(order, func(i, j int) bool {
+		return len(counts[order[i]]) > len(counts[order[j]])
+	})
+
+	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(writer, "AGENTS\tVALUE\tHOSTS")
+	for _, line := range order {
+		agents := counts[line]
+		// The names, until there are too many to read: past that the count is
+		// the useful part and the list is noise.
+		hosts := strings.Join(agents, ",")
+		if len(agents) > 5 {
+			hosts = strings.Join(agents[:5], ",") + fmt.Sprintf(",+%d more", len(agents)-5)
+		}
+		fmt.Fprintf(writer, "%d\t%s\t%s\n", len(agents), line, hosts)
+	}
+	writer.Flush()
 }
 
 // printAgentResult prints one agent's return, indenting a multi-line result.
@@ -656,6 +889,10 @@ func cmdJobs(args []string) error {
 	o := bindCommon(fs)
 	fs.Parse(args)
 
+	// `jobs cancel <id>` stops a rolling run before its next wave.
+	if fs.NArg() >= 2 && fs.Arg(0) == "cancel" {
+		return o.cancelJob(fs.Arg(1))
+	}
 	if fs.NArg() >= 1 {
 		return o.showJob(fs.Arg(0))
 	}
@@ -669,17 +906,59 @@ func cmdJobs(args []string) error {
 		return nil
 	}
 
-	var jobs []jobReport
-	if err := json.Unmarshal(data, &jobs); err != nil {
+	// Paged: the envelope carries the total, so a truncated view says so instead
+	// of looking like the whole history.
+	var listing struct {
+		Items []jobReport `json:"items"`
+		Total int         `json:"total"`
+	}
+	if err := json.Unmarshal(data, &listing); err != nil {
 		return err
 	}
+	jobs := listing.Items
 
 	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(writer, "ID\tFUNCTION\tRETURNED\tCOMPLETE")
 	for _, job := range jobs {
 		fmt.Fprintf(writer, "%s\t%s\t%d/%d\t%t\n", job.Id, job.Function, job.Returned, job.Total, job.Complete)
 	}
-	return writer.Flush()
+	if err := writer.Flush(); err != nil {
+		return err
+	}
+	// Say when there is more, rather than letting a page read as the whole thing.
+	if listing.Total > len(jobs) {
+		fmt.Printf("\nshowing %d of %d; ?page=2 for the next\n", len(jobs), listing.Total)
+	}
+	return nil
+}
+
+// cancelJob stops a batched run before its next wave. It reports plainly what
+// could not be stopped: work already dispatched is running on those hosts, and
+// a CLI that said "cancelled" would be telling an operator something they would
+// act on and that is not true.
+func (o *opts) cancelJob(jobId string) error {
+
+	data, err := o.do("POST", "/jobs/"+jobId+"/cancel", []byte("{}"))
+	if err != nil {
+		return err
+	}
+	if o.output == "json" {
+		printJSON(data)
+		return nil
+	}
+
+	var reply struct {
+		AlreadyDispatched int `json:"already_dispatched"`
+	}
+	if err := json.Unmarshal(data, &reply); err != nil {
+		return err
+	}
+
+	fmt.Printf("job %s: remaining waves cancelled\n", jobId)
+	if reply.AlreadyDispatched > 0 {
+		fmt.Printf("  %d agent(s) were already sent this job and will still run it\n", reply.AlreadyDispatched)
+	}
+	return nil
 }
 
 func (o *opts) showJob(jobId string) error {
@@ -800,7 +1079,7 @@ func cmdReactors(args []string) error {
 	case "list":
 		return cmdReactorsList(rest)
 	default:
-		return fmt.Errorf("unknown reactors action %q (list; reactors are declared in the config repo)", action)
+		return usageErrorf("unknown reactors action %q (list; reactors are declared in the config repo)", action)
 	}
 }
 
@@ -876,7 +1155,7 @@ func cmdOrchestrations(args []string) error {
 	case "runs":
 		return cmdOrchestrationRuns(rest)
 	default:
-		return fmt.Errorf("unknown orchestrations action %q (list, run, runs; orchestrations are declared in the config repo)", action)
+		return usageErrorf("unknown orchestrations action %q (list, run, runs; orchestrations are declared in the config repo)", action)
 	}
 }
 
@@ -917,7 +1196,7 @@ func cmdOrchestrationsRun(args []string) error {
 	fs.Parse(args)
 
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: konfig orchestrations run <name|id>")
+		return usageErrorf("usage: konfig orchestrations run <name|id>")
 	}
 
 	id, err := o.orchestrationId(fs.Arg(0))
@@ -1041,7 +1320,7 @@ func cmdSchedules(args []string) error {
 	case "list":
 		return cmdSchedulesList(rest)
 	default:
-		return fmt.Errorf("unknown schedules action %q (list; schedules are declared in the config repo)", action)
+		return usageErrorf("unknown schedules action %q (list; schedules are declared in the config repo)", action)
 	}
 }
 
@@ -1084,6 +1363,17 @@ func cmdApply(args []string) error {
 	file := fs.String("f", "", "config document to apply")
 	agent := fs.String("agent", "", "target agent id")
 	profile := fs.String("profile", "", "target profile name (converge now)")
+	describe(fs, synopsis{
+		use:     "apply -f <file> --agent <id> | --profile <name>",
+		summary: "push a config document to one agent, or converge a profile's agents now.",
+		examples: []string{
+			"konfig apply -f traefik.hcl --agent web-01",
+			"konfig apply --profile 'web servers'    # converge, do not wait for the drift check",
+		},
+		notes: []string{`--agent is a per-machine override layered on top of the profiles that
+match it. profiles, values and modules themselves are declared in the config
+repo and cannot be written here: commit them instead.`},
+	})
 	fs.Parse(args)
 
 	if *profile != "" {
@@ -1091,7 +1381,7 @@ func cmdApply(args []string) error {
 	}
 
 	if *file == "" || *agent == "" {
-		return fmt.Errorf("usage: konfig apply -f <file> --agent <id>  (or --profile <name>)")
+		return usageErrorf("usage: konfig apply -f <file> --agent <id>  (or --profile <name>)")
 	}
 
 	document, err := os.ReadFile(*file)
@@ -1154,6 +1444,17 @@ func cmdTest(args []string) error {
 	o := bindCommon(fs)
 	agent := fs.String("agent", "", "target agent id")
 	profile := fs.String("profile", "", "target profile name")
+	describe(fs, synopsis{
+		use:     "test --agent <id> | --profile <name>",
+		summary: "dry run: report what a converge would change, writing nothing.",
+		examples: []string{
+			"konfig test --agent web-01",
+			"konfig test --profile 'web servers'    # every agent the profile matches",
+			"konfig test --agent web-01 -o json     # for a CI gate",
+		},
+		notes: []string{`exit status is 0 only when every dry run succeeded, so this can gate a
+config-repo pull request. a file whose body differs reports a unified diff.`},
+	})
 	fs.Parse(args)
 
 	switch {
@@ -1181,13 +1482,21 @@ func cmdTest(args []string) error {
 		if err := json.Unmarshal(data, &previews); err != nil {
 			return err
 		}
-		for agentId, taskId := range previews {
-			o.pollTask(agentId, taskId)
+		failed := []string{}
+		// Stable order, so a CI log of a fleet dry run diffs against the last one.
+		for _, agentId := range sortedKeys(previews) {
+			if err := o.pollTask(agentId, previews[agentId]); err != nil {
+				failed = append(failed, agentId)
+			}
+		}
+		if len(failed) > 0 {
+			return failedErrorf("dry run failed on %d of %d agent(s): %s",
+				len(failed), len(previews), strings.Join(failed, ", "))
 		}
 		return nil
 
 	default:
-		return fmt.Errorf("usage: konfig test --agent <id> | --profile <name>")
+		return usageErrorf("usage: konfig test --agent <id> | --profile <name>")
 	}
 }
 
@@ -1208,13 +1517,23 @@ func (o *opts) pollTask(agentId, taskId string) error {
 		}
 
 		if task.Status == types.TaskStatusCompleted || task.Status == types.TaskStatusFailed {
-			report := task.Result
-			if task.Error != "" {
-				report = task.Error
+			if o.output == "json" {
+				printJSON(data)
+			} else {
+				report := task.Result
+				if task.Error != "" {
+					report = task.Error
+				}
+				fmt.Printf("%s:\n", agentId)
+				for _, line := range strings.Split(strings.TrimRight(report, "\n"), "\n") {
+					fmt.Printf("  %s\n", line)
+				}
 			}
-			fmt.Printf("%s:\n", agentId)
-			for _, line := range strings.Split(strings.TrimRight(report, "\n"), "\n") {
-				fmt.Printf("  %s\n", line)
+			// A dry run whose task failed is not a successful dry run. Reporting
+			// the failure and exiting 0 is what made `konfig test` unusable as a
+			// CI gate: the report said one thing and the status said another.
+			if task.Status == types.TaskStatusFailed {
+				return failedErrorf("%s: dry run failed", agentId)
 			}
 			return nil
 		}
@@ -1261,7 +1580,7 @@ func cmdFiles(args []string) error {
 
 	case "put":
 		if fs.NArg() < 2 {
-			return fmt.Errorf("usage: konfig files put <name> [-f <path>]")
+			return usageErrorf("usage: konfig files put <name> [-f <path>]")
 		}
 		name := fs.Arg(1)
 		var content []byte
@@ -1283,7 +1602,7 @@ func cmdFiles(args []string) error {
 
 	case "get":
 		if fs.NArg() < 2 {
-			return fmt.Errorf("usage: konfig files get <name>")
+			return usageErrorf("usage: konfig files get <name>")
 		}
 		data, err := o.do("GET", "/files/"+fs.Arg(1), nil)
 		if err != nil {
@@ -1294,13 +1613,13 @@ func cmdFiles(args []string) error {
 
 	case "rm":
 		if fs.NArg() < 2 {
-			return fmt.Errorf("usage: konfig files rm <name>")
+			return usageErrorf("usage: konfig files rm <name>")
 		}
 		_, err := o.do("DELETE", "/files/"+fs.Arg(1), nil)
 		return err
 
 	default:
-		return fmt.Errorf("unknown files action %q (list, put, get, rm)", action)
+		return usageErrorf("unknown files action %q (list, put, get, rm)", action)
 	}
 }
 
@@ -1326,7 +1645,7 @@ func cmdGitSource(args []string) error {
 
 	case "set":
 		if fs.NArg() < 2 {
-			return fmt.Errorf("usage: konfig git-source set <repo> [branch]")
+			return usageErrorf("usage: konfig git-source set <repo> [branch]")
 		}
 		body := map[string]string{"repo": fs.Arg(1)}
 		if fs.NArg() > 2 {
@@ -1349,7 +1668,7 @@ func cmdGitSource(args []string) error {
 		return err
 
 	default:
-		return fmt.Errorf("unknown git-source action %q (show, set, sync, rm)", action)
+		return usageErrorf("unknown git-source action %q (show, set, sync, rm)", action)
 	}
 }
 
@@ -1400,7 +1719,7 @@ func cmdSSHHosts(args []string) error {
 
 func cmdCompletion(args []string) error {
 	if len(args) < 1 || args[0] != "bash" {
-		return fmt.Errorf("usage: konfig completion bash")
+		return usageErrorf("usage: konfig completion bash")
 	}
 	fmt.Print(bashCompletion)
 	return nil
@@ -1409,7 +1728,7 @@ func cmdCompletion(args []string) error {
 const bashCompletion = `# konfig bash completion: source this or add to ~/.bashrc:
 #   source <(konfig completion bash)
 _konfig() {
-  local commands="agents state run jobs events reactors orchestrations schedules apply test files git-source ssh-hosts validate fmt version completion help"
+  local commands="agents agent tasks state agent-profiles profiles values modules agent-token enrolments import run jobs events reactors orchestrations schedules apply test plan files git-source ssh-hosts seal validate fmt version completion help"
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=( $(compgen -W "$commands" -- "${COMP_WORDS[1]}") )
   fi

@@ -27,9 +27,10 @@ function classify(rest: string): { label: string; variant: VerdictVariant } {
   return { label: (rest.split('(')[0] ?? rest).trim() || rest, variant: 'outline' }
 }
 
-// The four line shapes cmd/agent/diff.go emits, in the order it emits them: one
-// hunk header ("@@ -3 +3 @@"), then leading context, removals, additions and
-// trailing context. A `file` resource whose body differs reports
+// The four line shapes pkg/diff emits: a hunk header ("@@ -3,2 +3,2 @@"), then
+// context, removals and additions, repeated per hunk (the differ is
+// LCS-aligned, so a file with two distant edits reports two hunks rather than
+// one spanning both). A `file` resource whose body differs reports
 // "would change\n<diff>" (cmd/agent/file.go), so the diff arrives as the lines
 // immediately after that resource's verdict line.
 type DiffKind = 'hunk' | 'add' | 'del' | 'context'

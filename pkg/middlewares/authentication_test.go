@@ -1,6 +1,7 @@
 package middlewares
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -104,4 +105,130 @@ func TestAuthenticationMiddleware(t *testing.T) {
 			t.Fatalf("expected user id %s, got %s", expectedUserId, seenUserId)
 		}
 	})
+}
+
+// The boundary cases the middleware has to refuse. Each one is a way a session
+// could be forged or outlive its welcome, and each is the kind of hole that is
+// invisible until somebody goes looking - which is why they are pinned here
+// rather than trusted to the happy path above.
+func TestAuthenticationRefusesTheBoundaryCases(t *testing.T) {
+
+	cfg := variables.ServerServiceConfiguration{JwtSigningToken: testSigningToken}
+
+	claims := func(overrides map[string]any) jwt.MapClaims {
+		base := jwt.MapClaims{
+			"user_id":         uuid.New().String(),
+			"organisation_id": uuid.New().String(),
+			"email":           "user@example.com",
+			"exp":             time.Now().Add(time.Hour).Unix(),
+			"iat":             time.Now().Unix(),
+		}
+		for key, value := range overrides {
+			if value == nil {
+				delete(base, key)
+				continue
+			}
+			base[key] = value
+		}
+		return base
+	}
+
+	signHS256 := func(t *testing.T, c jwt.MapClaims, secret string) string {
+		t.Helper()
+		signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, c).SignedString([]byte(secret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signed
+	}
+
+	// alg=none: the classic JWT forgery. The parser is pinned to HMAC, so an
+	// unsigned token must not parse however well-formed its claims are.
+	unsigned, err := jwt.NewWithClaims(jwt.SigningMethodNone, claims(nil)).
+		SignedString(jwt.UnsafeAllowNoneSignatureType)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := map[string]string{
+		"expired":                    signHS256(t, claims(map[string]any{"exp": time.Now().Add(-time.Minute).Unix()}), testSigningToken),
+		"signed with another secret": signHS256(t, claims(nil), "not-the-signing-token"),
+		// An empty signing key is refused at startup (checkAuthConfig), but a token
+		// signed with one must not validate here either.
+		"signed with an empty key": signHS256(t, claims(nil), ""),
+		"alg none":                 unsigned,
+		"missing user_id":          signHS256(t, claims(map[string]any{"user_id": nil}), testSigningToken),
+		"missing organisation_id":  signHS256(t, claims(map[string]any{"organisation_id": nil}), testSigningToken),
+		"missing email":            signHS256(t, claims(map[string]any{"email": nil}), testSigningToken),
+		// A claim of the wrong type must be refused rather than coerced: a
+		// numeric organisation_id that read as "0" would be a tenant boundary
+		// decided by a type assertion.
+		"organisation_id is not a string": signHS256(t, claims(map[string]any{"organisation_id": 12345}), testSigningToken),
+		"not a token at all":              "garbage",
+		"empty":                           "",
+	}
+
+	for name, token := range cases {
+		t.Run(name, func(t *testing.T) {
+			reached := false
+			handler := AuthenticationMiddleware(cfg)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				reached = true
+			}))
+
+			request := httptest.NewRequest(http.MethodGet, "/agents", nil)
+			request.AddCookie(&http.Cookie{Name: "Authorization", Value: token})
+			recorder := httptest.NewRecorder()
+
+			handler.ServeHTTP(recorder, request)
+
+			if reached {
+				t.Error("the handler ran: an unauthenticated request reached it")
+			}
+			if recorder.Code != http.StatusUnauthorized {
+				t.Errorf("status = %d, want 401", recorder.Code)
+			}
+		})
+	}
+}
+
+// No cookie at all is the same refusal, and worth its own case because it is the
+// path every unauthenticated browser takes.
+func TestAuthenticationRefusesAMissingCookie(t *testing.T) {
+
+	cfg := variables.ServerServiceConfiguration{JwtSigningToken: testSigningToken}
+	handler := AuthenticationMiddleware(cfg)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the handler ran without a session")
+	}))
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/agents", nil))
+
+	if recorder.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", recorder.Code)
+	}
+}
+
+// The claim getters read what the middleware set, and return the zero value
+// rather than panicking on a context that carries nothing - which is what an
+// unauthenticated code path looks like.
+func TestClaimGettersOnAnEmptyContext(t *testing.T) {
+
+	ctx := context.Background()
+
+	if got := GetUserIdentifier(ctx); got != uuid.Nil {
+		t.Errorf("GetUserIdentifier = %v, want the nil uuid", got)
+	}
+	if got := GetOrganisationIdentifier(ctx); got != uuid.Nil {
+		t.Errorf("GetOrganisationIdentifier = %v, want the nil uuid", got)
+	}
+	if got := GetEmail(ctx); got != "" {
+		t.Errorf("GetEmail = %q, want empty", got)
+	}
+
+	// A malformed claim is the same as an absent one: uuid.Nil, never a partial
+	// value that a tenant filter might then compare against.
+	malformed := context.WithValue(ctx, OrganisationClaim, "not-a-uuid")
+	if got := GetOrganisationIdentifier(malformed); got != uuid.Nil {
+		t.Errorf("a malformed organisation claim resolved to %v", got)
+	}
 }

@@ -94,9 +94,12 @@ type hclManifestInclude struct {
 	Args   map[string]string `hcl:"args,optional"`
 }
 
+// Default is a pointer so an omitted attribute (nil, the parameter is required)
+// reads differently from `default = ""` (declared, and empty); see
+// types.ModuleParameter.
 type hclManifestParameter struct {
-	Name    string `hcl:"name,label"`
-	Default string `hcl:"default,optional"`
+	Name    string  `hcl:"name,label"`
+	Default *string `hcl:"default,optional"`
 }
 
 type hclManifestReactor struct {
@@ -175,11 +178,12 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 			return Manifest{}, true, err
 		}
 		manifest.Profiles = append(manifest.Profiles, types.Profile{
-			Name:     p.Name,
-			Selector: toSelector(p.Requirements),
-			Document: document,
-			Includes: toIncludes(p.Includes),
-			Priority: p.Priority,
+			Name:         p.Name,
+			Selector:     toSelector(p.Requirements),
+			Document:     document,
+			DocumentPath: p.Document,
+			Includes:     toIncludes(p.Includes),
+			Priority:     p.Priority,
 		})
 	}
 
@@ -202,9 +206,10 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 			return Manifest{}, true, err
 		}
 		manifest.Modules = append(manifest.Modules, types.Module{
-			Name:       m.Name,
-			Document:   document,
-			Parameters: toParameters(m.Parameters),
+			Name:         m.Name,
+			Document:     document,
+			DocumentPath: m.Document,
+			Parameters:   toParameters(m.Parameters),
 		})
 	}
 

@@ -6,8 +6,10 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 
+	"github.com/kontrolplane/konfig/pkg/diff"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -33,7 +35,9 @@ func applyFile(payload map[string]interface{}) (string, error) {
 		Group:   stringField(payload, "group"),
 	}
 
-	changed, message, err := applyFileResource(file, false)
+	// The one-off `file` fleet function has no report to record into, so changes
+	// are discarded here rather than the applier needing to know the difference.
+	changed, message, err := applyFileResource(file, false, func(string, string, string) {})
 	if err != nil {
 		return "", err
 	}
@@ -62,7 +66,12 @@ func readFile(payload map[string]interface{}) (string, error) {
 }
 
 // applyFileResource converges a file resource, dispatching on its ensure mode.
-func applyFileResource(file types.File, test bool) (bool, string, error) {
+// changeRecorder notes one field a resource moved. The state runner passes the
+// node's recorder in, so an applier reports changes without knowing anything
+// about the report they end up in.
+type changeRecorder func(field, from, to string)
+
+func applyFileResource(file types.File, test bool, record changeRecorder) (bool, string, error) {
 
 	if file.Path == "" {
 		return false, "", fmt.Errorf("file %q is missing a path", file.Name)
@@ -75,7 +84,7 @@ func applyFileResource(file types.File, test bool) (bool, string, error) {
 
 	switch file.Ensure {
 	case "", "file":
-		return applyPlainFile(file, test)
+		return applyPlainFile(file, test, record)
 	case "directory":
 		return applyDirectory(file, test)
 	case "symlink":
@@ -90,7 +99,15 @@ func applyFileResource(file types.File, test bool) (bool, string, error) {
 // applyPlainFile converges a regular file: it checks the current content, mode,
 // and ownership first and only writes when they differ. In test mode it reports
 // whether it would change without writing anything.
-func applyPlainFile(file types.File, test bool) (bool, string, error) {
+// applyPlainFile converges a file's content, mode and ownership.
+//
+// It reports **what** moved, not only that something did: a bare `changed` left
+// an operator unable to tell a rewritten config from a mode correction, while
+// the dry-run branch one level up was already producing a full diff. The changes
+// it records are the fields, and the diff is the content - kept apart because a
+// file's body can be a rendered secret and a change list is read in more places
+// than a diff is.
+func applyPlainFile(file types.File, test bool, record changeRecorder) (bool, string, error) {
 
 	fileMode, err := parseFileMode(file.Mode, defaultFileMode)
 	if err != nil {
@@ -104,16 +121,35 @@ func applyPlainFile(file types.File, test bool) (bool, string, error) {
 
 	current, readErr := os.ReadFile(file.Path)
 	info, statErr := os.Stat(file.Path)
-	contentMatches := readErr == nil && statErr == nil && string(current) == file.Content && info.Mode().Perm() == fileMode
+	existed := readErr == nil && statErr == nil
+	contentMatches := existed && string(current) == file.Content && info.Mode().Perm() == fileMode
 	if contentMatches && ownershipMatches {
 		return false, "", nil
+	}
+
+	// What moved, field by field. Recorded before the write so a dry run reports
+	// the same list a real converge would.
+	body := diff.Unified(string(current), file.Content)
+	switch {
+	case !existed:
+		record("content", "", "created")
+	case body != "":
+		record("content", "", "rewritten")
+	}
+	if existed && info.Mode().Perm() != fileMode {
+		record("mode", fmt.Sprintf("%04o", info.Mode().Perm()), fmt.Sprintf("%04o", fileMode))
+	}
+	if !ownershipMatches {
+		// The declared owner/group, whichever were asked for: an undeclared one
+		// keeps the existing ids and is not a change.
+		record("ownership", "", strings.TrimPrefix(file.Owner+":"+file.Group, ":"))
 	}
 
 	if test {
 		// Include a content diff when the body differs, so a dry run shows what
 		// would actually change, not just that something would.
-		if diff := unifiedDiff(string(current), file.Content); diff != "" {
-			return true, "would change\n" + diff, nil
+		if body != "" {
+			return true, "would change\n" + body, nil
 		}
 		return true, "would change", nil
 	}
@@ -127,6 +163,12 @@ func applyPlainFile(file types.File, test bool) (bool, string, error) {
 		return false, "", err
 	}
 
+	// The diff on a real converge too, not only on a dry run: "what changed on
+	// this host at 03:00" is the question a converge report exists to answer, and
+	// it was only answerable in advance.
+	if body != "" {
+		return true, "changed\n" + body, nil
+	}
 	return true, "", nil
 }
 
@@ -204,6 +246,25 @@ func writeFileAtomically(file types.File, mode os.FileMode) error {
 	if uid >= 0 || gid >= 0 {
 		if err := os.Chown(name, uid, gid); err != nil {
 			return err
+		}
+	}
+
+	// Validate the candidate before it becomes the destination. This is the whole
+	// point of running it here rather than after: the highest-blast-radius files
+	// are the ones a typo locks you out of, and `sshd -t -f %s` failing has to
+	// leave the working sshd_config in place. The temp file already exists with
+	// the declared mode and ownership, so what is checked is exactly what would
+	// be installed.
+	if file.Validate != "" {
+		command := file.Validate
+		if strings.Contains(command, "%s") {
+			command = strings.ReplaceAll(command, "%s", name)
+		} else {
+			command = command + " " + name
+		}
+		if output, err := runCommandOutput("sh", "-c", command); err != nil {
+			return fmt.Errorf("validate failed, %s not written: %s",
+				file.Path, strings.TrimSpace(string(output)))
 		}
 	}
 

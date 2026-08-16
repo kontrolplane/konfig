@@ -36,7 +36,45 @@ export interface Task {
   status: TaskStatus
   result?: string
   error?: string
+  // The structured converge report a state task produces: a verdict, the fields
+  // that moved, a diff and a duration per resource. `result` stays the flat text
+  // derived from it, so a reader of either keeps working.
+  report?: StateReportData
   created_at: string
+}
+
+// One field a resource moved. Neither side ever carries file content: that is
+// what `diff` is for, and content can be a secret a report may not repeat.
+export interface ResourceChange {
+  field: string
+  from?: string
+  to?: string
+}
+
+export type ResourceVerdict = 'changed' | 'unchanged' | 'skipped' | 'failed'
+
+export interface ResourceResult {
+  // "<kind>.<name>", the id requisites and provenance use.
+  id: string
+  verdict: ResourceVerdict
+  // The detail a verdict alone cannot carry: a failure's message, the requisite
+  // that caused a skip, or what a change did.
+  reason?: string
+  changes?: ResourceChange[]
+  diff?: string
+  duration_ms: number
+}
+
+// A whole converge. The four counts are stored rather than derived, so a
+// filtered view still reports the run's real shape, and they add up to the
+// resources in the run.
+export interface StateReportData {
+  results: ResourceResult[]
+  changed: number
+  failed: number
+  skipped: number
+  unchanged: number
+  text?: string
 }
 
 // Ordering and refresh relationships, embedded in every resource the way
@@ -46,6 +84,16 @@ export interface Requisites {
   require?: string[]
   watch?: string[]
   on_changes?: string[]
+  // The mirror of on_changes against the failed set: run this resource only when
+  // a named resource *failed*. What lets a converge roll back or raise an alarm
+  // itself rather than leaving an operator to notice.
+  on_fail?: string[]
+  // Guards, on every resource rather than only on `command`: skip when this path
+  // exists, when this command succeeds, or unless it does. A satisfied guard is
+  // an unchanged no-op, never a skip.
+  creates?: string
+  unless?: string
+  only_if?: string
 }
 
 // One file in an agent's desired state.
@@ -67,6 +115,10 @@ export interface FileResource extends Requisites {
   render?: boolean
   // Applies mode and ownership to a directory's contents.
   recurse?: boolean
+  // A command run against the candidate file before it is moved into place, with
+  // %s replaced by the temporary path (`sshd -t -f %s`). A non-zero exit fails
+  // the resource and the destination is never touched.
+  validate?: string
 }
 
 // One package in an agent's desired state.
@@ -197,6 +249,10 @@ export interface DesiredState {
   kernel_modules: KernelModuleResource[]
   lines: LineResource[]
   blocks: BlockResource[]
+  // Agent-side watchers. A beacon is not converged like the resources above: it
+  // arms a poll on the host that emits a fleet event when the condition it
+  // watches changes, which is what a reactor answers.
+  beacons?: BeaconResource[]
   // Maps a resource id ("<type>.<name>", e.g. "package.nginx", "cmd.deploy") to
   // the layer that contributed it, so the UI can link back to the profile or
   // module responsible.
@@ -258,6 +314,10 @@ export interface Include {
 
 export interface Profile {
   id: string
+  // Where this profile is declared in the config repo ("profiles/web.hcl").
+  // The read-only rule is the product's argument rather than a limitation, and
+  // it only reads that way if the page answers "where do I change this".
+  document_path?: string
   name: string
   selector: Selector
   document: string
@@ -290,6 +350,8 @@ export interface ModuleParameter {
 // with the agent's facts + value plus a `params.<name>` map.
 export interface Module {
   id: string
+  // Where this module is declared in the config repo ("modules/nginx.hcl").
+  document_path?: string
   name: string
   document: string
   parameters: ModuleParameter[]
@@ -473,6 +535,71 @@ export interface Schedule {
   kind: ScheduleKind
   target: ScheduleTarget
   last_run_at?: string | null
+  created_at: string
+  updated_at: string
+}
+
+// A beacon watches one local condition and emits an event when it *changes*:
+// edge-triggered, not on every poll. It carries no requisites, since nothing
+// orders a watcher against the resources around it.
+export interface BeaconResource {
+  name: string
+  // file | service | disk
+  type: string
+  // file: the watched path
+  path?: string
+  // service: the watched service
+  service?: string
+  // disk: the watched mount point
+  mount_point?: string
+  // disk: the percent-used that fires it
+  threshold?: number
+  // seconds between polls (default 10)
+  interval?: number
+}
+
+// One agent's return within a fleet job.
+export interface JobAgentResult {
+  agent_id: string
+  task_id: string
+  status: TaskStatus
+  result?: string
+  error?: string
+}
+
+// A fleet fan-out: one function dispatched to every agent a selector matched.
+//
+// The console had no notion of this at all, so a colleague's `konfig run` was
+// invisible, a reactor that converged forty hosts left only forty loose
+// `state.result` events, and an orchestration step rendered `job <uuid>` as dead
+// text. Reading them costs nothing against the git thesis: a job is history, not
+// configuration.
+export interface Job {
+  id: string
+  // What caused this fan-out when it was not a person: "reactor restart_nginx",
+  // "schedule nightly_converge". Empty for an operator's own run.
+  trigger?: string
+  function: string
+  args?: Record<string, unknown>
+  targets: number
+  created_at: string
+  // The report half, present on the job endpoints.
+  agents: JobAgentResult[]
+  returned: number
+  total: number
+  complete: boolean
+}
+
+// A host managed over SSH rather than by an installed agent. Declared in the
+// config repo, and targeted by the same selectors, profiles and values as an
+// agent - so a half-agentless fleet is still one fleet.
+export interface SSHHost {
+  id: string
+  name: string
+  address: string
+  user: string
+  port: number
+  facts: Record<string, string>
   created_at: string
   updated_at: string
 }

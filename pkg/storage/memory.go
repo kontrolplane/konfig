@@ -3,8 +3,11 @@ package storage
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/kontrolplane/konfig/pkg/types"
 )
@@ -128,7 +131,7 @@ func (m *Memory) GetTask(id string) (*types.Task, error) {
 
 // ListTasksByAgent returns the tasks dispatched to the given agent, newest
 // first, at most MaxTasksByAgent of them (the same bound postgres applies).
-func (m *Memory) ListTasksByAgent(agentId string) ([]*types.Task, error) {
+func (m *Memory) ListTasksByAgent(agentId string, limit, offset int) ([]*types.Task, int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -140,7 +143,30 @@ func (m *Memory) ListTasksByAgent(agentId string) ([]*types.Task, error) {
 	}
 
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].CreatedAt.After(tasks[j].CreatedAt) })
-	return truncate(tasks, MaxTasksByAgent), nil
+	return paginate(tasks, limit, offset, MaxTasksByAgent)
+}
+
+// paginate applies the same bounds the postgres LIMIT/OFFSET clauses do, and
+// returns the total behind the page, so the two storages cannot disagree about
+// what a page is. The parity test runs one fixture through both.
+func paginate[T any](items []T, limit, offset, max int) ([]T, int, error) {
+
+	total := len(items)
+	if limit <= 0 || limit > max {
+		limit = max
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= total {
+		return []T{}, total, nil
+	}
+
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	return items[offset:end], total, nil
 }
 
 // truncate keeps at most limit items, so memory storage applies the same bounds
@@ -267,17 +293,65 @@ func (m *Memory) GetJob(id string) (*types.Job, error) {
 
 // ListJobs returns the newest jobs first, at most MaxJobs of them (the same
 // bound postgres applies).
-func (m *Memory) ListJobs() ([]*types.Job, error) {
+func (m *Memory) ListJobs(args ListJobsParams) ([]*types.Job, int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	// The same filtering the SQL does, in the same order, so the parity test can
+	// run one fixture through both and compare.
+	failedJobs := map[string]bool{}
+	if args.FailedOnly {
+		for _, task := range m.tasks {
+			if task.Status == types.TaskStatusFailed && task.JobId != "" {
+				failedJobs[task.JobId] = true
+			}
+		}
+	}
+
 	jobs := make([]*types.Job, 0, len(m.jobs))
 	for _, job := range m.jobs {
+		if args.OrganisationId != uuid.Nil && job.OrganisationId != args.OrganisationId {
+			continue
+		}
+		if args.Trigger != "" && !strings.HasPrefix(job.Trigger, args.Trigger) {
+			continue
+		}
+		if args.FailedOnly && !failedJobs[job.Id] {
+			continue
+		}
 		jobs = append(jobs, job)
 	}
 
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].CreatedAt.After(jobs[j].CreatedAt) })
-	return truncate(jobs, MaxJobs), nil
+	return paginate(jobs, args.Limit, args.Offset, MaxJobs)
+}
+
+// JobSummaries rolls up the tasks of many jobs at once, mirroring the postgres
+// aggregate.
+func (m *Memory) JobSummaries(jobIds []string) (map[string]JobSummary, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	wanted := map[string]bool{}
+	for _, id := range jobIds {
+		wanted[id] = true
+	}
+
+	summaries := map[string]JobSummary{}
+	for _, task := range m.tasks {
+		if task.JobId == "" || !wanted[task.JobId] {
+			continue
+		}
+		summary := summaries[task.JobId]
+		if task.Status == types.TaskStatusCompleted || task.Status == types.TaskStatusFailed {
+			summary.Returned++
+		}
+		if task.Status == types.TaskStatusFailed {
+			summary.Failed++
+		}
+		summaries[task.JobId] = summary
+	}
+	return summaries, nil
 }
 
 // FailStaleTasks marks non-terminal (pending or running) tasks created before

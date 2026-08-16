@@ -12,14 +12,16 @@ const getAgentTeamsQuery = `
 SELECT t.id, t.name
 FROM agent_teams at
 JOIN teams t ON t.id = at.team_id
-WHERE at.agent_id = $1
+WHERE at.agent_id = $1 AND t.organisation_id = $2
 ORDER BY t.name;
 `
 
-// GetAgentTeams returns the teams the agent is attached to.
-func GetAgentTeams(db *sql.DB, agentId string) ([]types.AgentTeam, error) {
+// GetAgentTeams returns the teams the agent is attached to, scoped to the
+// organisation so an agent id from another tenant yields nothing rather than
+// that tenant's team names.
+func GetAgentTeams(db *sql.DB, agentId string, organisationId uuid.UUID) ([]types.AgentTeam, error) {
 
-	rows, err := db.Query(getAgentTeamsQuery, agentId)
+	rows, err := db.Query(getAgentTeamsQuery, agentId, organisationId)
 	if err != nil {
 		return nil, fmt.Errorf("fetching agent teams: %w", err)
 	}
@@ -70,7 +72,13 @@ func ListTeamAgentIds(db *sql.DB, teamId uuid.UUID, organisationId uuid.UUID) ([
 	return ids, nil
 }
 
-const deleteAgentTeamsQuery = `DELETE FROM agent_teams WHERE agent_id = $1;`
+// Scoped to the caller's organisation: the insert below already refused a
+// foreign team, but the clear that precedes it did not, so a request naming
+// another tenant's agent detached it from every team it had.
+const deleteAgentTeamsQuery = `
+DELETE FROM agent_teams
+WHERE agent_id = $1
+  AND team_id IN (SELECT id FROM teams WHERE organisation_id = $2);`
 
 const insertAgentTeamQuery = `
 INSERT INTO agent_teams (
@@ -93,7 +101,7 @@ func SetAgentTeams(db *sql.DB, agentId string, teamIds []uuid.UUID, organisation
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	_, err = tx.Exec(deleteAgentTeamsQuery, agentId)
+	_, err = tx.Exec(deleteAgentTeamsQuery, agentId, organisationId)
 	if err != nil {
 		return fmt.Errorf("clearing agent teams: %w", err)
 	}

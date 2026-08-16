@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -77,7 +78,7 @@ module "traefik" {
 	}
 
 	if len(manifest.Modules) != 1 || manifest.Modules[0].Name != "traefik" ||
-		len(manifest.Modules[0].Parameters) != 1 || manifest.Modules[0].Parameters[0].Default != "80" {
+		len(manifest.Modules[0].Parameters) != 1 || manifest.Modules[0].Parameters[0].Value() != "80" {
 		t.Errorf("unexpected modules: %+v", manifest.Modules)
 	}
 }
@@ -271,6 +272,55 @@ func TestParseManifestBadDocumentPath(t *testing.T) {
 
 	if _, _, err := ParseManifest(dir); err == nil {
 		t.Fatal("expected error for a document path escaping the repo")
+	}
+}
+
+// A parameter that declares `default = ""` is optional and empty; one that
+// declares no default at all is required. The two render the same, so the
+// difference only survives if it is carried all the way to the console and to
+// konfig validate, which is where an operator is told about it.
+func TestParseManifestParameterDefaults(t *testing.T) {
+
+	dir := t.TempDir()
+	write(t, dir, "modules/firewall.hcl", `file "f" { path = "/tmp/f" content = "x" }`)
+	write(t, dir, ManifestFile, `
+module "firewall" {
+  document = "modules/firewall.hcl"
+  parameter "tcp_ports" { default = "22" }
+  parameter "udp_ports" { default = "" }
+  parameter "zone" {}
+}
+`)
+
+	manifest, _, err := ParseManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	parameters := map[string]types.ModuleParameter{}
+	for _, p := range manifest.Modules[0].Parameters {
+		parameters[p.Name] = p
+	}
+
+	if p := parameters["tcp_ports"]; p.Required() || p.Value() != "22" {
+		t.Errorf("tcp_ports: required=%v value=%q, want optional and %q", p.Required(), p.Value(), "22")
+	}
+	if p := parameters["udp_ports"]; p.Required() || p.Value() != "" {
+		t.Errorf("udp_ports declares an empty default, so it is optional: required=%v value=%q", p.Required(), p.Value())
+	}
+	if p := parameters["zone"]; !p.Required() {
+		t.Errorf("zone declares no default, so an include must supply it: required=%v", p.Required())
+	}
+
+	// The console reads these over the wire, so the distinction has to survive
+	// encoding: omitempty must drop only an absent default, never an empty one.
+	wire, err := json.Marshal(manifest.Modules[0].Parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"name":"tcp_ports","default":"22"},{"name":"udp_ports","default":""},{"name":"zone"}]`
+	if string(wire) != want {
+		t.Errorf("parameters on the wire:\n got %s\nwant %s", wire, want)
 	}
 }
 

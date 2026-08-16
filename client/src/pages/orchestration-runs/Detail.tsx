@@ -69,9 +69,17 @@ function StepRow({ step, index }: { step: StepResult; index: number }) {
           style={{ width: `${Math.round(done * 100)}%` }}
         />
       </div>
+      {/* The job id was dead text: the one thing an operator wants from a
+          failed step is which agents it failed on, and that is a page now. */}
       {step.job_id && (
         <p className="mt-1.5 text-xs text-muted-foreground">
-          job <code className="break-all text-[11px]">{step.job_id}</code>
+          <Link
+            to="/jobs/$jobId"
+            params={{ jobId: step.job_id }}
+            className="underline decoration-border underline-offset-4 hover:decoration-foreground"
+          >
+            job <code className="break-all text-[11px]">{step.job_id}</code>
+          </Link>
         </p>
       )}
     </li>

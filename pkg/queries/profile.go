@@ -18,6 +18,7 @@ type CreateProfileParams struct {
 	Name           string
 	Selector       types.Selector
 	Document       string
+	DocumentPath   string
 	Includes       []types.Include
 	Priority       int
 }
@@ -28,9 +29,10 @@ INSERT INTO profiles (
 	name,
 	selector,
 	document,
+	document_path,
 	includes,
 	priority
-) VALUES ($1, $2, $3, $4, $5, $6)
+) VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id;
 `
 
@@ -53,6 +55,7 @@ func CreateProfile(db *sql.DB, args CreateProfileParams) (uuid.UUID, error) {
 		args.Name,
 		selector,
 		args.Document,
+		args.DocumentPath,
 		includes,
 		args.Priority,
 	).Scan(&id)
@@ -75,7 +78,7 @@ func marshalIncludes(includes []types.Include) ([]byte, error) {
 }
 
 const getProfileQuery = `
-SELECT id, organisation_id, name, selector, document, includes, priority, created_at, updated_at
+SELECT id, organisation_id, name, selector, document, document_path, includes, priority, created_at, updated_at
 FROM profiles
 WHERE id = $1 AND organisation_id = $2
 LIMIT 1;
@@ -94,7 +97,7 @@ func GetProfile(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.Profi
 }
 
 const listProfilesQuery = `
-SELECT id, organisation_id, name, selector, document, includes, priority, created_at, updated_at
+SELECT id, organisation_id, name, selector, document, document_path, includes, priority, created_at, updated_at
 FROM profiles
 WHERE organisation_id = $1
 ORDER BY priority ASC, name ASC;
@@ -124,11 +127,12 @@ func ListProfiles(db *sql.DB, organisationId uuid.UUID) ([]types.Profile, error)
 
 // UpdateProfileParams carries the fields a profile update can change.
 type UpdateProfileParams struct {
-	Name     string
-	Selector types.Selector
-	Document string
-	Includes []types.Include
-	Priority int
+	Name         string
+	Selector     types.Selector
+	Document     string
+	DocumentPath string
+	Includes     []types.Include
+	Priority     int
 }
 
 const updateProfileQuery = `
@@ -136,8 +140,9 @@ UPDATE profiles
 SET name = $3,
     selector = $4,
     document = $5,
-    includes = $6,
-    priority = $7,
+    document_path = $6,
+    includes = $7,
+    priority = $8,
     updated_at = CURRENT_TIMESTAMP
 WHERE id = $1 AND organisation_id = $2;
 `
@@ -161,6 +166,7 @@ func UpdateProfile(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args Upda
 		args.Name,
 		selector,
 		args.Document,
+		args.DocumentPath,
 		includes,
 		args.Priority,
 	)
@@ -206,6 +212,7 @@ func scanProfile(row rowScanner) (types.Profile, error) {
 		&profile.Name,
 		&selector,
 		&profile.Document,
+		&profile.DocumentPath,
 		&includes,
 		&profile.Priority,
 		&profile.CreatedAt,

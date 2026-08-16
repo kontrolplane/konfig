@@ -19,6 +19,13 @@ import (
 // if multi-MB blobs ever appear.
 const artifactSubject = "artifacts.get"
 
+// enrolSubject carries agent enrolment (request/reply). An agent presents the
+// organisation's enrolment token once, with the public key it generated on first
+// boot, and is answered with a credential of its own. Request/reply rather than
+// the fire-and-forget register path because the agent needs the answer: there is
+// nothing to store if the reply never arrives.
+const enrolSubject = "agents.enrol"
+
 type MessageBus struct {
 	conn *nats.Conn
 	// js is set only when the server has JetStream, in which case events are
@@ -214,6 +221,52 @@ func (mb *MessageBus) RespondArtifacts(handler func(*types.ArtifactRequest) *typ
 	return err
 }
 
+// RequestEnrolment asks the controlplane to enrol this agent, returning the
+// credential it should use from then on.
+func (mb *MessageBus) RequestEnrolment(request *types.EnrolRequest, timeout time.Duration) (*types.EnrolReply, error) {
+	data, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+
+	message, err := mb.conn.Request(enrolSubject, data, timeout)
+	if err != nil {
+		return nil, err
+	}
+
+	var reply types.EnrolReply
+	if err := json.Unmarshal(message.Data, &reply); err != nil {
+		return nil, err
+	}
+	return &reply, nil
+}
+
+// RespondEnrolments serves enrolment requests. A queue group means only one
+// controlplane instance answers each, which also makes the "this id is already
+// enrolled" check meaningful under more than one replica.
+func (mb *MessageBus) RespondEnrolments(handler func(*types.EnrolRequest) *types.EnrolReply) error {
+	_, err := mb.conn.QueueSubscribe(enrolSubject, "controlplane", func(msg *nats.Msg) {
+		reply := &types.EnrolReply{}
+
+		var request types.EnrolRequest
+		if err := json.Unmarshal(msg.Data, &request); err != nil {
+			reply.Error = "malformed enrolment request"
+		} else {
+			reply = handler(&request)
+		}
+
+		data, err := json.Marshal(reply)
+		if err != nil {
+			slog.Error("marshaling enrolment reply failed", slog.Any("error", err))
+			return
+		}
+		if err := msg.Respond(data); err != nil {
+			slog.Error("responding to enrolment request failed", slog.Any("error", err))
+		}
+	})
+	return err
+}
+
 // eventSubjectRoot is the root of the events.<org>.<category>.<name> subject
 // hierarchy every fleet event is published on.
 const eventSubjectRoot = "events"
@@ -302,6 +355,17 @@ func (mb *MessageBus) SubscribeEvents(pattern string, handler func(*types.Event)
 		return nil, err
 	}
 	return func() { sub.Unsubscribe() }, nil
+}
+
+// Stats reports the connection's health for /metrics: whether it is connected
+// right now, and how many times it has reconnected since start. A fleet that
+// looks quiet because the broker keeps dropping is otherwise indistinguishable
+// from a fleet with nothing to say.
+func (mb *MessageBus) Stats() (connected bool, reconnects uint64) {
+	if mb == nil || mb.conn == nil {
+		return false, 0
+	}
+	return mb.conn.IsConnected(), mb.conn.Stats().Reconnects
 }
 
 func (mb *MessageBus) Close() {

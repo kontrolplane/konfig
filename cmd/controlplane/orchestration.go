@@ -45,9 +45,18 @@ func (cp *Controlplane) runOrchestration(w http.ResponseWriter, r *http.Request)
 
 	run, err := cp.startOrchestrationRun(organisationId, orchestration)
 	if err != nil {
+		cp.auditRequest(r, types.AuditOrchestrateRun, orchestration.Name, types.AuditFailure,
+			map[string]interface{}{"error": err.Error()})
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
+
+	// requireManager records only the refusal, so until now a run that went ahead
+	// left no entry: the fan-out it causes is attributable per step, but the
+	// decision to start it was not. Recorded by name and run id, which is what
+	// ties it to the per-step jobs afterwards.
+	cp.auditRequest(r, types.AuditOrchestrateRun, orchestration.Name, types.AuditSuccess,
+		map[string]interface{}{"run_id": run.Id.String(), "steps": len(orchestration.Steps)})
 
 	handlers.JSON(w, http.StatusAccepted, run)
 }
@@ -141,7 +150,7 @@ func (cp *Controlplane) executeOrchestration(runId, organisationId uuid.UUID, or
 		result.Status = types.StepStatusRunning
 		persist(types.OrchestrationRunRunning)
 
-		ok, jobId, returned, total := cp.executeStep(organisationId, step)
+		ok, jobId, returned, total := cp.executeStep(organisationId, orchestration.Name, step)
 		result.JobId = jobId
 		result.Returned = returned
 		result.Total = total
@@ -252,9 +261,9 @@ func firstFailedStep(results []types.StepResult) string {
 
 // executeStep dispatches one step as a job, waits for it to return, and reports
 // whether every target succeeded, along with the returned/total counts.
-func (cp *Controlplane) executeStep(organisationId uuid.UUID, step types.Step) (bool, string, int, int) {
+func (cp *Controlplane) executeStep(organisationId uuid.UUID, orchestration string, step types.Step) (bool, string, int, int) {
 
-	job, online, dispatch, batchSize, err := cp.prepareJob(organisationId, step.Selector, step.Function, step.Args, step.Batch)
+	job, online, dispatch, batchSize, err := cp.prepareJob(organisationId, step.Selector, nil, step.Function, step.Args, step.Batch, "orchestration "+orchestration+" step "+step.Name)
 	if err != nil {
 		slog.Error("orchestration step failed", slog.String("step", step.Name), slog.Any("error", err))
 		return false, "", 0, 0

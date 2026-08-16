@@ -103,9 +103,14 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 		data["orchestration"] = orchestration.Name
 		data["run_id"] = run.Id.String()
 		cp.emitEvent("schedule", "fired", "", schedule.OrganisationId, data)
+		// Attributed to the schedule: cron is the actor here, and an entry saying
+		// "system" would lose which rule it was.
+		cp.auditMachine(schedule.OrganisationId, types.ActorSchedule, "schedule "+schedule.Name,
+			types.AuditOrchestrateRun, orchestration.Name,
+			map[string]interface{}{"run_id": run.Id.String(), "cron": schedule.Cron})
 
 	case types.ScheduleKindRun:
-		job, online, dispatch, batchSize, err := cp.prepareJob(schedule.OrganisationId, schedule.Target.Selector, schedule.Target.Function, schedule.Target.Args, schedule.Target.Batch)
+		job, online, dispatch, batchSize, err := cp.prepareJob(schedule.OrganisationId, schedule.Target.Selector, nil, schedule.Target.Function, schedule.Target.Args, schedule.Target.Batch, "schedule "+schedule.Name)
 		if err != nil {
 			slog.Error("schedule failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
 			cp.emitScheduleFailed(schedule, err)
@@ -118,6 +123,11 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 		data["job_id"] = job.Id
 		data["targets"] = job.Targets
 		cp.emitEvent("schedule", "fired", "", schedule.OrganisationId, data)
+		// The selector and the target count, not the args: the same rule the
+		// request-path fan-out follows, for the same reason.
+		cp.auditMachine(schedule.OrganisationId, types.ActorSchedule, "schedule "+schedule.Name,
+			auditActionFor(schedule.Target.Function), selectorSummary(schedule.Target.Selector),
+			map[string]interface{}{"function": schedule.Target.Function, "job_id": job.Id, "targets": job.Targets})
 
 		if batchSize == 0 {
 			for _, agent := range online {

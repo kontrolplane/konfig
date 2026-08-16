@@ -42,8 +42,8 @@ func runApply(args []string) int {
 	}
 
 	report, err := applyState(payload)
-	if report != "" {
-		fmt.Println(report)
+	if report.Text != "" {
+		fmt.Println(report.Text)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

@@ -1,0 +1,11 @@
+-- What caused a fan-out, when it was not a person.
+--
+-- fireReactor dispatched with an empty job id, so an automated fleet action was
+-- absent from /jobs, absent from the job event stream, and discoverable only in
+-- one agent's task history: a reactor that converged forty hosts left forty
+-- loose task rows and no record that one decision caused them.
+--
+-- The column mirrors the audit log's actor label deliberately ("reactor
+-- restart_nginx", "schedule nightly_converge"), so the two read the same and an
+-- entry in one can be found in the other.
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS trigger TEXT NOT NULL DEFAULT '';

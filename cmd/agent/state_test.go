@@ -79,7 +79,7 @@ func TestRunStateTestModeDoesNotWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("test-mode run should not fail: %v", err)
 	}
-	if !strings.Contains(report, "would change") {
+	if !strings.Contains(report.Text, "would change") {
 		t.Errorf("report = %q, want it to mention 'would change'", report)
 	}
 }
@@ -112,7 +112,7 @@ func TestApplyStateFastPathSkipsUnchangedState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fast converge: %v", err)
 	}
-	if !strings.Contains(report, "no-op") {
+	if !strings.Contains(report.Text, "no-op") {
 		t.Errorf("fast converge report = %q, want a no-op", report)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -200,28 +200,39 @@ func TestReportCountsSkippedSeparately(t *testing.T) {
 		},
 	}
 
-	// A run with a failure in it reports through the error, which carries the same
-	// report text the success path returns.
-	_, err := runState(state, false)
+	// A run with a failure still reports. The report used to be returned *inside*
+	// the error with the result left empty, so a converge where one resource of
+	// four failed gave the console a failure and no detail; the two are separate
+	// returns now, and the error is a summary rather than the whole report.
+	report, err := runState(state, false)
 	if err == nil {
 		t.Fatal("a run containing a failed resource should report an error")
 	}
-	report := err.Error()
+	if report.Text == "" {
+		t.Fatal("a partial failure returned no report")
+	}
+	if len(report.Results) != 4 {
+		t.Errorf("results = %d, want one per resource in the run", len(report.Results))
+	}
+	// The failure is a short summary; the detail lives in the report.
+	if strings.Contains(err.Error(), "summary:") {
+		t.Errorf("the whole report is still inside the error: %v", err)
+	}
 
-	if !strings.Contains(report, "summary: 1 changed, 1 failed, 2 skipped, 0 unchanged") {
-		t.Errorf("summary does not match the lines below it:\n%s", report)
+	if !strings.Contains(report.Text, "summary: 1 changed, 1 failed, 2 skipped, 0 unchanged") {
+		t.Errorf("summary does not match the lines below it:\n%s", report.Text)
 	}
 	// The cause each skip names has to be the real one.
-	if !strings.Contains(report, "file.blocked: skipped (requisite file.bad failed)") {
-		t.Errorf("a skip behind a failure should name the failure:\n%s", report)
+	if !strings.Contains(report.Text, "file.blocked: skipped (requisite file.bad failed)") {
+		t.Errorf("a skip behind a failure should name the failure:\n%s", report.Text)
 	}
-	if !strings.Contains(report, "file.downstream: skipped (requisite file.blocked was skipped)") {
-		t.Errorf("a skip behind a skip should say so, not call it a failure:\n%s", report)
+	if !strings.Contains(report.Text, "file.downstream: skipped (requisite file.blocked was skipped)") {
+		t.Errorf("a skip behind a skip should say so, not call it a failure:\n%s", report.Text)
 	}
 	// And the counts have to add up to the resources in the run, which is what
 	// makes the header checkable against the body.
-	if !strings.Contains(report, "file.ok: ") {
-		t.Errorf("the converged resource is missing from the report:\n%s", report)
+	if !strings.Contains(report.Text, "file.ok: ") {
+		t.Errorf("the converged resource is missing from the report:\n%s", report.Text)
 	}
 }
 
@@ -249,5 +260,282 @@ func TestGroupsAreBuiltBeforeUsers(t *testing.T) {
 	}
 	if group > user {
 		t.Errorf("group.deploy is built at %d, after user.deploy at %d", group, user)
+	}
+}
+
+// The structured half of a converge report. A converge's whole output used to be
+// a newline-joined string, so every consumer re-derived structure from prose: the
+// console sniffed for a "summary:" prefix, the CLI grepped the first line, and a
+// per-resource duration or a renderable diff had nowhere to live.
+func TestStateReportIsStructured(t *testing.T) {
+
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "traefik.yml")
+	if err := os.WriteFile(existing, []byte("log:\n  level: INFO\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	state := types.DesiredState{Files: []types.File{
+		{Name: "config", Path: existing, Content: "log:\n  level: DEBUG\n", Mode: "0600"},
+		{Name: "steady", Path: filepath.Join(dir, "steady"), Content: "same\n"},
+	}}
+
+	// Converge twice: the second run is where "unchanged" has to be reported as
+	// its own verdict rather than as the absence of one.
+	if _, err := runState(state, false); err != nil {
+		t.Fatal(err)
+	}
+	report, err := runState(state, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(report.Results) != 2 {
+		t.Fatalf("results = %d, want one per resource", len(report.Results))
+	}
+	for _, result := range report.Results {
+		if result.Verdict != types.VerdictUnchanged {
+			t.Errorf("%s: verdict = %q, want unchanged on a second converge", result.Id, result.Verdict)
+		}
+	}
+	// The counts are the run's shape, and they add up to it: that invariant is
+	// what lets a summary be checked against the lines under it.
+	if report.Unchanged != 2 || report.Total() != 2 {
+		t.Errorf("counts do not describe the run: %+v", report)
+	}
+	// And the flat text is derived from the structure rather than the reverse.
+	if !strings.HasPrefix(report.Text, "summary: 0 changed, 0 failed, 0 skipped, 2 unchanged") {
+		t.Errorf("derived text does not match the structure:\n%s", report.Text)
+	}
+}
+
+// A file reports what moved, field by field, not only that something did: a bare
+// "changed" left an operator unable to tell a rewritten config from a mode
+// correction.
+func TestFileReportsWhatChanged(t *testing.T) {
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "traefik.yml")
+	if err := os.WriteFile(path, []byte("log:\n  level: INFO\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := runState(types.DesiredState{Files: []types.File{
+		{Name: "config", Path: path, Content: "log:\n  level: DEBUG\n", Mode: "0600"},
+	}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result := report.Results[0]
+	if result.Verdict != types.VerdictChanged {
+		t.Fatalf("verdict = %q, want changed", result.Verdict)
+	}
+
+	moved := map[string]types.Change{}
+	for _, change := range result.Changes {
+		moved[change.Field] = change
+	}
+	if _, ok := moved["content"]; !ok {
+		t.Errorf("content was rewritten and not reported: %+v", result.Changes)
+	}
+	if mode := moved["mode"]; mode.From != "0644" || mode.To != "0600" {
+		t.Errorf("mode change = %+v, want 0644 -> 0600", mode)
+	}
+	// The diff rides its own field on a real converge, not only on a dry run, and
+	// is kept out of the change list: a body can be a rendered secret and a change
+	// list is read in more places than a diff is.
+	if !strings.Contains(result.Diff, "+  level: DEBUG") {
+		t.Errorf("the converge carries no diff: %q", result.Diff)
+	}
+	for _, change := range result.Changes {
+		if strings.Contains(change.To, "DEBUG") {
+			t.Errorf("file content leaked into the change list: %+v", change)
+		}
+	}
+	// Every resource is timed, which is what finds the one slow resource in a
+	// converge that is slow overall.
+	if result.DurationMs < 0 {
+		t.Errorf("duration = %d", result.DurationMs)
+	}
+}
+
+// on_fail is the mirror of on_changes against the failed set: a resource that
+// runs *because* something failed. Without it a resource behind a failure can
+// only be skipped, so a converge could never roll back or raise an alarm itself.
+func TestOnFailRunsOnlyWhenARequisiteFailed(t *testing.T) {
+
+	dir := t.TempDir()
+	rollback := filepath.Join(dir, "rollback")
+	quiet := filepath.Join(dir, "quiet")
+
+	state := types.DesiredState{
+		Files: []types.File{
+			// Fails: /proc is read-only.
+			{Name: "bad", Path: "/proc/definitely/not/writable", Content: "x"},
+			{Name: "ok", Path: filepath.Join(dir, "ok"), Content: "fine\n"},
+			// Runs because file.bad failed.
+			{Name: "rollback", Path: rollback, Content: "rolled back\n",
+				Requisites: types.Requisites{OnFail: []string{"file.bad"}}},
+			// Does not run: file.ok succeeded.
+			{Name: "quiet", Path: quiet, Content: "should not exist\n",
+				Requisites: types.Requisites{OnFail: []string{"file.ok"}}},
+		},
+	}
+
+	report, err := runState(state, false)
+	if err == nil {
+		t.Fatal("a run containing a failed resource should report an error")
+	}
+
+	if _, err := os.Stat(rollback); err != nil {
+		t.Errorf("the on_fail handler did not run: %v", err)
+	}
+	if _, err := os.Stat(quiet); err == nil {
+		t.Error("an on_fail handler ran when its requisite succeeded")
+	}
+
+	verdicts := map[string]types.Verdict{}
+	reasons := map[string]string{}
+	for _, result := range report.Results {
+		verdicts[result.Id] = result.Verdict
+		reasons[result.Id] = result.Reason
+	}
+
+	if verdicts["file.rollback"] != types.VerdictChanged {
+		t.Errorf("the handler's verdict = %q, want changed", verdicts["file.rollback"])
+	}
+	// Not skipped: a resource waiting on a failure is triggered by it, not
+	// blocked by it, which is the distinction the runner has to make before the
+	// skip check would drop it.
+	if verdicts["file.quiet"] != types.VerdictUnchanged {
+		t.Errorf("an untriggered handler = %q, want unchanged", verdicts["file.quiet"])
+	}
+	if reasons["file.quiet"] != "no on_fail trigger" {
+		t.Errorf("an untriggered handler should say why: %q", reasons["file.quiet"])
+	}
+	// And the failure it answered is still counted as one: a handler running does
+	// not make the run a success.
+	if report.Failed != 1 {
+		t.Errorf("failed = %d, want the one real failure", report.Failed)
+	}
+}
+
+// validate is salt's check_cmd: the files with the highest blast radius are the
+// ones a typo locks you out of, so the candidate is checked before it is moved
+// into place and a failure leaves the working file untouched.
+func TestValidateRefusesToInstallABadFile(t *testing.T) {
+
+	path := filepath.Join(t.TempDir(), "sshd_config")
+	if err := os.WriteFile(path, []byte("PermitRootLogin no\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := runState(types.DesiredState{Files: []types.File{
+		{Name: "sshd", Path: path, Content: "this would lock you out\n", Validate: "false"},
+	}}, false)
+	if err == nil {
+		t.Fatal("a file that fails validation should fail its resource")
+	}
+
+	// The working file survives, which is the entire point.
+	current, readErr := os.ReadFile(path)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(current) != "PermitRootLogin no\n" {
+		t.Errorf("the destination was overwritten despite validation failing: %q", current)
+	}
+	if report.Results[0].Verdict != types.VerdictFailed {
+		t.Errorf("verdict = %q, want failed", report.Results[0].Verdict)
+	}
+	if !strings.Contains(report.Results[0].Reason, "validate failed") {
+		t.Errorf("the failure should name validation: %q", report.Results[0].Reason)
+	}
+}
+
+// A validate command that passes installs the file, and %s is the candidate
+// rather than the destination: what is checked is exactly what is installed.
+func TestValidateInstallsWhenItPasses(t *testing.T) {
+
+	path := filepath.Join(t.TempDir(), "config")
+
+	if _, err := runState(types.DesiredState{Files: []types.File{
+		// grep the candidate: passes only if the temp file really holds the content.
+		{Name: "config", Path: path, Content: "expected\n", Validate: "grep -q expected %s"},
+	}}, false); err != nil {
+		t.Fatalf("a file that passes validation should be installed: %v", err)
+	}
+
+	current, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(current) != "expected\n" {
+		t.Errorf("content = %q, want the validated content", current)
+	}
+}
+
+// Guards on every kind, not only on `command`. salt puts them everywhere for
+// mundane reasons ("only on the host holding the VIP"), and having them on one
+// kind meant wrapping a perfectly good `file` in a shell command and losing
+// everything the resource knew how to do.
+func TestGuardsApplyToEveryKind(t *testing.T) {
+
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "marker")
+	if err := os.WriteFile(marker, []byte("here\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	guarded := filepath.Join(dir, "guarded")
+	wanted := filepath.Join(dir, "wanted")
+
+	report, err := runState(types.DesiredState{Files: []types.File{
+		// creates: the marker exists, so this file is left alone.
+		{Name: "skipped_by_creates", Path: guarded, Content: "x\n",
+			Requisites: types.Requisites{Creates: marker}},
+		// unless: the command succeeds, so this one too.
+		{Name: "skipped_by_unless", Path: filepath.Join(dir, "unless"), Content: "x\n",
+			Requisites: types.Requisites{Unless: "true"}},
+		// only_if: the command fails, so this one is not applied.
+		{Name: "skipped_by_only_if", Path: filepath.Join(dir, "only_if"), Content: "x\n",
+			Requisites: types.Requisites{OnlyIf: "false"}},
+		// only_if that holds: applied.
+		{Name: "wanted", Path: wanted, Content: "x\n",
+			Requisites: types.Requisites{OnlyIf: "true"}},
+	}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{guarded, filepath.Join(dir, "unless"), filepath.Join(dir, "only_if")} {
+		if _, err := os.Stat(path); err == nil {
+			t.Errorf("%s was written despite its guard", filepath.Base(path))
+		}
+	}
+	if _, err := os.Stat(wanted); err != nil {
+		t.Errorf("a resource whose only_if held was not applied: %v", err)
+	}
+
+	// A satisfied guard is unchanged, never skipped: skipped is reserved for a
+	// resource blocked by a failed requisite, and conflating the two would make
+	// the four-way count lie about why a resource did nothing.
+	if report.Skipped != 0 {
+		t.Errorf("skipped = %d, want 0: a guard is not a skip", report.Skipped)
+	}
+	if report.Unchanged != 3 || report.Changed != 1 {
+		t.Errorf("counts = %d unchanged, %d changed; want 3 and 1", report.Unchanged, report.Changed)
+	}
+
+	reasons := map[string]string{}
+	for _, result := range report.Results {
+		reasons[result.Id] = result.Reason
+	}
+	if reasons["file.skipped_by_creates"] != "creates exists" {
+		t.Errorf("a creates guard should say so: %q", reasons["file.skipped_by_creates"])
+	}
+	if reasons["file.skipped_by_unless"] != "unless" {
+		t.Errorf("an unless guard should say so: %q", reasons["file.skipped_by_unless"])
 	}
 }

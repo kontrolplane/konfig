@@ -92,11 +92,15 @@ dev.agent: ## run the agent from source
 
 ##@ tools
 
-# Fan-out benchmark (roadmap "quick" pillar): an ephemeral NATS + memory-mode
-# controlplane on non-default ports (so a running compose stack is untouched),
-# then cmd/benchmark drives simulated agents against it. Pass thresholds via
+# Fan-out benchmark (roadmap "quick" pillar): an ephemeral NATS + controlplane
+# on non-default ports (so a running compose stack is untouched), then
+# cmd/benchmark drives simulated agents against it. Pass thresholds via
 # BENCH_FLAGS="-max-first 2s -max-complete 10s" to make it fail on regression.
-bench: ## fan-out benchmark on an ephemeral stack
+#
+# Memory mode: the fan-out itself with nothing else in the way. Fast to run and
+# the right number for "did the dispatch path regress", but it is not what
+# anyone deploys - no JWT middleware, no profile queries, no JSONB task write.
+bench: ## fan-out benchmark on an ephemeral stack (memory mode)
 	@bash -ec ' \
 	docker run -d --rm --name konfig-bench-nats -p 42422:4222 nats:2.11-alpine >/dev/null; \
 	go build -o bin/controlplane ./cmd/controlplane; \
@@ -104,6 +108,35 @@ bench: ## fan-out benchmark on an ephemeral stack
 	trap "kill %1 2>/dev/null; docker stop konfig-bench-nats >/dev/null" EXIT; \
 	for i in $$(seq 1 50); do curl -sf -o /dev/null http://localhost:17020/health && break; sleep 0.2; done; \
 	go run ./cmd/benchmark -nats nats://localhost:42422 -controlplane http://localhost:17020 $(BENCH_FLAGS)'
+
+# The same benchmark against the configuration people actually run: postgres, so
+# every dispatch writes a task row and every converge reads config through the
+# database. Those are exactly the costs the drift-check and paging work is
+# about, so a benchmark that never touches them cannot catch a regression in
+# them - which is why the published numbers should carry both.
+#
+# BENCH_DATABASE_URL points at a throwaway database; the target starts its own
+# postgres when it is unset.
+bench.postgres: ## fan-out benchmark against postgres (what people deploy)
+	@bash -ec ' \
+	own_pg=""; \
+	url="$(BENCH_DATABASE_URL)"; \
+	if [ -z "$$url" ]; then \
+	  docker run -d --rm --name konfig-bench-pg -e POSTGRES_PASSWORD=konfig -e POSTGRES_DB=konfig -e POSTGRES_USER=konfig -p 45432:5432 postgres:16-alpine >/dev/null; \
+	  own_pg=konfig-bench-pg; \
+	  url="postgres://konfig:konfig@localhost:45432/konfig?sslmode=disable"; \
+	fi; \
+	docker run -d --rm --name konfig-bench-nats -p 42422:4222 nats:2.11-alpine >/dev/null; \
+	trap "kill %1 2>/dev/null; docker stop konfig-bench-nats >/dev/null 2>&1; [ -n \"$$own_pg\" ] && docker stop $$own_pg >/dev/null 2>&1 || true" EXIT; \
+	for i in $$(seq 1 60); do docker exec konfig-bench-pg pg_isready -q 2>/dev/null && break; sleep 0.5; done; \
+	go build -o bin/controlplane ./cmd/controlplane; \
+	NATS_URL=nats://localhost:42422 PORT=17021 DATABASE_URL="$$url" \
+	  JWT_SIGNING_TOKEN=benchmark-signing-token-not-a-secret \
+	  BASIC_AUTH_USER=bench BASIC_AUTH_PASSWORD=bench \
+	  ./bin/controlplane >/dev/null 2>&1 & \
+	for i in $$(seq 1 60); do curl -sf -o /dev/null http://localhost:17021/health && break; sleep 0.5; done; \
+	token=$$(curl -sf -u bench:bench -X POST http://localhost:17021/authentication/login | tr -d "\n\t " | sed -E "s/.*\"token\":\"([^\"]+)\".*/\1/"); \
+	go run ./cmd/benchmark -nats nats://localhost:42422 -controlplane http://localhost:17021 -token "$$token" $(BENCH_FLAGS)'
 
 # Generates KONFIG_MASTER_KEY into .env when it is not already set. It wraps
 # every organisation's sealing private key, so a committed default would mean

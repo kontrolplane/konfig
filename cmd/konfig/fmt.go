@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/kontrolplane/konfig/pkg/config"
+	"github.com/kontrolplane/konfig/pkg/diff"
 )
 
 // cmdFmt rewrites every HCL file in a config repo to hclwrite's canonical form:
@@ -27,8 +28,20 @@ func cmdFmt(args []string) error {
 	fs := flag.NewFlagSet("fmt", flag.ExitOnError)
 	dir := fs.String("d", ".", "config repository directory")
 	check := fs.Bool("check", false, "write nothing; list the files that need formatting and exit non-zero")
-	diff := fs.Bool("diff", false, "print a unified diff of what would change")
+	showDiff := fs.Bool("diff", false, "print a unified diff of what would change")
 	write := fs.Bool("w", false, "write the result back to each file (the default unless -check or -diff)")
+	describe(fs, synopsis{
+		use:     "fmt [-d <dir>] [-check] [-diff] [-w]",
+		summary: "rewrite a config repo's HCL to canonical form: no controlplane, no network.",
+		examples: []string{
+			"konfig fmt                      # format in place",
+			"konfig fmt -check               # in CI: write nothing, exit 1 if anything needs it",
+			"konfig fmt -diff                # show what would change, as a patch",
+		},
+		notes: []string{`covers the manifest and every document. files/ is skipped: an artifact is
+delivered to agents byte for byte, so an .hcl there is content, not config.
+a file that does not parse is reported and left alone.`},
+	})
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -40,18 +53,18 @@ func cmdFmt(args []string) error {
 
 	// -check never writes, whatever else was asked for. Otherwise writing is the
 	// default, and -diff alone means "show me, change nothing".
-	inPlace := !*check && (*write || !*diff)
+	inPlace := !*check && (*write || !*showDiff)
 
 	for _, file := range changed {
-		if *diff {
-			fmt.Print(unifiedFormatDiff(file.path, file.original, file.formatted))
+		if *showDiff {
+			fmt.Println(diff.UnifiedFile(file.path, string(file.original), string(file.formatted)))
 		}
 		if inPlace {
 			if err := replaceFile(filepath.Join(*dir, filepath.FromSlash(file.path)), file.formatted); err != nil {
 				return err
 			}
 		}
-		if !*diff {
+		if !*showDiff {
 			fmt.Println(file.path)
 		}
 	}
@@ -67,7 +80,7 @@ func cmdFmt(args []string) error {
 		return fmt.Errorf("%d of %d file(s) need formatting", len(changed), scanned)
 	}
 
-	if !*diff {
+	if !*showDiff {
 		switch {
 		case len(changed) == 0:
 			fmt.Printf("formatted: %d file(s) already canonical\n", scanned)
@@ -212,178 +225,4 @@ func replaceFile(path string, content []byte) error {
 		return err
 	}
 	return os.Rename(temporary.Name(), path)
-}
-
-// diffContext is how many unchanged lines to show around a change.
-const diffContext = 3
-
-// maxDiffCells bounds the LCS table. Above it the diff degrades to "the whole
-// file was replaced", which is still correct output, just less readable - and no
-// hand-written config repo comes near the bound.
-const maxDiffCells = 4_000_000
-
-// formatOp is one line of a diff: kind is ' ' (context), '-' or '+'.
-type formatOp struct {
-	kind byte
-	text string
-}
-
-// unifiedFormatDiff renders original -> formatted for one file as a unified
-// diff with a/ b/ prefixes, so the output of `konfig fmt -diff` is a patch
-// `git apply` accepts. Returns "" when the two are identical.
-func unifiedFormatDiff(path string, original, formatted []byte) string {
-
-	ops := diffOps(splitDiffLines(original), splitDiffLines(formatted))
-
-	// Running line numbers: before[i]/after[i] is the 1-based line op i occupies
-	// in the original/formatted file (for a line the side does not have, the
-	// number of the next line on that side).
-	before := make([]int, len(ops)+1)
-	after := make([]int, len(ops)+1)
-	oldLine, newLine := 1, 1
-	changes := 0
-	for i, op := range ops {
-		before[i], after[i] = oldLine, newLine
-		if op.kind != '+' {
-			oldLine++
-		}
-		if op.kind != '-' {
-			newLine++
-		}
-		if op.kind != ' ' {
-			changes++
-		}
-	}
-	before[len(ops)], after[len(ops)] = oldLine, newLine
-	if changes == 0 {
-		return ""
-	}
-
-	var out strings.Builder
-	fmt.Fprintf(&out, "--- a/%s\n+++ b/%s\n", path, path)
-
-	for start := 0; start < len(ops); {
-
-		if ops[start].kind == ' ' {
-			start++
-			continue
-		}
-
-		// Grow the hunk while the next change is close enough that the context
-		// around both would overlap.
-		last := start
-		for next := start + 1; next < len(ops); next++ {
-			if ops[next].kind != ' ' {
-				last = next
-				continue
-			}
-			if next-last > 2*diffContext {
-				break
-			}
-		}
-
-		from := max(start-diffContext, 0)
-		to := min(last+diffContext+1, len(ops))
-
-		oldCount, newCount := 0, 0
-		for _, op := range ops[from:to] {
-			if op.kind != '+' {
-				oldCount++
-			}
-			if op.kind != '-' {
-				newCount++
-			}
-		}
-		oldStart, newStart := before[from], after[from]
-		if oldCount == 0 {
-			oldStart--
-		}
-		if newCount == 0 {
-			newStart--
-		}
-
-		fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@\n", oldStart, oldCount, newStart, newCount)
-		for _, op := range ops[from:to] {
-			out.WriteByte(op.kind)
-			out.WriteString(op.text)
-			out.WriteByte('\n')
-		}
-
-		start = to
-	}
-
-	return out.String()
-}
-
-// diffOps aligns two line slices on their longest common subsequence and
-// returns the edit script. Small inputs only (see maxDiffCells), which a config
-// repo always is.
-func diffOps(from, to []string) []formatOp {
-
-	replace := func() []formatOp {
-		ops := make([]formatOp, 0, len(from)+len(to))
-		for _, line := range from {
-			ops = append(ops, formatOp{'-', line})
-		}
-		for _, line := range to {
-			ops = append(ops, formatOp{'+', line})
-		}
-		return ops
-	}
-
-	if len(from)*len(to) > maxDiffCells {
-		return replace()
-	}
-
-	columns := len(to) + 1
-	table := make([]int, (len(from)+1)*columns)
-	for i := len(from) - 1; i >= 0; i-- {
-		for j := len(to) - 1; j >= 0; j-- {
-			switch {
-			case from[i] == to[j]:
-				table[i*columns+j] = table[(i+1)*columns+j+1] + 1
-			case table[(i+1)*columns+j] >= table[i*columns+j+1]:
-				table[i*columns+j] = table[(i+1)*columns+j]
-			default:
-				table[i*columns+j] = table[i*columns+j+1]
-			}
-		}
-	}
-
-	ops := []formatOp{}
-	i, j := 0, 0
-	for i < len(from) && j < len(to) {
-		switch {
-		case from[i] == to[j]:
-			ops = append(ops, formatOp{' ', from[i]})
-			i++
-			j++
-		case table[(i+1)*columns+j] >= table[i*columns+j+1]:
-			ops = append(ops, formatOp{'-', from[i]})
-			i++
-		default:
-			ops = append(ops, formatOp{'+', to[j]})
-			j++
-		}
-	}
-	for ; i < len(from); i++ {
-		ops = append(ops, formatOp{'-', from[i]})
-	}
-	for ; j < len(to); j++ {
-		ops = append(ops, formatOp{'+', to[j]})
-	}
-	return ops
-}
-
-// splitDiffLines splits content into lines, dropping the empty element a
-// trailing newline leaves behind. Both sides of a format diff end the same way
-// (hclwrite.Format never adds or removes a newline), so no "\ No newline"
-// marker is needed.
-func splitDiffLines(content []byte) []string {
-
-	text := string(content)
-	if text == "" {
-		return nil
-	}
-	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 }

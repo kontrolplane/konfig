@@ -4,6 +4,8 @@ import (
 	"flag"
 	"strings"
 	"testing"
+
+	"github.com/kontrolplane/konfig/pkg/types"
 )
 
 // Go's flag package stops parsing at the first non-flag token, so a targeting
@@ -125,5 +127,70 @@ func TestOptsResolveFallsBackToLocalhost(t *testing.T) {
 	// CI output, which is the same mistake this file's other test exists to prevent.
 	if o.token != "" {
 		t.Errorf("token is set (%d bytes), want empty with no source configured", len(o.token))
+	}
+}
+
+// The selector language has five operators and --fact could reach two, so
+// "everything except prod" - a routine compound match - was declarable in
+// konfig.hcl and impossible from the CLI.
+func TestParseFactOperators(t *testing.T) {
+
+	cases := []struct {
+		fact     string
+		operator types.SelectorOperator
+		key      string
+		value    string
+		values   []string
+	}{
+		{fact: "role=web", operator: types.OperatorEquals, key: "role", value: "web"},
+		// A glob still switches to matches, as it always did.
+		{fact: "host=web-*", operator: types.OperatorMatches, key: "host", value: "web-*"},
+		{fact: "env!=prod", operator: types.OperatorNotEquals, key: "env", value: "prod"},
+		{fact: "env in prod,staging", operator: types.OperatorIn, key: "env", values: []string{"prod", "staging"}},
+		// Spacing inside the list is the author's business, not the parser's.
+		{fact: "env in  prod , staging ", operator: types.OperatorIn, key: "env", values: []string{"prod", "staging"}},
+		{fact: "datacenter", operator: types.OperatorExists, key: "datacenter"},
+		// An empty value is a legitimate equals: "the fact is set to nothing".
+		{fact: "role=", operator: types.OperatorEquals, key: "role", value: ""},
+	}
+
+	for _, tc := range cases {
+		got, err := parseFact(tc.fact)
+		if err != nil {
+			t.Errorf("parseFact(%q) errored: %v", tc.fact, err)
+			continue
+		}
+		if got.Fact != tc.key || got.Operator != tc.operator || got.Value != tc.value {
+			t.Errorf("parseFact(%q) = %+v, want %s %s %q", tc.fact, got, tc.key, tc.operator, tc.value)
+		}
+		if len(tc.values) > 0 && strings.Join(got.Values, ",") != strings.Join(tc.values, ",") {
+			t.Errorf("parseFact(%q) values = %v, want %v", tc.fact, got.Values, tc.values)
+		}
+	}
+}
+
+// != must be read before =, or `role!=web` parses as the fact "role!" equalling
+// "web": a selector that matches nothing and explains nothing.
+func TestParseFactReadsNotEqualsBeforeEquals(t *testing.T) {
+
+	got, err := parseFact("role!=web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Fact != "role" || got.Operator != types.OperatorNotEquals {
+		t.Errorf("parseFact(role!=web) = %+v, want role not_equals web", got)
+	}
+}
+
+func TestParseFactRejectsNonsense(t *testing.T) {
+
+	// A mistyped operator must not read as a bare existence test, which would
+	// silently match every agent carrying that fact. `role = web` is not in this
+	// list: spaces around a real operator are a spelling, not a mistake, and it
+	// parses as equals.
+	for _, fact := range []string{"=web", "", "env in ", "  ", "role web"} {
+		if got, err := parseFact(fact); err == nil {
+			t.Errorf("parseFact(%q) = %+v, want an error", fact, got)
+		}
 	}
 }

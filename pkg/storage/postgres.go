@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -227,12 +228,17 @@ INSERT INTO tasks (
 	status,
 	result,
 	error,
+	report,
 	created_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT (id) DO UPDATE SET
 	status = EXCLUDED.status,
 	result = EXCLUDED.result,
-	error = EXCLUDED.error`
+	error = EXCLUDED.error,
+	-- A dispatch writes no report and a result writes one, so an update must not
+	-- blank what the agent sent: keep the existing report when the incoming row
+	-- carries none.
+	report = COALESCE(EXCLUDED.report, tasks.report)`
 
 // CreateTask stores the given task, overwriting any task with the same ID.
 func (p *Postgres) CreateTask(task *types.Task) error {
@@ -260,13 +266,14 @@ func (p *Postgres) saveTask(task *types.Task) error {
 		task.Status,
 		task.Result,
 		task.Error,
+		nullableJSON(task.Report),
 		task.CreatedAt,
 	)
 	return err
 }
 
 const getTaskQuery = `
-SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_at FROM tasks WHERE id = $1`
+SELECT id, agent_id, job_id, task_type, payload, status, result, error, report, created_at FROM tasks WHERE id = $1`
 
 // GetTask returns the task with the given ID.
 func (p *Postgres) GetTask(id string) (*types.Task, error) {
@@ -280,30 +287,59 @@ func (p *Postgres) GetTask(id string) (*types.Task, error) {
 	return task, err
 }
 
-// MaxTasksByAgent caps ListTasksByAgent. Task history is append-only and never
-// bounded by anything but RETENTION_DAYS (which defaults to keep-everything), so
-// an agent that has been converging every five minutes for a month holds ~9,000
-// rows, each carrying its full result text. The read is a "what happened here"
-// history view: the newest page of it answers the question, and the cap keeps a
-// single request from materialising megabytes.
+// MaxTasksByAgent is the default and largest page of ListTasksByAgent. Task
+// history is append-only and never bounded by anything but RETENTION_DAYS (which
+// defaults to keep-everything), so an agent converging every five minutes for a
+// month holds ~9,000 rows, each carrying its full result text: one request must
+// not materialise all of it.
+//
+// The cap alone was a silent truncation - "here are 500 rows" reads identically
+// to "here are all 47 rows" - so both reads take a limit and an offset and
+// return the total alongside the page, and the caller says which it got.
 const MaxTasksByAgent = 500
 
-// MaxJobs caps ListJobs, for the same reason: a fleet on a 5-minute schedule
-// creates 288 jobs a day, and the endpoint had no LIMIT at all.
+// MaxJobs is the same for ListJobs: a fleet on a 5-minute schedule creates 288
+// jobs a day, and the endpoint had no LIMIT at all before the cap.
 const MaxJobs = 500
 
-const listTasksByAgentQuery = `
-SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_at
-FROM tasks WHERE agent_id = $1 ORDER BY created_at DESC LIMIT $2`
+// page clamps a requested limit/offset to something a single query should serve.
+func page(limit, offset, max int) (int, int) {
+	if limit <= 0 || limit > max {
+		limit = max
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
+}
 
-// ListTasksByAgent returns the tasks dispatched to the given agent, newest
-// first, at most MaxTasksByAgent of them.
-func (p *Postgres) ListTasksByAgent(agentId string) ([]*types.Task, error) {
-	return p.queryTasks(listTasksByAgentQuery, agentId, MaxTasksByAgent)
+const listTasksByAgentQuery = `
+SELECT id, agent_id, job_id, task_type, payload, status, result, error, report, created_at
+FROM tasks WHERE agent_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
+
+const countTasksByAgentQuery = `SELECT count(*) FROM tasks WHERE agent_id = $1`
+
+// ListTasksByAgent returns one page of the tasks dispatched to the given agent,
+// newest first, with the total behind it. Both reads use the composite index
+// 0008 added, which carries the sort as well as the filter.
+func (p *Postgres) ListTasksByAgent(agentId string, limit, offset int) ([]*types.Task, int, error) {
+
+	limit, offset = page(limit, offset, MaxTasksByAgent)
+
+	tasks, err := p.queryTasks(listTasksByAgentQuery, agentId, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	var total int
+	if err := p.db.QueryRow(countTasksByAgentQuery, agentId).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	return tasks, total, nil
 }
 
 const listTasksByJobQuery = `
-SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_at
+SELECT id, agent_id, job_id, task_type, payload, status, result, error, report, created_at
 FROM tasks WHERE job_id = $1 ORDER BY created_at DESC`
 
 // ListTasksByJob returns the tasks belonging to the given job, newest first.
@@ -317,10 +353,10 @@ func (p *Postgres) ListTasksByJob(jobId string) ([]*types.Task, error) {
 // over 400k rows, on a dashboard read - whereas the lateral does one indexed
 // lookup per agent and stops at the first row.
 const latestStateTasksQuery = `
-SELECT latest.id, latest.agent_id, latest.job_id, latest.task_type, latest.payload, latest.status, latest.result, latest.error, latest.created_at
+SELECT latest.id, latest.agent_id, latest.job_id, latest.task_type, latest.payload, latest.status, latest.result, latest.error, latest.report, latest.created_at
 FROM agents
 JOIN LATERAL (
-	SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_at
+	SELECT id, agent_id, job_id, task_type, payload, status, result, error, report, created_at
 	FROM tasks
 	WHERE tasks.agent_id = agents.id
 		AND tasks.task_type = 'state'
@@ -344,10 +380,10 @@ func (p *Postgres) LatestStateTasks() ([]*types.Task, error) {
 // one row per agent (too few - the newest converge may be a dry run or a no-op),
 // and a window function has to read every state task before it can rank them.
 const recentStateTasksQuery = `
-SELECT recent.id, recent.agent_id, recent.job_id, recent.task_type, recent.payload, recent.status, recent.result, recent.error, recent.created_at
+SELECT recent.id, recent.agent_id, recent.job_id, recent.task_type, recent.payload, recent.status, recent.result, recent.error, recent.report, recent.created_at
 FROM agents
 JOIN LATERAL (
-	SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_at
+	SELECT id, agent_id, job_id, task_type, payload, status, result, error, report, created_at
 	FROM tasks
 	WHERE tasks.agent_id = agents.id
 		AND tasks.task_type = 'state'
@@ -358,7 +394,7 @@ JOIN LATERAL (
 ORDER BY recent.agent_id, recent.created_at DESC`
 
 const recentStateTasksByAgentQuery = `
-SELECT id, agent_id, job_id, task_type, payload, status, result, error, created_at
+SELECT id, agent_id, job_id, task_type, payload, status, result, error, report, created_at
 FROM tasks
 WHERE agent_id = $2
 	AND task_type = 'state'
@@ -413,10 +449,21 @@ func (p *Postgres) queryTasks(query string, args ...any) ([]*types.Task, error) 
 	return tasks, rows.Err()
 }
 
+// nullableJSON keeps an absent report out of the column as NULL rather than as
+// the four bytes "null", which would decode back as a report that exists and
+// says nothing.
+func nullableJSON(raw json.RawMessage) interface{} {
+	if len(raw) == 0 {
+		return nil
+	}
+	return []byte(raw)
+}
+
 func scanTask(row rowScanner) (*types.Task, error) {
 
 	task := &types.Task{}
 	var payload []byte
+	var report []byte
 
 	err := row.Scan(
 		&task.Id,
@@ -427,10 +474,14 @@ func scanTask(row rowScanner) (*types.Task, error) {
 		&task.Status,
 		&task.Result,
 		&task.Error,
+		&report,
 		&task.CreatedAt,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if len(report) > 0 {
+		task.Report = json.RawMessage(report)
 	}
 
 	err = json.Unmarshal(payload, &task.Payload)
@@ -464,7 +515,7 @@ func (p *Postgres) FailStaleTasks(cutoff time.Time, reason string) (int, error) 
 }
 
 const insertJobQuery = `
-INSERT INTO jobs (id, function, args, targets, created_at) VALUES ($1, $2, $3, $4, $5)`
+INSERT INTO jobs (id, organisation_id, trigger, function, args, targets, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`
 
 // CreateJob stores the given job.
 func (p *Postgres) CreateJob(job *types.Job) error {
@@ -474,12 +525,12 @@ func (p *Postgres) CreateJob(job *types.Job) error {
 		return err
 	}
 
-	_, err = p.db.Exec(insertJobQuery, job.Id, job.Function, args, job.Targets, job.CreatedAt)
+	_, err = p.db.Exec(insertJobQuery, job.Id, nullableUUID(job.OrganisationId), job.Trigger, job.Function, args, job.Targets, job.CreatedAt)
 	return err
 }
 
 const getJobQuery = `
-SELECT id, function, args, targets, created_at FROM jobs WHERE id = $1`
+SELECT id, organisation_id, trigger, function, args, targets, created_at FROM jobs WHERE id = $1`
 
 // GetJob returns the job with the given ID.
 func (p *Postgres) GetJob(id string) (*types.Job, error) {
@@ -491,17 +542,33 @@ func (p *Postgres) GetJob(id string) (*types.Job, error) {
 	return job, err
 }
 
+// jobFilter is the WHERE every job listing shares. Organisation scoping lives
+// here rather than in the handler: filtering a page after reading it returns
+// short pages and a total that describes something the caller cannot see.
+//
+// FailedOnly is an EXISTS rather than a join, so a job with forty failed agents
+// is still one row and the paging stays honest.
+const jobFilter = `
+WHERE ($1::uuid IS NULL OR organisation_id = $1)
+  AND ($2 = '' OR trigger LIKE $2 || '%')
+  AND (NOT $3::bool OR EXISTS (
+        SELECT 1 FROM tasks WHERE tasks.job_id = jobs.id AND tasks.status = 'failed'))`
+
 const listJobsQuery = `
-SELECT id, function, args, targets, created_at FROM jobs ORDER BY created_at DESC LIMIT $1`
+SELECT id, organisation_id, trigger, function, args, targets, created_at FROM jobs` +
+	jobFilter + ` ORDER BY created_at DESC LIMIT $4 OFFSET $5`
 
-// ListJobs returns the newest jobs first, at most MaxJobs of them. The caller
-// builds a report per job, so an unbounded list is also an unbounded number of
-// follow-up task queries.
-func (p *Postgres) ListJobs() ([]*types.Job, error) {
+const countJobsQuery = `SELECT count(*) FROM jobs` + jobFilter
 
-	rows, err := p.db.Query(listJobsQuery, MaxJobs)
+// ListJobs returns one page of jobs, newest first, with the total behind it.
+func (p *Postgres) ListJobs(args ListJobsParams) ([]*types.Job, int, error) {
+
+	limit, offset := page(args.Limit, args.Offset, MaxJobs)
+
+	rows, err := p.db.Query(listJobsQuery,
+		nullableUUID(args.OrganisationId), args.Trigger, args.FailedOnly, limit, offset)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
@@ -509,22 +576,80 @@ func (p *Postgres) ListJobs() ([]*types.Job, error) {
 	for rows.Next() {
 		job, err := scanJob(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		jobs = append(jobs, job)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
 
-	return jobs, rows.Err()
+	var total int
+	err = p.db.QueryRow(countJobsQuery,
+		nullableUUID(args.OrganisationId), args.Trigger, args.FailedOnly).Scan(&total)
+	if err != nil {
+		return nil, 0, err
+	}
+	return jobs, total, nil
+}
+
+// JobSummaries rolls up many jobs' tasks in one query, replacing the task query
+// per job that made a month of history 8,601 round trips.
+//
+// The id list is expanded into placeholders rather than passed as an array:
+// database/sql has no portable array binding, and the list is bounded by the
+// page size, so the statement stays small.
+func (p *Postgres) JobSummaries(jobIds []string) (map[string]JobSummary, error) {
+
+	summaries := map[string]JobSummary{}
+	if len(jobIds) == 0 {
+		return summaries, nil
+	}
+
+	placeholders := make([]string, len(jobIds))
+	arguments := make([]interface{}, len(jobIds))
+	for i, id := range jobIds {
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+		arguments[i] = id
+	}
+
+	query := `
+SELECT job_id,
+       count(*) FILTER (WHERE status IN ('completed', 'failed')) AS returned,
+       count(*) FILTER (WHERE status = 'failed')                 AS failed
+FROM tasks
+WHERE job_id IN (` + strings.Join(placeholders, ", ") + `)
+GROUP BY job_id`
+
+	rows, err := p.db.Query(query, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id string
+		var summary JobSummary
+		if err := rows.Scan(&id, &summary.Returned, &summary.Failed); err != nil {
+			return nil, err
+		}
+		summaries[id] = summary
+	}
+	return summaries, rows.Err()
 }
 
 func scanJob(row rowScanner) (*types.Job, error) {
 
 	job := &types.Job{}
 	var args []byte
+	var organisationId uuid.NullUUID
 
-	err := row.Scan(&job.Id, &job.Function, &args, &job.Targets, &job.CreatedAt)
+	err := row.Scan(&job.Id, &organisationId, &job.Trigger, &job.Function, &args, &job.Targets, &job.CreatedAt)
 	if err != nil {
 		return nil, err
+	}
+	if organisationId.Valid {
+		job.OrganisationId = organisationId.UUID
 	}
 
 	err = json.Unmarshal(args, &job.Args)

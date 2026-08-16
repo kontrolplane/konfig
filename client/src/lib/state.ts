@@ -8,6 +8,7 @@ import {
   Layers,
   type LucideIcon,
   Puzzle,
+  Radar,
   SlidersHorizontal,
   Terminal,
   Users,
@@ -154,6 +155,23 @@ export function buildStateSections(state: DesiredState): StateSection[] {
       badges: chips(b.ensure),
       body: b.block,
       language: 'conf',
+    })),
+    // Beacons are not converged like the rest: a beacon arms a poll on the host
+    // that emits a fleet event when its condition *changes*. They rode the state
+    // response with no client field to land in, so the console could not answer
+    // "what is watching this host, and is it armed" - the least visible thing in
+    // it, and half of what a salt shop says is hardest to leave.
+    section(Radar, 'beacons', 'beacon', state.beacons, (b) => ({
+      // What it watches: the field that means something differs per type, so the
+      // row names the subject rather than printing every empty one.
+      detail: b.path ?? b.service ?? b.mount_point,
+      badges: chips(
+        b.type,
+        b.threshold !== undefined ? `above ${b.threshold}%` : undefined,
+        // The poll interval decides how fast a reactor can answer, so it is worth
+        // a chip; 10s is the agent's default when a document omits it.
+        `every ${b.interval ?? 10}s`,
+      ),
     })),
   ]
 }

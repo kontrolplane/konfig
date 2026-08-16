@@ -38,7 +38,27 @@ func main() {
 	controlplane := flag.String("controlplane", "http://localhost:10720", "controlplane base URL")
 	maxFirst := flag.Duration("max-first", 0, "fail when the median time to first result exceeds this (0 disables)")
 	maxComplete := flag.Duration("max-complete", 0, "fail when the median time to completion exceeds this (0 disables)")
+	// A controlplane with a database has authentication on, which is the whole
+	// point of benchmarking against one: the published numbers were measured in
+	// memory mode, where there is no JWT middleware in front of any of this.
+	token := flag.String("token", "", "controlplane session token (postgres mode; the JWT middleware is part of what is being measured)")
 	flag.Parse()
+
+	// Trimmed: a token piped in from a shell almost always arrives with a
+	// newline, and net/http drops the cookie rather than the newline.
+	sessionToken = strings.TrimSpace(*token)
+
+	// In postgres mode the simulated agents have to enrol into the caller's
+	// organisation, or the API scopes them out of every read and the run measures
+	// nothing: an agent with no organisation is deliberately visible to none.
+	// After the session token is set, since this call needs it.
+	if sessionToken != "" {
+		fetched, err := fetchAgentToken(*controlplane)
+		if err != nil {
+			fatalf("fetching the organisation agent token: %v", err)
+		}
+		agentToken = fetched
+	}
 
 	bus, err := messagebus.NewMessageBus(*natsURL)
 	if err != nil {
@@ -115,6 +135,7 @@ func startAgents(bus *messagebus.MessageBus, count int) []string {
 			Type: types.MessageTypeRegister, AgentId: agentId,
 			Payload: map[string]interface{}{
 				"name":  agentId,
+				"token": agentToken,
 				"facts": map[string]interface{}{"role": benchFact, "hostname": agentId},
 			},
 			Timestamp: time.Now(),
@@ -139,6 +160,7 @@ func heartbeat(bus *messagebus.MessageBus, ids []string) {
 				Type: types.MessageTypeHeartbeat, AgentId: id,
 				Payload: map[string]interface{}{
 					"name":  id,
+					"token": agentToken,
 					"facts": map[string]interface{}{"role": benchFact, "hostname": id},
 				},
 				Timestamp: time.Now(),
@@ -212,7 +234,13 @@ func measureJob(controlplane, function string) (first, complete time.Duration, e
 		return 0, 0, fmt.Errorf("decoding run response: %w", err)
 	}
 
-	stream, err := http.Get(controlplane + "/jobs/" + response.Job.Id + "/stream")
+	streamRequest, err := http.NewRequest(http.MethodGet, controlplane+"/jobs/"+response.Job.Id+"/stream", nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	authorize(streamRequest)
+
+	stream, err := http.DefaultClient.Do(streamRequest)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -238,12 +266,48 @@ func cleanupAgents(controlplane string, ids []string) {
 	}
 }
 
+// agentToken is the organisation enrolment token the simulated agents present,
+// so they land in the caller's organisation rather than unassigned. Empty in
+// memory mode, where there are no organisations.
+var agentToken string
+
+// fetchAgentToken reads the caller organisation's enrolment token.
+func fetchAgentToken(controlplane string) (string, error) {
+
+	body, err := do(http.MethodGet, controlplane+"/organisation/agent-token", nil)
+	if err != nil {
+		return "", err
+	}
+
+	var reply struct {
+		AgentToken string `json:"agent_token"`
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return "", err
+	}
+	return reply.AgentToken, nil
+}
+
+// sessionToken is sent with every request when the controlplane has
+// authentication on. Package-level because `do` is called from everywhere and
+// threading it through would say nothing a reader needs.
+var sessionToken string
+
+// authorize attaches the session cookie the controlplane expects, the same way
+// the CLI does.
+func authorize(request *http.Request) {
+	if sessionToken != "" {
+		request.AddCookie(&http.Cookie{Name: "Authorization", Value: sessionToken})
+	}
+}
+
 func do(method, url string, body []byte) ([]byte, error) {
 
 	request, err := http.NewRequest(method, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
+	authorize(request)
 
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {

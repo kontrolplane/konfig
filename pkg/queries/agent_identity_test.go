@@ -1,0 +1,230 @@
+package queries
+
+import (
+	"database/sql"
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/kontrolplane/konfig/pkg/types"
+)
+
+// identityDB is a throwaway schema with two organisations, for the scoping
+// cases: every write below is supposed to refuse a foreign organisation, and a
+// test that only ever uses one cannot tell.
+func identityDB(t *testing.T) (*sql.DB, uuid.UUID, uuid.UUID) {
+	t.Helper()
+
+	db := testDB(t, "konfig_identity_test")
+
+	var mine, theirs uuid.UUID
+	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('mine') RETURNING id`).Scan(&mine); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('theirs') RETURNING id`).Scan(&theirs); err != nil {
+		t.Fatal(err)
+	}
+	return db, mine, theirs
+}
+
+func TestEnrolAndReadAnAgentIdentity(t *testing.T) {
+
+	db, mine, _ := identityDB(t)
+
+	err := EnrolAgent(db, EnrolAgentParams{
+		AgentId:        "web-01",
+		OrganisationId: mine,
+		PublicKey:      "public-key",
+		CredentialHash: HashCredential("secret"),
+		Status:         types.EnrolmentAccepted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	record, err := GetAgentIdentity(db, "web-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.OrganisationId != mine || record.PublicKey != "public-key" {
+		t.Errorf("identity = %+v, want the enrolled one", record)
+	}
+	if record.Status != types.EnrolmentAccepted {
+		t.Errorf("status = %q, want accepted", record.Status)
+	}
+	// Accepted implies a moment it was accepted at, which is what an operator
+	// reads when reviewing who joined and when.
+	if record.AcceptedAt == nil {
+		t.Error("an accepted identity has no accepted_at")
+	}
+	if !CredentialMatches("secret", record.CredentialHash) {
+		t.Error("the stored hash does not match the credential it was made from")
+	}
+}
+
+// An agent id is unique across the deployment: the second enrolment of one id
+// must fail rather than overwrite, because overwriting is exactly the
+// impersonation the identity exists to prevent.
+func TestEnrolAgentRefusesADuplicateId(t *testing.T) {
+
+	db, mine, theirs := identityDB(t)
+
+	params := EnrolAgentParams{
+		AgentId: "web-01", OrganisationId: mine,
+		PublicKey: "key", CredentialHash: HashCredential("a"), Status: types.EnrolmentAccepted,
+	}
+	if err := EnrolAgent(db, params); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := EnrolAgent(db, params); err == nil {
+		t.Error("the same id enrolled twice")
+	}
+
+	// Not even from another organisation: an id is a hostname, and two tenants
+	// sharing one is a collision to refuse, not to resolve silently.
+	foreign := params
+	foreign.OrganisationId = theirs
+	foreign.PublicKey = "another-key"
+	if err := EnrolAgent(db, foreign); err == nil {
+		t.Error("another organisation took an id already enrolled")
+	}
+}
+
+func TestGetAgentIdentityReportsNoRowsForAStranger(t *testing.T) {
+
+	db, _, _ := identityDB(t)
+
+	_, err := GetAgentIdentity(db, "never-seen")
+	if !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("err = %v, want sql.ErrNoRows so the caller can tell 'never enrolled' from a failure", err)
+	}
+}
+
+// Accepting is scoped to the organisation and conditional on the row still being
+// pending, so two approvals cannot issue two live credentials for one agent.
+func TestAcceptAgentIsScopedAndOnlyOnce(t *testing.T) {
+
+	db, mine, theirs := identityDB(t)
+
+	err := EnrolAgent(db, EnrolAgentParams{
+		AgentId: "web-01", OrganisationId: mine,
+		PublicKey: "key", Status: types.EnrolmentPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Another organisation cannot approve it.
+	if err := AcceptAgent(db, "web-01", theirs, HashCredential("theirs")); err == nil {
+		t.Error("a foreign organisation approved an agent")
+	}
+
+	if err := AcceptAgent(db, "web-01", mine, HashCredential("first")); err != nil {
+		t.Fatal(err)
+	}
+	// A second approval finds nothing pending, so it cannot mint a rival
+	// credential for an agent already live.
+	if err := AcceptAgent(db, "web-01", mine, HashCredential("second")); err == nil {
+		t.Error("an accepted agent was approved a second time")
+	}
+
+	record, err := GetAgentIdentity(db, "web-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !CredentialMatches("first", record.CredentialHash) {
+		t.Error("the credential from the first approval did not survive")
+	}
+}
+
+func TestListAgentIdentitiesIsScopedAndFilterable(t *testing.T) {
+
+	db, mine, theirs := identityDB(t)
+
+	seed := []EnrolAgentParams{
+		{AgentId: "mine-accepted", OrganisationId: mine, PublicKey: "k", Status: types.EnrolmentAccepted},
+		{AgentId: "mine-pending", OrganisationId: mine, PublicKey: "k", Status: types.EnrolmentPending},
+		{AgentId: "theirs", OrganisationId: theirs, PublicKey: "k", Status: types.EnrolmentAccepted},
+	}
+	for _, params := range seed {
+		if err := EnrolAgent(db, params); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	all, err := ListAgentIdentities(db, mine, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 2 {
+		t.Errorf("listed %d identities, want only this organisation's two", len(all))
+	}
+	for _, identity := range all {
+		if identity.AgentId == "theirs" {
+			t.Error("another organisation's identity was listed")
+		}
+	}
+
+	pending, err := ListAgentIdentities(db, mine, types.EnrolmentPending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].AgentId != "mine-pending" {
+		t.Errorf("pending = %+v, want only the pending one", pending)
+	}
+}
+
+// Revoking is how one host is cut off without touching any other agent's
+// credential; it is scoped, and it genuinely removes the row so the id can be
+// enrolled again by a replacement machine.
+func TestRevokeAgentIdentity(t *testing.T) {
+
+	db, mine, theirs := identityDB(t)
+
+	err := EnrolAgent(db, EnrolAgentParams{
+		AgentId: "web-01", OrganisationId: mine,
+		PublicKey: "key", CredentialHash: HashCredential("secret"), Status: types.EnrolmentAccepted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RevokeAgentIdentity(db, "web-01", theirs); err == nil {
+		t.Error("a foreign organisation revoked an identity")
+	}
+	if err := RevokeAgentIdentity(db, "web-01", mine); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GetAgentIdentity(db, "web-01"); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("the identity survived a revoke: %v", err)
+	}
+	// Revoking something already gone is an error rather than a silent success,
+	// so `konfig enrolments revoke` cannot report a no-op as a revocation.
+	if err := RevokeAgentIdentity(db, "web-01", mine); err == nil {
+		t.Error("revoking an absent identity reported success")
+	}
+}
+
+// Deleting an organisation takes its identities with it: an orphaned credential
+// that still authorises would outlive the tenant it belonged to.
+func TestIdentitiesCascadeWithTheirOrganisation(t *testing.T) {
+
+	db, mine, _ := identityDB(t)
+
+	err := EnrolAgent(db, EnrolAgentParams{
+		AgentId: "web-01", OrganisationId: mine,
+		PublicKey: "key", CredentialHash: HashCredential("secret"), Status: types.EnrolmentAccepted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := db.Exec(`DELETE FROM organisations WHERE id = $1`, mine); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GetAgentIdentity(db, "web-01"); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("an identity outlived its organisation: %v", err)
+	}
+}

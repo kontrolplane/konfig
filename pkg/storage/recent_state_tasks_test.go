@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/kontrolplane/konfig/pkg/types"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -135,24 +137,54 @@ func TestMemoryReadsAreBounded(t *testing.T) {
 		store.CreateJob(&types.Job{Id: fmt.Sprintf("job-%04d", i), Function: "ping", CreatedAt: base.Add(time.Duration(i) * time.Second)})
 	}
 
-	tasks, err := store.ListTasksByAgent("agent-a")
+	tasks, total, err := store.ListTasksByAgent("agent-a", 0, 0)
 	if err != nil {
 		t.Fatalf("ListTasksByAgent: %v", err)
 	}
 	if len(tasks) != MaxTasksByAgent {
 		t.Errorf("ListTasksByAgent returned %d tasks, want the %d cap", len(tasks), MaxTasksByAgent)
 	}
+	// The page is bounded, but the total says how much is behind it: that is the
+	// difference between paging and truncating.
+	if total != MaxTasksByAgent+10 {
+		t.Errorf("ListTasksByAgent total = %d, want every row counted", total)
+	}
 	// The cap keeps the newest page, not an arbitrary one.
 	if len(tasks) > 0 && tasks[0].Id != fmt.Sprintf("task-%04d", MaxTasksByAgent+9) {
 		t.Errorf("ListTasksByAgent starts at %s, want the newest task", tasks[0].Id)
 	}
 
-	jobs, err := store.ListJobs()
+	// The second page continues where the first stopped, with no row served twice
+	// and none skipped.
+	second, _, err := store.ListTasksByAgent("agent-a", 5, 5)
+	if err != nil {
+		t.Fatalf("ListTasksByAgent page 2: %v", err)
+	}
+	if len(second) != 5 {
+		t.Fatalf("second page has %d tasks, want 5", len(second))
+	}
+	if second[0].Id != fmt.Sprintf("task-%04d", MaxTasksByAgent+4) {
+		t.Errorf("second page starts at %s, want the row after the first page", second[0].Id)
+	}
+
+	// An offset past the end is an empty page, not an error and not a wrap.
+	past, total, err := store.ListTasksByAgent("agent-a", 10, MaxTasksByAgent+100)
+	if err != nil {
+		t.Fatalf("ListTasksByAgent past the end: %v", err)
+	}
+	if len(past) != 0 || total != MaxTasksByAgent+10 {
+		t.Errorf("past the end: %d rows, total %d; want 0 rows and the real total", len(past), total)
+	}
+
+	jobs, jobTotal, err := store.ListJobs(ListJobsParams{})
 	if err != nil {
 		t.Fatalf("ListJobs: %v", err)
 	}
 	if len(jobs) != MaxJobs {
 		t.Errorf("ListJobs returned %d jobs, want the %d cap", len(jobs), MaxJobs)
+	}
+	if jobTotal != MaxJobs+10 {
+		t.Errorf("ListJobs total = %d, want every row counted", jobTotal)
 	}
 }
 
@@ -263,5 +295,115 @@ func TestPostgresRecentStateTasks(t *testing.T) {
 	}
 	if len(tasks) != 1 || tasks[0].Result != "package.nginx: installed" {
 		t.Errorf("agent-b task = %+v, want its converge report", tasks)
+	}
+}
+
+// Job history was unsearchable in the two ways that matter: every read was a
+// task query per job, and the questions an operator actually asks - "did this
+// fail anywhere", "what did the nightly schedule do" - could not be asked at
+// all. Both storages answer them the same way, which is what this pins.
+func TestJobFilteringAndSummaries(t *testing.T) {
+
+	// Both implementations, one fixture: the filters live in SQL on one side and
+	// in Go on the other, which is exactly the shape that drifts.
+	stores := []Storage{NewMemory()}
+	if url := os.Getenv("KONFIG_TEST_DATABASE_URL"); url != "" {
+		db, err := sql.Open("pgx", url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		db.SetMaxOpenConns(1)
+		schema := "konfig_jobfilter_test"
+		for _, statement := range []string{
+			"DROP SCHEMA IF EXISTS " + schema + " CASCADE",
+			"CREATE SCHEMA " + schema,
+			"SET search_path TO " + schema,
+		} {
+			if _, err := db.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { db.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE") })
+		if err := Migrate(db); err != nil {
+			t.Fatal(err)
+		}
+		stores = append(stores, &Postgres{db: db})
+	}
+
+	for _, store := range stores {
+		mine, theirs := uuid.New(), uuid.New()
+		base := time.Now().Add(-time.Hour)
+
+		jobs := []*types.Job{
+			{Id: "j-ok", OrganisationId: mine, Trigger: "", Function: "ping", Targets: 2, CreatedAt: base},
+			{Id: "j-failed", OrganisationId: mine, Trigger: "schedule nightly", Function: "converge", Targets: 2, CreatedAt: base.Add(time.Minute)},
+			{Id: "j-reactor", OrganisationId: mine, Trigger: "reactor restart_nginx", Function: "converge", Targets: 1, CreatedAt: base.Add(2 * time.Minute)},
+			{Id: "j-theirs", OrganisationId: theirs, Trigger: "schedule nightly", Function: "ping", Targets: 1, CreatedAt: base.Add(3 * time.Minute)},
+		}
+		for _, job := range jobs {
+			if err := store.CreateJob(job); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		tasks := []*types.Task{
+			{Id: "t1", JobId: "j-ok", AgentId: "a", Status: types.TaskStatusCompleted},
+			{Id: "t2", JobId: "j-ok", AgentId: "b", Status: types.TaskStatusCompleted},
+			{Id: "t3", JobId: "j-failed", AgentId: "a", Status: types.TaskStatusFailed},
+			{Id: "t4", JobId: "j-failed", AgentId: "b", Status: types.TaskStatusCompleted},
+			// Still running: it has not returned, so it counts as neither.
+			{Id: "t5", JobId: "j-reactor", AgentId: "a", Status: types.TaskStatusRunning},
+		}
+		for _, task := range tasks {
+			if err := store.CreateTask(task); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Organisation scoping is in the query, so the total describes what the
+		// caller can actually page through.
+		listed, total, err := store.ListJobs(ListJobsParams{OrganisationId: mine})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(listed) != 3 || total != 3 {
+			t.Errorf("listed %d of %d, want this organisation's three", len(listed), total)
+		}
+
+		// "what did the nightly schedule do": a prefix, so "schedule" finds every
+		// schedule's runs and a full trigger finds one.
+		bySchedule, _, err := store.ListJobs(ListJobsParams{OrganisationId: mine, Trigger: "schedule"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bySchedule) != 1 || bySchedule[0].Id != "j-failed" {
+			t.Errorf("trigger filter = %+v, want only the scheduled job", bySchedule)
+		}
+
+		// "did this fail anywhere": one row per job, not per failed agent.
+		failed, failedTotal, err := store.ListJobs(ListJobsParams{OrganisationId: mine, FailedOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(failed) != 1 || failedTotal != 1 || failed[0].Id != "j-failed" {
+			t.Errorf("failed filter = %+v (total %d), want only j-failed", failed, failedTotal)
+		}
+
+		// And the roll-up that replaced a query per job.
+		summaries, err := store.JobSummaries([]string{"j-ok", "j-failed", "j-reactor"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := summaries["j-ok"]; got.Returned != 2 || got.Failed != 0 {
+			t.Errorf("j-ok summary = %+v, want 2 returned and none failed", got)
+		}
+		if got := summaries["j-failed"]; got.Returned != 2 || got.Failed != 1 {
+			t.Errorf("j-failed summary = %+v, want 2 returned and 1 failed", got)
+		}
+		// A task still running has not returned, so it counts as neither.
+		if got := summaries["j-reactor"]; got.Returned != 0 || got.Failed != 0 {
+			t.Errorf("j-reactor summary = %+v, want nothing returned yet", got)
+		}
 	}
 }

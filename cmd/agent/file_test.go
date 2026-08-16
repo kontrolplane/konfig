@@ -22,8 +22,8 @@ func TestApplyFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first apply failed: %v", err)
 	}
-	if result != "changed" {
-		t.Errorf("first apply = %q, want changed", result)
+	if !strings.HasPrefix(result, "changed") {
+		t.Errorf("first apply = %q, want it to lead with changed", result)
 	}
 
 	content, err := os.ReadFile(path)
@@ -55,8 +55,14 @@ func TestApplyFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("third apply failed: %v", err)
 	}
-	if result != "changed" {
-		t.Errorf("apply after drift = %q, want changed", result)
+	// A real converge reports the diff now, not only a dry run: "what changed on
+	// this host" is the question a converge report exists to answer, and it used
+	// to be answerable only in advance.
+	if !strings.HasPrefix(result, "changed") {
+		t.Errorf("apply after drift = %q, want it to lead with changed", result)
+	}
+	if !strings.Contains(result, "-welcome") || !strings.Contains(result, "+drifted") {
+		t.Errorf("apply after drift should carry the diff:\n%s", result)
 	}
 }
 
@@ -65,7 +71,7 @@ func TestApplyDirectory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "srv", "data")
 	file := types.File{Name: "data", Path: path, Ensure: "directory", Mode: "0750"}
 
-	changed, _, err := applyFileResource(file, false)
+	changed, _, err := applyFileResource(file, false, noChanges)
 	if err != nil {
 		t.Fatalf("first apply failed: %v", err)
 	}
@@ -80,7 +86,7 @@ func TestApplyDirectory(t *testing.T) {
 		t.Errorf("mode = %v, want 0750", info.Mode().Perm())
 	}
 
-	changed, _, err = applyFileResource(file, false)
+	changed, _, err = applyFileResource(file, false, noChanges)
 	if err != nil {
 		t.Fatalf("second apply failed: %v", err)
 	}
@@ -96,7 +102,7 @@ func TestApplySymlink(t *testing.T) {
 	target := filepath.Join(dir, "target")
 	file := types.File{Name: "link", Path: link, Ensure: "symlink", Content: target}
 
-	changed, _, err := applyFileResource(file, false)
+	changed, _, err := applyFileResource(file, false, noChanges)
 	if err != nil {
 		t.Fatalf("apply failed: %v", err)
 	}
@@ -108,7 +114,7 @@ func TestApplySymlink(t *testing.T) {
 		t.Errorf("readlink = %q (%v), want %q", got, err, target)
 	}
 
-	changed, _, err = applyFileResource(file, false)
+	changed, _, err = applyFileResource(file, false, noChanges)
 	if err != nil {
 		t.Fatalf("second apply failed: %v", err)
 	}
@@ -126,7 +132,7 @@ func TestApplyAbsent(t *testing.T) {
 
 	file := types.File{Name: "gone", Path: path, Ensure: "absent"}
 
-	changed, _, err := applyFileResource(file, false)
+	changed, _, err := applyFileResource(file, false, noChanges)
 	if err != nil {
 		t.Fatalf("apply failed: %v", err)
 	}
@@ -137,7 +143,7 @@ func TestApplyAbsent(t *testing.T) {
 		t.Errorf("file still exists: %v", err)
 	}
 
-	changed, _, err = applyFileResource(file, false)
+	changed, _, err = applyFileResource(file, false, noChanges)
 	if err != nil {
 		t.Fatalf("second apply failed: %v", err)
 	}
@@ -190,7 +196,7 @@ func TestTighteningModeNeverWidensContent(t *testing.T) {
 		Path:    path,
 		Content: "token = hunter2\n",
 		Mode:    "0600",
-	}, false)
+	}, false, noChanges)
 	if err != nil {
 		t.Fatalf("converge: %v", err)
 	}
@@ -225,7 +231,7 @@ func TestModeOnlyChangeConverges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	changed, _, err := applyFileResource(types.File{Name: "app", Path: path, Content: "same\n", Mode: "0640"}, false)
+	changed, _, err := applyFileResource(types.File{Name: "app", Path: path, Content: "same\n", Mode: "0640"}, false, noChanges)
 	if err != nil {
 		t.Fatalf("converge: %v", err)
 	}
@@ -242,7 +248,7 @@ func TestModeOnlyChangeConverges(t *testing.T) {
 
 	// And a second converge is a no-op, so the rename path cannot report a change
 	// forever.
-	changed, _, err = applyFileResource(types.File{Name: "app", Path: path, Content: "same\n", Mode: "0640"}, false)
+	changed, _, err = applyFileResource(types.File{Name: "app", Path: path, Content: "same\n", Mode: "0640"}, false, noChanges)
 	if err != nil {
 		t.Fatalf("second converge: %v", err)
 	}
@@ -272,7 +278,7 @@ func TestFailedWriteLeavesTheOriginal(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(directory, 0o700) })
 
-	_, _, err := applyFileResource(types.File{Name: "keep", Path: path, Content: "replacement\n", Mode: "0644"}, false)
+	_, _, err := applyFileResource(types.File{Name: "keep", Path: path, Content: "replacement\n", Mode: "0644"}, false, noChanges)
 	if err == nil {
 		t.Fatal("converge succeeded, want the unwritable directory to fail the resource")
 	}
@@ -317,7 +323,7 @@ func TestRecurseDoesNotFollowSymlinks(t *testing.T) {
 		Ensure:  "directory",
 		Mode:    "0755",
 		Recurse: true,
-	}, false); err != nil {
+	}, false, noChanges); err != nil {
 		t.Fatalf("converge: %v", err)
 	}
 
@@ -394,3 +400,7 @@ func assertNoTemporaryFiles(t *testing.T, directory string) {
 		}
 	}
 }
+
+// noChanges discards the change records an applier makes, for tests that are
+// about what it did to the filesystem rather than what it reported.
+func noChanges(string, string, string) {}

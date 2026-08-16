@@ -237,7 +237,11 @@ export function View() {
 
   // Memoised so the derived lists below keep a stable identity: `tasks ?? []`
   // would hand them a fresh array on every render while the query is pending.
-  const history = useMemo(() => tasks ?? [], [tasks])
+  const history = useMemo(() => tasks?.items ?? [], [tasks])
+  // The endpoint serves the newest page of an append-only history; a host that
+  // has been converging for a month has far more behind it, and a view that
+  // showed 500 rows as though they were all of them would be lying by omission.
+  const truncated = (tasks?.total ?? 0) > history.length
   // The chart deliberately stays over every task: the unchanged line is the
   // healthy baseline, and dropping it would make a quiet fleet look idle.
   const converges = useMemo(() => buildConverges(history), [history])
@@ -402,6 +406,15 @@ export function View() {
       {/* The shared pager, so this history reads and behaves like every other
           paged list and its prev/next carry accessible names. */}
       <Pagination page={safePage} limit={PAGE_SIZE} total={all.length} onPageChange={setPage} />
+
+      {/* What the server held back. Without this the oldest row on the last page
+          reads as the beginning of the host's history rather than as the edge of
+          one page of it. */}
+      {truncated && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          showing the newest {history.length} of {tasks?.total} tasks recorded for this agent
+        </p>
+      )}
 
       <TaskDialog task={selected} onClose={() => setSelected(null)} />
     </>

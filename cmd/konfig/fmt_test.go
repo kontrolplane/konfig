@@ -259,38 +259,6 @@ func TestHclFilesSkipsArtifactsAndDotDirs(t *testing.T) {
 	}
 }
 
-func TestUnifiedFormatDiffIdentical(t *testing.T) {
-	if got := unifiedFormatDiff("a.hcl", []byte("same\n"), []byte("same\n")); got != "" {
-		t.Errorf("identical input produced a diff: %q", got)
-	}
-}
-
-// Separate hunks stay separate when the changes are far apart.
-func TestUnifiedFormatDiffTwoHunks(t *testing.T) {
-
-	var before, after strings.Builder
-	for i := range 30 {
-		line := "  line\n"
-		switch i {
-		case 2:
-			before.WriteString("  a   = 1\n")
-			after.WriteString("  a = 1\n")
-			continue
-		case 25:
-			before.WriteString("  b   = 2\n")
-			after.WriteString("  b = 2\n")
-			continue
-		}
-		before.WriteString(line)
-		after.WriteString(line)
-	}
-
-	diff := unifiedFormatDiff("a.hcl", []byte(before.String()), []byte(after.String()))
-	if hunks := strings.Count(diff, "@@ -"); hunks != 2 {
-		t.Errorf("got %d hunks, want 2:\n%s", hunks, diff)
-	}
-}
-
 // Sanity check against the real config repo at ~/personal/konfig-state: copied
 // to a temp dir first, so the original is never touched. Skipped when absent.
 func TestFmtAgainstRealRepoCopy(t *testing.T) {

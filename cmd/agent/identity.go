@@ -1,0 +1,194 @@
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/kontrolplane/konfig/pkg/messagebus"
+	"github.com/kontrolplane/konfig/pkg/types"
+)
+
+// The agent's own identity.
+//
+// An agent used to authenticate with the organisation's enrolment token on every
+// heartbeat, which made that one token the credential for the whole fleet:
+// anyone holding it could claim any agent id and be sent that host's rendered
+// state. The agent now generates a keypair on first boot, enrols **once** with
+// the org token, and is issued a credential of its own to use from then on.
+//
+// The keypair is the durable identity and the credential is the rotatable one.
+// That split is what lets a controlplane re-issue a credential to a host that
+// lost it - same key, same host - while refusing a different host that turns up
+// claiming the same id.
+
+// stateDirEnv overrides where the agent keeps its identity.
+const stateDirEnv = "KONFIG_STATE_DIR"
+
+// defaultStateDir is where an installed agent keeps its identity; install.sh
+// already writes the unit's environment file into /etc/konfig.
+const defaultStateDir = "/etc/konfig"
+
+// identity is what the agent holds about itself between restarts.
+type identity struct {
+	// privateKey never leaves the host. Its public half is what the controlplane
+	// records and what proves, on a later enrolment, that this is the same agent.
+	privateKey ed25519.PrivateKey
+	publicKey  string
+	// credential is issued by the controlplane and presented on every message.
+	// Empty until enrolment succeeds, in which case the agent falls back to its
+	// configured token, exactly as it behaved before identity existed.
+	credential string
+	dir        string
+}
+
+// stateDir resolves where the identity lives, preferring an explicit override,
+// then /etc/konfig when it is writable (an installed agent runs as root), then
+// the user config dir, so a development agent needs no privileges.
+func stateDir() string {
+
+	if dir := strings.TrimSpace(os.Getenv(stateDirEnv)); dir != "" {
+		return dir
+	}
+
+	if err := os.MkdirAll(defaultStateDir, 0o700); err == nil {
+		if writable, err := os.CreateTemp(defaultStateDir, ".probe"); err == nil {
+			writable.Close()
+			os.Remove(writable.Name())
+			return defaultStateDir
+		}
+	}
+
+	if config, err := os.UserConfigDir(); err == nil {
+		return filepath.Join(config, "konfig")
+	}
+	return ".konfig"
+}
+
+// loadIdentity reads the agent's identity, generating the keypair on first boot.
+// A key that cannot be persisted is still used for this process: an agent that
+// cannot write to disk should keep converging on the token it was given rather
+// than refuse to start.
+func loadIdentity() *identity {
+
+	dir := stateDir()
+	self := &identity{dir: dir}
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		slog.Warn("cannot create the agent state directory; identity will not persist",
+			slog.String("dir", dir), slog.Any("error", err))
+	}
+
+	keyPath := filepath.Join(dir, "agent.key")
+	raw, err := os.ReadFile(keyPath)
+	switch {
+	case err == nil:
+		decoded, decodeErr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+		if decodeErr != nil || len(decoded) != ed25519.PrivateKeySize {
+			slog.Warn("agent key is unreadable; generating a new one", slog.String("path", keyPath))
+			self.generate(keyPath)
+		} else {
+			self.privateKey = ed25519.PrivateKey(decoded)
+		}
+	case errors.Is(err, os.ErrNotExist):
+		self.generate(keyPath)
+	default:
+		slog.Warn("cannot read the agent key; generating a new one", slog.Any("error", err))
+		self.generate(keyPath)
+	}
+
+	if self.privateKey != nil {
+		public := self.privateKey.Public().(ed25519.PublicKey)
+		self.publicKey = base64.StdEncoding.EncodeToString(public)
+	}
+
+	if credential, err := os.ReadFile(filepath.Join(dir, "agent.credential")); err == nil {
+		self.credential = strings.TrimSpace(string(credential))
+	}
+
+	return self
+}
+
+// generate makes a new keypair and writes the private half 0600.
+func (i *identity) generate(path string) {
+
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		slog.Error("generating an agent keypair failed", slog.Any("error", err))
+		return
+	}
+	i.privateKey = private
+
+	encoded := base64.StdEncoding.EncodeToString(private)
+	// 0600: the key is this host's identity, and a readable one is an identity
+	// any local user can take.
+	if err := os.WriteFile(path, []byte(encoded+"\n"), 0o600); err != nil {
+		slog.Warn("cannot persist the agent key; it will change on restart",
+			slog.String("path", path), slog.Any("error", err))
+	}
+}
+
+// saveCredential persists an issued credential, 0600.
+func (i *identity) saveCredential(credential string) {
+	i.credential = credential
+	path := filepath.Join(i.dir, "agent.credential")
+	if err := os.WriteFile(path, []byte(credential+"\n"), 0o600); err != nil {
+		slog.Warn("cannot persist the agent credential; it will re-enrol on restart",
+			slog.String("path", path), slog.Any("error", err))
+	}
+}
+
+// enrol exchanges the organisation's token for a credential of this agent's own.
+//
+// Failure is never fatal. A controlplane too old to answer, one running without
+// a database, or a network that drops the request all leave the agent using the
+// token it was configured with, which is what it did before identity existed: a
+// fleet that stops converging because enrolment did not answer would be a far
+// worse failure than the one this closes.
+func (i *identity) enrol(bus *messagebus.MessageBus, agentId, name, token string) {
+
+	if i.credential != "" || i.publicKey == "" || token == "" {
+		return
+	}
+
+	reply, err := bus.RequestEnrolment(&types.EnrolRequest{
+		AgentId:   agentId,
+		Name:      name,
+		Token:     token,
+		PublicKey: i.publicKey,
+	}, 10*time.Second)
+	if err != nil {
+		slog.Info("enrolment unavailable; continuing with the configured token",
+			slog.Any("error", err))
+		return
+	}
+
+	switch {
+	case reply.Error != "":
+		// Worth a warning rather than a debug line: the interesting case is an id
+		// already enrolled to a different key, which means either a duplicate
+		// hostname or something claiming this agent's identity.
+		slog.Warn("enrolment refused; continuing with the configured token",
+			slog.String("reason", reply.Error))
+	case reply.Status == types.EnrolmentPending:
+		slog.Info("enrolment recorded and awaiting approval; continuing with the configured token")
+	case reply.Credential != "":
+		i.saveCredential(reply.Credential)
+		slog.Info("enrolled: using a per-agent credential from now on")
+	}
+}
+
+// token is what the agent presents on every message: its own credential once it
+// has one, and the configured organisation token until then.
+func (i *identity) token(configured string) string {
+	if i.credential != "" {
+		return i.credential
+	}
+	return configured
+}

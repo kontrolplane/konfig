@@ -6,6 +6,7 @@ import { convergeSummaryQuery } from '@/lib/queries/agents'
 import { DateTooltip } from '@/components/DateTooltip'
 import { StatusBadge } from '@/components/StatusBadge'
 import { AgentDryRunDialog } from '@/components/AgentDryRunDialog'
+import { ConvergeNowButton } from '@/components/ConvergeNowButton'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -73,6 +74,9 @@ export function Layout() {
             )}
             <div className="ml-auto flex items-center gap-2">
               <AgentDryRunDialog agentId={agentId} />
+              {/* Beside the dry run, so preview then apply is one sequence in one
+                  place rather than a preview here and an apply on the CLI. */}
+              <ConvergeNowButton agentId={agentId} label={agent.name} />
               <Button
                 variant="ghost"
                 size="icon-sm"

@@ -14,7 +14,7 @@ import (
 //	}
 //
 //	service "nftables" {
-//	  require = [package.nftables, file.nftables-ruleset]
+//	  require = [package.nftables, file.nftables_ruleset]
 //	}
 //
 // Both are the same thing underneath: a reference evaluates to the string the
@@ -24,6 +24,13 @@ import (
 //
 // A name that is not a bare identifier (a mount is labelled by its path) is
 // reachable with index syntax: `require = [mount["/srv/backups"]]`.
+//
+// Note the two naming styles above, which are the convention rather than a
+// requirement: a name konfig owns takes underscores (`file.nftables_ruleset`),
+// and a name the host owns keeps the host's spelling (`package.nftables`, and
+// `ca-certificates` where that is what the system calls it). HCL identifiers
+// allow dashes, so both resolve; `konfig validate` warns on a dashed
+// konfig-owned name and says nothing about the rest.
 
 // resourceKinds are the block types a document declares. The names match the
 // ones a requisite id uses, which is what makes `package.nftables` resolve to

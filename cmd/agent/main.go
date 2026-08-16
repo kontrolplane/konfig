@@ -309,7 +309,7 @@ func (a *Agent) executeTask(message *types.Message) {
 		Timestamp: time.Now(),
 	})
 
-	result, err := a.runTask(message)
+	result, structured, err := a.runTask(message)
 
 	resultMessage := &types.Message{
 		Type:      types.MessageTypeTaskResult,
@@ -318,57 +318,87 @@ func (a *Agent) executeTask(message *types.Message) {
 		Timestamp: time.Now(),
 	}
 
-	if err != nil {
-		resultMessage.Payload = map[string]interface{}{
-			"error": err.Error(),
-		}
-	} else {
-		resultMessage.Payload = map[string]interface{}{
-			"result": result,
-		}
+	// The report and the failure travel together. A converge where nine
+	// resources changed and one failed used to send only the error, so the whole
+	// report ended up in the task's error field with `result` empty: the console
+	// had a failure with no detail, and the detail with no home. Both are sent
+	// now, and the structured report alongside them.
+	payload := map[string]interface{}{}
+	if result != "" {
+		payload["result"] = result
 	}
+	if err != nil {
+		payload["error"] = err.Error()
+	}
+	if structured != nil {
+		payload["report"] = structured
+	}
+	resultMessage.Payload = payload
 
 	a.messageBus.PublishToControlplane(resultMessage)
 }
 
-func (a *Agent) runTask(message *types.Message) (string, error) {
+// runTask executes one task, returning its flat text, whatever structured
+// result it produced (a converge report, a query's rows; a shell command has
+// none), and any failure. The three are independent: a converge can fail *and*
+// report.
+//
+// The structured half is `any` rather than a StateReport because a task type
+// that answers a question carries a different shape from one that converges, and
+// both ride the same field - which is what phase 13's `report` column was left
+// open for.
+func (a *Agent) runTask(message *types.Message) (string, any, error) {
 
 	taskData, ok := message.Payload.(map[string]interface{})
 	if !ok {
-		return "", fmt.Errorf("malformed task payload")
+		return "", nil, fmt.Errorf("malformed task payload")
 	}
 
 	taskType, ok := taskData["task_type"].(string)
 	if !ok {
-		return "", fmt.Errorf("task is missing a task_type")
+		return "", nil, fmt.Errorf("task is missing a task_type")
 	}
 
 	payload, ok := taskData["payload"].(map[string]interface{})
 	if !ok {
-		return "", fmt.Errorf("task is missing a payload")
+		return "", nil, fmt.Errorf("task is missing a payload")
 	}
 
 	switch taskType {
 	case "ping":
-		return "pong", nil
+		return "pong", nil, nil
 	case "shell":
 		command, ok := payload["command"].(string)
 		if !ok {
-			return "", fmt.Errorf("shell task is missing a command")
+			return "", nil, fmt.Errorf("shell task is missing a command")
 		}
-		return a.runShellCommand(command)
+		text, err := a.runShellCommand(command)
+		return text, nil, err
 	case "file":
-		return applyFile(payload)
+		text, err := applyFile(payload)
+		return text, nil, err
 	case "file_read":
-		return readFile(payload)
+		text, err := readFile(payload)
+		return text, nil, err
 	case "package":
-		return applyPackage(payload)
+		text, err := applyPackage(payload)
+		return text, nil, err
 	case "service":
-		return applyService(payload)
+		text, err := applyService(payload)
+		return text, nil, err
 	case "state":
-		return applyState(payload)
+		report, err := applyState(payload)
+		return report.Text, &report, err
+	case "query":
+		// A structured query answers a question rather than taking an action, so
+		// its data rides the same structured field a converge report does.
+		text, result, err := runQuery(payload)
+		if err != nil {
+			return "", nil, err
+		}
+		return text, result, nil
 	default:
-		return "", fmt.Errorf("unknown task type: %s", taskType)
+		return "", nil, fmt.Errorf("unknown task type: %s", taskType)
 	}
 }
 
@@ -404,6 +434,8 @@ func main() {
 			os.Exit(runApply(os.Args[2:]))
 		case "facts":
 			os.Exit(runFacts())
+		case "version", "--version":
+			os.Exit(runVersion(os.Args[2:]))
 		}
 	}
 
@@ -435,16 +467,26 @@ func main() {
 	}
 	defer messageBus.Close()
 
+	// This agent's own identity: a keypair generated on first boot, exchanged
+	// once for a credential of its own. Everything below presents that credential
+	// rather than the organisation's enrolment token, which stops being usable as
+	// this agent's credential the moment enrolment succeeds. Enrolment failing is
+	// not fatal: the agent carries on with the configured token, exactly as it
+	// behaved before identity existed.
+	self := loadIdentity()
+	self.enrol(messageBus, agentId, agentName, agentToken)
+	token := self.token(agentToken)
+
 	// The file source lets `source = "konfig://..."` resources fetch content by
 	// hash from the controlplane over NATS request/reply, cached locally.
-	activeFileSource = newFileSource(messageBus, agentToken)
+	activeFileSource = newFileSource(messageBus, token)
 
 	// The beacon manager watches what the desired state configures and emits
 	// beacon events to the controlplane.
-	activeBeacons = newBeaconManager(messageBus, agentId, agentToken)
+	activeBeacons = newBeaconManager(messageBus, agentId, token)
 	go activeBeacons.start()
 
-	agent := NewAgent(agentId, agentName, agentToken, messageBus)
+	agent := NewAgent(agentId, agentName, token, messageBus)
 	if err := agent.Start(); err != nil {
 		slog.Error("running agent failed", slog.Any("error", err))
 		os.Exit(1)

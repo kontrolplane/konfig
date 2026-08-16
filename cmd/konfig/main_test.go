@@ -27,8 +27,16 @@ func TestParseFacts(t *testing.T) {
 		t.Errorf("glob value should use matches, got %s", sel.Requirements[1].Operator)
 	}
 
-	if _, err := parseFacts(factList{"bogus"}); err == nil {
-		t.Error("fact without an = should error")
+	// A bare key is an existence test now, not an error: `--fact datacenter`
+	// targets every agent that reports the fact at all. What must still be
+	// refused is a mistyped operator, which would otherwise be read as a bare key
+	// and silently widen the run (see TestParseFactRejectsNonsense).
+	bare, err := parseFacts(factList{"datacenter"})
+	if err != nil {
+		t.Fatalf("bare key: %v", err)
+	}
+	if len(bare.Requirements) != 1 || bare.Requirements[0].Operator != types.OperatorExists {
+		t.Errorf("bare key = %+v, want an exists requirement", bare.Requirements)
 	}
 }
 

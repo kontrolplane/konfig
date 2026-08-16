@@ -18,7 +18,8 @@ func TestAuthorizeAgent(t *testing.T) {
 	}
 
 	for _, testCase := range cases {
-		_, got := withToken.authorizeAgent(testCase.payload)
+		// No identity for this id, so this exercises the shared-token fallback.
+		_, got := withToken.authorizeAgent("agent-1", testCase.payload)
 		if got != testCase.want {
 			t.Errorf("%s: authorizeAgent = %v, want %v", testCase.name, got, testCase.want)
 		}
@@ -27,7 +28,7 @@ func TestAuthorizeAgent(t *testing.T) {
 	// With no configured token and no database the check is disabled and every
 	// agent is admitted (unassigned).
 	open := NewControlplane(nil, nil)
-	if _, ok := open.authorizeAgent(map[string]interface{}{}); !ok {
+	if _, ok := open.authorizeAgent("agent-1", map[string]interface{}{}); !ok {
 		t.Error("expected open controlplane to admit an agent with no token")
 	}
 }

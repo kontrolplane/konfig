@@ -20,6 +20,7 @@ import {
   DetailSkeleton,
 } from '@/components/Detail'
 import { Badge } from '@/components/ui/badge'
+import { DeclaredIn } from '@/components/DeclaredIn'
 import { Card } from '@/components/ui/card'
 
 // This module's own place in the configuration model: who includes it, the
@@ -119,14 +120,18 @@ function ModuleDetail({
                         <code className="break-all text-xs text-muted-foreground">{p.name}</code>
                       </dt>
                       <dd className="min-w-0 text-right">
-                        {p.default != null ? (
-                          <code className="break-all text-xs text-muted-foreground">
-                            = {p.default}
-                          </code>
-                        ) : (
+                        {p.default == null ? (
                           <Badge variant="secondary" className="font-normal">
                             required
                           </Badge>
+                        ) : (
+                          <code className="break-all text-xs text-muted-foreground">
+                            {/* An empty default is a real declaration ("optional,
+                                and empty unless passed"), so it is written as the
+                                empty string rather than left as a bare "=" with
+                                nothing after it, which reads as a rendering bug. */}
+                            = {p.default === '' ? '""' : p.default}
+                          </code>
                         )}
                       </dd>
                     </div>
@@ -190,6 +195,7 @@ function ModuleDetail({
           ) : (
             <DetailEmpty>this module has an empty document.</DetailEmpty>
           )}
+          <DeclaredIn path={module.document_path} />
         </DetailSection>
       </DetailColumns>
     </div>

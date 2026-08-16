@@ -47,6 +47,13 @@ func migrate(db *sql.DB, upTo string) error {
 	// A session-level advisory lock, held for the run and released explicitly: the
 	// loser waits rather than failing, and finds the work already applied. The
 	// number is arbitrary but fixed; it identifies this lock, not a row.
+	//
+	// Everything below runs on this one connection rather than on the pool. A
+	// session-level lock belongs to the session that took it, so releasing it
+	// means executing on the same connection - and reading or migrating through
+	// the pool while this one is checked out needs a *second* connection, which a
+	// pool capped at one (the upgrade test pins it so SET search_path holds) can
+	// never hand out: the run then waits on itself forever.
 	connection, err := db.Conn(context.Background())
 	if err != nil {
 		return fmt.Errorf("taking a connection for the migration lock: %w", err)
@@ -66,7 +73,7 @@ func migrate(db *sql.DB, upTo string) error {
 	}
 
 	applied := map[string]bool{}
-	rows, err := db.Query(`SELECT version FROM schema_migrations;`)
+	rows, err := connection.QueryContext(context.Background(), `SELECT version FROM schema_migrations;`)
 	if err != nil {
 		return fmt.Errorf("reading applied migrations: %w", err)
 	}
@@ -100,7 +107,7 @@ func migrate(db *sql.DB, upTo string) error {
 			return err
 		}
 
-		transaction, err := db.Begin()
+		transaction, err := connection.BeginTx(context.Background(), nil)
 		if err != nil {
 			return err
 		}

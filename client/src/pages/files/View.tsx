@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { useAuth } from '@/lib/auth'
 import { isManager } from '@/lib/api/types'
 import { api } from '@/lib/api'
-import { fileKeys, filesQuery } from '@/lib/queries/files'
+import { fileKeys, filesQuery, gitSourceQuery } from '@/lib/queries/files'
 import { profilesQuery } from '@/lib/queries/profiles'
 import { modulesQuery } from '@/lib/queries/modules'
 import { artifactUses } from '@/lib/profiles'
@@ -44,6 +44,13 @@ export function View() {
   const [search, setSearch] = useState('')
 
   const { data: files, isLoading, isError } = useQuery(filesQuery())
+  // A git source owns files/ once it is set: the sync prunes any artifact the
+  // repo does not carry, so the controlplane refuses a delete here (409) rather
+  // than accepting one the next sync silently undoes. Offering the button and
+  // reporting the refusal would be a worse way to say the same thing, so the
+  // column goes, exactly as the profile pages dropped theirs.
+  const { data: gitSource } = useQuery(gitSourceQuery())
+  const gitManaged = !!gitSource?.repo
   // Which config actually pulls each artifact: a `file` resource references one
   // as konfig://<name>, so the documents name their own dependencies.
   const { data: profiles, isSuccess: profilesKnown } = useQuery(profilesQuery())
@@ -59,7 +66,8 @@ export function View() {
     onError: (err) => toast.error(err instanceof Error ? err.message : 'could not delete'),
   })
 
-  const columns = manager ? 6 : 5
+  const canDelete = manager && !gitManaged
+  const columns = canDelete ? 6 : 5
   const query = search.trim().toLowerCase()
   const all = files ?? []
   const shown = all.filter((f) => query === '' || f.name.toLowerCase().includes(query))
@@ -73,8 +81,19 @@ export function View() {
         description={
           <>
             artifacts a <code className="text-xs">file</code> resource references with{' '}
-            <code className="text-xs">source = "konfig://&lt;name&gt;"</code>. filled by a git
-            source sync from the repo's <code className="text-xs">files/</code> directory.
+            <code className="text-xs">source = "konfig://&lt;name&gt;"</code>.{' '}
+            {gitManaged ? (
+              <>
+                managed as code in your git source: the sync adds what the repo's{' '}
+                <code className="text-xs">files/</code> directory carries and prunes what it does
+                not, so an artifact is added and removed by commit.
+              </>
+            ) : (
+              <>
+                filled by a git source sync from the repo's <code className="text-xs">files/</code>{' '}
+                directory.
+              </>
+            )}
           </>
         }
       />
@@ -98,7 +117,7 @@ export function View() {
               <TableHead>added</TableHead>
               {/* The delete column holds an action, not data, so it stays out of
                   the row's spoken columns rather than announcing a blank header. */}
-              {manager && <TableHead aria-hidden className="w-10" />}
+              {canDelete && <TableHead aria-hidden className="w-10" />}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -181,7 +200,7 @@ export function View() {
                   <TableCell className="text-muted-foreground">
                     <DateTooltip date={file.created_at} />
                   </TableCell>
-                  {manager && (
+                  {canDelete && (
                     <TableCell className="text-right">
                       {/* A git sync prunes the store to what the repo holds, so
                           deleting here is a real loss until the next sync restores

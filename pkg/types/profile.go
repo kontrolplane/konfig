@@ -40,8 +40,14 @@ type Profile struct {
 	Name           string    `json:"name"`
 	Selector       Selector  `json:"selector"`
 	Document       string    `json:"document"`
-	Includes       []Include `json:"includes"`
-	Priority       int       `json:"priority"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	// DocumentPath is where the document came from in the config repo
+	// ("profiles/web.hcl"). Kept alongside the body so the console can say where
+	// a read-only object is declared, and link to it - the read-only rule is the
+	// product's argument rather than a limitation, and it only reads that way if
+	// the answer to "where do I change this" is on the page.
+	DocumentPath string    `json:"document_path,omitempty"`
+	Includes     []Include `json:"includes"`
+	Priority     int       `json:"priority"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }

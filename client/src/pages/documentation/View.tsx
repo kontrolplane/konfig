@@ -91,7 +91,7 @@ const sections: Section[] = [
   ensure = "present"
 }
 
-file "traefik-config" {
+file "traefik_config" {
   path    = "/etc/traefik/traefik.yml"
   content = <<-EOT
     entryPoints:
@@ -104,7 +104,7 @@ file "traefik-config" {
 
 service "traefik" {
   ensure = "running"
-  watch  = [file.traefik-config]   # restart when the config changes
+  watch  = [file.traefik_config]   # restart when the config changes
 }`}
         />
         <Callout>
@@ -185,9 +185,19 @@ service "traefik" {
             <a href="#events">event</a> when it changes.
           </li>
         </ul>
+        <Callout>
+          <strong>naming</strong>: a name konfig owns uses underscores:{' '}
+          <code>file "traefik_config"</code>, <code>command "bootstrap_app"</code>. a name the{' '}
+          <em>host</em> owns keeps the host's own spelling, because it has to match what the system
+          calls it: a <code>package</code>, <code>service</code>, <code>user</code>,{' '}
+          <code>group</code>, <code>kernel_module</code>, <code>sysctl</code> or <code>mount</code>{' '}
+          label is <code>ca-certificates</code> or <code>systemd-resolved</code> if that is what the
+          host calls it. <code>konfig validate</code> warns on a dashed konfig-owned name and says
+          nothing about the rest.
+        </Callout>
         <p>a few examples across the catalogue:</p>
         <CodeBlock
-          code={`file "app-dir" {
+          code={`file "app_dir" {
   path   = "/opt/app"
   ensure = "directory"
   mode   = "0755"
@@ -247,7 +257,7 @@ cron "backup" {
         <CodeBlock
           code={`package "traefik" { ensure = "present" }
 
-file "traefik-config" {
+file "traefik_config" {
   path    = "/etc/traefik/traefik.yml"
   content = <<-EOT
     log:
@@ -258,7 +268,7 @@ file "traefik-config" {
 
 service "traefik" {
   ensure = "running"
-  watch  = [file.traefik-config]  # restart traefik when its config changed
+  watch  = [file.traefik_config]  # restart traefik when its config changed
 }`}
         />
         <p>
@@ -270,7 +280,7 @@ service "traefik" {
         </p>
         <p>
           the converge report names each resource's outcome, for example{' '}
-          <code>file.traefik-config: changed</code> and{' '}
+          <code>file.traefik_config: changed</code> and{' '}
           <code>service.traefik: restarted (watch)</code>.
         </p>
       </>
@@ -480,6 +490,13 @@ profile "web-servers" {
   }
 }`}
         />
+        <Callout>
+          a <code>parameter</code> with a <code>default</code> is optional, and{' '}
+          <code>default = ""</code> is a real declaration: optional, and empty unless an include
+          passes it. a parameter with no default at all is <strong>required</strong>. nothing fails
+          at converge if an include omits one: it renders as an empty string on the host, which is
+          why <code>konfig validate</code> and the profile page both flag it.
+        </Callout>
         <CodeBlock
           language="bash"
           code={`konfig git-source set https://github.com/acme/config.git main
@@ -528,7 +545,7 @@ konfig fmt -d .             # write it`}
           by name with <code>source = "konfig://&lt;name&gt;"</code>:
         </p>
         <CodeBlock
-          code={`file "traefik-config" {
+          code={`file "traefik_config" {
   path   = "/etc/traefik/traefik.yml"
   source = "konfig://traefik.yml"       # content comes from the store
 }`}
@@ -618,7 +635,7 @@ GITHUB_APP_PRIVATE_KEY="$(cat acme-konfig.private-key.pem)"`}
           every poll:
         </p>
         <CodeBlock
-          code={`beacon "root-disk" {
+          code={`beacon "root_disk" {
   type        = "disk"     # file · service · disk
   mount_point = "/"
   threshold   = 85         # emit disk_high above 85% used
@@ -753,7 +770,9 @@ schedule "weekly-deploy" {
         <p>
           an agent needs only an outbound <code>NATS_URL</code> and, to join an organisation, that
           org's enrolment token as <code>AGENT_TOKEN</code> (the global token leaves it unassigned).
-          add custom facts with <code>AGENT_FACTS</code>:
+          the token is used <a href="#access">once</a>: the agent keeps its own identity under{' '}
+          <code>KONFIG_STATE_DIR</code> (<code>/etc/konfig</code> by default) and presents that
+          afterwards. add custom facts with <code>AGENT_FACTS</code>:
         </p>
         <CodeBlock
           language="bash"
@@ -828,9 +847,29 @@ NATS_URL=nats://token@nats:4222 AGENT_TOKEN=<org-token> \\
           <strong>teams</strong> group members and agents (attach an agent to a team from its
           settings tab) so a large fleet is navigable by who looks after what.
         </p>
-        <Callout>
-          teams are organisation, not permission: a role is what gates writes. an agent joins an
-          organisation with that org's <strong>agent token</strong>, shown on the organisation page.
+        <Callout>teams are organisation, not permission: a role is what gates writes.</Callout>
+        <p>
+          an agent joins with that org's <strong>agent token</strong>, shown on the organisation
+          page, and that token is a <strong>bootstrap credential only</strong>. on first boot an
+          agent generates a keypair, exchanges the token once for a credential of its own, and uses
+          that from then on: the org token can no longer act as an agent that has enrolled, so
+          holding it does not let anyone claim a host already in the fleet and be sent its rendered
+          state. revoking one agent (<code>konfig enrolments revoke &lt;agent&gt;</code>) costs
+          nothing to the rest, where rotating a shared token would mean redeploying the fleet.
+        </p>
+        <CodeBlock
+          language="bash"
+          code={`konfig enrolments                  # who has enrolled
+konfig enrolments pending          # waiting for approval
+konfig enrolments approve web-01
+konfig enrolments revoke web-01    # the host must enrol again`}
+        />
+        <Callout icon={ShieldCheckIcon} variant="security">
+          an agent id already enrolled with a <strong>different</strong> key is refused: that is
+          either a second host claiming the identity or one that lost its key, and the two cannot be
+          told apart from the controlplane, so it takes a deliberate revoke. the same key is
+          re-issued, so a rebuilt host recovers on its own. set <code>AGENT_ACCEPTANCE=manual</code>{' '}
+          to hold new agents for approval instead of enrolling them on presentation of the token.
         </Callout>
         <p>
           every write path is recorded in an append-only <strong>audit log</strong>: a converge, an
@@ -891,7 +930,9 @@ konfig run --fact role=web --batch 25% converge   # in waves, not all at once`}
         />
         <p>
           the functions are <code>ping</code>, <code>command</code>, <code>package</code>,{' '}
-          <code>service</code>, <code>file</code>, and <code>converge</code>: the same set a{' '}
+          <code>service</code>, <code>file</code>, <code>converge</code>, and <code>query</code>{' '}
+          (read-only: <code>disk</code>, <code>memory</code>, <code>load</code>,{' '}
+          <code>uptime</code>, <code>interfaces</code>): the same set a{' '}
           <a href="#events">reactor</a>, a <a href="#orchestrations">schedule</a>, and an
           orchestration step call. <code>--fact key=value</code> is repeatable and ANDs; a glob
           value uses <code>matches</code>, otherwise <code>equals</code>. results stream live, and{' '}
@@ -905,6 +946,28 @@ konfig run --fact role=web --batch 25% converge   # in waves, not all at once`}
 konfig apply --profile "web servers"           # resolve and converge a profile
 konfig test --agent web-01                     # dry-run: per-resource "would change"`}
         />
+        <p>
+          <code>test</code> previews what the controlplane already has. to preview a change that has
+          not merged yet, <code>plan</code> takes a git ref instead:
+        </p>
+        <CodeBlock
+          language="bash"
+          code={`konfig plan --ref my-branch                    # what this branch would change, fleet-wide
+konfig plan --ref $GITHUB_SHA -o json          # for a pull request comment
+konfig plan --ref main --exit-zero             # report without gating the merge`}
+        />
+        <p>
+          the controlplane clones the ref, renders every agent's would-be state with the same code a
+          converge uses, and diffs it against the state each one was last sent. nothing is
+          dispatched and no agent is contacted, and the org's stored configuration is untouched: a
+          plan reads. it exits <strong>1</strong> when the ref would change something, so a merge
+          can be gated on somebody reading it - the opposite of <code>test</code>, whose 1 means the
+          dry run failed. a host that has never converged has no baseline to compare against and is
+          reported as such rather than counted as a change. the report names resources
+          (<code>file.nginx_conf changed</code>) and never their contents, so it is safe to paste
+          into a pull request even when the change touches a <a href="#secrets">sealed value</a>;
+          use <code>test</code> when you want the bodies.
+        </p>
         <p>
           the rest mirror the controlplane: <code>agents</code>, <code>state &lt;agent&gt;</code>,
           and <code>jobs</code> inspect the fleet; <code>events</code> tails the live stream;{' '}

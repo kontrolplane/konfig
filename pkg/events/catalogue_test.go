@@ -1,0 +1,136 @@
+package events
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// The catalogue is only worth anything if it stays true: konfig validate refuses
+// a reactor pattern that is not in it, so an emit site this file does not
+// describe turns a working reactor into a rejected one.
+//
+// Rather than trusting a comment, read the call sites. Every emitEvent in the
+// controlplane and every beacon emit in the agent is a string literal pair, so
+// the ones written literally can be checked directly; the handful built from a
+// helper (a sync outcome, a beacon's transition) are named below with the
+// function that produces them, so adding one there fails here too.
+var emitCall = regexp.MustCompile(`emitEvent\(\s*"([a-z_]+)",\s*"([a-z_]+)"`)
+
+func TestCatalogueCoversEveryLiteralEmitSite(t *testing.T) {
+
+	for _, dir := range []string{"../../cmd/controlplane", "../../cmd/agent"} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, entry := range entries {
+			if !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+				continue
+			}
+			source, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, match := range emitCall.FindAllStringSubmatch(string(source), -1) {
+				category, event := match[1], match[2]
+				if !KnownCategory(category) {
+					t.Errorf("%s/%s emits category %q, which the catalogue does not list",
+						entry.Name(), dir, category)
+					continue
+				}
+				if !contains(Categories[category], event) {
+					t.Errorf("%s emits %s.%s, which the catalogue does not list (has %v)",
+						entry.Name(), category, event, Categories[category])
+				}
+			}
+		}
+	}
+}
+
+// The events built by a helper rather than written at the call site: a git sync
+// names its event from its outcome, and a beacon from its transition. They are
+// checked by reading the functions that return them.
+func TestCatalogueCoversTheDerivedEventNames(t *testing.T) {
+
+	cases := []struct {
+		file     string
+		category string
+	}{
+		{"../../cmd/controlplane/gitsource.go", "config"},
+		{"../../cmd/agent/beacon.go", "beacon"},
+	}
+
+	// A quoted lower_snake literal returned by the file. Over-broad on purpose:
+	// a name this misses is a name the catalogue is not checked against, and the
+	// cost of a false positive is one line in the allow-list below.
+	returned := regexp.MustCompile(`return "([a-z][a-z_]+)"`)
+
+	// Strings these files return that are not event names.
+	notEvents := map[string]bool{
+		// fileSignature's "no such file" signature, not an event.
+		"absent": true,
+	}
+
+	for _, tc := range cases {
+		source, err := os.ReadFile(tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range returned.FindAllStringSubmatch(string(source), -1) {
+			name := match[1]
+			if notEvents[name] {
+				continue
+			}
+			if !contains(Categories[tc.category], name) {
+				t.Errorf("%s returns %q, which is not in the %s catalogue (has %v)",
+					filepath.Base(tc.file), name, tc.category, Categories[tc.category])
+			}
+		}
+	}
+}
+
+func TestKnownEventWildcards(t *testing.T) {
+
+	cases := []struct {
+		category, event string
+		want            bool
+	}{
+		{"beacon", "service_down", true},
+		{"beacon", "disk_high", true},
+		// The example config repo's long-standing typo: the beacon emits
+		// disk_high, so a reactor on disk_low never fired.
+		{"beacon", "disk_low", false},
+		{"agent", "registered", true},
+		{"agent", "service_down", false},
+		{"typo", "registered", false},
+		// A reactor with an empty event matches its whole category.
+		{"beacon", "", true},
+		{"typo", "", false},
+		// An empty category with a named event is legal: it matches that event
+		// wherever it comes from.
+		{"", "service_down", true},
+		{"", "not_an_event", false},
+		// Both empty: matches everything, which is a reactor on the whole bus.
+		{"", "", true},
+	}
+
+	for _, tc := range cases {
+		if got := KnownEvent(tc.category, tc.event); got != tc.want {
+			t.Errorf("KnownEvent(%q, %q) = %v, want %v", tc.category, tc.event, got, tc.want)
+		}
+	}
+}
+
+func TestCategoriesOfNamesWhereAnEventLives(t *testing.T) {
+	if got := CategoriesOf("service_down"); len(got) != 1 || got[0] != "beacon" {
+		t.Errorf("CategoriesOf(service_down) = %v, want [beacon]", got)
+	}
+	if got := CategoriesOf("nonsense"); len(got) != 0 {
+		t.Errorf("CategoriesOf(nonsense) = %v, want none", got)
+	}
+}

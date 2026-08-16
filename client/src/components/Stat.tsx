@@ -13,6 +13,10 @@ export function Stat({
   icon,
   sub,
   to,
+  // The filter a tile's own number describes. A tile that counts twelve failed
+  // agents and links to an unfiltered list of a thousand makes the reader do
+  // the filtering again by hand.
+  search,
   alert,
   loading,
   size = 'default',
@@ -22,6 +26,7 @@ export function Stat({
   icon: ReactNode
   sub?: ReactNode
   to?: string
+  search?: Record<string, string | string[]>
   alert?: boolean
   loading?: boolean
   size?: 'default' | 'compact'
@@ -51,7 +56,7 @@ export function Stat({
     </div>
   )
   return to ? (
-    <Link to={to} className="block h-full">
+    <Link to={to} search={search} className="block h-full">
       {inner}
     </Link>
   ) : (

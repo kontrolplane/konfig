@@ -14,11 +14,13 @@ import type {
   OrchestrationRun,
   Schedule,
   Invitation,
+  Job,
   Member,
   Page,
   Value,
   Profile,
   Role,
+  SSHHost,
   Task,
   User,
 } from './types'
@@ -99,8 +101,11 @@ export const api = {
     // No pagination on the server; lists are filtered client-side.
     list: () => request<Agent[]>('/agents'),
     get: (id: string) => request<Agent>(`/agents/${encodeURIComponent(id)}`),
-    // Task history, newest first.
-    tasks: (id: string) => request<Task[]>(`/agents/${encodeURIComponent(id)}/tasks`),
+    // Task history, newest first. Paged: an agent converging every five minutes
+    // for a month holds thousands of rows, each carrying its full result text,
+    // so the endpoint serves a page and says how much is behind it.
+    tasks: (id: string, params: { page?: number; limit?: number } = {}) =>
+      request<Page<Task>>(`/agents/${encodeURIComponent(id)}/tasks${qs(params)}`),
     // The latest converge (state) task per agent, for fleet convergence health.
     latestStateTasks: () => request<Task[]>('/agents/tasks/latest'),
     // Per-agent applied/not-applied resource counts from each agent's last real
@@ -112,6 +117,16 @@ export const api = {
     // result/error is a per-resource "would change"/"unchanged" report.
     test: (id: string) =>
       request<Task>(`/agents/${encodeURIComponent(id)}/test`, { method: 'POST' }),
+    // Converge the agent now: re-apply its merged desired state without waiting
+    // out the drift interval. Writes no configuration - the state is whatever
+    // the git source already declared - so it does not cross the read-only rule
+    // that keeps profiles, values and modules in git. Manager-only.
+    converge: (id: string) =>
+      request<Task>(`/agents/${encodeURIComponent(id)}/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: '',
+      }),
     // Profiles currently applying to this agent.
     profiles: (id: string) => request<Profile[]>(`/agents/${encodeURIComponent(id)}/profiles`),
     remove: (id: string) =>
@@ -120,6 +135,19 @@ export const api = {
 
   tasks: {
     get: (id: string) => request<Task>(`/tasks/${encodeURIComponent(id)}`),
+  },
+
+  // Fleet jobs: every fan-out, whoever or whatever triggered it. Read-only, so
+  // it costs nothing against the git thesis - a job is history, not config - and
+  // it is what turns a colleague's CLI run, a schedule, a reactor and an
+  // orchestration step into one auditable surface instead of four.
+  jobs: {
+    list: (params: { page?: number; limit?: number } = {}) =>
+      request<Page<Job>>(`/jobs${qs(params)}`),
+    get: (id: string) => request<Job>(`/jobs/${encodeURIComponent(id)}`),
+    // Per-agent results as they land, then a final done event. An EventSource
+    // consumes it, so only the URL lives here.
+    streamUrl: (id: string) => `${BASE_URL}/jobs/${encodeURIComponent(id)}/stream`,
   },
 
   user: {
@@ -148,6 +176,20 @@ export const api = {
   // selector. Read-only over the API. Managed as code in a git source.
   profiles: {
     list: () => request<Profile[]>('/profiles'),
+    // Converge every online agent the profile matches, now. Like the agent-level
+    // converge, this writes no config: it re-applies what git already declared,
+    // which is why a git-driven console can offer it without a second source of
+    // truth. Manager-only.
+    converge: (id: string) =>
+      request<{ converged: number }>(`/profiles/${encodeURIComponent(id)}/converge`, {
+        method: 'POST',
+      }),
+    // Dry-run the profile across every matching agent; returns agentId -> taskId
+    // so each report can be polled.
+    test: (id: string) =>
+      request<Record<string, string>>(`/profiles/${encodeURIComponent(id)}/test`, {
+        method: 'POST',
+      }),
   },
 
   // Values: org-scoped key/value data targeted at agents by a selector, merged
@@ -155,6 +197,12 @@ export const api = {
   // Read-only over the API. Managed as code in a git source.
   values: {
     list: () => request<Value[]>('/values'),
+  },
+
+  // SSH hosts: the agentless half of the fleet, declared in the config repo and
+  // read-only here like everything else it declares.
+  sshHosts: {
+    list: () => request<SSHHost[]>('/ssh-hosts'),
   },
 
   // Reactors: event-to-action rules. Read-only over the API. Managed as code

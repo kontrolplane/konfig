@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
@@ -71,5 +72,32 @@ func TestRoleModel(t *testing.T) {
 		if got := types.IsOrgManager(role); got != want {
 			t.Errorf("IsOrgManager(%q) = %v, want %v", role, got, want)
 		}
+	}
+}
+
+// The role gate on the profile converge, which phase 11 missed. It pushes
+// configuration to every online agent a profile matches, so it is a fleet-wide
+// change - and a `member` could make it while being refused a file-store upload,
+// which is the same inversion the other four routes had.
+func TestProfileConvergeIsManagerOnly(t *testing.T) {
+
+	cp := NewControlplane(nil, nil)
+	// A database handle that cannot connect: the shape of a caller whose role
+	// cannot be resolved, which must be refused rather than admitted.
+	database, err := sql.Open("pgx", "postgres://konfig:konfig@127.0.0.1:1/konfig?connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+	cp.authDB = database
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/profiles/"+uuid.NewString()+"/converge", nil)
+
+	if cp.requireManager(recorder, request, types.AuditProfileConverge, "profile") {
+		t.Error("a caller whose role could not be resolved was allowed to converge a profile")
+	}
+	if recorder.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", recorder.Code)
 	}
 }

@@ -23,11 +23,15 @@ import {
   DetailSkeleton,
 } from '@/components/Detail'
 import { Badge } from '@/components/ui/badge'
+import { ConvergeNowButton } from '@/components/ConvergeNowButton'
+import { ProfileDryRunDialog } from '@/components/ProfileDryRunDialog'
+import { DeclaredIn } from '@/components/DeclaredIn'
+import { Card } from '@/components/ui/card'
 
 // One module a profile includes, with the args it passes and anything wrong with
 // them. It links through to the module, so a profile reads top-down:
 // profile -> module -> document.
-function IncludeCard({
+function IncludeRow({
   include,
   module,
   modulesKnown,
@@ -44,17 +48,23 @@ function IncludeCard({
 
   const body = (
     <>
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-3">
         <code className="min-w-0 truncate text-xs font-medium">{include.module}</code>
+        {args.length === 0 && (
+          <span className="ml-auto shrink-0 text-xs text-muted-foreground">no args</span>
+        )}
         {module && (
           <ChevronRight
             aria-hidden
-            className="ml-auto size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground"
+            className={cn(
+              'size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground',
+              args.length > 0 && 'ml-auto',
+            )}
           />
         )}
       </div>
-      {args.length > 0 ? (
-        <dl className="mt-2 grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-3 gap-y-1">
+      {args.length > 0 && (
+        <dl className="mt-1.5 grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-3 gap-y-1">
           {args.map(([k, v]) => (
             <div key={k} className="contents">
               <dt>
@@ -66,11 +76,9 @@ function IncludeCard({
             </div>
           ))}
         </dl>
-      ) : (
-        <p className="mt-2 text-xs text-muted-foreground">no args</p>
       )}
       {issues.length > 0 && (
-        <ul className="mt-2 space-y-1">
+        <ul className="mt-1.5 space-y-1">
           {issues.map((issue) => (
             <li key={issue.detail} className="flex items-baseline gap-1.5 text-xs text-destructive">
               <AlertTriangle aria-hidden className="size-3 shrink-0 translate-y-0.5" />
@@ -82,24 +90,59 @@ function IncludeCard({
     </>
   )
 
-  const className = cn(
-    'block rounded-xl bg-muted/20 px-3 py-2.5 ring-1',
-    issues.length > 0 ? 'ring-destructive/30' : 'ring-foreground/10',
-  )
-
-  if (!module) return <div className={className}>{body}</div>
+  // A divided row on the same 4/2.5 grid as every other card row on the page,
+  // tinted rather than ringed when something is wrong with the args: a ring
+  // would draw a box inside a card that is already one.
+  const className = cn('block px-4 py-2.5', issues.length > 0 && 'bg-destructive/5')
 
   return (
-    <Link
-      to="/modules/$moduleId"
-      params={{ moduleId: module.id }}
-      className={cn(
-        'group outline-none transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-        className,
+    <li>
+      {module ? (
+        <Link
+          to="/modules/$moduleId"
+          params={{ moduleId: module.id }}
+          className={cn(
+            'group outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+            issues.length > 0 ? 'hover:bg-destructive/10' : 'hover:bg-muted/40',
+            className,
+          )}
+        >
+          {body}
+        </Link>
+      ) : (
+        <div className={className}>{body}</div>
       )}
-    >
-      {body}
-    </Link>
+    </li>
+  )
+}
+
+// The includes as one card of rows, matching the other cards in this column.
+//
+// A `ul` rather than DetailCard's `dl`: the args under each module name are the
+// term/definition pairs here, and DetailCard's own `dl` would have to hold them,
+// which is a `dl` inside a `dl`.
+function IncludesCard({
+  includes,
+  modules,
+  modulesKnown,
+}: {
+  includes: Include[]
+  modules: Map<string, Module>
+  modulesKnown: boolean
+}) {
+  return (
+    <Card className="gap-0 p-0">
+      <ul className="divide-y divide-border">
+        {includes.map((include, i) => (
+          <IncludeRow
+            key={`${include.module}-${i}`}
+            include={include}
+            module={modules.get(include.module)}
+            modulesKnown={modulesKnown}
+          />
+        ))}
+      </ul>
+    </Card>
   )
 }
 
@@ -256,6 +299,27 @@ function ProfileDetail({
             </DetailSection>
 
             <DetailSection
+              label="includes"
+              action={
+                // Say why the args are unchecked, rather than silently dropping
+                // the issue markers an operator may have come here to read.
+                modulesFailed && (
+                  <span className="text-right text-xs text-muted-foreground">
+                    modules unavailable, so args are unchecked
+                  </span>
+                )
+              }
+            >
+              {includes.length === 0 ? (
+                <DetailEmpty>
+                  this profile includes no modules; its document stands alone.
+                </DetailEmpty>
+              ) : (
+                <IncludesCard includes={includes} modules={byName} modulesKnown={modules != null} />
+              )}
+            </DetailSection>
+
+            <DetailSection
               label="applies to"
               action={
                 known && (
@@ -308,35 +372,6 @@ function ProfileDetail({
           </>
         }
       >
-        <DetailSection
-          label="includes"
-          action={
-            // Say why the args are unchecked, rather than silently dropping the
-            // issue markers an operator may have come here to read.
-            modulesFailed && (
-              <span className="text-xs text-muted-foreground">
-                modules unavailable, so args are unchecked
-              </span>
-            )
-          }
-        >
-          {includes.length === 0 ? (
-            <DetailEmpty>this profile includes no modules; its document stands alone.</DetailEmpty>
-          ) : (
-            <ul className="grid gap-2 sm:grid-cols-2">
-              {includes.map((inc, i) => (
-                <li key={`${inc.module}-${i}`} className="min-w-0">
-                  <IncludeCard
-                    include={inc}
-                    module={byName.get(inc.module)}
-                    modulesKnown={modules != null}
-                  />
-                </li>
-              ))}
-            </ul>
-          )}
-        </DetailSection>
-
         <DetailSection label="document">
           {profile.document ? (
             <DetailCode>{profile.document}</DetailCode>
@@ -345,6 +380,10 @@ function ProfileDetail({
               no document: this profile only composes the modules it includes.
             </DetailEmpty>
           )}
+          {/* Where to change it. Without this the page shows a document with no
+              edit affordance and no explanation, which reads as something
+              missing rather than as the design. */}
+          <DeclaredIn path={profile.document_path} />
         </DetailSection>
       </DetailColumns>
     </div>
@@ -396,6 +435,16 @@ export function View() {
       backLabel="profiles"
       title={profile.name}
       badges={<Badge variant="secondary">priority {profile.priority}</Badge>}
+      // Converging a profile applies what git already declares to every agent it
+      // matches, so it writes no configuration and does not reopen the authoring
+      // path the read-only rule closed.
+      actions={
+        <>
+          {/* Preview then apply, in that order and in one place. */}
+          <ProfileDryRunDialog profileId={profile.id} name={profile.name} />
+          <ConvergeNowButton profileId={profile.id} label={profile.name} />
+        </>
+      }
       meta={[
         <code className="min-w-0 break-words text-xs">{selectorSummary(profile.selector)}</code>,
         `${includes.length} module${includes.length === 1 ? '' : 's'}`,

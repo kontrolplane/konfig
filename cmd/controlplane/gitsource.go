@@ -424,6 +424,45 @@ func (cp *Controlplane) githubAppSetup(w http.ResponseWriter, r *http.Request) {
 // cannot make progress while one clone hangs.
 const cloneTimeout = 10 * time.Minute
 
+// cloneCredential resolves the credential a clone of this source needs, and
+// returns "" when it needs none (a public repo, another forge, or the app not
+// installed). Shared by the sync loop and by a plan, so a private repo is
+// plannable on exactly the terms it is syncable.
+//
+// The token is passed to git through an env auth header rather than the URL, so
+// it stays out of the argv and out of the stored remote; anything that still
+// leaks into git's error output goes through redactToken before it reaches a log
+// or a status field.
+func (cp *Controlplane) cloneCredential(source types.GitSource) (string, error) {
+
+	installationId := source.GithubInstallationId
+	if installationId == 0 && cp.appConfigured() {
+		// No recorded installation (e.g. the database was purged): resolve it from
+		// the app itself by the repo's owner, and persist it so the UI shows the
+		// connection and later syncs skip the lookup.
+		if owner := githubOwner(source.Repo); owner != "" {
+			if resolved, err := cp.installationForOwner(owner); err != nil {
+				slog.Warn("could not resolve github app installation for repo", slog.String("repo", source.Repo), slog.Any("error", err))
+			} else {
+				installationId = resolved
+				if err := queries.SetGitSourceInstallation(cp.authDB, source.OrganisationId, installationId); err != nil {
+					slog.Warn("recording resolved github app installation failed", slog.Any("error", err))
+				}
+			}
+		}
+	}
+
+	if installationId == 0 || !cp.appConfigured() {
+		return "", nil
+	}
+
+	token, err := cp.installationTokenFor(installationId)
+	if err != nil {
+		return "", fmt.Errorf("github app token: %w", err)
+	}
+	return token, nil
+}
+
 // syncGitSource shallow-clones the repo, reconciles the org file store to the
 // repo's files/ directory (upload changed, prune removed: the repo is
 // authoritative), and reconciles profiles/values/modules to konfig.hcl. It
@@ -456,34 +495,11 @@ func (cp *Controlplane) syncGitSource(source types.GitSource) (string, syncCount
 	clone := exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--branch", source.Branch, source.Repo, dir)
 	clone.WaitDelay = 10 * time.Second
 
-	// A private repo carries a GitHub App installation: fetch a short-lived token
-	// and clone with it (via an env-passed auth header, so the token stays out of
-	// the argv and the stored URL). Any token that still leaks into git's error
-	// output is redacted before it reaches logs or the sync status.
-	token := ""
-	installationId := source.GithubInstallationId
-	if installationId == 0 && cp.appConfigured() {
-		// No recorded installation (e.g. the database was purged): resolve it from
-		// the app itself by the repo's owner, and persist it so the UI shows the
-		// connection and later syncs skip the lookup. Leaving it 0 (a public repo,
-		// another forge, or the app not installed) just clones anonymously.
-		if owner := githubOwner(source.Repo); owner != "" {
-			if resolved, err := cp.installationForOwner(owner); err != nil {
-				slog.Warn("could not resolve github app installation for repo", slog.String("repo", source.Repo), slog.Any("error", err))
-			} else {
-				installationId = resolved
-				if err := queries.SetGitSourceInstallation(cp.authDB, source.OrganisationId, installationId); err != nil {
-					slog.Warn("recording resolved github app installation failed", slog.Any("error", err))
-				}
-			}
-		}
+	token, err := cp.cloneCredential(source)
+	if err != nil {
+		return "", counts, err
 	}
-	if installationId != 0 && cp.appConfigured() {
-		installationToken, err := cp.installationTokenFor(installationId)
-		if err != nil {
-			return "", counts, fmt.Errorf("github app token: %w", err)
-		}
-		token = installationToken
+	if token != "" {
 		clone.Env = append(os.Environ(), gitAuthHeaderEnv(token)...)
 	}
 
@@ -495,6 +511,10 @@ func (cp *Controlplane) syncGitSource(source types.GitSource) (string, syncCount
 	if err != nil {
 		return "", counts, err
 	}
+
+	// Anything below this point may rewrite the organisation's configuration, so
+	// a drift sweep in flight must not keep serving what it read before.
+	defer cp.invalidateConfigCache()
 
 	uploads, err := gatherFiles(filepath.Join(dir, "files"))
 	if err != nil {
@@ -679,7 +699,7 @@ func (cp *Controlplane) reconcileSSHHosts(org uuid.UUID, desired []types.SSHHost
 // compared (to skip no-op updates) and written.
 func profileParams(p types.Profile) queries.UpdateProfileParams {
 	return queries.UpdateProfileParams{
-		Name: p.Name, Selector: p.Selector, Document: p.Document, Includes: p.Includes, Priority: p.Priority,
+		Name: p.Name, Selector: p.Selector, Document: p.Document, DocumentPath: p.DocumentPath, Includes: p.Includes, Priority: p.Priority,
 	}
 }
 
@@ -709,7 +729,7 @@ func (cp *Controlplane) reconcileProfiles(org uuid.UUID, desired []types.Profile
 			err = queries.UpdateProfile(cp.authDB, have.Id, org, profileParams(p))
 		} else {
 			_, err = queries.CreateProfile(cp.authDB, queries.CreateProfileParams{
-				OrganisationId: org, Name: p.Name, Selector: p.Selector, Document: p.Document, Includes: p.Includes, Priority: p.Priority,
+				OrganisationId: org, Name: p.Name, Selector: p.Selector, Document: p.Document, DocumentPath: p.DocumentPath, Includes: p.Includes, Priority: p.Priority,
 			})
 		}
 		if err != nil {
@@ -778,7 +798,7 @@ func (cp *Controlplane) reconcileValues(org uuid.UUID, desired []types.Value) (r
 
 // moduleParams projects a module onto its mutable fields (see profileParams).
 func moduleParams(m types.Module) queries.UpdateModuleParams {
-	return queries.UpdateModuleParams{Name: m.Name, Document: m.Document, Parameters: m.Parameters}
+	return queries.UpdateModuleParams{Name: m.Name, Document: m.Document, DocumentPath: m.DocumentPath, Parameters: m.Parameters}
 }
 
 func (cp *Controlplane) reconcileModules(org uuid.UUID, desired []types.Module) (reconcileCounts, error) {
@@ -807,7 +827,7 @@ func (cp *Controlplane) reconcileModules(org uuid.UUID, desired []types.Module) 
 			err = queries.UpdateModule(cp.authDB, have.Id, org, moduleParams(m))
 		} else {
 			_, err = queries.CreateModule(cp.authDB, queries.CreateModuleParams{
-				OrganisationId: org, Name: m.Name, Document: m.Document, Parameters: m.Parameters,
+				OrganisationId: org, Name: m.Name, Document: m.Document, DocumentPath: m.DocumentPath, Parameters: m.Parameters,
 			})
 		}
 		if err != nil {
@@ -1117,6 +1137,19 @@ func (cp *Controlplane) syncGitSourceNow(w http.ResponseWriter, r *http.Request)
 	}
 	queries.UpdateGitSourceStatus(cp.authDB, organisationId, sha, syncError)
 
+	// A sync rewrites every profile, value, module, reactor, orchestration and
+	// schedule in the organisation and prunes what the repo dropped, so "who
+	// pulled which commit" is exactly the question after a fleet changes shape.
+	// The sha and the per-kind counts go in the detail; the repo url does not,
+	// since it can carry an embedded credential.
+	outcome := types.AuditSuccess
+	detail := map[string]interface{}{"sha": sha, "changed": counts.changed()}
+	if err != nil {
+		outcome = types.AuditFailure
+		detail["error"] = err.Error()
+	}
+	cp.auditRequest(r, types.AuditGitSourceSync, source.Branch, outcome, detail)
+
 	// An operator-triggered sync is on the stream like a polled one: the reactor
 	// or console does not care which loop noticed the commit.
 	cp.emitSyncEvent(source, sha, counts, err)
@@ -1146,6 +1179,12 @@ func (cp *Controlplane) gitSourceWebhook(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "unknown webhook", http.StatusNotFound)
 		return
 	}
+
+	// Attributed to the webhook rather than to a user: nobody is signed in on a
+	// forge push, and recording it as system would hide that an outside caller
+	// with the capability URL can start this.
+	cp.auditMachine(source.OrganisationId, types.ActorWebhook, "git-source webhook",
+		types.AuditGitSourceSync, source.Branch, nil)
 
 	go cp.runGitSync(source)
 	w.WriteHeader(http.StatusAccepted)

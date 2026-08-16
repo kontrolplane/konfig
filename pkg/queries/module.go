@@ -15,6 +15,7 @@ type CreateModuleParams struct {
 	OrganisationId uuid.UUID
 	Name           string
 	Document       string
+	DocumentPath   string
 	Parameters     []types.ModuleParameter
 }
 
@@ -23,8 +24,9 @@ INSERT INTO modules (
 	organisation_id,
 	name,
 	document,
+	document_path,
 	parameters
-) VALUES ($1, $2, $3, $4)
+) VALUES ($1, $2, $3, $4, $5)
 RETURNING id;
 `
 
@@ -41,6 +43,7 @@ func CreateModule(db *sql.DB, args CreateModuleParams) (uuid.UUID, error) {
 		args.OrganisationId,
 		args.Name,
 		args.Document,
+		args.DocumentPath,
 		parameters,
 	).Scan(&id)
 	if err != nil {
@@ -60,7 +63,7 @@ func marshalParameters(parameters []types.ModuleParameter) ([]byte, error) {
 }
 
 const getModuleByNameQuery = `
-SELECT id, organisation_id, name, document, parameters, created_at, updated_at
+SELECT id, organisation_id, name, document, document_path, parameters, created_at, updated_at
 FROM modules
 WHERE organisation_id = $1 AND name = $2
 LIMIT 1;
@@ -79,7 +82,7 @@ func GetModuleByName(db *sql.DB, organisationId uuid.UUID, name string) (types.M
 }
 
 const listModulesQuery = `
-SELECT id, organisation_id, name, document, parameters, created_at, updated_at
+SELECT id, organisation_id, name, document, document_path, parameters, created_at, updated_at
 FROM modules
 WHERE organisation_id = $1
 ORDER BY name ASC;
@@ -108,16 +111,18 @@ func ListModules(db *sql.DB, organisationId uuid.UUID) ([]types.Module, error) {
 
 // UpdateModuleParams carries the fields a module update can change.
 type UpdateModuleParams struct {
-	Name       string
-	Document   string
-	Parameters []types.ModuleParameter
+	Name         string
+	Document     string
+	DocumentPath string
+	Parameters   []types.ModuleParameter
 }
 
 const updateModuleQuery = `
 UPDATE modules
 SET name = $3,
     document = $4,
-    parameters = $5,
+    document_path = $5,
+    parameters = $6,
     updated_at = CURRENT_TIMESTAMP
 WHERE id = $1 AND organisation_id = $2;
 `
@@ -135,6 +140,7 @@ func UpdateModule(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args Updat
 		organisationId,
 		args.Name,
 		args.Document,
+		args.DocumentPath,
 		parameters,
 	)
 	if err != nil {
@@ -177,6 +183,7 @@ func scanModule(row rowScanner) (types.Module, error) {
 		&module.OrganisationId,
 		&module.Name,
 		&module.Document,
+		&module.DocumentPath,
 		&parameters,
 		&module.CreatedAt,
 		&module.UpdatedAt,

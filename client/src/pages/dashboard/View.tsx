@@ -621,18 +621,24 @@ export function View() {
           sub={`${healthPct}% online`}
           to="/agents"
         />
+        {/* The tiles carry their own filter now. A tile that counts something
+            and then links to an unfiltered list makes the reader do the
+            filtering again by hand, which at a thousand agents is the whole
+            problem. */}
         <Stat
           label="online"
           value={online}
           icon={<CheckCircle2 className="size-4" />}
           sub={`${online} of ${total} reporting`}
           to="/agents"
+          search={{ status: 'online' }}
         />
         <Stat
           label="offline"
           value={offline}
           icon={<CircleOff className="size-4" />}
           to="/agents"
+          search={{ status: 'offline' }}
         />
         <Stat
           label="unreachable"
@@ -640,6 +646,7 @@ export function View() {
           icon={<AlertTriangle className="size-4" />}
           alert={unreachable > 0}
           to="/agents"
+          search={{ status: 'unreachable' }}
         />
       </AttachedRow>
 

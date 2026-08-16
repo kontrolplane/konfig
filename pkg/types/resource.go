@@ -10,6 +10,28 @@ type Requisites struct {
 	Require   []string `json:"require,omitempty"`
 	Watch     []string `json:"watch,omitempty"`
 	OnChanges []string `json:"on_changes,omitempty"`
+	// OnFail is the mirror of OnChanges against the failed set rather than the
+	// changed one: run this resource only when a named resource *failed*. It is
+	// what lets a converge roll back or raise an alarm itself, instead of leaving
+	// an operator to notice. Without it, a resource behind a failure can only be
+	// skipped.
+	OnFail []string `json:"on_fail,omitempty"`
+
+	// Guards, on every resource rather than only on `command`.
+	//
+	// salt puts them everywhere for mundane reasons - "only on the host holding
+	// the VIP", "not while this marker exists" - and konfig had them on one kind,
+	// so expressing that meant wrapping a perfectly good `file` or `service` in a
+	// shell command and losing everything the resource knew how to do. A
+	// satisfied guard is an *unchanged* no-op, never a skip: skipped is reserved
+	// for a resource blocked by a failed requisite, and conflating the two would
+	// make the four-way count lie.
+	//
+	// Creates: skip when this path exists. Unless: skip when the command
+	// succeeds. OnlyIf: run only when the command succeeds.
+	Creates string `json:"creates,omitempty"`
+	Unless  string `json:"unless,omitempty"`
+	OnlyIf  string `json:"only_if,omitempty"`
 }
 
 // File is a declarative file resource. Ensure selects what the resource manages:
@@ -30,11 +52,20 @@ type File struct {
 	// agent still receives plain Content.
 	Render bool `json:"render,omitempty"`
 
-	Ensure  string `json:"ensure,omitempty"` // file | directory | symlink | absent
-	Mode    string `json:"mode,omitempty"`
-	Owner   string `json:"owner,omitempty"`
-	Group   string `json:"group,omitempty"`
-	Recurse bool   `json:"recurse,omitempty"`
+	Ensure string `json:"ensure,omitempty"` // file | directory | symlink | absent
+	// Validate is a command run against the *candidate* file before it is moved
+	// into place, with %s replaced by the temporary path: `sshd -t -f %s`. A
+	// non-zero exit fails the resource and the destination is never touched.
+	//
+	// salt has check_cmd for the same reason konfig needs it: the files with the
+	// highest blast radius are exactly the ones a typo locks you out of, and an
+	// sshd_config or a sudoers written atomically is still written wrong. It
+	// composes with the temp-file-then-rename the atomic write already does.
+	Validate string `json:"validate,omitempty"`
+	Mode     string `json:"mode,omitempty"`
+	Owner    string `json:"owner,omitempty"`
+	Group    string `json:"group,omitempty"`
+	Recurse  bool   `json:"recurse,omitempty"`
 	Requisites
 }
 

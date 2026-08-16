@@ -66,6 +66,16 @@ func TestClientTypesMirrorTheAPI(t *testing.T) {
 		{Reactor{}, "Reactor"},
 		{Task{}, "Task"},
 		{Agent{}, "Agent"},
+		// The state response itself, and the one resource kind that only appears
+		// inside it. Their absence from this list is why `DesiredState.Beacons`
+		// could ride the wire for as long as it did with no client field to land
+		// in: the mirror caught every resource the console renders and not the
+		// envelope carrying them.
+		{Beacon{}, "BeaconResource"},
+		{Change{}, "ResourceChange"},
+		{ResourceResult{}, "ResourceResult"},
+		{StateReport{}, "StateReportData"},
+		{DesiredState{}, "DesiredState"},
 	}
 
 	for _, mirror := range mirrors {
