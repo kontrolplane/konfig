@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { Task } from '@/lib/api/types'
 import { StateReport } from '@/features/agents/components/StateReport'
+import { taskOutcome } from '@/features/agents/converge'
 
 // Poll a single task until it reaches a terminal state. Dry-run tests dispatch a
 // task whose result (or error, on failure) is a multi-line per-resource report.
@@ -41,7 +42,10 @@ export function TestReport({ task, isLoading }: { task: Task | undefined; isLoad
     )
   }
 
-  const report = task.status === 'failed' ? task.error : task.result
+  // A dry run that failed sends its report and its failure separately, the same
+  // as a real converge, so reading the error on a failure would replace the
+  // whole preview with the one line counting it.
+  const { body: report, headline } = taskOutcome(task)
   if (!report) {
     // A task can reach a terminal state carrying neither result nor error (an
     // agent that dropped off mid-run), and a blank dialog reads as the console
@@ -57,6 +61,7 @@ export function TestReport({ task, isLoading }: { task: Task | undefined; isLoad
   return (
     <StateReport
       text={report}
+      headline={headline}
       tone={task.status === 'failed' ? 'failed' : 'muted'}
       // Matches the task-detail dialog: a report now carries a unified diff per
       // changed file, and a shorter box scrolls one resource's diff out of sight.

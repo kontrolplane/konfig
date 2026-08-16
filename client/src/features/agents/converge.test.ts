@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isNoopConverge, isNoopTask, parseConvergeSummary } from './converge'
+import { isNoopConverge, isNoopTask, parseConvergeSummary, taskOutcome } from './converge'
 import type { Task } from '@/lib/api/types'
 
 const task = (fields: Partial<Task>): Task => ({
@@ -74,5 +74,48 @@ describe('isNoopTask', () => {
     expect(isNoopTask(task({ result: quiet, status: 'running' }))).toBe(false)
     expect(isNoopTask(task({ result: quiet, task_type: 'command' }))).toBe(false)
     expect(isNoopTask(task({ result: quiet, error: 'the agent went away' }))).toBe(false)
+  })
+})
+
+describe('taskOutcome', () => {
+  // The regression this exists for: a converge that failed one resource out of
+  // thirty-four showed the one-line count and nothing else, so the console had
+  // a failure with no detail while the detail sat in `result` unread.
+  it('keeps the report of a converge that failed, and headlines it with the failure', () => {
+    const report = [
+      'summary: 1 changed, 1 failed, 0 skipped, 32 unchanged',
+      'package.nginx: applied',
+      'service.broken: failed (unit not found)',
+      'file.motd: unchanged',
+    ].join('\n')
+
+    expect(
+      taskOutcome(task({ status: 'failed', error: '1 of 34 resource(s) failed', result: report })),
+    ).toEqual({ body: report, headline: '1 of 34 resource(s) failed' })
+  })
+
+  it('does not headline a run that never reported', () => {
+    // Nothing in `result`, so the error is the only thing there is to show;
+    // repeating it above itself would say the same line twice.
+    expect(taskOutcome(task({ status: 'failed', error: 'the agent went away' }))).toEqual({
+      body: 'the agent went away',
+      headline: '',
+    })
+  })
+
+  it('leaves a converge that succeeded exactly as it was', () => {
+    const report = 'summary: 0 changed, 0 failed, 0 skipped, 4 unchanged\nfile.motd: unchanged'
+
+    expect(taskOutcome(task({ result: report }))).toEqual({ body: report, headline: '' })
+  })
+
+  it('puts a shell task the other way round', () => {
+    // A command's error is its failure and its result is whatever it printed
+    // before dying, so there the failure is still what to lead with.
+    expect(
+      taskOutcome(
+        task({ task_type: 'shell', status: 'failed', error: 'exit status 1', result: 'partial' }),
+      ),
+    ).toEqual({ body: 'exit status 1', headline: '' })
   })
 })

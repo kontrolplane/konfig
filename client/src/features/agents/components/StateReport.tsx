@@ -223,13 +223,17 @@ function Summary({ text }: { text: string }) {
 
 // Renders a per-resource converge/dry-run report as a clean list: each resource
 // with a verdict badge and, for a failure or skip, the reason beneath.
-// `tone` tints the ring when the run failed overall.
+// `tone` tints the ring when the run failed overall, and `headline` is the run's
+// own failure ("1 of 34 resource(s) failed"), which the agent sends beside the
+// report rather than inside it.
 export function StateReport({
   text,
+  headline,
   tone = 'muted',
   className,
 }: {
   text: string
+  headline?: string
   tone?: 'muted' | 'failed'
   className?: string
 }) {
@@ -243,6 +247,14 @@ export function StateReport({
         className,
       )}
     >
+      {/* The run's verdict sits above its counts, in the same box rather than a
+          second one: the counts say a resource failed, this says the run did,
+          and stacking them keeps the report one object on the page. */}
+      {headline && (
+        <p className="border-b border-destructive/30 bg-destructive/10 px-4 py-2.5 text-xs font-medium text-destructive">
+          {headline}
+        </p>
+      )}
       {summary && <Summary text={summary} />}
       {rows.length === 0 ? (
         // A run can finish having touched nothing an operator would recognise as

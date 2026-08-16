@@ -70,6 +70,35 @@ export function isNoopConverge(body: string, failed = false): boolean {
   return /^no-op\b/i.test(trimmed) || /^beacons:\s*\d+\s+configured$/i.test(trimmed)
 }
 
+// What a task's outcome should be read from, split the way the agent sends it.
+//
+// A failed converge answers in two parts on purpose (internal/agent/main.go):
+// `error` carries the one-line count, `result` carries the per-resource report.
+// The obvious `error || result` throws the report away exactly when it is worth
+// the most - a failed run then reads as "1 of 34 resource(s) failed" with
+// nothing about which one, and the operator has a failure with no detail while
+// the detail sits in a field nobody looked at.
+export interface TaskOutcome {
+  // The full text to render: the per-resource report whenever there is one.
+  body: string
+  // The run's own failure, to headline the body with. Empty when the body *is*
+  // the failure (a run that died before it could report), so nothing is said
+  // twice.
+  headline: string
+}
+
+export function taskOutcome(task: Task): TaskOutcome {
+  const result = task.result ?? ''
+  const error = task.error ?? ''
+
+  // Only a converge splits the two. A shell task's error is its failure and its
+  // result is whatever the command printed, so there the failure stays first.
+  if (task.task_type !== 'state') return { body: error || result, headline: '' }
+
+  if (result === '') return { body: error, headline: '' }
+  return { body: result, headline: error }
+}
+
 // A task whose converge changed nothing. Only a state task can be quiet: a
 // command task's output is whatever it printed, and a pending or running task has
 // not reported yet.

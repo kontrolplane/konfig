@@ -2,7 +2,7 @@ import { useMemo, useState, type MouseEvent } from 'react'
 import { AlertTriangle, EyeOff, ListChecks } from 'lucide-react'
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from 'recharts'
 import { cn, relativeTime } from '@/lib/utils'
-import { isNoopTask, parseConvergeSummary } from '@/features/agents/converge'
+import { isNoopTask, parseConvergeSummary, taskOutcome } from '@/features/agents/converge'
 import {
   ChartContainer,
   ChartLegend,
@@ -45,10 +45,17 @@ import { useAgentTasks } from '../agent'
 // that word instead, so a scan down the column lands on the runs that did
 // something. The counts are still a hover away, and still in the report.
 function Outcome({ task }: { task: Task }) {
-  const text = task.error || task.result
+  const { body, headline } = taskOutcome(task)
+  // The failure when there is one, since that is what a scan down the column is
+  // looking for; the report otherwise.
+  const text = headline || body
   if (!text) return <span className="text-muted-foreground">-</span>
-  const lines = text.split('\n').filter((l) => l.trim() !== '')
-  const display = isNoopTask(task) ? 'unchanged' : (lines[0] ?? text).replace(/^summary:\s*/i, '')
+  const display = isNoopTask(task)
+    ? 'unchanged'
+    : (text.split('\n').find((l) => l.trim() !== '') ?? text).replace(/^summary:\s*/i, '')
+  // The hover carries the report rather than the headline, which the row is
+  // already showing: repeating one line in a tooltip is worse than no tooltip.
+  const lines = body.split('\n').filter((l) => l.trim() !== '')
   // Preview only the first several lines: a state report can be dozens of
   // resources long, and the full text lives in the task detail dialog.
   const preview = lines.slice(0, 10)
@@ -88,7 +95,7 @@ function Block({ label, children }: { label: string; children: React.ReactNode }
 // for a state run), plus the payload the task was dispatched with, laid out as
 // the state document or the arguments it is rather than as raw JSON.
 function TaskDetail({ task }: { task: Task }) {
-  const body = task.error || task.result
+  const { body, headline } = taskOutcome(task)
   const failed = Boolean(task.error)
   const isState = task.task_type === 'state'
 
@@ -107,9 +114,16 @@ function TaskDetail({ task }: { task: Task }) {
 
       {/* Result on the left, the dispatched payload on the right. */}
       <div className="mt-2 grid items-start gap-5 md:grid-cols-2 md:gap-8">
-        <Block label={failed ? 'error' : 'result'}>
+        {/* "error" would be the wrong name for a box that is mostly a report of
+            what each of 34 resources did, one of which failed. */}
+        <Block label={headline ? 'report' : failed ? 'error' : 'result'}>
           {isState && body ? (
-            <StateReport text={body} tone={failed ? 'failed' : 'muted'} className="max-h-[28rem]" />
+            <StateReport
+              text={body}
+              headline={headline}
+              tone={failed ? 'failed' : 'muted'}
+              className="max-h-[28rem]"
+            />
           ) : (
             <pre
               className={cn(
