@@ -23,7 +23,7 @@ var emitCall = regexp.MustCompile(`emitEvent\(\s*"([a-z_]+)",\s*"([a-z_]+)"`)
 
 func TestCatalogueCoversEveryLiteralEmitSite(t *testing.T) {
 
-	for _, dir := range []string{"../../cmd/controlplane", "../../cmd/agent"} {
+	for _, dir := range []string{"../../internal/controlplane", "../../internal/agent"} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -63,8 +63,8 @@ func TestCatalogueCoversTheDerivedEventNames(t *testing.T) {
 		file     string
 		category string
 	}{
-		{"../../cmd/controlplane/gitsource.go", "config"},
-		{"../../cmd/agent/beacon.go", "beacon"},
+		{"../../internal/controlplane/gitsource.go", "config"},
+		{"../../internal/agent/beacon.go", "beacon"},
 	}
 
 	// A quoted lower_snake literal returned by the file. Over-broad on purpose:

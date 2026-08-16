@@ -143,7 +143,7 @@ func TouchScheduleLastRun(db *sql.DB, id uuid.UUID, when time.Time) (bool, error
 
 // scheduleClaimWindow is how recently a schedule must have fired for another
 // sweep's claim to be refused. It mirrors the sweep's dedup window in
-// cmd/controlplane/schedule.go, which is what makes the two agree.
+// internal/controlplane/schedule.go, which is what makes the two agree.
 const scheduleClaimWindow = 45 * time.Second
 
 // DeleteSchedule removes a schedule from the org.

@@ -1,7 +1,7 @@
 // Package diff renders line-level unified diffs, with no dependencies.
 //
 // There were two implementations before this: the agent's dry-run report
-// (`cmd/agent/diff.go`) trimmed the common prefix and suffix and emitted a
+// (`internal/agent/diff.go`) trimmed the common prefix and suffix and emitted a
 // single hunk, and `konfig fmt -diff` needed a real one and, being in another
 // command's `package main`, could not reuse it. They disagreed about what a diff
 // looks like - `@@ -1 +1 @@` against `@@ -1,3 +1,4 @@` - which is the kind of

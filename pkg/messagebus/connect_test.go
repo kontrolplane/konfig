@@ -86,7 +86,7 @@ func TestClosedHandlerExits(t *testing.T) {
 //
 // Both meanings arrive through the same callback, and treating them alike made a
 // deliberate shutdown exit 1: `Close()` during a graceful stop reported failure,
-// and in tests it killed the test binary outright - which is how `cmd/controlplane`
+// and in tests it killed the test binary outright - which is how `internal/controlplane`
 // spent eleven days reporting FAIL with no test name attached to explain it.
 func TestClosedHandlerDoesNotExitOnADeliberateClose(t *testing.T) {
 

@@ -13,9 +13,16 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
-LDFLAGS = -X main.buildVersion=$(VERSION) \
-          -X main.buildCommit=$(COMMIT) \
-          -X main.buildDate=$(DATE)
+# One stamp target for all three binaries: they share internal/version rather
+# than each declaring its own main.buildVersion. A -X against a path that does
+# not exist is silently ignored by the linker, so if this path ever drifts from
+# the package, the binaries report "dev" instead of failing the build - which is
+# what internal/version's tests exist to catch.
+VERSION_PKG = github.com/kontrolplane/konfig/internal/version
+
+LDFLAGS = -X $(VERSION_PKG).buildVersion=$(VERSION) \
+          -X $(VERSION_PKG).buildCommit=$(COMMIT) \
+          -X $(VERSION_PKG).buildDate=$(DATE)
 
 # The same stamp for the console, which vite reads in vite.config.ts. The console
 # and the controlplane are deployed separately and can drift apart, and the

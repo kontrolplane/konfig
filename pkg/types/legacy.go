@@ -41,7 +41,7 @@ var legacyKeys = map[string]string{
 // *embeds* DesiredState to flatten the resources beside `sources` and `outcomes`,
 // and an UnmarshalJSON on an embedded type is promoted to the outer struct, where
 // it swallows the whole object: written as a method, every Go consumer decoding
-// that response silently loses the sibling fields. `cmd/controlplane`'s own state
+// that response silently loses the sibling fields. `internal/controlplane`'s own state
 // test caught it. The same promotion is why the rewrite is not on Requisites,
 // which every resource embeds.
 //

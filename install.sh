@@ -106,7 +106,7 @@ $sudo mkdir -p /etc/konfig
 # This file holds the organisation's enrolment token, and `tee` created it at the
 # caller's umask - so on a default system every local user on every host
 # installed this way could read the credential that joins the fleet. The agent
-# writes its own keypair and credential at 0600 (see cmd/agent/identity.go);
+# writes its own keypair and credential at 0600 (see internal/agent/identity.go);
 # the installer had been less careful than the thing it installs.
 $sudo chmod 0600 /etc/konfig/agent.env
 

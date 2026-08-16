@@ -1,0 +1,114 @@
+package agent
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/kontrolplane/konfig/pkg/types"
+)
+
+// applyGitResource clones the repository on first converge, then keeps the
+// working tree at the desired revision (branch, tag, or sha). It reports changed
+// only when the checked-out commit actually moved.
+func applyGitResource(git types.Git, test bool) (bool, string, error) {
+
+	if git.Repository == "" || git.Path == "" {
+		return false, "", fmt.Errorf("git resource %q needs a repo and a path", git.Name)
+	}
+
+	info, err := os.Stat(filepath.Join(git.Path, ".git"))
+	cloned := err == nil && info.IsDir()
+
+	if !cloned {
+		if test {
+			return true, "would clone", nil
+		}
+		if err := runCommand("git", "clone", git.Repository, git.Path); err != nil {
+			return false, "", err
+		}
+		if git.Revision != "" {
+			if err := runCommand("git", "-C", git.Path, "checkout", git.Revision); err != nil {
+				return false, "", err
+			}
+		}
+		return true, "cloned", nil
+	}
+
+	before := gitHead(git.Path)
+
+	// A tracked file edited on the host (a hotfix applied by hand, a config
+	// touched during an incident) makes checkout refuse, so without force_reset
+	// the resource fails on this host on every converge from then on and the
+	// deploy silently stops tracking the declared revision.
+	dirty := git.ForceReset && gitDirty(git.Path)
+
+	if test {
+		if dirty {
+			return true, "would reset", nil
+		}
+		// Without fetching we can only compare against a locally known rev.
+		if git.Revision != "" && gitResolve(git.Path, git.Revision) != before {
+			return true, "would update", nil
+		}
+		return false, "", nil
+	}
+
+	if dirty {
+		if err := runCommand("git", "-C", git.Path, "reset", "--hard", "--quiet"); err != nil {
+			return false, "", err
+		}
+	}
+
+	if err := runCommand("git", "-C", git.Path, "fetch", "--all", "--quiet"); err != nil {
+		return false, "", err
+	}
+	if git.Revision != "" {
+		if err := runCommand("git", "-C", git.Path, "checkout", "--quiet", git.Revision); err != nil {
+			return false, "", err
+		}
+	}
+	// Fast-forward to the tracking branch when the rev is a branch; a tag or sha
+	// has no upstream, so this is best-effort.
+	_ = runCommand("git", "-C", git.Path, "merge", "--ff-only", "--quiet", "@{u}")
+
+	after := gitHead(git.Path)
+	if after == before {
+		// Discarding local edits is a change to the host even when HEAD did not
+		// move; reporting "unchanged" would hide that work was thrown away.
+		if dirty {
+			return true, "reset", nil
+		}
+		return false, "", nil
+	}
+	return true, "updated", nil
+}
+
+// gitDirty reports whether tracked files in the working tree differ from HEAD.
+// Untracked files are ignored: they do not block a checkout and reset --hard
+// would not remove them anyway.
+func gitDirty(path string) bool {
+
+	output, err := probeOutput("git", "-C", path, "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return false
+	}
+
+	return strings.TrimSpace(string(output)) != ""
+}
+
+// gitHead returns the current commit sha of the working tree, or "" on error.
+func gitHead(path string) string {
+	return gitResolve(path, "HEAD")
+}
+
+// gitResolve returns the commit sha a revision resolves to, or "" if unknown.
+func gitResolve(path, rev string) string {
+
+	output, err := probeOutput("git", "-C", path, "rev-parse", rev)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(output))
+}

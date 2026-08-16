@@ -83,10 +83,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          # One stamp target for all three binaries: they share internal/version
+          # rather than each declaring its own main.buildVersion. Keep in step
+          # with the Makefile's VERSION_PKG.
+          version_pkg="github.com/kontrolplane/konfig/internal/version"
           ldflags="-s -w \
-            -X main.buildVersion=${GITHUB_REF_NAME} \
-            -X main.buildCommit=$(git rev-parse --short HEAD) \
-            -X main.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            -X ${version_pkg}.buildVersion=${GITHUB_REF_NAME} \
+            -X ${version_pkg}.buildCommit=$(git rev-parse --short HEAD) \
+            -X ${version_pkg}.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
           # All three commands, not two. The controlplane was the one component
           # you could not get from a release, so deploying konfig meant cloning

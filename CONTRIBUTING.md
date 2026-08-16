@@ -28,11 +28,18 @@ See the quickstart in the [README](README.md) for a walkthrough.
 
 | Path | What |
 |------|------|
-| `cmd/controlplane` | Orchestration API + NATS handler |
-| `cmd/agent` | Host agent that converges resources |
-| `cmd/konfig` | CLI |
-| `pkg/` | Shared packages (config, storage, queries, handlers, types, …) |
+| `cmd/` | One `main.go` per binary, each a thin shim over `internal/` |
+| `internal/controlplane` | Orchestration API + NATS handler |
+| `internal/agent` | Host agent that converges resources |
+| `internal/cli` | CLI |
+| `internal/version` | Build identity, shared by all three binaries |
+| `pkg/` | Packages importable from outside the module (config, queries, handlers, types, …) |
 | `client/` | React web UI |
+
+The split between `cmd/` and `internal/` is deliberate: nothing can import a
+`package main`, so code that lives there cannot be tested against a public
+surface or reused by another binary. Each `cmd/*/main.go` parses no flags and
+holds no logic - it calls one `Run` and exits with what it returns.
 
 ## making a change
 

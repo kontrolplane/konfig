@@ -80,7 +80,7 @@ func connectOptions(name string, closing *atomic.Bool) []nats.Option {
 			// A close **this process asked for** is not that. Exiting on it turned
 			// every deliberate shutdown into a failure - `Close()` during a
 			// graceful stop exited 1, and in tests it killed the test binary
-			// outright, which is why `cmd/controlplane` reported FAIL with no test
+			// outright, which is why `internal/controlplane` reported FAIL with no test
 			// name attached to it.
 			if closing != nil && closing.Load() {
 				slog.Info("message bus connection closed")
