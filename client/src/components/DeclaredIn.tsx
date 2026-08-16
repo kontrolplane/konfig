@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { FolderGit2 } from 'lucide-react'
-import { gitSourceQuery } from '@/lib/queries/files'
+import { gitSourceQuery } from '@/features/files/queries'
 
 // Where a read-only object is declared, and a link to it.
 //

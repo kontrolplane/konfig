@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { CheckIcon, ChevronDown, ChevronRight, CopyIcon } from 'lucide-react'
 import type { DesiredState } from '@/lib/api/types'
-import { buildStateSections, countStateResources, type StateRow } from '@/lib/state'
+import { buildStateSections, countStateResources, type StateRow } from '@/features/agents/state'
 import { highlightCode, type CodeLanguage } from '@/lib/highlight'
 import { cn } from '@/lib/utils'
 

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { CircleUserRoundIcon, EllipsisVerticalIcon, LogOutIcon } from 'lucide-react'
 
 import { useAuth } from '@/lib/auth'
-import { userQuery } from '@/lib/queries/user'
+import { userQuery } from '@/features/account/queries'
 import { readableTextColor } from '@/lib/image'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import {

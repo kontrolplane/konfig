@@ -1,0 +1,448 @@
+import { useState, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useForm, Controller } from 'react-hook-form'
+import { zodResolver } from '@hookform/resolvers/zod'
+import { z } from 'zod'
+import { toast } from 'sonner'
+import { Copy, Trash2 } from 'lucide-react'
+import { api } from '@/lib/api'
+import { isManager, type Member, type Role, type User } from '@/lib/api/types'
+import { organisationKeys, membersQuery } from '@/features/access/queries'
+import { invitationKeys, invitationsQuery } from '@/features/access/invitations'
+import { userQuery } from '@/features/account/queries'
+import { copyToClipboard } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Skeleton } from '@/components/ui/skeleton'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Badge } from '@/components/ui/badge'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { ListSearch } from '@/components/List'
+import { SettingsSection } from '@/components/SettingsSection'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { MemberAvatar } from '@/features/access/components/MemberAvatar'
+import { RoleBadge } from '@/features/access/components/RoleBadge'
+
+const ROLES: Role[] = ['member', 'admin', 'owner']
+
+function inviteLink(token: string) {
+  return `${window.location.origin}/invite/${token}`
+}
+function displayName(m: { first_name: string; last_name: string; email: string }) {
+  return [m.first_name, m.last_name].filter(Boolean).join(' ') || m.email
+}
+// The select hands back a bare string; narrow it against the roles we offer so
+// an unknown value is dropped rather than sent on to the controlplane.
+function toRole(value: string): Role | undefined {
+  return ROLES.find((r) => r === value)
+}
+
+// Why a member's role/removal is locked for the current manager, or null if they
+// may manage it. Conservative guards: an org must keep at least one owner, and
+// only an owner can manage another owner.
+function lockReason(target: Member, me: User | undefined, ownerCount: number): string | null {
+  if (target.role === 'owner' && ownerCount <= 1)
+    return 'an organisation must keep at least one owner.'
+  if (target.role === 'owner' && me?.role !== 'owner')
+    return 'only an owner can manage another owner.'
+  return null
+}
+
+const inviteSchema = z.object({
+  email: z.string().min(1, 'email is required').email('enter a valid email'),
+  role: z.enum(['member', 'admin', 'owner']),
+})
+type InviteValues = z.infer<typeof inviteSchema>
+
+export function View({ extra }: { extra?: ReactNode } = {}) {
+  const queryClient = useQueryClient()
+  const { data: me } = useQuery(userQuery())
+  const manager = isManager(me?.role)
+
+  const {
+    data: members,
+    isLoading: membersLoading,
+    isError: membersFailed,
+  } = useQuery(membersQuery())
+  const { data: invitations, isError: invitationsFailed } = useQuery(invitationsQuery(manager))
+
+  const [link, setLink] = useState('')
+  const [query, setQuery] = useState('')
+
+  const inviteForm = useForm<InviteValues>({
+    resolver: zodResolver(inviteSchema),
+    defaultValues: { email: '', role: 'member' },
+    mode: 'onTouched',
+  })
+
+  const createInvite = useMutation({
+    mutationFn: (values: InviteValues) =>
+      api.invitations.create({
+        email: values.email,
+        role: values.role,
+        team_id: null,
+      }),
+    onSuccess: (inv) => {
+      setLink(inviteLink(inv.token))
+      inviteForm.reset()
+      queryClient.invalidateQueries({ queryKey: invitationKeys.all })
+      toast.success('invitation created')
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'invite failed'),
+  })
+  const revokeInvite = useMutation({
+    mutationFn: (id: string) => api.invitations.remove(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: invitationKeys.all })
+      toast.success('invitation revoked')
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'revoke failed'),
+  })
+  const changeRole = useMutation({
+    mutationFn: (vars: { id: string; role: Role }) =>
+      api.organisation.setMemberRole(vars.id, vars.role),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: organisationKeys.members })
+      toast.success('role updated')
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'could not update role'),
+  })
+  const removeMember = useMutation({
+    mutationFn: (id: string) => api.organisation.removeMember(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: organisationKeys.members })
+      toast.success('member removed')
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'could not remove member'),
+  })
+
+  const ownerCount = (members ?? []).filter((m) => m.role === 'owner').length
+  const q = query.trim().toLowerCase()
+  const filtered = (members ?? []).filter(
+    (m) => !q || displayName(m).toLowerCase().includes(q) || m.email.toLowerCase().includes(q),
+  )
+
+  return (
+    <div className="space-y-6">
+      <p className="text-[13px] text-muted-foreground">
+        people in your organisation and their access.
+      </p>
+
+      {manager && (
+        <SettingsSection
+          title="invite"
+          description="invited people join this organisation when they open the link."
+        >
+          <form
+            className="flex flex-wrap items-start gap-2"
+            onSubmit={inviteForm.handleSubmit((values) => createInvite.mutate(values))}
+          >
+            <div className="min-w-[180px] flex-1 space-y-1.5">
+              <Label htmlFor="invite_email">email</Label>
+              <Input
+                id="invite_email"
+                type="email"
+                placeholder="person@example.com"
+                {...inviteForm.register('email')}
+              />
+              {inviteForm.formState.errors.email && (
+                <p className="text-xs text-destructive">
+                  {inviteForm.formState.errors.email.message}
+                </p>
+              )}
+            </div>
+            <div className="w-32 space-y-1.5">
+              <Label htmlFor="invite_role">role</Label>
+              <Controller
+                control={inviteForm.control}
+                name="role"
+                render={({ field }) => (
+                  <Select value={field.value} onValueChange={field.onChange}>
+                    <SelectTrigger id="invite_role" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {ROLES.map((r) => (
+                        <SelectItem key={r} value={r}>
+                          {r}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+            </div>
+            <Button type="submit" className="mt-6" disabled={createInvite.isPending}>
+              invite
+            </Button>
+          </form>
+          {link && (
+            <div className="mt-3 space-y-1.5">
+              <Label htmlFor="invite_link">invite link</Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="invite_link"
+                  readOnly
+                  value={link}
+                  className="font-mono text-xs"
+                  onFocus={(e) => e.target.select()}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => copyToClipboard(link, 'link copied')}
+                >
+                  <Copy aria-hidden />
+                  copy
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                there is no email delivery: share this link with the invitee directly.
+              </p>
+            </div>
+          )}
+        </SettingsSection>
+      )}
+
+      <SettingsSection
+        title="members"
+        // Only claim a headcount once one is known: "0 people" while the request
+        // is still out would read as an empty organisation.
+        description={
+          members
+            ? `${members.length} ${members.length === 1 ? 'person' : 'people'} in your organisation.`
+            : undefined
+        }
+      >
+        {members && members.length > 0 && (
+          <div className="max-w-xs">
+            <ListSearch value={query} onChange={setQuery} placeholder="search members" />
+          </div>
+        )}
+
+        {membersLoading ? (
+          <ul className="divide-y divide-border">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <li key={i} className="flex items-center gap-3 py-2.5">
+                <Skeleton className="size-8 shrink-0 rounded-lg" />
+                <div className="space-y-1.5">
+                  <Skeleton className="h-4 w-32" />
+                  <Skeleton className="h-3 w-48" />
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : membersFailed ? (
+          /* A failed fetch is not an empty org: "no members yet" would suggest
+             access was lost rather than that the request never landed. */
+          <p className="py-2 text-sm text-muted-foreground">
+            could not load members. the request to the controlplane failed; reload to try again.
+          </p>
+        ) : !members || members.length === 0 ? (
+          <p className="py-2 text-sm text-muted-foreground">no members yet.</p>
+        ) : filtered.length === 0 ? (
+          <p className="py-2 text-sm text-muted-foreground">no members match your search.</p>
+        ) : (
+          <ul className="divide-y divide-border">
+            {filtered.map((m) => {
+              const isSelf = m.user_id === me?.id
+              const reason = manager && !isSelf ? lockReason(m, me, ownerCount) : null
+              const editable = manager && !isSelf && !reason
+              const nameOf = displayName(m)
+              return (
+                <li key={m.user_id} className="flex items-center justify-between gap-3 py-2.5">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <MemberAvatar
+                      firstName={m.first_name}
+                      lastName={m.last_name}
+                      email={m.email}
+                      avatar={m.avatar}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium">{nameOf}</span>
+                        {isSelf && <span className="text-xs text-muted-foreground">you</span>}
+                      </div>
+                      <div className="truncate text-xs text-muted-foreground">{m.email}</div>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {editable ? (
+                      <Select
+                        value={m.role}
+                        onValueChange={(v) => {
+                          const role = toRole(v)
+                          if (role) changeRole.mutate({ id: m.user_id, role })
+                        }}
+                      >
+                        <SelectTrigger className="h-8 w-28" aria-label={`role for ${nameOf}`}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {ROLES.map((r) => (
+                            <SelectItem key={r} value={r}>
+                              {r}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    ) : reason ? (
+                      // The role control is gone as well as the remove button, so
+                      // the badge carries the same explanation: otherwise the row
+                      // just silently refuses to be edited.
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span tabIndex={0}>
+                            <RoleBadge role={m.role} />
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>{reason}</TooltipContent>
+                      </Tooltip>
+                    ) : (
+                      <RoleBadge role={m.role} />
+                    )}
+                    {editable ? (
+                      <ConfirmDialog
+                        title="remove member"
+                        description={
+                          <>
+                            remove <strong>{nameOf}</strong> from the organisation? they lose access
+                            to all of its agents and teams.
+                          </>
+                        }
+                        confirmLabel="remove"
+                        onConfirm={() => removeMember.mutateAsync(m.user_id)}
+                        trigger={
+                          <Button
+                            variant="destructive"
+                            size="icon-sm"
+                            aria-label={`remove ${nameOf}`}
+                          >
+                            <Trash2 aria-hidden />
+                          </Button>
+                        }
+                      />
+                    ) : (
+                      manager &&
+                      !isSelf &&
+                      reason && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span tabIndex={0}>
+                              <Button
+                                variant="destructive"
+                                size="icon-sm"
+                                aria-label={`remove ${nameOf}`}
+                                disabled
+                              >
+                                <Trash2 aria-hidden />
+                              </Button>
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent>{reason}</TooltipContent>
+                        </Tooltip>
+                      )
+                    )}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </SettingsSection>
+
+      {manager && (invitationsFailed || (invitations && invitations.length > 0)) && (
+        <SettingsSection
+          title="pending invitations"
+          description="links you have created that have not been accepted yet."
+        >
+          {/* Surfaced rather than hidden: an operator who has just created a link
+              would otherwise read the missing section as "it was accepted". */}
+          {invitationsFailed && (
+            <p className="py-2 text-sm text-muted-foreground">
+              could not load invitations. the request to the controlplane failed; reload to try
+              again.
+            </p>
+          )}
+          {invitations && invitations.length > 0 && (
+            <ul className="divide-y divide-border">
+              {invitations.map((inv) => {
+                const expired = new Date(inv.expires_at) < new Date()
+                return (
+                  <li key={inv.id} className="flex items-center justify-between gap-3 py-2.5">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <MemberAvatar email={inv.email} />
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-medium">{inv.email}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                          <RoleBadge role={inv.role} />
+                          {inv.team_name && <span>· {inv.team_name}</span>}
+                          {expired ? (
+                            <Badge variant="error">expired</Badge>
+                          ) : (
+                            // Paired with the full timestamp, per the date-tooltip
+                            // rule; DateTooltip itself only phrases past instants.
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span tabIndex={0}>
+                                  expires {new Date(inv.expires_at).toLocaleDateString()}
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                {new Date(inv.expires_at).toLocaleString()}
+                              </TooltipContent>
+                            </Tooltip>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`copy link for ${inv.email}`}
+                        onClick={() => copyToClipboard(inviteLink(inv.token), 'link copied')}
+                      >
+                        copy link
+                      </Button>
+                      <ConfirmDialog
+                        title="revoke invitation"
+                        description={
+                          <>
+                            revoke the invitation for <strong>{inv.email}</strong>? the existing
+                            link will stop working immediately.
+                          </>
+                        }
+                        confirmLabel="revoke"
+                        onConfirm={() => revokeInvite.mutateAsync(inv.id)}
+                        trigger={
+                          <Button
+                            variant="destructive"
+                            size="sm"
+                            aria-label={`revoke invitation for ${inv.email}`}
+                          >
+                            revoke
+                          </Button>
+                        }
+                      />
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </SettingsSection>
+      )}
+
+      {extra}
+    </div>
+  )
+}

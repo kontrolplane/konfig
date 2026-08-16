@@ -1,7 +1,7 @@
 // Thin typed wrapper over fetch. Requests carry the Authorization cookie
 // (credentials: 'include'); a 401 clears it and bounces to /login.
 
-import type { BuildInfo } from '@/lib/version'
+import type { BuildInfo } from '@/features/settings/version'
 import type {
   AuditEntry,
   Agent,
