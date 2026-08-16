@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kontrolplane/konfig/pkg/storage"
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -18,7 +18,7 @@ import (
 // each is here because its absence hides a specific failure.
 func TestMetricsReportWhatMatters(t *testing.T) {
 
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 
 	cp.metrics.observeConverge(&types.StateReport{Changed: 2, Unchanged: 5, Failed: 1, Skipped: 1}, true, 3*time.Second)
 	cp.metrics.observeConverge(&types.StateReport{Unchanged: 8}, false, 400*time.Millisecond)
@@ -75,7 +75,7 @@ func TestMetricsReportWhatMatters(t *testing.T) {
 // can reach the port.
 func TestMetricsCarryNoTenantData(t *testing.T) {
 
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 	if err := cp.storage.CreateAgent(&types.Agent{
 		Id: "secret-hostname-01", Name: "secret-hostname-01", Status: types.AgentStatusOnline,
 	}); err != nil {
@@ -99,7 +99,7 @@ func TestMetricsCarryNoTenantData(t *testing.T) {
 // doing nothing.
 func TestMetricsCountAConvergeWithNoStructuredReport(t *testing.T) {
 
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 	cp.metrics.observeConverge(nil, false, time.Second)
 
 	recorder := httptest.NewRecorder()

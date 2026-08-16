@@ -9,7 +9,7 @@ import (
 
 	"github.com/kontrolplane/konfig/pkg/sshexec"
 
-	"github.com/kontrolplane/konfig/pkg/storage"
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -63,7 +63,7 @@ func TestDriftSplaySpreadsAFleet(t *testing.T) {
 // triggered by a git sync or a reactor always reads live configuration.
 func TestConfigCacheIsOffOutsideASweep(t *testing.T) {
 
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 
 	if cp.configCache != nil {
 		t.Error("a cache is installed before any sweep has started")
@@ -84,7 +84,7 @@ func TestConfigCacheIsOffOutsideASweep(t *testing.T) {
 // sync reads what the sync wrote rather than what the sweep read minutes before.
 func TestConfigCacheIsInvalidatedByAWrite(t *testing.T) {
 
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 	cp.installConfigCache()
 	t.Cleanup(cp.dropConfigCache)
 

@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/kontrolplane/konfig/pkg/storage"
+	"github.com/kontrolplane/konfig/internal/storage"
 )
 
 func TestOrgToken(t *testing.T) {
@@ -23,6 +23,6 @@ func TestOrgToken(t *testing.T) {
 // controlplane has no message bus, as it does in unit tests.
 func TestEmitEventNilBusIsSafe(t *testing.T) {
 
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 	cp.emitEvent("agent", "online", "agent-1", uuid.New(), map[string]interface{}{"status": "ok"})
 }

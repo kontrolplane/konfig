@@ -10,9 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
 	"github.com/kontrolplane/konfig/pkg/queries"
-	"github.com/kontrolplane/konfig/pkg/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 
 	"github.com/kontrolplane/konfig/internal/testrepo"
@@ -88,7 +88,7 @@ file "banner" {
 func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 
 	db := openTestDB(t)
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 	cp.EnableAuthentication(db, variables.ServerServiceConfiguration{})
 
 	var org uuid.UUID
@@ -188,7 +188,7 @@ func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 func TestPlanRejectsAnUnknownRef(t *testing.T) {
 
 	db := openTestDB(t)
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 	cp.EnableAuthentication(db, variables.ServerServiceConfiguration{})
 
 	var org uuid.UUID
@@ -219,7 +219,7 @@ func TestPlanRejectsAnUnknownRef(t *testing.T) {
 func TestPlanWithoutAGitSource(t *testing.T) {
 
 	db := openTestDB(t)
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 	cp.EnableAuthentication(db, variables.ServerServiceConfiguration{})
 
 	var org uuid.UUID

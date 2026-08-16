@@ -6,13 +6,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kontrolplane/konfig/pkg/storage"
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
 func TestMetricsHandler(t *testing.T) {
 
-	store := storage.NewMemory()
+	store := storage.NewFake()
 	store.CreateAgent(&types.Agent{Id: "a", Status: types.AgentStatusOnline})
 	store.CreateAgent(&types.Agent{Id: "b", Status: types.AgentStatusOnline})
 	store.CreateAgent(&types.Agent{Id: "c", Status: types.AgentStatusOffline})

@@ -18,8 +18,8 @@ import (
 	"github.com/gorilla/mux"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
-	"github.com/kontrolplane/konfig/pkg/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -29,7 +29,7 @@ import (
 func scopedControlplane(t *testing.T, agents ...*types.Agent) *Controlplane {
 	t.Helper()
 
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 	database, err := sql.Open("pgx", "postgres://konfig:konfig@127.0.0.1:1/konfig?connect_timeout=1")
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +164,7 @@ func TestUnassignedAgentsAreVisibleToNoOrganisation(t *testing.T) {
 // must not quietly empty the fleet there.
 func TestScopingIsOffWithoutAuthentication(t *testing.T) {
 
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 	if err := cp.storage.CreateAgent(agentIn("agent-1", uuid.Nil)); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestSSHTasksAreNotMistakenForMissingAgents(t *testing.T) {
 	}
 
 	// Memory mode keeps them readable, as before.
-	open := NewControlplane(storage.NewMemory(), nil)
+	open := NewControlplane(storage.NewFake(), nil)
 	if !open.taskInCallerOrg(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/tasks/t1", nil), task) {
 		t.Error("memory mode hid an ssh task")
 	}
@@ -266,7 +266,7 @@ func TestJobScoping(t *testing.T) {
 	}
 
 	// Memory mode: no organisations, so every job stays visible.
-	open := NewControlplane(storage.NewMemory(), nil)
+	open := NewControlplane(storage.NewFake(), nil)
 	if !open.jobInCallerOrg(httptest.NewRequest(http.MethodGet, "/jobs", nil), &types.Job{Id: "a"}) {
 		t.Error("memory mode hid a job")
 	}

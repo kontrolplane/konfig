@@ -14,7 +14,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/kontrolplane/konfig/pkg/storage"
+	"github.com/kontrolplane/konfig/internal/storage"
 )
 
 // Open returns a migrated database, or skips the test when none is configured.

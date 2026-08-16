@@ -78,7 +78,7 @@ func equalIds(got, want []string) bool {
 // agent, and nothing for an agent that no longer exists.
 func TestMemoryRecentStateTasks(t *testing.T) {
 
-	store := NewMemory()
+	store := NewFake()
 	seedConvergeHistory(t, store)
 
 	fleet, err := store.RecentStateTasks("", 2)
@@ -121,7 +121,7 @@ func TestMemoryRecentStateTasks(t *testing.T) {
 // postgres will truncate.
 func TestMemoryReadsAreBounded(t *testing.T) {
 
-	store := NewMemory()
+	store := NewFake()
 	base := time.Now().Add(-24 * time.Hour)
 
 	for i := 0; i < MaxTasksByAgent+10; i++ {
@@ -243,7 +243,7 @@ func TestPostgresRecentStateTasks(t *testing.T) {
 	}
 
 	postgres := &Postgres{db: db}
-	memory := NewMemory()
+	memory := NewFake()
 	seedConvergeHistory(t, postgres)
 	seedConvergeHistory(t, memory)
 
@@ -306,7 +306,7 @@ func TestJobFilteringAndSummaries(t *testing.T) {
 
 	// Both implementations, one fixture: the filters live in SQL on one side and
 	// in Go on the other, which is exactly the shape that drifts.
-	stores := []Storage{NewMemory()}
+	stores := []Storage{NewFake()}
 	if url := os.Getenv("KONFIG_TEST_DATABASE_URL"); url != "" {
 		db, err := sql.Open("pgx", url)
 		if err != nil {

@@ -12,9 +12,25 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
-var _ Storage = (*Memory)(nil)
+var _ Storage = (*Fake)(nil)
 
-type Memory struct {
+// Fake is an in-memory Storage, for tests.
+//
+// It used to be a deployment mode: a controlplane started with no DATABASE_URL
+// ran on it, and that configuration only half worked. Agents, tasks and jobs
+// lived here, while profiles, values, teams, audit and everything else went
+// through pkg/queries against a database that did not exist - so authentication
+// was off, the git source could not sync, and no configuration could be
+// rendered. It was not a smaller konfig; it was a konfig that could not converge
+// anything, and it existed mainly because the tests needed a store.
+//
+// So it is what it always was, named honestly. main() requires DATABASE_URL now,
+// and TestFakeIsNotReachableFromProduction keeps this out of the binary.
+//
+// Its behaviour is not free-form: the parity tests in recent_state_tasks_test.go
+// run the same suite against this and against Postgres, because a fake that
+// answers differently from the real store is worse than no fake at all.
+type Fake struct {
 	agents  map[string]*types.Agent
 	tasks   map[string]*types.Task
 	jobs    map[string]*types.Job
@@ -22,9 +38,10 @@ type Memory struct {
 	mu      sync.RWMutex
 }
 
-// NewMemory creates an empty in-memory storage, used for development and tests.
-func NewMemory() *Memory {
-	return &Memory{
+// NewFake creates an empty in-memory store. Tests only; see the guard in
+// fake_reachability_test.go.
+func NewFake() *Fake {
+	return &Fake{
 		agents:  make(map[string]*types.Agent),
 		tasks:   make(map[string]*types.Task),
 		jobs:    make(map[string]*types.Job),
@@ -33,7 +50,7 @@ func NewMemory() *Memory {
 }
 
 // CreateAgent stores the given agent, overwriting any agent with the same ID.
-func (m *Memory) CreateAgent(agent *types.Agent) error {
+func (m *Fake) CreateAgent(agent *types.Agent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.agents[agent.Id] = agent
@@ -41,7 +58,7 @@ func (m *Memory) CreateAgent(agent *types.Agent) error {
 }
 
 // GetAgent returns the agent with the given ID.
-func (m *Memory) GetAgent(id string) (*types.Agent, error) {
+func (m *Fake) GetAgent(id string) (*types.Agent, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	agent, exists := m.agents[id]
@@ -52,7 +69,7 @@ func (m *Memory) GetAgent(id string) (*types.Agent, error) {
 }
 
 // DeleteAgent removes the agent along with its desired state and task history.
-func (m *Memory) DeleteAgent(id string) error {
+func (m *Fake) DeleteAgent(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -67,7 +84,7 @@ func (m *Memory) DeleteAgent(id string) error {
 }
 
 // UpdateAgentStatus sets the status of the agent with the given ID and refreshes its last seen time.
-func (m *Memory) UpdateAgentStatus(id string, status types.AgentStatus) error {
+func (m *Fake) UpdateAgentStatus(id string, status types.AgentStatus) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if agent, exists := m.agents[id]; exists {
@@ -79,7 +96,7 @@ func (m *Memory) UpdateAgentStatus(id string, status types.AgentStatus) error {
 }
 
 // MarkStaleAgentsOffline flips online agents to offline when their last heartbeat is older than the cutoff.
-func (m *Memory) MarkStaleAgentsOffline(cutoff time.Time) error {
+func (m *Fake) MarkStaleAgentsOffline(cutoff time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -92,7 +109,7 @@ func (m *Memory) MarkStaleAgentsOffline(cutoff time.Time) error {
 }
 
 // ListAgents returns all known agents.
-func (m *Memory) ListAgents() ([]*types.Agent, error) {
+func (m *Fake) ListAgents() ([]*types.Agent, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	agents := make([]*types.Agent, 0, len(m.agents))
@@ -103,7 +120,7 @@ func (m *Memory) ListAgents() ([]*types.Agent, error) {
 }
 
 // CreateTask stores the given task, overwriting any task with the same ID.
-func (m *Memory) CreateTask(task *types.Task) error {
+func (m *Fake) CreateTask(task *types.Task) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.tasks[task.Id] = task
@@ -111,7 +128,7 @@ func (m *Memory) CreateTask(task *types.Task) error {
 }
 
 // UpdateTask replaces the stored task with the given one.
-func (m *Memory) UpdateTask(task *types.Task) error {
+func (m *Fake) UpdateTask(task *types.Task) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.tasks[task.Id] = task
@@ -119,7 +136,7 @@ func (m *Memory) UpdateTask(task *types.Task) error {
 }
 
 // GetTask returns the task with the given ID.
-func (m *Memory) GetTask(id string) (*types.Task, error) {
+func (m *Fake) GetTask(id string) (*types.Task, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	task, exists := m.tasks[id]
@@ -131,7 +148,7 @@ func (m *Memory) GetTask(id string) (*types.Task, error) {
 
 // ListTasksByAgent returns the tasks dispatched to the given agent, newest
 // first, at most MaxTasksByAgent of them (the same bound postgres applies).
-func (m *Memory) ListTasksByAgent(agentId string, limit, offset int) ([]*types.Task, int, error) {
+func (m *Fake) ListTasksByAgent(agentId string, limit, offset int) ([]*types.Task, int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -169,7 +186,7 @@ func paginate[T any](items []T, limit, offset, max int) ([]T, int, error) {
 	return items[offset:end], total, nil
 }
 
-// truncate keeps at most limit items, so memory storage applies the same bounds
+// truncate keeps at most limit items, so the fake applies the same bounds
 // as the postgres LIMIT clauses rather than quietly returning more.
 func truncate[T any](items []T, limit int) []T {
 	if limit > 0 && len(items) > limit {
@@ -179,7 +196,7 @@ func truncate[T any](items []T, limit int) []T {
 }
 
 // ListTasksByJob returns the tasks belonging to the given job, newest first.
-func (m *Memory) ListTasksByJob(jobId string) ([]*types.Task, error) {
+func (m *Fake) ListTasksByJob(jobId string) ([]*types.Task, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -197,7 +214,7 @@ func (m *Memory) ListTasksByJob(jobId string) ([]*types.Task, error) {
 // LatestStateTasks returns the most recent converge (state) task per agent,
 // ordered by agent id, skipping agents that no longer exist (postgres reaches
 // tasks through the agents table).
-func (m *Memory) LatestStateTasks() ([]*types.Task, error) {
+func (m *Fake) LatestStateTasks() ([]*types.Task, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -232,7 +249,7 @@ func (m *Memory) LatestStateTasks() ([]*types.Task, error) {
 // dry runs. An empty agentId covers every known agent. Grouped by agent and
 // ordered by agent id to match the postgres lateral join, including its
 // restriction to agents that still exist.
-func (m *Memory) RecentStateTasks(agentId string, limit int) ([]*types.Task, error) {
+func (m *Fake) RecentStateTasks(agentId string, limit int) ([]*types.Task, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -273,7 +290,7 @@ func (m *Memory) RecentStateTasks(agentId string, limit int) ([]*types.Task, err
 }
 
 // CreateJob stores the given job.
-func (m *Memory) CreateJob(job *types.Job) error {
+func (m *Fake) CreateJob(job *types.Job) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.jobs[job.Id] = job
@@ -281,7 +298,7 @@ func (m *Memory) CreateJob(job *types.Job) error {
 }
 
 // GetJob returns the job with the given ID.
-func (m *Memory) GetJob(id string) (*types.Job, error) {
+func (m *Fake) GetJob(id string) (*types.Job, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	job, exists := m.jobs[id]
@@ -293,7 +310,7 @@ func (m *Memory) GetJob(id string) (*types.Job, error) {
 
 // ListJobs returns the newest jobs first, at most MaxJobs of them (the same
 // bound postgres applies).
-func (m *Memory) ListJobs(args ListJobsParams) ([]*types.Job, int, error) {
+func (m *Fake) ListJobs(args ListJobsParams) ([]*types.Job, int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -328,7 +345,7 @@ func (m *Memory) ListJobs(args ListJobsParams) ([]*types.Job, int, error) {
 
 // JobSummaries rolls up the tasks of many jobs at once, mirroring the postgres
 // aggregate.
-func (m *Memory) JobSummaries(jobIds []string) (map[string]JobSummary, error) {
+func (m *Fake) JobSummaries(jobIds []string) (map[string]JobSummary, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -356,7 +373,7 @@ func (m *Memory) JobSummaries(jobIds []string) (map[string]JobSummary, error) {
 
 // FailStaleTasks marks non-terminal (pending or running) tasks created before
 // the cutoff as failed, returning how many were affected.
-func (m *Memory) FailStaleTasks(cutoff time.Time, reason string) (int, error) {
+func (m *Fake) FailStaleTasks(cutoff time.Time, reason string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -372,7 +389,7 @@ func (m *Memory) FailStaleTasks(cutoff time.Time, reason string) (int, error) {
 }
 
 // SetDesiredState replaces the desired resources for the given agent.
-func (m *Memory) SetDesiredState(agentId string, state types.DesiredState) error {
+func (m *Fake) SetDesiredState(agentId string, state types.DesiredState) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.desired[agentId] = state
@@ -381,7 +398,7 @@ func (m *Memory) SetDesiredState(agentId string, state types.DesiredState) error
 
 // GetDesiredState returns the desired resources for the given agent; an agent
 // without desired state yields an empty state.
-func (m *Memory) GetDesiredState(agentId string) (types.DesiredState, error) {
+func (m *Fake) GetDesiredState(agentId string) (types.DesiredState, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.desired[agentId], nil

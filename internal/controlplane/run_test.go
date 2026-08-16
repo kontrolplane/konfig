@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kontrolplane/konfig/pkg/storage"
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -72,7 +72,7 @@ func TestParseBatch(t *testing.T) {
 
 func TestBuildJobReport(t *testing.T) {
 
-	store := storage.NewMemory()
+	store := storage.NewFake()
 	cp := NewControlplane(store, nil)
 
 	// Three agents targeted; only two tasks dispatched so far (e.g. mid-batch),

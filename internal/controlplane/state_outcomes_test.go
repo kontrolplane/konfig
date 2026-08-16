@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kontrolplane/konfig/pkg/storage"
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -97,7 +97,7 @@ func TestConvergeCounts(t *testing.T) {
 // detail of the handler.
 func TestAgentsConvergeSummaryShape(t *testing.T) {
 
-	memory := storage.NewMemory()
+	memory := storage.NewFake()
 	if err := memory.CreateAgent(&types.Agent{Id: "agent-1", Name: "web-01"}); err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestLatestConvergeSeesAFastPathFleet(t *testing.T) {
 // dispatched, since the report cannot say.
 func TestConvergeSummaryForAFastPathAgent(t *testing.T) {
 
-	memory := storage.NewMemory()
+	memory := storage.NewFake()
 	if err := memory.CreateAgent(&types.Agent{Id: "agent-1", Name: "web-01"}); err != nil {
 		t.Fatal(err)
 	}

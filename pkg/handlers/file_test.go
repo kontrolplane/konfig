@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/queries"
-	"github.com/kontrolplane/konfig/pkg/storage"
 )
 
 // openFileTestDB opens the throwaway database named by KONFIG_TEST_DATABASE_URL,

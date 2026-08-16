@@ -1,5 +1,5 @@
 // Package storage persists agents and tasks for the controlplane.
-// Storage is the interface; Memory and Postgres implement it.
+// Storage is the interface; Fake and Postgres implement it.
 package storage
 
 import (

@@ -9,7 +9,7 @@ import (
 // PruneOldRecords deletes task, job, and orchestration-run rows created before
 // the cutoff, returning how many were removed. Desired state, profiles, and the
 // like are never pruned: only this append-only history grows unbounded. It runs
-// only in postgres mode (memory storage is ephemeral), so it operates on the
+// against the database, so it operates on the
 // authDB directly rather than through the Storage interface.
 func PruneOldRecords(db *sql.DB, cutoff time.Time) (int64, error) {
 

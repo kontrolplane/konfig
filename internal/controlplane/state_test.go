@@ -7,7 +7,7 @@ import (
 
 	"github.com/gorilla/mux"
 
-	"github.com/kontrolplane/konfig/pkg/storage"
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -80,7 +80,7 @@ func TestMergeAndProvenanceAgree(t *testing.T) {
 // every resource is attributed to "manual".
 func TestGetAgentStateResponseIncludesSources(t *testing.T) {
 
-	store := storage.NewMemory()
+	store := storage.NewFake()
 	if err := store.CreateAgent(&types.Agent{Id: "agent-1"}); err != nil {
 		t.Fatalf("CreateAgent: %v", err)
 	}

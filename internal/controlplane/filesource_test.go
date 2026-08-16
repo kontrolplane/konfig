@@ -3,7 +3,7 @@ package controlplane
 import (
 	"testing"
 
-	"github.com/kontrolplane/konfig/pkg/storage"
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -11,7 +11,7 @@ import (
 // while plain files pass through untouched.
 func TestResolveFileSourcesNoAuth(t *testing.T) {
 
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 
 	state := types.DesiredState{Files: []types.File{
 		{Name: "plain", Path: "/etc/plain", Content: "keep"},
@@ -30,7 +30,7 @@ func TestResolveFileSourcesNoAuth(t *testing.T) {
 // NATS is answered with an error rather than content.
 func TestHandleArtifactRequestNoAuth(t *testing.T) {
 
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 
 	reply := cp.handleArtifactRequest(&types.ArtifactRequest{Hash: "abc", Token: "tok"})
 

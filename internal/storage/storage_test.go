@@ -9,7 +9,7 @@ import (
 
 func TestFailStaleTasks(t *testing.T) {
 
-	store := NewMemory()
+	store := NewFake()
 
 	stale := &types.Task{
 		Id:        "stale",
@@ -70,7 +70,7 @@ func TestFailStaleTasks(t *testing.T) {
 
 func TestMarkStaleAgentsOffline(t *testing.T) {
 
-	store := NewMemory()
+	store := NewFake()
 
 	stale := &types.Agent{
 		Id:       "stale",

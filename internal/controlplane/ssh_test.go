@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/kontrolplane/konfig/pkg/storage"
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -58,7 +58,7 @@ func TestInlineFileSourcesDropsUnsupported(t *testing.T) {
 func TestMatchingSSHHostsWithoutAuthDB(t *testing.T) {
 	// In memory mode (no authDB) there is no ssh inventory, so a run never
 	// matches ssh hosts regardless of function.
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 	if hosts := cp.matchingSSHHosts(uuid.New(), types.Selector{}, "command"); hosts != nil {
 		t.Errorf("expected no ssh hosts without an auth database, got %v", hosts)
 	}

@@ -5,8 +5,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/queries"
-	"github.com/kontrolplane/konfig/pkg/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -20,7 +20,7 @@ import (
 func TestRevealFailureIsAudited(t *testing.T) {
 
 	db := openTestDB(t)
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 	cp.authDB = db
 
 	var org uuid.UUID

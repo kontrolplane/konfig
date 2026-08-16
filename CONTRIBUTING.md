@@ -33,6 +33,7 @@ See the quickstart in the [README](README.md) for a walkthrough.
 | `internal/agent` | Host agent that converges resources |
 | `internal/cli` | CLI |
 | `internal/version` | Build identity, shared by all three binaries |
+| `internal/storage` | The postgres store, its migrations, and the in-memory fake tests use |
 | `pkg/` | Packages importable from outside the module (config, queries, handlers, types, …) |
 | `client/` | React web UI |
 

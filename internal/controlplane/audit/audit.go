@@ -33,7 +33,7 @@ import (
 )
 
 // Recorder appends audit entries and gates manager-only routes. A nil database
-// disables both, which is what memory mode runs with.
+// disables both, which is what a test without a database runs with.
 type Recorder struct {
 	db *sql.DB
 }
@@ -134,7 +134,7 @@ func (a Recorder) Machine(organisationId uuid.UUID, kind types.ActorKind, label,
 // holder's token happens to expire.
 func (a Recorder) RequireManager(w http.ResponseWriter, r *http.Request, action, target string) bool {
 
-	// Authentication is off in memory mode, where there is no user to have a role
+	// Authentication is off without a database, where there is no user to have a role
 	// and every route is open by design (see checkAuthConfig).
 	if a.db == nil {
 		return true

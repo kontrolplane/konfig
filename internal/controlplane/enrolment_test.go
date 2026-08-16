@@ -5,8 +5,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/queries"
-	"github.com/kontrolplane/konfig/pkg/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -16,7 +16,7 @@ func enrolmentFixture(t *testing.T) (*Controlplane, uuid.UUID, string) {
 	t.Helper()
 
 	db := openTestDB(t)
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 	cp.authDB = db
 
 	token := "enrol-" + uuid.NewString()
@@ -252,7 +252,7 @@ func TestCredentialsAreComparedAgainstTheirHash(t *testing.T) {
 func TestASharedAgentKeyIsReported(t *testing.T) {
 
 	db := openTestDB(t)
-	cp := NewControlplane(storage.NewMemory(), nil)
+	cp := NewControlplane(storage.NewFake(), nil)
 	cp.authDB = db
 
 	var organisationId uuid.UUID

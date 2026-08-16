@@ -22,6 +22,7 @@ import (
 	"github.com/kontrolplane/konfig/internal/controlplane/githubapp"
 	"github.com/kontrolplane/konfig/internal/controlplane/gitsync"
 	"github.com/kontrolplane/konfig/internal/controlplane/reactor"
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/handlers"
 	"github.com/kontrolplane/konfig/pkg/messagebus"
@@ -29,7 +30,6 @@ import (
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/secrets"
 	"github.com/kontrolplane/konfig/pkg/sshexec"
-	"github.com/kontrolplane/konfig/pkg/storage"
 	"github.com/kontrolplane/konfig/pkg/targeting"
 	"github.com/kontrolplane/konfig/pkg/types"
 	"github.com/kontrolplane/konfig/pkg/variables"
@@ -109,7 +109,7 @@ type Controlplane struct {
 	// each agent, so a partial converge can diff against it and dispatch only the
 	// changed requisite closure. Persisted to dispatched_state (postgres mode)
 	// and reloaded on startup, so the diff survives a controlplane restart; in
-	// memory mode it is in-memory only and a restart sends the full state once.
+	// tests, which run without one, it is in-memory only.
 	dispatchMu     sync.Mutex
 	lastDispatched map[string]types.DesiredState
 
@@ -122,7 +122,7 @@ type Controlplane struct {
 
 	// gitsync reconciles each organisation against its git source. Nil until
 	// EnableAuthentication: config lives in a database, so there is nothing to
-	// reconcile in memory mode.
+	// reconcile without one.
 	gitsync *gitsync.Syncer
 
 	// convergeOnSync is held here only to build the Syncer with, since it is read
@@ -3444,24 +3444,25 @@ func Run() int {
 		port = defaultPort
 	}
 
-	var store storage.Storage
-	var postgresStore *storage.Postgres
+	// A database is required. There used to be a fallback to an in-memory store,
+	// and it only half worked: agents, tasks and jobs lived in memory while
+	// profiles, values, teams, audit and everything else went through pkg/queries
+	// against a database that was not there. Authentication was off, the git
+	// source could not sync, and no configuration could be rendered - so the mode
+	// could not converge a host, which is the one thing konfig is for. Failing
+	// here says that in one line instead of at the first converge.
 	databaseURL := os.Getenv("DATABASE_URL")
-	if databaseURL != "" {
-		connectedStore, err := storage.NewPostgres(databaseURL)
-		if err != nil {
-			slog.Error("failed to connect to postgres", slog.Any("error", err))
-			return 1
-		}
-		defer connectedStore.Close()
-
-		postgresStore = connectedStore
-		store = connectedStore
-		slog.Info("using postgres storage")
-	} else {
-		store = storage.NewMemory()
-		slog.Info("using in-memory storage")
+	if databaseURL == "" {
+		slog.Error("DATABASE_URL is required (postgres); see compose.yaml for a local one")
+		return 1
 	}
+
+	store, err := storage.NewPostgres(databaseURL)
+	if err != nil {
+		slog.Error("failed to connect to postgres", slog.Any("error", err))
+		return 1
+	}
+	defer store.Close()
 
 	messageBus, err := messagebus.NewNamedMessageBus(natsURL, "konfig-controlplane")
 	if err != nil {
@@ -3495,18 +3496,15 @@ func Run() int {
 		slog.Info("secrets disabled (set KONFIG_MASTER_KEY to enable sealed values)")
 	}
 
-	// Authentication is only available with postgres storage; in-memory mode
-	// keeps the fully-open behaviour used for development.
-	if postgresStore != nil {
-		config := loadAuthConfig()
-		if err := checkAuthConfig(config); err != nil {
-			slog.Error("refusing to start with this authentication configuration", slog.Any("error", err))
-			return 1
-		}
-		controlplane.EnableAuthentication(postgresStore.DB(), config)
-	} else {
-		slog.Info("authentication disabled (in-memory storage)")
+	// Always on now. It used to be conditional on postgres, which read as a
+	// choice but was not one: the alternative was the in-memory mode that could
+	// not render configuration anyway.
+	config := loadAuthConfig()
+	if err := checkAuthConfig(config); err != nil {
+		slog.Error("refusing to start with this authentication configuration", slog.Any("error", err))
+		return 1
 	}
+	controlplane.EnableAuthentication(store.DB(), config)
 
 	err = controlplane.Start(port)
 	slog.Error("controlplane stopped", slog.Any("error", err))

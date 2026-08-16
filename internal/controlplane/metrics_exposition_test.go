@@ -12,7 +12,7 @@ import (
 
 	"github.com/gorilla/mux"
 
-	"github.com/kontrolplane/konfig/pkg/storage"
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -255,7 +255,7 @@ func TestRefusalCountersExistBeforeAnyRefusal(t *testing.T) {
 
 func controlplaneWithMetrics(t *testing.T) *Controlplane {
 	t.Helper()
-	return NewControlplane(storage.NewMemory(), nil)
+	return NewControlplane(storage.NewFake(), nil)
 }
 
 func scrape(t *testing.T, cp *Controlplane) string {

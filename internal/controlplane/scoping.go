@@ -25,7 +25,7 @@ import (
 // because 403 confirms that an id exists in some other tenant, and the existence
 // of a hostname is itself worth nothing to leak.
 //
-// In memory mode there is no authentication, no users and no organisations, and
+// With authentication off there is no user and no organisation, and
 // every route is open by design (see checkAuthConfig), so scoping is skipped
 // there rather than made to fail closed against a nil organisation.
 
@@ -67,7 +67,7 @@ func (cp *Controlplane) agentInCallerOrg(w http.ResponseWriter, r *http.Request,
 }
 
 // visibleAgents lists the agents the caller may see: their organisation's, or
-// the whole fleet in memory mode.
+// the whole fleet when authentication is off.
 func (cp *Controlplane) visibleAgents(r *http.Request) ([]*types.Agent, error) {
 
 	agents, err := cp.storage.ListAgents()
@@ -146,7 +146,7 @@ func (cp *Controlplane) taskInCallerOrg(w http.ResponseWriter, r *http.Request, 
 
 // jobInCallerOrg reports whether the caller may see a job. Jobs carry the
 // organisation they were dispatched for; one recorded before that column
-// existed carries none and is visible only in memory mode, which is the same
+// existed carries none and is visible only with authentication off, which is the same
 // fail-closed choice as an unassigned agent.
 func (cp *Controlplane) jobInCallerOrg(r *http.Request, job *types.Job) bool {
 

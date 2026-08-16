@@ -119,20 +119,17 @@ jobs:
           # One source of truth: the toolchain is declared in go.mod, so a
           # security patch is a one-line bump rather than five that drift.
           go-version-file: go.mod
-      # Generous thresholds: shared runners are slow and noisy; this gate
-      # catches order-of-magnitude regressions, not milliseconds.
-      - name: fan-out benchmark, memory mode (regression gate)
-        run: make bench BENCH_FLAGS="-max-first 2s -max-complete 10s"
-
-      # And against the configuration people actually deploy. The memory-mode
-      # run above measures the dispatch path with nothing in the way, which is
-      # the right number for "did the fan-out regress" and the wrong one for
-      # "is konfig still fast" - it has no JWT middleware, no profile queries and
-      # no JSONB task write, which are exactly the costs the drift-check and
-      # paging work is about. Looser thresholds because a task row is written
-      # per dispatch here.
-      - name: fan-out benchmark, postgres (what people deploy)
-        run: make bench.postgres BENCH_FLAGS="-max-first 4s -max-complete 20s"
+      # Against the configuration people actually deploy: JWT middleware, org
+      # scoped profile queries and a JSONB task row per dispatch, which are
+      # exactly the costs the drift-check and paging work is about.
+      #
+      # There was a second, faster run here against the in-memory store. It
+      # measured a mode nobody deployed, and it went with that mode.
+      #
+      # Generous thresholds: shared runners are slow and noisy; this gate catches
+      # order-of-magnitude regressions, not milliseconds.
+      - name: fan-out benchmark (postgres)
+        run: make bench BENCH_FLAGS="-max-first 4s -max-complete 20s"
 
   e2e:
     runs-on: ubuntu-latest

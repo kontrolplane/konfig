@@ -3,7 +3,7 @@ package controlplane
 import (
 	"testing"
 
-	"github.com/kontrolplane/konfig/pkg/storage"
+	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -11,7 +11,7 @@ import (
 // task whose result already arrived.
 func TestHandleTaskAck(t *testing.T) {
 
-	store := storage.NewMemory()
+	store := storage.NewFake()
 	cp := NewControlplane(store, nil)
 
 	store.CreateTask(&types.Task{Id: "dispatched", Status: types.TaskStatusPending})

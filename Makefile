@@ -135,23 +135,18 @@ dev.agent: ## run the agent from source
 
 ##@ tools
 
-# Fan-out benchmark (roadmap "quick" pillar): an ephemeral NATS + controlplane
-# on non-default ports (so a running compose stack is untouched), then
-# cmd/benchmark drives simulated agents against it. Pass thresholds via
-# BENCH_FLAGS="-max-first 2s -max-complete 10s" to make it fail on regression.
+# Fan-out benchmark (roadmap "quick" pillar): an ephemeral NATS + postgres +
+# controlplane on non-default ports (so a running compose stack is untouched),
+# then cmd/benchmark drives simulated agents against it. Pass thresholds via
+# BENCH_FLAGS="-max-first 4s -max-complete 20s" to make it fail on regression.
 #
-# Memory mode: the fan-out itself with nothing else in the way. Fast to run and
-# the right number for "did the dispatch path regress", but it is not what
-# anyone deploys - no JWT middleware, no profile queries, no JSONB task write.
-bench: ## fan-out benchmark on an ephemeral stack (memory mode)
-	@bash -ec ' \
-	docker run -d --rm --name konfig-bench-nats -p 42422:4222 nats:2.11-alpine >/dev/null; \
-	go build -o bin/controlplane ./cmd/controlplane; \
-	NATS_URL=nats://localhost:42422 PORT=17020 ./bin/controlplane >/dev/null 2>&1 & \
-	trap "kill %1 2>/dev/null; docker stop konfig-bench-nats >/dev/null" EXIT; \
-	for i in $$(seq 1 50); do curl -sf -o /dev/null http://localhost:17020/health && break; sleep 0.2; done; \
-	go run ./cmd/benchmark -nats nats://localhost:42422 -controlplane http://localhost:17020 $(BENCH_FLAGS)'
-
+# There used to be a second, faster variant against the in-memory store: the
+# fan-out with nothing else in the way. It measured a configuration nobody
+# deployed, as its own comment conceded, and it is gone with the mode it
+# measured. What is left is the one people actually run: every dispatch writes a
+# task row and every converge reads config through the database, which are
+# exactly the costs the drift-check and paging work is about.
+#
 # The same benchmark against the configuration people actually run: postgres, so
 # every dispatch writes a task row and every converge reads config through the
 # database. Those are exactly the costs the drift-check and paging work is
@@ -160,7 +155,7 @@ bench: ## fan-out benchmark on an ephemeral stack (memory mode)
 #
 # BENCH_DATABASE_URL points at a throwaway database; the target starts its own
 # postgres when it is unset.
-bench.postgres: ## fan-out benchmark against postgres (what people deploy)
+bench: ## fan-out benchmark against postgres (what people deploy)
 	@bash -ec ' \
 	own_pg=""; \
 	url="$(BENCH_DATABASE_URL)"; \
