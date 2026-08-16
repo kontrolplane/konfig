@@ -1,4 +1,4 @@
-package controlplane
+package gitsync
 
 import (
 	"crypto/sha256"
@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/kontrolplane/konfig/pkg/messagebus"
-	"github.com/kontrolplane/konfig/pkg/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -31,7 +30,7 @@ func TestGatherFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	uploads, err := gatherFiles(filesDir)
+	uploads, err := GatherFiles(filesDir)
 	if err != nil {
 		t.Fatalf("gatherFiles failed: %v", err)
 	}
@@ -55,7 +54,7 @@ func TestGatherFiles(t *testing.T) {
 }
 
 func TestGatherFilesNoDir(t *testing.T) {
-	uploads, err := gatherFiles(filepath.Join(t.TempDir(), "files"))
+	uploads, err := GatherFiles(filepath.Join(t.TempDir(), "files"))
 	if err != nil {
 		t.Fatalf("expected nil error for missing dir, got %v", err)
 	}
@@ -192,7 +191,7 @@ func TestSyncEventDataFailure(t *testing.T) {
 // events.<org>.config.synced, and a no-op poll (which every org does every couple
 // of minutes) publishes nothing at all.
 //
-//	KONFIG_TEST_NATS_URL=nats://localhost:4222 go test ./internal/controlplane -run TestEmitSyncEvent -v
+//	KONFIG_TEST_NATS_URL=nats://localhost:4222 go test ./internal/controlplane/gitsync -run TestEmitSyncEvent -v
 func TestEmitSyncEventPublishes(t *testing.T) {
 
 	url := os.Getenv("KONFIG_TEST_NATS_URL")
@@ -216,12 +215,13 @@ func TestEmitSyncEventPublishes(t *testing.T) {
 	}
 	defer unsubscribe()
 
-	cp := NewControlplane(storage.NewMemory(), bus)
+	sy, _ := testSyncer(nil)
+	sy.fleet = &fakeFleet{bus: bus}
 
 	changed := syncCounts{}
 	changed.add("profiles", reconcileCounts{Updated: 1})
-	cp.emitSyncEvent(source, "a1b2c3d4", changed, nil)
-	cp.emitSyncEvent(source, "a1b2c3d4", syncCounts{}, nil) // a no-op poll: silent
+	sy.emitSyncEvent(source, "a1b2c3d4", changed, nil)
+	sy.emitSyncEvent(source, "a1b2c3d4", syncCounts{}, nil) // a no-op poll: silent
 
 	select {
 	case event := <-received:

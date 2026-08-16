@@ -22,6 +22,7 @@ import (
 
 	"github.com/kontrolplane/konfig/internal/controlplane/audit"
 	"github.com/kontrolplane/konfig/internal/controlplane/githubapp"
+	"github.com/kontrolplane/konfig/internal/controlplane/gitsync"
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/handlers"
 	"github.com/kontrolplane/konfig/pkg/messagebus"
@@ -115,11 +116,6 @@ type Controlplane struct {
 	dispatchMu     sync.Mutex
 	lastDispatched map[string]types.DesiredState
 
-	// syncLocks serialises git syncs per organisation, so a webhook-triggered
-	// sync cannot interleave with the poll loop's (two concurrent reconciles
-	// could otherwise double-create objects).
-	syncLocks sync.Map
-
 	// planLocks serialises plans per organisation. A plan clones a repo from
 	// somebody else's git host, and any org member can ask for one: without this
 	// a CI job that plans on every push, or a refreshed browser tab, piles up
@@ -127,9 +123,13 @@ type Controlplane struct {
 	// lock is about the clone rather than about consistency.
 	planLocks sync.Map
 
-	// convergeOnSync, when true, converges an org's online agents after a git
-	// sync that changed anything, so a merged change rolls out immediately.
-	// CONVERGE_ON_SYNC=false disables it; the drift check then applies changes.
+	// gitsync reconciles each organisation against its git source. Nil until
+	// EnableAuthentication: config lives in a database, so there is nothing to
+	// reconcile in memory mode.
+	gitsync *gitsync.Syncer
+
+	// convergeOnSync is held here only to build the Syncer with, since it is read
+	// from the environment before EnableAuthentication runs.
 	convergeOnSync bool
 
 	// retentionDays, when > 0 (RETENTION_DAYS), prunes task/job/orchestration-run
@@ -310,6 +310,7 @@ func (cp *Controlplane) EnableAuthentication(db *sql.DB, cfg variables.ServerSer
 	cp.authDB = db
 	cp.authConfig = cfg
 	cp.githubApp = githubapp.New(cfg.GithubAppId, cfg.GithubAppPrivateKey)
+	cp.gitsync = gitsync.New(db, cfg, cp.githubApp, cp.auditor(), cp, cp.convergeOnSync)
 
 	// Seed the partial-converge baseline from the last dispatch persisted before
 	// the restart, so the next config-change converge sends only what changed
@@ -350,9 +351,9 @@ func (cp *Controlplane) Start(port string) error {
 	}
 	go cp.watchTaskTimeouts()
 	if cp.authDB != nil {
-		go cp.watchGitSources()
-		go cp.bootstrapGitSource()
-		go cp.bootstrapAgentToken()
+		go cp.gitsync.Watch()
+		go cp.gitsync.BootstrapSource()
+		go cp.gitsync.BootstrapAgentToken()
 		go cp.watchSchedules()
 		if cp.retentionDays > 0 {
 			go cp.watchRetention()
@@ -420,7 +421,7 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 
 	// Public git-source webhook: the URL carries the org's webhook secret
 	// (a capability URL), so a forge push can trigger a sync without a session.
-	router.HandleFunc("/git-source/webhook/{secret}", cp.gitSourceWebhook).Methods("POST")
+	router.HandleFunc("/git-source/webhook/{secret}", cp.gitsync.WebhookHandler).Methods("POST")
 
 	// Protected routes: everything below requires a valid session.
 	protected := router.NewRoute().Subrouter()
@@ -479,13 +480,13 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/git-source", handlers.GetGitSource(db)).Methods("GET")
 	protected.HandleFunc("/git-source", handlers.PutGitSource(db)).Methods("PUT")
 	protected.HandleFunc("/git-source", handlers.DeleteGitSource(db)).Methods("DELETE")
-	protected.HandleFunc("/git-source/sync", cp.syncGitSourceNow).Methods("POST")
+	protected.HandleFunc("/git-source/sync", cp.gitsync.SyncNowHandler).Methods("POST")
 	// A plan reads a ref and writes nothing, which is why it sits beside the git
 	// source rather than under it: the point is to run it on a branch that has
 	// not been synced and never will be until it merges.
 	protected.HandleFunc("/plan", cp.planRef).Methods("POST")
-	protected.HandleFunc("/git-source/github/install", cp.githubAppInstall).Methods("GET")
-	protected.HandleFunc("/git-source/github/setup", cp.githubAppSetup).Methods("GET")
+	protected.HandleFunc("/git-source/github/install", cp.gitsync.GithubAppInstallHandler).Methods("GET")
+	protected.HandleFunc("/git-source/github/setup", cp.gitsync.GithubAppSetupHandler).Methods("GET")
 
 	// Reactors, orchestrations, and schedules are read-only over the API: they
 	// are declared in the git source's konfig.hcl and reconciled on sync, like

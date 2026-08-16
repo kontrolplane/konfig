@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kontrolplane/konfig/internal/controlplane/githubapp"
+	"github.com/kontrolplane/konfig/internal/controlplane/gitsync"
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/handlers"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
@@ -305,10 +306,10 @@ func (cp *Controlplane) manifestAtRef(source types.GitSource, ref string) (confi
 	}
 	defer os.RemoveAll(dir)
 
-	ctx, cancel := context.WithTimeout(context.Background(), cloneTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), gitsync.CloneTimeout)
 	defer cancel()
 
-	token, err := cp.cloneCredential(source)
+	token, err := cp.gitsync.CloneCredential(source)
 	if err != nil {
 		return config.Manifest{}, "", err
 	}
@@ -332,7 +333,7 @@ func (cp *Controlplane) manifestAtRef(source types.GitSource, ref string) (confi
 		return config.Manifest{}, "", fmt.Errorf("git checkout %s: %s", ref, githubapp.RedactToken(strings.TrimSpace(string(output)), token))
 	}
 
-	sha, err := gitHeadSha(dir)
+	sha, err := gitsync.HeadSha(dir)
 	if err != nil {
 		return config.Manifest{}, "", err
 	}

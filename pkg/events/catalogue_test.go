@@ -19,11 +19,23 @@ import (
 // the ones written literally can be checked directly; the handful built from a
 // helper (a sync outcome, a beacon's transition) are named below with the
 // function that produces them, so adding one there fails here too.
-var emitCall = regexp.MustCompile(`emitEvent\(\s*"([a-z_]+)",\s*"([a-z_]+)"`)
+//
+// The pattern matches both spellings deliberately: the controlplane's own
+// emitEvent, and the EmitEvent a subsystem package calls back through. A
+// subsystem that emits does so through the interface, so matching only the
+// lowercase form would stop reading exactly the call sites that moved out.
+var emitCall = regexp.MustCompile(`[eE]mitEvent\(\s*"([a-z_]+)",\s*"([a-z_]+)"`)
 
 func TestCatalogueCoversEveryLiteralEmitSite(t *testing.T) {
 
-	for _, dir := range []string{"../../internal/controlplane", "../../internal/agent"} {
+	// Every directory that can emit. A new subsystem package carved out of the
+	// controlplane has to be added here, or its events stop being checked -
+	// which is the failure this test exists to prevent, so it is worth the line.
+	for _, dir := range []string{
+		"../../internal/controlplane",
+		"../../internal/controlplane/gitsync",
+		"../../internal/agent",
+	} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -63,7 +75,7 @@ func TestCatalogueCoversTheDerivedEventNames(t *testing.T) {
 		file     string
 		category string
 	}{
-		{"../../internal/controlplane/gitsource.go", "config"},
+		{"../../internal/controlplane/gitsync/gitsync.go", "config"},
 		{"../../internal/agent/beacon.go", "beacon"},
 	}
 

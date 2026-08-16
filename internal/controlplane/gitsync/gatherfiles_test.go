@@ -1,4 +1,4 @@
-package controlplane
+package gitsync
 
 import (
 	"os"
@@ -34,7 +34,7 @@ func TestGatherFilesSkipsSymlinks(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 
-	uploads, err := gatherFiles(files)
+	uploads, err := GatherFiles(files)
 	if err != nil {
 		t.Fatalf("gatherFiles: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestGatherFilesSkipsSymlinkedDirectories(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 
-	uploads, err := gatherFiles(files)
+	uploads, err := GatherFiles(files)
 	if err != nil {
 		t.Fatalf("gatherFiles: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestGatherFilesRejectsOversizedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := gatherFiles(files); err == nil {
+	if _, err := GatherFiles(files); err == nil {
 		t.Fatal("expected an error for a file over the size limit")
 	} else if !strings.Contains(err.Error(), "huge.bin") {
 		t.Errorf("error should name the offending file, got %q", err)
@@ -117,7 +117,7 @@ func TestGatherFilesAllowsFileAtLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	uploads, err := gatherFiles(files)
+	uploads, err := GatherFiles(files)
 	if err != nil {
 		t.Fatalf("a file at exactly the limit should be accepted, got %v", err)
 	}
@@ -140,7 +140,7 @@ func TestGatherFilesReadsRegularFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	uploads, err := gatherFiles(files)
+	uploads, err := GatherFiles(files)
 	if err != nil {
 		t.Fatalf("gatherFiles: %v", err)
 	}

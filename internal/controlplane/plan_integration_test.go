@@ -14,6 +14,9 @@ import (
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
+
+	"github.com/kontrolplane/konfig/internal/testrepo"
+	"github.com/kontrolplane/konfig/pkg/variables"
 )
 
 // The plan endpoint end to end: a real git repository with two commits, cloned
@@ -86,7 +89,7 @@ func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 
 	db := openTestDB(t)
 	cp := NewControlplane(storage.NewMemory(), nil)
-	cp.authDB = db
+	cp.EnableAuthentication(db, variables.ServerServiceConfiguration{})
 
 	var org uuid.UUID
 	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('plan-test') RETURNING id`).Scan(&org); err != nil {
@@ -99,7 +102,7 @@ func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 		db.Exec(`DELETE FROM organisations WHERE id = $1`, org)
 	})
 
-	repo := gitRepo(t, map[string]string{
+	repo := testrepo.Build(t, map[string]string{
 		"konfig.hcl":       planManifestV1,
 		"profiles/web.hcl": planDocumentV1,
 	})
@@ -112,7 +115,7 @@ func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 	// Converge an agent to the first commit, the ordinary way: sync the source,
 	// then dispatch. That is the baseline a plan compares against, and building
 	// it through the real path is what makes the comparison meaningful.
-	if _, _, err := cp.syncGitSource(source); err != nil {
+	if _, _, err := cp.gitsync.Sync(source); err != nil {
 		t.Fatalf("the initial sync failed: %v", err)
 	}
 
@@ -140,11 +143,11 @@ func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 	// Now the branch: committed but never synced, so the controlplane's own
 	// configuration still describes the first commit.
 	branch(t, repo, "feature")
-	writeRepoFiles(t, repo, map[string]string{
+	testrepo.Write(t, repo, map[string]string{
 		"konfig.hcl":       planManifestV2,
 		"profiles/web.hcl": planDocumentV2,
 	})
-	commitAll(t, repo, "the change under review")
+	testrepo.Commit(t, repo, "the change under review")
 
 	report := plan(t, cp, org, "feature")
 
@@ -186,7 +189,7 @@ func TestPlanRejectsAnUnknownRef(t *testing.T) {
 
 	db := openTestDB(t)
 	cp := NewControlplane(storage.NewMemory(), nil)
-	cp.authDB = db
+	cp.EnableAuthentication(db, variables.ServerServiceConfiguration{})
 
 	var org uuid.UUID
 	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('plan-badref') RETURNING id`).Scan(&org); err != nil {
@@ -197,7 +200,7 @@ func TestPlanRejectsAnUnknownRef(t *testing.T) {
 		db.Exec(`DELETE FROM organisations WHERE id = $1`, org)
 	})
 
-	repo := gitRepo(t, map[string]string{"konfig.hcl": planManifestV1, "profiles/web.hcl": planDocumentV1})
+	repo := testrepo.Build(t, map[string]string{"konfig.hcl": planManifestV1, "profiles/web.hcl": planDocumentV1})
 	if err := queries.PutGitSource(db, org, repo, "main"); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +220,7 @@ func TestPlanWithoutAGitSource(t *testing.T) {
 
 	db := openTestDB(t)
 	cp := NewControlplane(storage.NewMemory(), nil)
-	cp.authDB = db
+	cp.EnableAuthentication(db, variables.ServerServiceConfiguration{})
 
 	var org uuid.UUID
 	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('plan-nosource') RETURNING id`).Scan(&org); err != nil {

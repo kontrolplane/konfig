@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/kontrolplane/konfig/internal/testdb"
-	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/secrets"
 	"github.com/kontrolplane/konfig/pkg/storage"
@@ -22,78 +21,6 @@ import (
 func openTestDB(t *testing.T) *sql.DB {
 	t.Helper()
 	return testdb.Open(t)
-}
-
-// TestReconcileFullManifest reconciles every git-managed object type (reactors,
-// orchestrations, schedules that reference an orchestration by name, and ssh
-// hosts) against a real database, then wipes them.
-func TestReconcileFullManifest(t *testing.T) {
-
-	db := openTestDB(t)
-
-	var org uuid.UUID
-	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('full-reconcile') RETURNING id`).Scan(&org); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		for _, table := range []string{"reactors", "orchestrations", "schedules", "ssh_hosts"} {
-			db.Exec(`DELETE FROM `+table+` WHERE organisation_id = $1`, org)
-		}
-		db.Exec(`DELETE FROM organisations WHERE id = $1`, org)
-	})
-
-	cp := &Controlplane{authDB: db}
-
-	manifest := config.Manifest{
-		Reactors: []types.Reactor{{Name: "self-heal", Category: "beacon", Event: "service_down", Action: "converge", Args: map[string]interface{}{}}},
-		Orchestrations: []types.Orchestration{{Name: "rollout", Steps: []types.Step{
-			{Name: "converge-all", Function: "converge", Selector: types.Selector{Requirements: []types.Requirement{}}},
-		}}},
-		Schedules: []config.ManifestSchedule{
-			{Schedule: types.Schedule{Name: "nightly", Cron: "0 3 * * *", Kind: "run", Target: types.ScheduleTarget{Function: "converge", Selector: types.Selector{Requirements: []types.Requirement{}}}}},
-			{Schedule: types.Schedule{Name: "weekly", Cron: "0 4 * * 0", Kind: "orchestration"}, Orchestration: "rollout"},
-		},
-		SSHHosts: []types.SSHHost{{Name: "legacy", Address: "10.0.0.9", User: "root", Port: 22, Facts: map[string]string{"role": "database"}}},
-	}
-
-	changed, err := cp.reconcileManifest(org, manifest)
-	if err != nil || !changed {
-		t.Fatalf("reconcile create: changed=%v err=%v", changed, err)
-	}
-
-	reactors, _ := queries.ListReactors(db, org)
-	orchestrations, _ := queries.ListOrchestrations(db, org)
-	schedules, _ := queries.ListSchedules(db, org)
-	sshHosts, _ := queries.ListSSHHosts(db, org)
-	if len(reactors) != 1 || len(orchestrations) != 1 || len(schedules) != 2 || len(sshHosts) != 1 {
-		t.Fatalf("counts: %d reactors, %d orchestrations, %d schedules, %d ssh hosts", len(reactors), len(orchestrations), len(schedules), len(sshHosts))
-	}
-
-	// The weekly schedule's orchestration name resolved to the live id.
-	var orchestrationSchedule types.Schedule
-	for _, schedule := range schedules {
-		if schedule.Name == "weekly" {
-			orchestrationSchedule = schedule
-		}
-	}
-	if orchestrationSchedule.Target.OrchestrationId != orchestrations[0].Id.String() {
-		t.Errorf("weekly schedule did not resolve the orchestration id: %q vs %q", orchestrationSchedule.Target.OrchestrationId, orchestrations[0].Id)
-	}
-
-	// Reconciling the identical manifest changes nothing.
-	if changed, err := cp.reconcileManifest(org, manifest); err != nil || changed {
-		t.Fatalf("identical reconcile: changed=%v err=%v", changed, err)
-	}
-
-	// Empty manifest wipes them all.
-	if changed, err := cp.reconcileManifest(org, config.Manifest{}); err != nil || !changed {
-		t.Fatalf("wipe reconcile: changed=%v err=%v", changed, err)
-	}
-	reactors, _ = queries.ListReactors(db, org)
-	sshHosts, _ = queries.ListSSHHosts(db, org)
-	if len(reactors) != 0 || len(sshHosts) != 0 {
-		t.Fatalf("wipe left %d reactors, %d ssh hosts", len(reactors), len(sshHosts))
-	}
 }
 
 // TestOrgKeypairRoundTrip generates an org keypair, seals a secret to its

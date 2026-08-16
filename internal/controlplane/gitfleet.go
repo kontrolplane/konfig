@@ -1,0 +1,63 @@
+package controlplane
+
+import (
+	"log/slog"
+
+	"github.com/google/uuid"
+
+	"github.com/kontrolplane/konfig/pkg/types"
+)
+
+// The controlplane's side of gitsync.Fleet: what a sync hands back once it has
+// changed an organisation's configuration.
+//
+// These four methods are deliberately the whole surface. A sync knows how to
+// clone a repository and reconcile an organisation against it; it must not also
+// know how state is dispatched, how events reach the bus, or what the drift
+// sweep caches. Keeping that behind an interface is what stops "reconcile the
+// config" and "roll it out" from growing back into one thing.
+
+// ConvergeOrganisation dispatches a partial converge to every online agent in
+// the organisation. Partial dispatch diffs against the last dispatched state, so
+// agents whose effective state did not change receive nothing.
+func (cp *Controlplane) ConvergeOrganisation(organisationId uuid.UUID) {
+
+	agents, err := cp.storage.ListAgents()
+	if err != nil {
+		slog.Error("listing agents for converge on sync failed", slog.Any("error", err))
+		return
+	}
+
+	for _, agent := range agents {
+		if agent.OrganisationId != organisationId || agent.Status != types.AgentStatusOnline {
+			continue
+		}
+		cp.converge(agent.Id, dispatchPartial)
+	}
+
+	// The agentless half. An ssh_host is declared by the same profiles and
+	// targeted by the same selectors as an agent, so a sync that changed its
+	// configuration has to reach it too - before this, a merged pull request
+	// converged the agents within seconds and left the inventory hosts on their
+	// previous state until somebody ran a converge by hand. In the background,
+	// because an ssh converge dials, gathers facts and runs a remote applier, and
+	// the sync that triggered it should not wait on the whole inventory.
+	go cp.convergeOrganisationSSH(organisationId)
+}
+
+// EmitEvent publishes a fleet event. Exported for gitsync.Fleet; emitEvent is
+// the same thing for callers inside this package.
+func (cp *Controlplane) EmitEvent(category, name, agentId string, organisationId uuid.UUID, data map[string]interface{}) {
+	cp.emitEvent(category, name, agentId, organisationId, data)
+}
+
+// InvalidateConfigCache drops the drift sweep's cached profiles and values,
+// which a reconcile has just made stale.
+func (cp *Controlplane) InvalidateConfigCache() {
+	cp.invalidateConfigCache()
+}
+
+// ObserveSync records one sync's outcome for /metrics.
+func (cp *Controlplane) ObserveSync(err error) {
+	cp.metrics.observeGitSync(err)
+}

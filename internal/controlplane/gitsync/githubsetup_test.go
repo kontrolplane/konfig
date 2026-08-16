@@ -1,4 +1,4 @@
-package controlplane
+package gitsync
 
 import (
 	"net/http"
@@ -20,7 +20,7 @@ func TestGithubAppSetupRequiresItsOwnState(t *testing.T) {
 
 	// authDB nil keeps the manager gate open (memory mode), so what is under test
 	// here is the nonce on its own.
-	cp := NewControlplane(nil, nil)
+	sy, _ := testSyncer(nil)
 
 	cases := []struct {
 		name    string
@@ -42,7 +42,7 @@ func TestGithubAppSetupRequiresItsOwnState(t *testing.T) {
 			}
 			recorder := httptest.NewRecorder()
 
-			cp.githubAppSetup(recorder, request)
+			sy.GithubAppSetupHandler(recorder, request)
 
 			location := recorder.Header().Get("Location")
 			rejected := strings.Contains(location, "error=")
@@ -68,13 +68,13 @@ func TestGithubAppSetupRequiresItsOwnState(t *testing.T) {
 // URL for the callback to have anything to compare against.
 func TestGithubAppInstallSetsState(t *testing.T) {
 
-	cp := NewControlplane(nil, nil)
-	if !cp.githubApp.Configured() {
+	sy, _ := testSyncer(nil)
+	if !sy.app.Configured() {
 		t.Skip("no github app configured in this build's defaults")
 	}
 
 	recorder := httptest.NewRecorder()
-	cp.githubAppInstall(recorder, httptest.NewRequest(http.MethodGet, "/git-source/github/install", nil))
+	sy.GithubAppInstallHandler(recorder, httptest.NewRequest(http.MethodGet, "/git-source/github/install", nil))
 
 	var state string
 	for _, cookie := range recorder.Result().Cookies() {
