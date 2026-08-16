@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"text/template"
 	"time"
 
 	"github.com/kontrolplane/konfig/internal/controlplane/audit"
@@ -21,6 +20,7 @@ import (
 	"github.com/kontrolplane/konfig/internal/controlplane/gitsync"
 	"github.com/kontrolplane/konfig/internal/controlplane/orgsecrets"
 	"github.com/kontrolplane/konfig/internal/controlplane/reactor"
+	"github.com/kontrolplane/konfig/internal/controlplane/render"
 	"github.com/kontrolplane/konfig/internal/controlplane/sshfleet"
 	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/config"
@@ -79,10 +79,11 @@ type Controlplane struct {
 	agentCount   map[string]int
 	agentCountAt time.Time
 
-	// configCache holds the current drift sweep's per-organisation profiles and
-	// values, or nil outside a sweep. Invalidated by any config write.
-	cacheMu     sync.RWMutex
-	configCache *configCache
+	// render works out what a host should be running, and owns the sweep cache
+	// that keeps a thousand agents in one organisation from each re-reading its
+	// configuration. Never nil; without a database it renders only manually
+	// pushed state.
+	render *render.Renderer
 
 	// cancelled marks batched jobs that should stop before their next wave.
 	cancelMu  sync.RWMutex
@@ -197,6 +198,9 @@ func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *
 		// Replaced by EnableAuthentication once the configuration is read; a
 		// Runner with no identity matches no hosts, so this is never nil.
 		ssh: sshfleet.New(nil, nil, store, sshexec.Config{}, ""),
+		// Replaced by EnableAuthentication once a database exists. Until then it
+		// renders manual state only, which is what it should do.
+		render: render.New(nil, store, nil),
 		// Replaced by EnableAuthentication once the configuration is read; an
 		// unconfigured app is the correct state for a controlplane that has none.
 		githubApp: githubapp.New("", ""),
@@ -313,6 +317,7 @@ func (cp *Controlplane) EnableAuthentication(db *sql.DB, cfg variables.ServerSer
 	cp.reactors = reactor.NewEngine(db, cp.auditor(), cp)
 	cp.secrets = orgsecrets.New(db, cp.auditor(), cp.masterKey)
 	cp.ssh = sshfleet.New(db, cp, cp.storage, cp.sshConfig, cp.applierBinaryPath)
+	cp.render = render.New(db, cp.storage, &cp.secrets)
 
 	// Seed the partial-converge baseline from the last dispatch persisted before
 	// the restart, so the next config-change converge sends only what changed
@@ -888,244 +893,9 @@ func (cp *Controlplane) convergeForJob(agentId string, mode dispatchMode, jobId 
 		return
 	}
 
-	state := cp.computeDesiredState(agent)
+	state := cp.render.DesiredState(agent)
 
 	cp.dispatchDesiredState(agentId, state, mode, jobId)
-}
-
-// stateSource is one layer of an agent's effective desired state, tagged with
-// the origin (manual apply / profile / module) that produced it. Layers are
-// ordered lowest priority first.
-type stateSource struct {
-	source types.ResourceSource
-	state  types.DesiredState
-}
-
-// orderedStates returns the layers that make up an agent's effective desired
-// state, lowest priority first: matching profiles (and the modules they
-// include) followed by the per-agent manual apply, which therefore wins a
-// conflict. Both computeDesiredState and the state API derive from this so the
-// merged state and its per-resource attribution never drift apart.
-func (cp *Controlplane) orderedStates(agent *types.Agent, reveal bool) []stateSource {
-
-	ordered := []stateSource{}
-
-	if cp.authDB != nil && agent.OrganisationId != uuid.Nil {
-		ordered = append(ordered, cp.matchedProfileStates(agent, reveal)...)
-	}
-
-	manual, err := cp.storage.GetDesiredState(agent.Id)
-	if err != nil {
-		slog.Error("failed to load manual desired state for agent", slog.String("agent_id", agent.Id), slog.Any("error", err))
-	} else {
-		ordered = append(ordered, stateSource{source: types.ResourceSource{Origin: "manual"}, state: manual})
-	}
-
-	return ordered
-}
-
-// mergeStates flattens ordered layers into the effective desired state.
-func mergeStates(sources []stateSource) types.DesiredState {
-	states := make([]types.DesiredState, len(sources))
-	for i, source := range sources {
-		states[i] = source.state
-	}
-	return targeting.Merge(states)
-}
-
-// stateProvenance maps each resource id to the layer that last set it: the same
-// last-wins rule targeting.Merge applies, so the attribution shown in the UI
-// matches what actually converges.
-func stateProvenance(sources []stateSource) map[string]types.ResourceSource {
-	provenance := map[string]types.ResourceSource{}
-	for _, source := range sources {
-		for _, id := range source.state.ResourceIds() {
-			provenance[id] = source.source
-		}
-	}
-	return provenance
-}
-
-// computeDesiredState is the effective desired state for an agent: every
-// organisation profile whose selector matches the agent's facts (rendered with
-// those facts), merged in priority order, with the per-agent manual apply
-// layered last so it wins a conflict.
-func (cp *Controlplane) computeDesiredState(agent *types.Agent) types.DesiredState {
-	return cp.computeDesiredStateMode(agent, true)
-}
-
-// computeDesiredStateMode computes an agent's effective state, revealing (dispatch)
-// or leaving sealed (display) its secret values. computeDesiredState is the
-// reveal=true dispatch path; the state API uses reveal=false.
-func (cp *Controlplane) computeDesiredStateMode(agent *types.Agent, reveal bool) types.DesiredState {
-	return mergeStates(cp.orderedStates(agent, reveal))
-}
-
-// matchedProfileStates renders each matching profile's document (and its
-// included modules) into desired-state layers, in the organisation's priority
-// order, each tagged with its source.
-func (cp *Controlplane) matchedProfileStates(agent *types.Agent, reveal bool) []stateSource {
-
-	profiles, err := cp.cachedProfiles(agent.OrganisationId)
-	if err != nil {
-		slog.Error("failed to load profiles for agent", slog.String("agent_id", agent.Id), slog.Any("error", err))
-		return nil
-	}
-
-	return profileStates(agent, profiles, cp.templateVars(agent, reveal), func(name string) (types.Module, error) {
-		return queries.GetModuleByName(cp.authDB, agent.OrganisationId, name)
-	})
-}
-
-// profileStates is the render itself, with its inputs passed in rather than
-// fetched: which profiles, what variables, and how to resolve a module by name.
-//
-// Extracted so a **plan** can render an agent's would-be state from a manifest
-// at some ref using this exact code, rather than a second implementation that
-// would drift from the real converge - the same reason the console's selector
-// mirror is pinned to `pkg/targeting` by a shared fixture. The controlplane's
-// own path passes the database; a plan passes a parsed manifest.
-func profileStates(
-	agent *types.Agent,
-	profiles []types.Profile,
-	vars map[string]any,
-	moduleByName func(string) (types.Module, error),
-) []stateSource {
-
-	sources := []stateSource{}
-	for _, profile := range profiles {
-		if !targeting.Matches(agent.Facts, profile.Selector) {
-			continue
-		}
-
-		// Included modules are expanded first; the profile's own document is
-		// applied last so it can override what a module produced.
-		for _, include := range profile.Includes {
-			state, moduleId, err := renderInclude(include, vars, moduleByName)
-			if err != nil {
-				slog.Error("profile include failed for agent", slog.Any("profile_id", profile.Id), slog.String("module", include.Module), slog.String("agent_id", agent.Id), slog.Any("error", err))
-				continue
-			}
-			sources = append(sources, stateSource{
-				source: types.ResourceSource{
-					Origin:      "module",
-					ProfileId:   profile.Id.String(),
-					ProfileName: profile.Name,
-					ModuleId:    moduleId,
-					ModuleName:  include.Module,
-				},
-				state: state,
-			})
-		}
-
-		state, err := config.Parse([]byte(profile.Document), vars)
-		if err != nil {
-			slog.Error("profile failed to render for agent", slog.Any("profile_id", profile.Id), slog.String("agent_id", agent.Id), slog.Any("error", err))
-			continue
-		}
-		sources = append(sources, stateSource{
-			source: types.ResourceSource{
-				Origin:      "profile",
-				ProfileId:   profile.Id.String(),
-				ProfileName: profile.Name,
-			},
-			state: state,
-		})
-	}
-
-	return sources
-}
-
-// renderInclude resolves a module by name and renders it with the agent's
-// template context plus a `params` map of the include's arguments (module
-// defaults filled in where the include omits them).
-// The resolved module's id is returned alongside the state so the caller can
-// attribute the produced resources back to the module.
-func renderInclude(
-	include types.Include,
-	baseVars map[string]any,
-	moduleByName func(string) (types.Module, error),
-) (types.DesiredState, string, error) {
-
-	module, err := moduleByName(include.Module)
-	if err != nil {
-		return types.DesiredState{}, "", err
-	}
-
-	params := map[string]string{}
-	for _, parameter := range module.Parameters {
-		params[parameter.Name] = parameter.Value()
-	}
-	for key, value := range include.Args {
-		params[key] = value
-	}
-
-	vars := map[string]any{}
-	for key, value := range baseVars {
-		vars[key] = value
-	}
-	vars["params"] = params
-
-	state, err := config.Parse([]byte(module.Document), vars)
-	return state, module.Id.String(), err
-}
-
-// templateVars is the variable context for an agent's HCL documents: its facts plus its id
-// and name, and the merged `value` data targeted at it.
-func (cp *Controlplane) templateVars(agent *types.Agent, reveal bool) map[string]any {
-
-	vars := map[string]any{
-		"agent_id": agent.Id,
-		"name":     agent.Name,
-	}
-
-	for key, value := range agent.Facts {
-		vars[key] = value
-	}
-
-	vars["value"] = cp.valueFor(agent, reveal)
-
-	return vars
-}
-
-// valueFor merges the data of every value whose selector matches the agent,
-// lowest priority first so higher priority wins a key conflict. Secret markers,
-// a sealed ENC[...] value or an env://NAME / file://PATH reference, are resolved
-// only when reveal is true (the dispatch path); on the display path they are
-// left as their marker, so the API never renders a secret's plaintext into a
-// returned document.
-func (cp *Controlplane) valueFor(agent *types.Agent, reveal bool) map[string]string {
-
-	merged := map[string]string{}
-
-	if cp.authDB == nil || agent.OrganisationId == uuid.Nil {
-		return merged
-	}
-
-	values, err := cp.cachedValues(agent.OrganisationId)
-	if err != nil {
-		slog.Error("failed to load values for agent", slog.String("agent_id", agent.Id), slog.Any("error", err))
-		return merged
-	}
-
-	hasSecret := false
-	for _, value := range values {
-		if !targeting.Matches(agent.Facts, value.Selector) {
-			continue
-		}
-		for key, item := range value.Data {
-			merged[key] = item
-			if orgsecrets.IsMarker(item) {
-				hasSecret = true
-			}
-		}
-	}
-
-	if reveal && hasSecret {
-		cp.secrets.Reveal(agent, merged)
-	}
-
-	return merged
 }
 
 // dispatchDesiredState sends an agent's desired state as a single state run, so
@@ -1269,9 +1039,9 @@ func (cp *Controlplane) resolveFileSources(agentId string, state *types.DesiredS
 		// the store hash.
 		if file.Render {
 			if vars == nil {
-				vars = cp.templateVars(agent, true)
+				vars = cp.render.Vars(agent, true)
 			}
-			rendered, err := renderFileTemplate(artifact.Content, vars)
+			rendered, err := render.FileTemplate(artifact.Content, vars)
 			if err != nil {
 				slog.Error("rendering file template failed, dropping", slog.String("file", file.Name), slog.String("source", file.Source), slog.Any("error", err))
 				continue
@@ -1291,22 +1061,6 @@ func (cp *Controlplane) resolveFileSources(agentId string, state *types.DesiredS
 	}
 
 	state.Files = resolved
-}
-
-// renderFileTemplate renders a store artifact as a Go text/template with the
-// agent's variables (facts, agent_id/name, and value). missingkey=error fails
-// closed on any unknown key, so a typo never writes a file with a blank where a
-// real value belongs, matching the ${...} interpolation rule for inline content.
-func renderFileTemplate(content []byte, vars map[string]any) (string, error) {
-	tmpl, err := template.New("file").Option("missingkey=error").Parse(string(content))
-	if err != nil {
-		return "", err
-	}
-	var out strings.Builder
-	if err := tmpl.Execute(&out, vars); err != nil {
-		return "", err
-	}
-	return out.String(), nil
 }
 
 // handleArtifactRequest resolves an agent's artifact fetch (over NATS
@@ -1504,7 +1258,7 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 	// The template context is the agent's own facts, overlaid with any
 	// operator-supplied vars passed as a JSON object in the ?vars= query
 	// parameter (value-style); operator vars win on a name clash.
-	templateVars := cp.templateVars(agent, true)
+	templateVars := cp.render.Vars(agent, true)
 
 	operatorVars, err := parseOperatorVars(r.URL.Query().Get("vars"))
 	if err != nil {
@@ -1640,8 +1394,8 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 	// the per-agent override, not just the manually-applied layer. Deriving the
 	// merged state and its attribution from the same layers keeps them in sync.
 	// reveal=false: the API returns sealed ENC[...] markers, never plaintext.
-	sources := cp.orderedStates(agent, false)
-	state := mergeStates(sources)
+	sources := cp.render.Ordered(agent, false)
+	state := render.Merge(sources)
 
 	// The client expects arrays, so serialise empty (nil) resource lists as [].
 	if state.Files == nil {
@@ -1687,7 +1441,7 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 		state.Blocks = []types.BlockInFile{}
 	}
 
-	provenance := stateProvenance(sources)
+	provenance := render.Provenance(sources)
 
 	// Join in the outcome of the last converge, per resource, so the UI can show
 	// what actually applied and what did not, not just what should be.
@@ -1957,7 +1711,7 @@ func (cp *Controlplane) testAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state := cp.computeDesiredState(agent)
+	state := cp.render.DesiredState(agent)
 
 	task, err := cp.dispatchStateRun(agentId, "", state, true, false)
 	if err != nil {
@@ -1983,7 +1737,7 @@ func (cp *Controlplane) getAgentProfiles(w http.ResponseWriter, r *http.Request)
 	}
 
 	if cp.authDB != nil && agent.OrganisationId != uuid.Nil {
-		profiles, err := cp.cachedProfiles(agent.OrganisationId)
+		profiles, err := cp.render.Profiles(agent.OrganisationId)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -2118,7 +1872,7 @@ func (cp *Controlplane) testProfile(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		state := cp.computeDesiredState(agent)
+		state := cp.render.DesiredState(agent)
 
 		task, err := cp.dispatchStateRun(agent.Id, "", state, true, false)
 		if err != nil {
@@ -2408,7 +2162,7 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 
 	dispatch := func(agent *types.Agent) (string, error) {
 		if converge {
-			task, err := cp.dispatchStateRun(agent.Id, job.Id, cp.computeDesiredState(agent), false, false)
+			task, err := cp.dispatchStateRun(agent.Id, job.Id, cp.render.DesiredState(agent), false, false)
 			if err != nil {
 				return "", err
 			}

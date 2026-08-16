@@ -9,6 +9,8 @@ import (
 
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/types"
+
+	"github.com/kontrolplane/konfig/internal/controlplane/render"
 )
 
 // Planning a ref that is already live reports nothing. The render being shared
@@ -26,7 +28,7 @@ func TestPlanningTheLiveRefIsEmpty(t *testing.T) {
 
 	// Dispatch exactly what the manifest renders, which is what a converge of
 	// this ref would have sent.
-	live := mergeStates(profileStates(agent, manifest.Profiles, cp.planVars(agent, manifest.Values), moduleLookup(manifest)))
+	live := render.Merge(render.ProfileStates(agent, manifest.Profiles, cp.planVars(agent, manifest.Values), moduleLookup(manifest)))
 	cp.lastDispatched[agent.Id] = live
 
 	planned := cp.planForAgent(agent, manifest)
@@ -55,7 +57,7 @@ func TestPlanReportsAddedChangedAndRemoved(t *testing.T) {
 	// The baseline: the same state, minus the package (so the ref adds it), with
 	// a different file body (so the ref changes it), plus a service the ref no
 	// longer declares (so the ref removes it).
-	baseline := mergeStates(profileStates(agent, manifest.Profiles, cp.planVars(agent, manifest.Values), moduleLookup(manifest)))
+	baseline := render.Merge(render.ProfileStates(agent, manifest.Profiles, cp.planVars(agent, manifest.Values), moduleLookup(manifest)))
 	baseline.Packages = nil
 	if len(baseline.Files) == 0 {
 		t.Fatal("fixture rendered no files")
@@ -134,7 +136,7 @@ func TestASecretDoesNotProduceAPhantomChange(t *testing.T) {
 	t.Setenv("PLAN_TEST_SECRET", "hunter2")
 
 	cp := &Controlplane{lastDispatched: map[string]types.DesiredState{}}
-	dispatched := mergeStates(profileStates(agent, manifest.Profiles, cp.planVars(agent, manifest.Values), moduleLookup(manifest)))
+	dispatched := render.Merge(render.ProfileStates(agent, manifest.Profiles, cp.planVars(agent, manifest.Values), moduleLookup(manifest)))
 	if len(dispatched.Files) == 0 || !strings.Contains(dispatched.Files[0].Content, "hunter2") {
 		t.Fatalf("the fixture did not resolve the secret, so it proves nothing: %+v", dispatched.Files)
 	}

@@ -18,7 +18,7 @@ import (
 // facts merged with what it reported - which is exactly what makes the same
 // selectors apply to it.
 func (cp *Controlplane) DesiredState(target *types.Agent) types.DesiredState {
-	return cp.computeDesiredState(target)
+	return cp.render.DesiredState(target)
 }
 
 // Scrub removes any secret revealed to this target from text before it is

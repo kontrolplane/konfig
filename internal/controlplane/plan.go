@@ -17,6 +17,7 @@ import (
 	"github.com/kontrolplane/konfig/internal/controlplane/githubapp"
 	"github.com/kontrolplane/konfig/internal/controlplane/gitsync"
 	"github.com/kontrolplane/konfig/internal/controlplane/orgsecrets"
+	"github.com/kontrolplane/konfig/internal/controlplane/render"
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/handlers"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
@@ -164,7 +165,7 @@ func (cp *Controlplane) planForAgent(agent *types.Agent, manifest config.Manifes
 	}
 
 	vars := cp.planVars(agent, manifest.Values)
-	sources := profileStates(agent, manifest.Profiles, vars, func(name string) (types.Module, error) {
+	sources := render.ProfileStates(agent, manifest.Profiles, vars, func(name string) (types.Module, error) {
 		module, ok := modules[name]
 		if !ok {
 			return types.Module{}, fmt.Errorf("the ref declares no module %q", name)
@@ -175,7 +176,7 @@ func (cp *Controlplane) planForAgent(agent *types.Agent, manifest config.Manifes
 	// A manual per-agent apply is not part of a ref, so it is deliberately left
 	// out: a plan answers "what would this commit change", and an operator's
 	// override is not in the commit.
-	next := mergeStates(sources)
+	next := render.Merge(sources)
 
 	current, known := cp.getLastDispatched(agent.Id)
 	if !known {

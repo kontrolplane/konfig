@@ -5,6 +5,8 @@ import (
 
 	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
+
+	"github.com/kontrolplane/konfig/internal/controlplane/render"
 )
 
 // Without auth mode the file store is unavailable, so sourced files are dropped
@@ -50,7 +52,7 @@ func TestRenderFileTemplate(t *testing.T) {
 		"value":    map[string]string{"env": "prod"},
 	}
 
-	got, err := renderFileTemplate([]byte("host {{ .hostname }} env {{ .value.env }}"), vars)
+	got, err := render.FileTemplate([]byte("host {{ .hostname }} env {{ .value.env }}"), vars)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -58,11 +60,11 @@ func TestRenderFileTemplate(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 
-	if plain, err := renderFileTemplate([]byte("no placeholders here"), vars); err != nil || plain != "no placeholders here" {
+	if plain, err := render.FileTemplate([]byte("no placeholders here"), vars); err != nil || plain != "no placeholders here" {
 		t.Errorf("plain content should pass through verbatim, got %q err %v", plain, err)
 	}
 
-	if _, err := renderFileTemplate([]byte("{{ .missing }}"), vars); err == nil {
+	if _, err := render.FileTemplate([]byte("{{ .missing }}"), vars); err == nil {
 		t.Error("an unknown key should fail closed, got no error")
 	}
 }

@@ -54,7 +54,7 @@ func (cp *Controlplane) EmitEvent(category, name, agentId string, organisationId
 // InvalidateConfigCache drops the drift sweep's cached profiles and values,
 // which a reconcile has just made stale.
 func (cp *Controlplane) InvalidateConfigCache() {
-	cp.invalidateConfigCache()
+	cp.render.Invalidate()
 }
 
 // ObserveSync records one sync's outcome for /metrics.

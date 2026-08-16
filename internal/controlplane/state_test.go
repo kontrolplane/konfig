@@ -9,6 +9,8 @@ import (
 
 	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
+
+	"github.com/kontrolplane/konfig/internal/controlplane/render"
 )
 
 // stateProvenance must attribute each resource to the LAST layer that set it,
@@ -16,20 +18,20 @@ import (
 // source that actually converges.
 func TestStateProvenance(t *testing.T) {
 
-	sources := []stateSource{
-		{source: types.ResourceSource{Origin: "module", ProfileName: "web", ModuleName: "base"}, state: types.DesiredState{
+	sources := []render.Source{
+		{Origin: types.ResourceSource{Origin: "module", ProfileName: "web", ModuleName: "base"}, State: types.DesiredState{
 			Packages: []types.Package{{Name: "nginx", Ensure: "present"}},
 		}},
-		{source: types.ResourceSource{Origin: "profile", ProfileName: "web"}, state: types.DesiredState{
+		{Origin: types.ResourceSource{Origin: "profile", ProfileName: "web"}, State: types.DesiredState{
 			Packages: []types.Package{{Name: "nginx", Ensure: "present"}}, // overrides the module
 			Files:    []types.File{{Name: "conf", Path: "/etc/nginx.conf"}},
 		}},
-		{source: types.ResourceSource{Origin: "manual"}, state: types.DesiredState{
+		{Origin: types.ResourceSource{Origin: "manual"}, State: types.DesiredState{
 			Commands: []types.Command{{Name: "reload", Run: "nginx -s reload"}},
 		}},
 	}
 
-	got := stateProvenance(sources)
+	got := render.Provenance(sources)
 
 	want := map[string]string{
 		"package.nginx":  "profile", // last layer with nginx wins
@@ -51,18 +53,18 @@ func TestStateProvenance(t *testing.T) {
 // resource must have an attribution and vice versa.
 func TestMergeAndProvenanceAgree(t *testing.T) {
 
-	sources := []stateSource{
-		{source: types.ResourceSource{Origin: "profile", ProfileName: "web"}, state: types.DesiredState{
+	sources := []render.Source{
+		{Origin: types.ResourceSource{Origin: "profile", ProfileName: "web"}, State: types.DesiredState{
 			Packages: []types.Package{{Name: "nginx"}},
 			Services: []types.Service{{Name: "nginx"}},
 		}},
-		{source: types.ResourceSource{Origin: "manual"}, state: types.DesiredState{
+		{Origin: types.ResourceSource{Origin: "manual"}, State: types.DesiredState{
 			Files: []types.File{{Name: "motd", Path: "/etc/motd"}},
 		}},
 	}
 
-	merged := mergeStates(sources)
-	provenance := stateProvenance(sources)
+	merged := render.Merge(sources)
+	provenance := render.Provenance(sources)
 
 	for _, id := range merged.ResourceIds() {
 		if _, ok := provenance[id]; !ok {
