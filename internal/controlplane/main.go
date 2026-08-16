@@ -20,6 +20,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/kontrolplane/konfig/internal/controlplane/audit"
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/handlers"
 	"github.com/kontrolplane/konfig/pkg/messagebus"
@@ -221,6 +222,16 @@ func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *
 // empty token disables the check (development default).
 func (cp *Controlplane) SetAgentToken(token string) {
 	cp.agentToken = token
+}
+
+// auditor is the audit recorder for this controlplane's database. It is derived
+// from authDB on each call rather than held as a field, so authDB stays the one
+// thing that decides whether auditing is on: a second field would be one more
+// thing every construction site had to remember to set, and forgetting it would
+// disable the audit log silently rather than loudly. Recorder is a value wrapping
+// one pointer, so deriving it costs nothing.
+func (cp *Controlplane) auditor() audit.Recorder {
+	return audit.NewRecorder(cp.authDB)
 }
 
 // jobForTrigger records a one-agent job for automated work, returning its id (or
@@ -781,7 +792,7 @@ func (cp *Controlplane) fireReactor(reactor types.Reactor, event *types.Event) {
 		// it is the work most worth attributing: an incident review asks what
 		// converged this host at 03:00, and the answer is a rule and the event
 		// that tripped it, not a person.
-		cp.auditMachine(reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
+		cp.auditor().Machine(reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
 			types.AuditAgentConverge, event.AgentId,
 			map[string]interface{}{"category": event.Category, "event": event.Name})
 		// A reactor's work gets a job of its own, so an automated fleet action is
@@ -803,8 +814,8 @@ func (cp *Controlplane) fireReactor(reactor types.Reactor, event *types.Event) {
 		}
 		slog.Info("reactor running function", slog.String("reactor", reactor.Name), slog.String("function", reactor.Function), slog.String("agent_id", event.AgentId))
 		// The function, never its args: a reactor's args can carry a command line.
-		cp.auditMachine(reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
-			auditActionFor(reactor.Function), event.AgentId,
+		cp.auditor().Machine(reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
+			audit.ActionFor(reactor.Function), event.AgentId,
 			map[string]interface{}{"function": reactor.Function, "category": event.Category, "event": event.Name})
 		jobId := cp.jobForTrigger(reactor.OrganisationId, reactor.Function, "reactor "+reactor.Name, event.AgentId)
 		if _, err := cp.dispatchTask(event.AgentId, jobId, taskType, payload); err != nil {
@@ -1390,7 +1401,7 @@ func (cp *Controlplane) revealSecrets(agent *types.Agent, merged map[string]stri
 			// each would bury the log the item above kept deliberately narrow,
 			// and the request that caused a dispatch is already audited as
 			// agent.apply, agent.converge or run.command.
-			cp.audit(queries.RecordAuditParams{
+			cp.auditor().Record(queries.RecordAuditParams{
 				OrganisationId: agent.OrganisationId,
 				ActorKind:      types.ActorSystem,
 				ActorLabel:     "state dispatch",
@@ -1798,7 +1809,7 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	agentId := vars["id"]
 
-	if !cp.requireManager(w, r, types.AuditAgentApply, agentId) {
+	if !cp.auditor().RequireManager(w, r, types.AuditAgentApply, agentId) {
 		return
 	}
 
@@ -1845,7 +1856,7 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 	// An apply is config arriving outside the git path, so it is exactly the kind
 	// of out-of-band change an operator later needs to account for. The document
 	// itself is not stored - it can carry a rendered secret - only its shape.
-	cp.auditRequest(r, types.AuditAgentApply, agentId, types.AuditSuccess,
+	cp.auditor().Request(r, types.AuditAgentApply, agentId, types.AuditSuccess,
 		map[string]interface{}{"bytes": len(document), "tasks": len(tasks)})
 
 	handlers.JSON(w, http.StatusOK, tasks)
@@ -1886,7 +1897,7 @@ func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	agentId := vars["id"]
 
-	if !cp.requireManager(w, r, types.AuditAgentDelete, agentId) {
+	if !cp.auditor().RequireManager(w, r, types.AuditAgentDelete, agentId) {
 		return
 	}
 
@@ -1898,7 +1909,7 @@ func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 
 	err := cp.storage.DeleteAgent(agentId)
 	if err != nil {
-		cp.auditRequest(r, types.AuditAgentDelete, agentId, types.AuditFailure,
+		cp.auditor().Request(r, types.AuditAgentDelete, agentId, types.AuditFailure,
 			map[string]interface{}{"error": err.Error()})
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1906,7 +1917,7 @@ func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 
 	cp.forgetLastDispatched(agentId)
 	cp.emitEvent("agent", "deregistered", agentId, orgId, nil)
-	cp.auditRequest(r, types.AuditAgentDelete, agentId, types.AuditSuccess, nil)
+	cp.auditor().Request(r, types.AuditAgentDelete, agentId, types.AuditSuccess, nil)
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -2357,7 +2368,7 @@ func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) 
 	// the profile matches, so it is a fleet-wide change and a manager's to make.
 	// A `member` could previously converge a whole tier while being refused a
 	// file-store upload.
-	if !cp.requireManager(w, r, types.AuditProfileConverge, profileId.String()) {
+	if !cp.auditor().RequireManager(w, r, types.AuditProfileConverge, profileId.String()) {
 		return
 	}
 
@@ -2391,7 +2402,7 @@ func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) 
 		converged++
 	}
 
-	cp.auditRequest(r, types.AuditProfileConverge, profile.Name, types.AuditSuccess,
+	cp.auditor().Request(r, types.AuditProfileConverge, profile.Name, types.AuditSuccess,
 		map[string]interface{}{"profile_id": profileId.String(), "converged": converged})
 
 	handlers.JSON(w, http.StatusOK, map[string]int{"converged": converged})
@@ -2972,7 +2983,7 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 
 	// Authorised before the body is read: a member's fleet-wide command is
 	// rejected without konfig parsing what they asked for.
-	if !cp.requireManager(w, r, types.AuditRunFunction, "fleet") {
+	if !cp.auditor().RequireManager(w, r, types.AuditRunFunction, "fleet") {
 		return
 	}
 
@@ -3002,7 +3013,7 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// A rejected fan-out is worth recording too: an attempt to run something
 		// against the fleet is the interesting event, not only a successful one.
-		cp.auditRequest(r, auditActionFor(request.Function), selectorSummary(request.Selector),
+		cp.auditor().Request(r, audit.ActionFor(request.Function), audit.SelectorSummary(request.Selector),
 			types.AuditFailure, map[string]interface{}{"function": request.Function, "error": err.Error()})
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -3017,7 +3028,7 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 	// still leaves a record that it was asked for. The arguments are deliberately
 	// not stored: a command line can carry a secret, and the log is readable by
 	// anyone who can read the organisation.
-	cp.auditRequest(r, auditActionFor(request.Function), selectorSummary(request.Selector),
+	cp.auditor().Request(r, audit.ActionFor(request.Function), audit.SelectorSummary(request.Selector),
 		types.AuditSuccess, map[string]interface{}{
 			"function": request.Function,
 			"job_id":   job.Id,
@@ -3171,7 +3182,7 @@ func (cp *Controlplane) rerunJob(w http.ResponseWriter, r *http.Request) {
 
 	jobId := mux.Vars(r)["id"]
 
-	if !cp.requireManager(w, r, types.AuditRunFunction, jobId) {
+	if !cp.auditor().RequireManager(w, r, types.AuditRunFunction, jobId) {
 		return
 	}
 
@@ -3213,7 +3224,7 @@ func (cp *Controlplane) rerunJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cp.auditRequest(r, auditActionFor(job.Function), "rerun "+jobId, types.AuditSuccess,
+	cp.auditor().Request(r, audit.ActionFor(job.Function), "rerun "+jobId, types.AuditSuccess,
 		map[string]interface{}{"job_id": rerun.Id, "agents": len(failed)})
 
 	if batchSize == 0 {
@@ -3240,7 +3251,7 @@ func (cp *Controlplane) cancelJobHandler(w http.ResponseWriter, r *http.Request)
 
 	jobId := mux.Vars(r)["id"]
 
-	if !cp.requireManager(w, r, types.AuditRunFunction, jobId) {
+	if !cp.auditor().RequireManager(w, r, types.AuditRunFunction, jobId) {
 		return
 	}
 
@@ -3262,7 +3273,7 @@ func (cp *Controlplane) cancelJobHandler(w http.ResponseWriter, r *http.Request)
 		dispatched = len(report.Agents)
 	}
 
-	cp.auditRequest(r, types.AuditRunFunction, jobId, types.AuditSuccess,
+	cp.auditor().Request(r, types.AuditRunFunction, jobId, types.AuditSuccess,
 		map[string]interface{}{"cancelled": true, "already_dispatched": dispatched})
 
 	handlers.JSON(w, http.StatusOK, map[string]interface{}{

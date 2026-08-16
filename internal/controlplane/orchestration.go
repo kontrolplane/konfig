@@ -33,7 +33,7 @@ func (cp *Controlplane) runOrchestration(w http.ResponseWriter, r *http.Request)
 
 	// An orchestration fans arbitrary functions across tiers of the fleet, so it
 	// is a manager's to trigger like the other three write paths.
-	if !cp.requireManager(w, r, types.AuditOrchestrateRun, id.String()) {
+	if !cp.auditor().RequireManager(w, r, types.AuditOrchestrateRun, id.String()) {
 		return
 	}
 
@@ -45,7 +45,7 @@ func (cp *Controlplane) runOrchestration(w http.ResponseWriter, r *http.Request)
 
 	run, err := cp.startOrchestrationRun(organisationId, orchestration)
 	if err != nil {
-		cp.auditRequest(r, types.AuditOrchestrateRun, orchestration.Name, types.AuditFailure,
+		cp.auditor().Request(r, types.AuditOrchestrateRun, orchestration.Name, types.AuditFailure,
 			map[string]interface{}{"error": err.Error()})
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
@@ -55,7 +55,7 @@ func (cp *Controlplane) runOrchestration(w http.ResponseWriter, r *http.Request)
 	// left no entry: the fan-out it causes is attributable per step, but the
 	// decision to start it was not. Recorded by name and run id, which is what
 	// ties it to the per-step jobs afterwards.
-	cp.auditRequest(r, types.AuditOrchestrateRun, orchestration.Name, types.AuditSuccess,
+	cp.auditor().Request(r, types.AuditOrchestrateRun, orchestration.Name, types.AuditSuccess,
 		map[string]interface{}{"run_id": run.Id.String(), "steps": len(orchestration.Steps)})
 
 	handlers.JSON(w, http.StatusAccepted, run)

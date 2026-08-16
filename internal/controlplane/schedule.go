@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/kontrolplane/konfig/internal/controlplane/audit"
 	"github.com/kontrolplane/konfig/pkg/cron"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -105,7 +106,7 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 		cp.emitEvent("schedule", "fired", "", schedule.OrganisationId, data)
 		// Attributed to the schedule: cron is the actor here, and an entry saying
 		// "system" would lose which rule it was.
-		cp.auditMachine(schedule.OrganisationId, types.ActorSchedule, "schedule "+schedule.Name,
+		cp.auditor().Machine(schedule.OrganisationId, types.ActorSchedule, "schedule "+schedule.Name,
 			types.AuditOrchestrateRun, orchestration.Name,
 			map[string]interface{}{"run_id": run.Id.String(), "cron": schedule.Cron})
 
@@ -125,8 +126,8 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 		cp.emitEvent("schedule", "fired", "", schedule.OrganisationId, data)
 		// The selector and the target count, not the args: the same rule the
 		// request-path fan-out follows, for the same reason.
-		cp.auditMachine(schedule.OrganisationId, types.ActorSchedule, "schedule "+schedule.Name,
-			auditActionFor(schedule.Target.Function), selectorSummary(schedule.Target.Selector),
+		cp.auditor().Machine(schedule.OrganisationId, types.ActorSchedule, "schedule "+schedule.Name,
+			audit.ActionFor(schedule.Target.Function), audit.SelectorSummary(schedule.Target.Selector),
 			map[string]interface{}{"function": schedule.Target.Function, "job_id": job.Id, "targets": job.Targets})
 
 		if batchSize == 0 {

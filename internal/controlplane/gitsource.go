@@ -346,7 +346,7 @@ func (cp *Controlplane) githubAppInstall(w http.ResponseWriter, r *http.Request)
 	// Only a manager may bind an installation to the organisation, for the same
 	// reason only a manager may set the git source: the installation is what the
 	// controlplane clones private config with.
-	if !cp.requireManager(w, r, types.AuditGitSourceSet, "github-app") {
+	if !cp.auditor().RequireManager(w, r, types.AuditGitSourceSet, "github-app") {
 		return
 	}
 
@@ -401,7 +401,7 @@ func (cp *Controlplane) githubAppSetup(w http.ResponseWriter, r *http.Request) {
 	// and clearing it silently stops a private repo syncing. Both halves of the
 	// fix are here, and the state cookie is cleared either way so a nonce cannot
 	// be replayed.
-	if !cp.requireManager(w, r, types.AuditGitSourceSet, "github-app") {
+	if !cp.auditor().RequireManager(w, r, types.AuditGitSourceSet, "github-app") {
 		return
 	}
 
@@ -444,7 +444,7 @@ func (cp *Controlplane) githubAppSetup(w http.ResponseWriter, r *http.Request) {
 				slog.Any("organisation_id", organisationId),
 				slog.Int64("installation_id", installationId),
 				slog.Any("error", err))
-			cp.auditRequest(r, types.AuditGitSourceSet, "github-app", types.AuditDenied,
+			cp.auditor().Request(r, types.AuditGitSourceSet, "github-app", types.AuditDenied,
 				map[string]interface{}{"reason": "installation has no access to the source repository"})
 			cp.redirectToSource(w, r, "error", err.Error())
 			return
@@ -1188,7 +1188,7 @@ func (cp *Controlplane) syncGitSourceNow(w http.ResponseWriter, r *http.Request)
 		outcome = types.AuditFailure
 		detail["error"] = err.Error()
 	}
-	cp.auditRequest(r, types.AuditGitSourceSync, source.Branch, outcome, detail)
+	cp.auditor().Request(r, types.AuditGitSourceSync, source.Branch, outcome, detail)
 
 	// An operator-triggered sync is on the stream like a polled one: the reactor
 	// or console does not care which loop noticed the commit.
@@ -1223,7 +1223,7 @@ func (cp *Controlplane) gitSourceWebhook(w http.ResponseWriter, r *http.Request)
 	// Attributed to the webhook rather than to a user: nobody is signed in on a
 	// forge push, and recording it as system would hide that an outside caller
 	// with the capability URL can start this.
-	cp.auditMachine(source.OrganisationId, types.ActorWebhook, "git-source webhook",
+	cp.auditor().Machine(source.OrganisationId, types.ActorWebhook, "git-source webhook",
 		types.AuditGitSourceSync, source.Branch, nil)
 
 	go cp.runGitSync(source)

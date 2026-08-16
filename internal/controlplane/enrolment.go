@@ -114,7 +114,7 @@ func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.Enro
 		slog.Warn("refusing enrolment: agent id already enrolled with a different key",
 			slog.String("agent_id", request.AgentId),
 			slog.String("organisation_id", existing.OrganisationId.String()))
-		cp.auditMachine(existing.OrganisationId, types.ActorSystem, "enrolment",
+		cp.auditor().Machine(existing.OrganisationId, types.ActorSystem, "enrolment",
 			types.AuditAgentApply, request.AgentId,
 			map[string]interface{}{"refused": "public key does not match the enrolled identity"})
 		return &types.EnrolReply{Error: "agent id is already enrolled with a different key; revoke it first"}
@@ -185,7 +185,7 @@ func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.Enro
 		return &types.EnrolReply{Error: "could not record the enrolment"}
 	}
 
-	cp.auditMachine(organisationId, types.ActorSystem, "enrolment",
+	cp.auditor().Machine(organisationId, types.ActorSystem, "enrolment",
 		types.AuditAgentApply, request.AgentId,
 		map[string]interface{}{"enrolled": status})
 	slog.Info("agent enrolled", slog.String("agent_id", request.AgentId), slog.String("status", status))
@@ -255,7 +255,7 @@ func (cp *Controlplane) acceptEnrolment(w http.ResponseWriter, r *http.Request) 
 
 	agentId := mux.Vars(r)["id"]
 
-	if !cp.requireManager(w, r, types.AuditAgentApply, agentId) {
+	if !cp.auditor().RequireManager(w, r, types.AuditAgentApply, agentId) {
 		return
 	}
 
@@ -276,7 +276,7 @@ func (cp *Controlplane) acceptEnrolment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	cp.auditRequest(r, types.AuditAgentApply, agentId, types.AuditSuccess,
+	cp.auditor().Request(r, types.AuditAgentApply, agentId, types.AuditSuccess,
 		map[string]interface{}{"enrolment": "accepted"})
 
 	handlers.JSON(w, http.StatusOK, map[string]string{
@@ -294,7 +294,7 @@ func (cp *Controlplane) revokeEnrolment(w http.ResponseWriter, r *http.Request) 
 
 	agentId := mux.Vars(r)["id"]
 
-	if !cp.requireManager(w, r, types.AuditAgentDelete, agentId) {
+	if !cp.auditor().RequireManager(w, r, types.AuditAgentDelete, agentId) {
 		return
 	}
 
@@ -309,7 +309,7 @@ func (cp *Controlplane) revokeEnrolment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	cp.auditRequest(r, types.AuditAgentDelete, agentId, types.AuditSuccess,
+	cp.auditor().Request(r, types.AuditAgentDelete, agentId, types.AuditSuccess,
 		map[string]interface{}{"enrolment": "revoked"})
 
 	w.WriteHeader(http.StatusNoContent)
@@ -335,7 +335,7 @@ func (cp *Controlplane) reportSharedKey(organisationId uuid.UUID, request *types
 		slog.String("shares_with", strings.Join(sharing, ", ")),
 		slog.String("cause", "an image or snapshot that captured the agent identity directory before first boot"))
 
-	cp.auditMachine(organisationId, types.ActorSystem, "enrolment",
+	cp.auditor().Machine(organisationId, types.ActorSystem, "enrolment",
 		types.AuditAgentApply, request.AgentId,
 		map[string]interface{}{
 			"shared_key_with": sharing,

@@ -2,10 +2,10 @@ package controlplane
 
 import (
 	"database/sql"
-	"os"
 	"testing"
 	"time"
 
+	"github.com/kontrolplane/konfig/internal/testdb"
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/secrets"
@@ -13,26 +13,15 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 
 	"github.com/google/uuid"
-	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 // openTestDB opens the throwaway database named by KONFIG_TEST_DATABASE_URL,
-// applies migrations, and skips the test when it is not set.
+// applies migrations, and skips the test when it is not set. The subsystem
+// packages reach for internal/testdb directly; this alias keeps the many call
+// sites in this package short.
 func openTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	url := os.Getenv("KONFIG_TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("set KONFIG_TEST_DATABASE_URL to run the integration test")
-	}
-	db, err := sql.Open("pgx", url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	if err := storage.Migrate(db); err != nil {
-		t.Fatalf("applying migrations: %v", err)
-	}
-	return db
+	return testdb.Open(t)
 }
 
 // TestReconcileFullManifest reconciles every git-managed object type (reactors,

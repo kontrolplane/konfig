@@ -23,7 +23,7 @@ func TestRequireManagerOpenWithoutAuthentication(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/run", nil)
 
-	if !cp.requireManager(recorder, request, types.AuditRunFunction, "fleet") {
+	if !cp.auditor().RequireManager(recorder, request, types.AuditRunFunction, "fleet") {
 		t.Error("requireManager should not gate anything when authentication is off")
 	}
 	if recorder.Code != http.StatusOK {
@@ -49,7 +49,7 @@ func TestRequireManagerRefusesAnUnknownCaller(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodDelete, "/agents/agent-1", nil)
 
-	if cp.requireManager(recorder, request, types.AuditAgentDelete, "agent-1") {
+	if cp.auditor().RequireManager(recorder, request, types.AuditAgentDelete, "agent-1") {
 		t.Error("requireManager admitted a caller it could not resolve")
 	}
 	if recorder.Code != http.StatusUnauthorized {
@@ -94,7 +94,7 @@ func TestProfileConvergeIsManagerOnly(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/profiles/"+uuid.NewString()+"/converge", nil)
 
-	if cp.requireManager(recorder, request, types.AuditProfileConverge, "profile") {
+	if cp.auditor().RequireManager(recorder, request, types.AuditProfileConverge, "profile") {
 		t.Error("a caller whose role could not be resolved was allowed to converge a profile")
 	}
 	if recorder.Code != http.StatusUnauthorized {
