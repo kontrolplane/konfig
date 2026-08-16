@@ -356,7 +356,7 @@ func (cp *Controlplane) sshDriftSweep() {
 				// No job id, matching the agent drift converge: a job per host every
 				// five minutes would bury /jobs under the sweep rather than under the
 				// runs an operator actually caused.
-				cp.convergeSSHHost(host, "", host.OrganisationId)
+				cp.ssh.Converge(host, "", host.OrganisationId)
 			}
 		}()
 	}
@@ -404,7 +404,7 @@ func (cp *Controlplane) convergeOrganisationSSH(org uuid.UUID) {
 		go func() {
 			defer workers.Done()
 			for host := range work {
-				cp.convergeSSHHost(host, "", org)
+				cp.ssh.Converge(host, "", org)
 			}
 		}()
 	}
