@@ -70,14 +70,14 @@ func TestSSHDriftSweepIsGatedOnBeingAbleToConverge(t *testing.T) {
 
 	// A database and ssh config but no applier binary: converge is the one ssh
 	// function that needs the binary, so this must still be closed.
-	cp = &Controlplane{authDB: &sql.DB{}, sshConfig: sshexec.Config{
+	cp = &Controlplane{authDB: &sql.DB{}, config: Config{SSH: sshexec.Config{
 		PrivateKeyPath: "/etc/konfig/ssh_key", KnownHostsPath: "/etc/konfig/known_hosts",
-	}}
+	}}}
 	if cp.sshConvergeReady() {
 		t.Error("a controlplane with no applier binary reported that it can converge over ssh")
 	}
 
-	cp.applierBinaryPath = "/opt/konfig/konfig-agent"
+	cp.config.ApplierBinaryPath = "/opt/konfig/konfig-agent"
 	if !cp.sshConvergeReady() {
 		t.Error("a fully configured controlplane reported that it cannot converge over ssh")
 	}
@@ -94,7 +94,7 @@ func TestSSHDriftSweepIsGatedOnBeingAbleToConverge(t *testing.T) {
 func TestSSHSweepsReturnWithoutADatabaseCall(t *testing.T) {
 
 	// A nil authDB would panic on a query; reaching one is the failure.
-	cp := &Controlplane{driftInterval: time.Minute}
+	cp := &Controlplane{config: Config{DriftInterval: time.Minute}}
 	cp.sshDriftSweep()
 	cp.convergeOrganisationSSH(uuid.New())
 }

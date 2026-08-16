@@ -50,7 +50,7 @@ func driftSplay(agentId string, interval time.Duration) time.Duration {
 // interval rather than all at once.
 func (cp *Controlplane) watchDrift() {
 
-	ticker := time.NewTicker(cp.driftInterval)
+	ticker := time.NewTicker(cp.config.DriftInterval)
 	defer ticker.Stop()
 
 	for range ticker.C {
@@ -108,7 +108,7 @@ func (cp *Controlplane) driftSweep() {
 	// Sorted by slot, so the walk below is one pass with a sleep between
 	// neighbours rather than a timer per agent.
 	sort.Slice(online, func(i, j int) bool {
-		return driftSplay(online[i].Id, cp.driftInterval) < driftSplay(online[j].Id, cp.driftInterval)
+		return driftSplay(online[i].Id, cp.config.DriftInterval) < driftSplay(online[j].Id, cp.config.DriftInterval)
 	})
 
 	work := make(chan *types.Agent)
@@ -135,7 +135,7 @@ func (cp *Controlplane) driftSweep() {
 		// Wait until this agent's slot. A sweep that overruns its interval (a very
 		// large fleet, or a slow database) simply stops sleeping and drains: the
 		// next tick finds the work done rather than piling a second sweep on top.
-		if wait := driftSplay(agent.Id, cp.driftInterval) - time.Since(started); wait > 0 {
+		if wait := driftSplay(agent.Id, cp.config.DriftInterval) - time.Since(started); wait > 0 {
 			time.Sleep(wait)
 		}
 		work <- agent
@@ -174,7 +174,7 @@ const sshDriftWorkers = 4
 // operator's run, so an unconfigured deployment sits the sweep out entirely
 // rather than filling the log with failures it cannot fix.
 func (cp *Controlplane) sshConvergeReady() bool {
-	return cp.authDB != nil && cp.sshConfig.Enabled() && cp.applierBinaryPath != ""
+	return cp.authDB != nil && cp.config.SSH.Enabled() && cp.config.ApplierBinaryPath != ""
 }
 
 // sshDriftSweep converges every inventory host once, paced across the interval
@@ -198,7 +198,7 @@ func (cp *Controlplane) sshDriftSweep() {
 	// is recorded under, so a host lands in the same slot every sweep and its
 	// converges stay evenly spaced.
 	slot := func(host types.SSHHost) time.Duration {
-		return driftSplay("ssh:"+host.Name, cp.driftInterval)
+		return driftSplay("ssh:"+host.Name, cp.config.DriftInterval)
 	}
 	sort.Slice(hosts, func(i, j int) bool { return slot(hosts[i]) < slot(hosts[j]) })
 

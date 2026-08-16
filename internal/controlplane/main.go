@@ -71,14 +71,6 @@ type Controlplane struct {
 	// happen, so a /metrics scrape never walks a table.
 	metrics *metrics
 
-	// agentCount caches the fleet's status counts for a scrape or two: it is the
-	// one number on /metrics that cannot be accumulated (an agent's status
-	// changes without this process doing anything), so it is read and held
-	// rather than recomputed per scrape.
-	agentCountMu sync.Mutex
-	agentCount   map[string]int
-	agentCountAt time.Time
-
 	// render works out what a host should be running, and owns the sweep cache
 	// that keeps a thousand agents in one organisation from each re-reading its
 	// configuration. Never nil; without a database it renders only manually
@@ -93,9 +85,12 @@ type Controlplane struct {
 	// runs on the ingest goroutine (see emitEvent).
 	events chan *types.Event
 
-	// agentToken, when non-empty, is the shared secret an agent must present in
-	// its register and heartbeat messages before it is admitted to the fleet.
-	agentToken string
+	// config is what this deployment chose, read from the environment once in
+	// Run. It used to be seven fields poked in one at a time after construction,
+	// which made the order they had to be set in - all of them before
+	// EnableAuthentication, which builds the subsystems from them - something you
+	// could only learn by getting it wrong.
+	config Config
 
 	// authDB and authConfig are set only in postgres mode; when authDB is nil,
 	// authentication is disabled and every route is served without a session.
@@ -126,38 +121,15 @@ type Controlplane struct {
 	// reconcile without one.
 	gitsync *gitsync.Syncer
 
-	// convergeOnSync is held here only to build the Syncer with, since it is read
-	// from the environment before EnableAuthentication runs.
-	convergeOnSync bool
-
-	// retentionDays, when > 0 (RETENTION_DAYS), prunes task/job/orchestration-run
-	// history older than that many days on an hourly sweep. 0 keeps everything.
-	retentionDays int
-
-	// driftInterval is how often the drift check re-applies desired state to every
-	// online agent (DRIFT_INTERVAL, seconds; default driftCheckInterval). 0 turns
-	// the drift check off entirely, leaving converges to git sync, reactors, and
-	// schedules: self-healing then only happens when one of those fires.
-	driftInterval time.Duration
-
 	// ssh reaches the machines that cannot run an agent. Never nil; a Runner
 	// with no SSH identity configured matches no hosts, which is what a
 	// deployment with no inventory runs with.
 	ssh *sshfleet.Runner
 
-	// sshConfig and applierBinaryPath are held here only to build the Runner
-	// with, since both are read from the environment before EnableAuthentication.
-	sshConfig         sshexec.Config
-	applierBinaryPath string
-
 	// secrets opens sealed and referenced values while rendering a host's state,
 	// and scrubs what it opened out of anything that agent sends back. Nil until
 	// EnableAuthentication: an org's sealing keypair lives in the database.
 	secrets orgsecrets.Resolver
-
-	// masterKey is held here only to build the Resolver with, since it is read
-	// from the environment before EnableAuthentication runs.
-	masterKey []byte
 
 	// githubApp is konfig's identity as a GitHub App: the credential that clones
 	// an organisation's private config repo, and the two caches (installation
@@ -193,7 +165,7 @@ func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *
 		messageBus:     messageBus,
 		events:         make(chan *types.Event, eventQueueSize),
 		lastDispatched: map[string]types.DesiredState{},
-		driftInterval:  driftCheckInterval,
+		config:         Config{DriftInterval: driftCheckInterval},
 		metrics:        newMetrics(),
 		// Replaced by EnableAuthentication once the configuration is read; a
 		// Runner with no identity matches no hosts, so this is never nil.
@@ -215,10 +187,54 @@ func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *
 	return cp
 }
 
+// Config is what a deployment chooses. Run reads it from the environment; every
+// field has a working zero value, and Configure must be called before
+// EnableAuthentication, which builds the subsystems that read it.
+type Config struct {
+	// AgentToken, when non-empty, is the shared secret an agent must present in
+	// its register and heartbeat messages before it is admitted to the fleet.
+	AgentToken string
+
+	// ConvergeOnSync converges an org's online agents after a git sync that
+	// changed anything, so a merged change rolls out immediately.
+	// CONVERGE_ON_SYNC=false disables it; the drift check then applies changes.
+	ConvergeOnSync bool
+
+	// RetentionDays, when > 0 (RETENTION_DAYS), prunes task/job/orchestration-run
+	// history older than that many days on an hourly sweep. 0 keeps everything.
+	RetentionDays int
+
+	// DriftInterval is how often the drift check re-applies desired state to
+	// every online agent (DRIFT_INTERVAL, seconds). 0 turns the drift check off
+	// entirely, leaving converges to git sync, reactors and schedules:
+	// self-healing then only happens when one of those fires.
+	DriftInterval time.Duration
+
+	// SSH is the controlplane's identity for agentless hosts. When it is unset,
+	// ssh_host inventory is not dispatched to.
+	SSH sshexec.Config
+
+	// ApplierBinaryPath (KONFIG_APPLIER_BINARY) is the agent binary copied to an
+	// ssh_host to converge it agentlessly. Empty disables ssh converge (ping and
+	// command still work); the host must match the binary's OS and architecture.
+	ApplierBinaryPath string
+
+	// MasterKey (KONFIG_MASTER_KEY, base64 32 bytes) encrypts each org's sealing
+	// private key at rest. When nil, secrets are disabled: ENC[...] values are
+	// dispatched as-is and never open.
+	MasterKey []byte
+}
+
+// Configure applies a deployment's configuration. Call it before
+// EnableAuthentication: the subsystems built there read it.
+func (cp *Controlplane) Configure(cfg Config) {
+	cp.config = cfg
+}
+
 // SetAgentToken sets the shared secret agents must present to be admitted. An
 // empty token disables the check (development default).
 func (cp *Controlplane) SetAgentToken(token string) {
-	cp.agentToken = token
+	cp.config.AgentToken = token
 }
 
 // auditor is the audit recorder for this controlplane's database. It is derived
@@ -298,13 +314,13 @@ func (cp *Controlplane) decideAgentAuth(agentId string, payload map[string]inter
 		}
 	}
 
-	if cp.agentToken == "" {
+	if cp.config.AgentToken == "" {
 		return uuid.Nil, true
 	}
 
 	// Constant time: the comparison is against a shared secret, and `==` on a
 	// secret is the kind of thing that is correct until the secret changes shape.
-	return uuid.Nil, subtle.ConstantTimeCompare([]byte(token), []byte(cp.agentToken)) == 1
+	return uuid.Nil, subtle.ConstantTimeCompare([]byte(token), []byte(cp.config.AgentToken)) == 1
 }
 
 // EnableAuthentication turns on GitHub-auth and the org/teams/users/invitations
@@ -313,10 +329,10 @@ func (cp *Controlplane) EnableAuthentication(db *sql.DB, cfg variables.ServerSer
 	cp.authDB = db
 	cp.authConfig = cfg
 	cp.githubApp = githubapp.New(cfg.GithubAppId, cfg.GithubAppPrivateKey)
-	cp.gitsync = gitsync.New(db, cfg, cp.githubApp, cp.auditor(), cp, cp.convergeOnSync)
+	cp.gitsync = gitsync.New(db, cfg, cp.githubApp, cp.auditor(), cp, cp.config.ConvergeOnSync)
 	cp.reactors = reactor.NewEngine(db, cp.auditor(), cp)
-	cp.secrets = orgsecrets.New(db, cp.auditor(), cp.masterKey)
-	cp.ssh = sshfleet.New(db, cp, cp.storage, cp.sshConfig, cp.applierBinaryPath)
+	cp.secrets = orgsecrets.New(db, cp.auditor(), cp.config.MasterKey)
+	cp.ssh = sshfleet.New(db, cp, cp.storage, cp.config.SSH, cp.config.ApplierBinaryPath)
 	cp.render = render.New(db, cp.storage, &cp.secrets)
 
 	// Seed the partial-converge baseline from the last dispatch persisted before
@@ -351,7 +367,7 @@ func (cp *Controlplane) Start(port string) error {
 	}
 
 	go cp.watchAgentLiveness()
-	if cp.driftInterval > 0 {
+	if cp.config.DriftInterval > 0 {
 		go cp.watchDrift()
 	} else {
 		slog.Info("drift check disabled (DRIFT_INTERVAL=0); converges run on git sync, reactors, and schedules only")
@@ -362,7 +378,7 @@ func (cp *Controlplane) Start(port string) error {
 		go cp.gitsync.BootstrapSource()
 		go cp.gitsync.BootstrapAgentToken()
 		go cp.watchSchedules()
-		if cp.retentionDays > 0 {
+		if cp.config.RetentionDays > 0 {
 			go cp.watchRetention()
 		}
 		if err := cp.startReactorEngine(); err != nil {
@@ -1093,14 +1109,14 @@ func (cp *Controlplane) watchRetention() {
 	defer ticker.Stop()
 
 	for range ticker.C {
-		cutoff := time.Now().AddDate(0, 0, -cp.retentionDays)
+		cutoff := time.Now().AddDate(0, 0, -cp.config.RetentionDays)
 		pruned, err := queries.PruneOldRecords(cp.authDB, cutoff)
 		if err != nil {
 			slog.Error("retention sweep failed", slog.Any("error", err))
 			continue
 		}
 		if pruned > 0 {
-			slog.Info("retention pruned old records", slog.Int64("count", pruned), slog.Int("days", cp.retentionDays))
+			slog.Info("retention pruned old records", slog.Int64("count", pruned), slog.Int("days", cp.config.RetentionDays))
 		}
 	}
 }
@@ -2878,30 +2894,41 @@ func Run() int {
 	}
 	defer messageBus.Close()
 
-	controlplane := NewControlplane(store, messageBus)
-	controlplane.SetAgentToken(os.Getenv("AGENT_TOKEN"))
-	controlplane.convergeOnSync = os.Getenv("CONVERGE_ON_SYNC") != "false"
-	if days, err := strconv.Atoi(os.Getenv("RETENTION_DAYS")); err == nil {
-		controlplane.retentionDays = days
-	}
-	// DRIFT_INTERVAL (seconds) tunes the drift-check cadence; 0 disables it.
-	if secs, err := strconv.Atoi(os.Getenv("DRIFT_INTERVAL")); err == nil {
-		controlplane.driftInterval = time.Duration(secs) * time.Second
-	}
-	controlplane.sshConfig = sshexec.Config{
-		PrivateKeyPath: os.Getenv("KONFIG_SSH_KEY"),
-		KnownHostsPath: os.Getenv("KONFIG_SSH_KNOWN_HOSTS"),
-	}
-	controlplane.applierBinaryPath = os.Getenv("KONFIG_APPLIER_BINARY")
 	masterKey, err := secrets.ParseMasterKey(os.Getenv("KONFIG_MASTER_KEY"))
 	if err != nil {
 		slog.Error("invalid KONFIG_MASTER_KEY", slog.Any("error", err))
 		return 1
 	}
-	controlplane.masterKey = masterKey
 	if masterKey == nil {
 		slog.Info("secrets disabled (set KONFIG_MASTER_KEY to enable sealed values)")
 	}
+
+	// Every choice this deployment makes, read in one place. It used to be seven
+	// assignments poked into the controlplane after construction, which made the
+	// order they had to happen in - all of them before EnableAuthentication,
+	// which builds the subsystems that read them - something you could only
+	// learn by getting it wrong.
+	deployment := Config{
+		AgentToken:     os.Getenv("AGENT_TOKEN"),
+		ConvergeOnSync: os.Getenv("CONVERGE_ON_SYNC") != "false",
+		DriftInterval:  driftCheckInterval,
+		SSH: sshexec.Config{
+			PrivateKeyPath: os.Getenv("KONFIG_SSH_KEY"),
+			KnownHostsPath: os.Getenv("KONFIG_SSH_KNOWN_HOSTS"),
+		},
+		ApplierBinaryPath: os.Getenv("KONFIG_APPLIER_BINARY"),
+		MasterKey:         masterKey,
+	}
+	if days, err := strconv.Atoi(os.Getenv("RETENTION_DAYS")); err == nil {
+		deployment.RetentionDays = days
+	}
+	// DRIFT_INTERVAL (seconds) tunes the drift-check cadence; 0 disables it.
+	if secs, err := strconv.Atoi(os.Getenv("DRIFT_INTERVAL")); err == nil {
+		deployment.DriftInterval = time.Duration(secs) * time.Second
+	}
+
+	controlplane := NewControlplane(store, messageBus)
+	controlplane.Configure(deployment)
 
 	// Always on now. It used to be conditional on postgres, which read as a
 	// choice but was not one: the alternative was the in-memory mode that could

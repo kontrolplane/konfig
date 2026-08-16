@@ -166,6 +166,12 @@ var sweepBuckets = []float64{1, 10, 30, 60, 120, 300, 600, 1800}
 // is a handful of integer adds, and the contention of a shared lock is nothing
 // against a per-field lock's chance of being taken in the wrong order.
 type metrics struct {
+	// agentCount caches the fleet's status counts for a scrape or two. See
+	// agentCounts for why this one is read rather than accumulated.
+	agentCountMu sync.Mutex
+	agentCount   map[string]int
+	agentCountAt time.Time
+
 	mu sync.Mutex
 
 	// converge outcomes, by verdict, across every converge since start.
@@ -538,23 +544,29 @@ func routeTemplate(router *mux.Router, r *http.Request) string {
 const agentCountTTL = 10 * time.Second
 
 // agentCounts returns the number of agents by status, cached briefly.
-func (cp *Controlplane) agentCounts() map[string]int {
+//
+// The cache lives on the metrics type rather than on the controlplane because
+// it is the one number on /metrics that cannot be accumulated as it happens: an
+// agent's status changes without this process doing anything, so it has to be
+// read. Everything else here is counted at the moment it occurs, which is why a
+// scrape never walks a table.
+func (m *metrics) agentCounts(list func() ([]*types.Agent, error)) map[string]int {
 
-	cp.agentCountMu.Lock()
-	defer cp.agentCountMu.Unlock()
+	m.agentCountMu.Lock()
+	defer m.agentCountMu.Unlock()
 
-	if time.Since(cp.agentCountAt) < agentCountTTL && cp.agentCount != nil {
-		return cp.agentCount
+	if time.Since(m.agentCountAt) < agentCountTTL && m.agentCount != nil {
+		return m.agentCount
 	}
 
 	counts := map[string]int{"online": 0, "offline": 0, "unreachable": 0}
-	agents, err := cp.storage.ListAgents()
+	agents, err := list()
 	if err != nil {
 		// Serve the last known counts rather than zeros: a scrape reporting a
 		// fleet of nothing because one query failed would fire every
 		// fleet-size alert at once.
-		if cp.agentCount != nil {
-			return cp.agentCount
+		if m.agentCount != nil {
+			return m.agentCount
 		}
 		return counts
 	}
@@ -562,8 +574,8 @@ func (cp *Controlplane) agentCounts() map[string]int {
 		counts[string(agent.Status)]++
 	}
 
-	cp.agentCount = counts
-	cp.agentCountAt = time.Now()
+	m.agentCount = counts
+	m.agentCountAt = time.Now()
 	return counts
 }
 
@@ -581,7 +593,7 @@ func (cp *Controlplane) metricsHandler(w http.ResponseWriter, r *http.Request) {
 	metric(out, "konfig_build_info", "gauge", "Build information; always 1.")
 	fmt.Fprintf(out, "konfig_build_info{version=%q,commit=%q,go=%q} 1\n", build.Version, build.Commit, build.Go)
 
-	counts := cp.agentCounts()
+	counts := cp.metrics.agentCounts(cp.storage.ListAgents)
 	metric(out, "konfig_agents", "gauge", "Number of enrolled agents by status.")
 	statuses := make([]string, 0, len(counts))
 	for status := range counts {
