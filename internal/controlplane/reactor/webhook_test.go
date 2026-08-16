@@ -1,4 +1,4 @@
-package controlplane
+package reactor
 
 import (
 	"crypto/hmac"
@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/kontrolplane/konfig/pkg/storage"
+	"github.com/kontrolplane/konfig/internal/controlplane/audit"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -32,8 +32,8 @@ func TestWebhookRetriesAServerError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cp := NewControlplane(storage.NewMemory(), nil)
-	cp.postReactorWebhook(
+	engine := NewEngine(nil, audit.NewRecorder(nil), nil)
+	engine.PostWebhook(
 		types.Reactor{Name: "page-oncall", WebhookURL: server.URL},
 		&types.Event{Category: "beacon", Name: "service_down"},
 	)
@@ -54,8 +54,8 @@ func TestWebhookDoesNotRetryARejection(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cp := NewControlplane(storage.NewMemory(), nil)
-	cp.postReactorWebhook(types.Reactor{Name: "bad-payload", WebhookURL: server.URL}, &types.Event{})
+	engine := NewEngine(nil, audit.NewRecorder(nil), nil)
+	engine.PostWebhook(types.Reactor{Name: "bad-payload", WebhookURL: server.URL}, &types.Event{})
 
 	if got := atomic.LoadInt32(&attempts); got != 1 {
 		t.Errorf("attempts = %d, want 1: a rejection is not retried", got)
@@ -68,7 +68,7 @@ func TestWebhookDoesNotRetryARejection(t *testing.T) {
 func TestWebhookSignsTheExactBody(t *testing.T) {
 
 	const secret = "shared-secret"
-	t.Setenv(webhookSignatureEnv, secret)
+	t.Setenv(SignatureEnv, secret)
 
 	type received struct {
 		signature string
@@ -82,8 +82,8 @@ func TestWebhookSignsTheExactBody(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cp := NewControlplane(storage.NewMemory(), nil)
-	cp.postReactorWebhook(
+	engine := NewEngine(nil, audit.NewRecorder(nil), nil)
+	engine.PostWebhook(
 		types.Reactor{Name: "signed", WebhookURL: server.URL},
 		&types.Event{Category: "beacon", Name: "disk_high"},
 	)
@@ -106,7 +106,7 @@ func TestWebhookSignsTheExactBody(t *testing.T) {
 // have to be taught to ignore.
 func TestWebhookIsUnsignedWithoutASecret(t *testing.T) {
 
-	t.Setenv(webhookSignatureEnv, "")
+	t.Setenv(SignatureEnv, "")
 
 	got := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -114,8 +114,8 @@ func TestWebhookIsUnsignedWithoutASecret(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cp := NewControlplane(storage.NewMemory(), nil)
-	cp.postReactorWebhook(types.Reactor{Name: "plain", WebhookURL: server.URL}, &types.Event{})
+	engine := NewEngine(nil, audit.NewRecorder(nil), nil)
+	engine.PostWebhook(types.Reactor{Name: "plain", WebhookURL: server.URL}, &types.Event{})
 
 	if signature := <-got; signature != "" {
 		t.Errorf("signature = %q, want none when no secret is configured", signature)

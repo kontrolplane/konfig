@@ -1,4 +1,4 @@
-package controlplane
+package reactor
 
 import (
 	"encoding/json"
@@ -9,24 +9,26 @@ import (
 	"time"
 
 	"github.com/kontrolplane/konfig/pkg/types"
+
+	"github.com/kontrolplane/konfig/internal/controlplane/audit"
 )
 
 // The cooldown backstop must allow the first converge/run per reactor+agent and
 // suppress a rapid repeat, while keeping distinct reactors and agents independent.
 func TestAllowReactorFireCooldown(t *testing.T) {
 
-	cp := &Controlplane{}
+	engine := NewEngine(nil, audit.NewRecorder(nil), nil)
 
-	if !cp.allowReactorFire("r1", "a1") {
+	if !engine.Allow("r1", "a1") {
 		t.Fatal("first fire should be allowed")
 	}
-	if cp.allowReactorFire("r1", "a1") {
+	if engine.Allow("r1", "a1") {
 		t.Error("second fire within cooldown should be suppressed")
 	}
-	if !cp.allowReactorFire("r1", "a2") {
+	if !engine.Allow("r1", "a2") {
 		t.Error("a different agent should fire independently")
 	}
-	if !cp.allowReactorFire("r2", "a1") {
+	if !engine.Allow("r2", "a1") {
 		t.Error("a different reactor should fire independently")
 	}
 }
@@ -40,11 +42,11 @@ func TestReactorWebhookFires(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cp := &Controlplane{}
+	engine := NewEngine(nil, audit.NewRecorder(nil), nil)
 	reactor := types.Reactor{Name: "hook", Action: types.ReactorActionWebhook, WebhookURL: server.URL}
 	event := &types.Event{Category: "beacon", Name: "service_down", AgentId: "web-1"}
 
-	cp.postReactorWebhook(reactor, event)
+	engine.PostWebhook(reactor, event)
 
 	select {
 	case body := <-received:

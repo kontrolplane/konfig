@@ -1,8 +1,6 @@
 package controlplane
 
 import (
-	"bytes"
-	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
@@ -23,6 +21,7 @@ import (
 	"github.com/kontrolplane/konfig/internal/controlplane/audit"
 	"github.com/kontrolplane/konfig/internal/controlplane/githubapp"
 	"github.com/kontrolplane/konfig/internal/controlplane/gitsync"
+	"github.com/kontrolplane/konfig/internal/controlplane/reactor"
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/handlers"
 	"github.com/kontrolplane/konfig/pkg/messagebus"
@@ -102,11 +101,9 @@ type Controlplane struct {
 	authDB     *sql.DB
 	authConfig variables.ServerServiceConfiguration
 
-	// reactorFired debounces converge/run reactor actions per reactor+agent, so a
-	// misconfigured reactor (e.g. one that converges on a state result, which
-	// itself produces a state result) cannot spin into a runaway loop.
-	reactorMu    sync.Mutex
-	reactorFired map[string]time.Time
+	// reactors fires stored reactors on matching fleet events. Nil until
+	// EnableAuthentication: reactors are org-scoped and postgres-backed.
+	reactors *reactor.Engine
 
 	// lastDispatched remembers the last source-resolved desired state sent to
 	// each agent, so a partial converge can diff against it and dispatch only the
@@ -311,6 +308,7 @@ func (cp *Controlplane) EnableAuthentication(db *sql.DB, cfg variables.ServerSer
 	cp.authConfig = cfg
 	cp.githubApp = githubapp.New(cfg.GithubAppId, cfg.GithubAppPrivateKey)
 	cp.gitsync = gitsync.New(db, cfg, cp.githubApp, cp.auditor(), cp, cp.convergeOnSync)
+	cp.reactors = reactor.NewEngine(db, cp.auditor(), cp)
 
 	// Seed the partial-converge baseline from the last dispatch persisted before
 	// the restart, so the next config-change converge sends only what changed
@@ -720,205 +718,6 @@ func (cp *Controlplane) handleAgentEvent(message *types.Message) {
 	}
 
 	cp.emitEvent("beacon", name, message.AgentId, organisationId, data)
-}
-
-// reactorCooldown is the minimum interval between converge/run firings of the
-// same reactor for the same agent, a backstop against runaway reactor loops.
-const reactorCooldown = 5 * time.Second
-
-// startReactorEngine subscribes the controlplane to the fleet event stream so
-// stored reactors can fire on matching events. It runs only in auth mode, where
-// reactors (org-scoped, postgres-backed) exist.
-func (cp *Controlplane) startReactorEngine() error {
-	_, err := cp.messageBus.SubscribeEvents("events.>", cp.handleReactorEvent)
-	return err
-}
-
-// handleReactorEvent fires every reactor in the event's organisation whose
-// pattern matches the event.
-func (cp *Controlplane) handleReactorEvent(event *types.Event) {
-
-	if cp.authDB == nil || event.OrgId == "" {
-		return
-	}
-
-	organisationId, err := uuid.Parse(event.OrgId)
-	if err != nil {
-		return
-	}
-
-	reactors, err := queries.MatchReactors(cp.authDB, organisationId, event.Category, event.Name)
-	if err != nil {
-		slog.Error("reactor match failed", slog.Any("error", err))
-		return
-	}
-
-	for _, reactor := range reactors {
-		// A reactor firing is itself fleet activity worth seeing: without this, an
-		// automated action is invisible on the stream the reactor engine reads, and
-		// "what restarted traefik forty times last week" has no answer.
-		//
-		// Never emitted for a reactor-category trigger. A reactor declared with no
-		// category matches everything, so it would match its own fired event and
-		// loop at bus speed - and a webhook action carries no cooldown to slow it.
-		if event.Category != "reactor" {
-			cp.emitEvent("reactor", "fired", event.AgentId, organisationId, map[string]interface{}{
-				"reactor":          reactor.Name,
-				"reactor_id":       reactor.Id.String(),
-				"action":           reactor.Action,
-				"trigger_category": event.Category,
-				"trigger_event":    event.Name,
-				"trigger_id":       event.Id,
-			})
-		}
-		go cp.fireReactor(reactor, event)
-	}
-}
-
-// fireReactor runs a matched reactor's action against the agent the event names.
-func (cp *Controlplane) fireReactor(reactor types.Reactor, event *types.Event) {
-
-	switch reactor.Action {
-	case types.ReactorActionConverge:
-		if event.AgentId == "" || !cp.allowReactorFire(reactor.Id.String(), event.AgentId) {
-			return
-		}
-		slog.Info("reactor converging agent", slog.String("reactor", reactor.Name), slog.String("agent_id", event.AgentId), slog.String("category", event.Category), slog.String("event", event.Name))
-		// Automated work is the work least likely to be remembered afterwards, so
-		// it is the work most worth attributing: an incident review asks what
-		// converged this host at 03:00, and the answer is a rule and the event
-		// that tripped it, not a person.
-		cp.auditor().Machine(reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
-			types.AuditAgentConverge, event.AgentId,
-			map[string]interface{}{"category": event.Category, "event": event.Name})
-		// A reactor's work gets a job of its own, so an automated fleet action is
-		// discoverable in /jobs like an operator's. Before this it dispatched with
-		// an empty job id: forty converged hosts left forty loose task rows and no
-		// record that one rule caused them.
-		jobId := cp.jobForTrigger(reactor.OrganisationId, "converge", "reactor "+reactor.Name, event.AgentId)
-		// A reactor fires to fix something now, so it must do the full check pass.
-		cp.convergeForJob(event.AgentId, dispatchFull, jobId)
-
-	case types.ReactorActionRun:
-		if event.AgentId == "" || !cp.allowReactorFire(reactor.Id.String(), event.AgentId) {
-			return
-		}
-		taskType, payload, err := resolveFunction(reactor.Function, reactor.Args)
-		if err != nil {
-			slog.Error("reactor function resolution failed", slog.String("reactor", reactor.Name), slog.Any("error", err))
-			return
-		}
-		slog.Info("reactor running function", slog.String("reactor", reactor.Name), slog.String("function", reactor.Function), slog.String("agent_id", event.AgentId))
-		// The function, never its args: a reactor's args can carry a command line.
-		cp.auditor().Machine(reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
-			audit.ActionFor(reactor.Function), event.AgentId,
-			map[string]interface{}{"function": reactor.Function, "category": event.Category, "event": event.Name})
-		jobId := cp.jobForTrigger(reactor.OrganisationId, reactor.Function, "reactor "+reactor.Name, event.AgentId)
-		if _, err := cp.dispatchTask(event.AgentId, jobId, taskType, payload); err != nil {
-			slog.Error("reactor dispatch failed", slog.String("reactor", reactor.Name), slog.Any("error", err))
-		}
-
-	case types.ReactorActionWebhook:
-		cp.postReactorWebhook(reactor, event)
-	}
-}
-
-// allowReactorFire reports whether a converge/run reactor may fire for an agent
-// now, enforcing the per-reactor+agent cooldown.
-func (cp *Controlplane) allowReactorFire(reactorId, agentId string) bool {
-
-	cp.reactorMu.Lock()
-	defer cp.reactorMu.Unlock()
-
-	if cp.reactorFired == nil {
-		cp.reactorFired = map[string]time.Time{}
-	}
-
-	key := reactorId + ":" + agentId
-	now := time.Now()
-	if last, ok := cp.reactorFired[key]; ok && now.Sub(last) < reactorCooldown {
-		return false
-	}
-	cp.reactorFired[key] = now
-	return true
-}
-
-// postReactorWebhook POSTs the event as JSON to the reactor's webhook URL.
-// webhookAttempts is how many times a reactor webhook is tried before it is
-// given up on, and the backoff between them. Three attempts over a few seconds
-// covers a sink restarting or briefly rate-limiting, which is the common case;
-// anything longer belongs to the sink's own alerting rather than to a retry loop
-// holding a goroutine open.
-const webhookAttempts = 3
-
-var webhookBackoff = []time.Duration{time.Second, 3 * time.Second}
-
-// webhookSignatureEnv holds the shared secret reactor webhooks are signed with.
-// Unset means unsigned, which is the existing behaviour.
-const webhookSignatureEnv = "REACTOR_WEBHOOK_SECRET"
-
-// postReactorWebhook delivers an event to a reactor's webhook.
-//
-// The response status used to be ignored entirely, so a sink returning 500 was
-// indistinguishable from success: konfig's flagship pattern ended at a POST it
-// never checked. The status is read now, a failure is retried with backoff, and
-// the body is signed when a secret is configured, so a receiver can tell an
-// event from konfig apart from anything else that can reach its URL.
-func (cp *Controlplane) postReactorWebhook(reactor types.Reactor, event *types.Event) {
-
-	data, err := json.Marshal(event)
-	if err != nil {
-		return
-	}
-
-	client := &http.Client{Timeout: 10 * time.Second}
-
-	for attempt := 0; attempt < webhookAttempts; attempt++ {
-
-		if attempt > 0 {
-			time.Sleep(webhookBackoff[attempt-1])
-		}
-
-		request, err := http.NewRequest(http.MethodPost, reactor.WebhookURL, bytes.NewReader(data))
-		if err != nil {
-			slog.Error("reactor webhook url is unusable", slog.String("reactor", reactor.Name), slog.Any("error", err))
-			return
-		}
-		request.Header.Set("Content-Type", "application/json")
-		// HMAC over the exact bytes sent, so a receiver verifies the payload it
-		// got rather than a re-serialisation of it.
-		if secret := os.Getenv(webhookSignatureEnv); secret != "" {
-			mac := hmac.New(sha256.New, []byte(secret))
-			mac.Write(data)
-			request.Header.Set("X-Konfig-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-		}
-
-		response, err := client.Do(request)
-		if err != nil {
-			slog.Error("reactor webhook failed",
-				slog.String("reactor", reactor.Name), slog.String("url", reactor.WebhookURL),
-				slog.Int("attempt", attempt+1), slog.Any("error", err))
-			continue
-		}
-		status := response.StatusCode
-		response.Body.Close()
-
-		if status < 400 {
-			return
-		}
-		// 4xx is the sink rejecting this event: retrying sends it the same thing
-		// again, so only 5xx and transport failures are worth another attempt.
-		if status < 500 {
-			slog.Error("reactor webhook rejected",
-				slog.String("reactor", reactor.Name), slog.Int("status", status))
-			return
-		}
-		slog.Warn("reactor webhook returned an error status",
-			slog.String("reactor", reactor.Name), slog.Int("status", status), slog.Int("attempt", attempt+1))
-	}
-
-	slog.Error("reactor webhook gave up",
-		slog.String("reactor", reactor.Name), slog.Int("attempts", webhookAttempts))
 }
 
 func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
