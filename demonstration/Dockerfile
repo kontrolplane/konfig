@@ -1,6 +1,6 @@
 # Demonstration agent: the konfig agent plus a SysV-managed "traefik" service
 # the self-heal loop can start, watch, and restart. Build context is the repo root.
-FROM golang:1.25-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 WORKDIR /app
 COPY go.mod go.sum ./

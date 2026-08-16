@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -266,4 +267,45 @@ func scrape(t *testing.T, cp *Controlplane) string {
 		t.Fatalf("scrape returned %d", recorder.Code)
 	}
 	return recorder.Body.String()
+}
+
+// Wrapping a ResponseWriter hides every optional interface it implements, and
+// konfig has two endpoints that assert for http.Flusher directly and answer
+// "500 streaming unsupported" when the assertion fails: the job stream and the
+// event stream. Adding the metrics middleware without forwarding Flush took
+// server-sent events out entirely, and no unit test noticed - the fan-out
+// benchmark did, one layer further out.
+func TestInstrumentDoesNotBreakStreaming(t *testing.T) {
+
+	cp := controlplaneWithMetrics(t)
+
+	router := mux.NewRouter()
+	router.HandleFunc("/stream", func(w http.ResponseWriter, r *http.Request) {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			// Exactly what streamJob and streamEvents do.
+			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprint(w, "event: done\ndata: {}\n\n")
+		flusher.Flush()
+	})
+
+	recorder := httptest.NewRecorder()
+	cp.instrument(router, router).ServeHTTP(recorder, httptest.NewRequest("GET", "/stream", nil))
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("streaming through the middleware returned %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), "event: done") {
+		t.Errorf("the stream body did not survive the middleware: %q", recorder.Body.String())
+	}
+
+	// And the wrapper hands the real writer back to anything using the modern
+	// controller API rather than a direct assertion.
+	if _, ok := any(&statusRecorder{ResponseWriter: recorder}).(interface {
+		Unwrap() http.ResponseWriter
+	}); !ok {
+		t.Error("statusRecorder does not implement Unwrap, so ResponseController cannot reach the real writer")
+	}
 }

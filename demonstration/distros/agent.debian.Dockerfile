@@ -2,7 +2,7 @@
 # is a systemd service, and service/sysctl resources drive the live init). Build
 # context is the repo root. Needs a systemd-capable runtime: the compose service
 # runs it privileged with a tmpfs on /run (see compose.yaml).
-FROM golang:1.25-alpine AS builder
+FROM golang:1.26-alpine AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download

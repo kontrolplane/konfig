@@ -1,6 +1,7 @@
 package messagebus
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,8 +14,9 @@ import (
 // and receiving nothing after a two-minute NATS outage.
 func TestConnectOptionsSurviveAnOutage(t *testing.T) {
 
+	var closing atomic.Bool
 	var options nats.Options
-	for _, apply := range connectOptions("konfig-test") {
+	for _, apply := range connectOptions("konfig-test", &closing) {
 		if err := apply(&options); err != nil {
 			t.Fatalf("applying an option: %v", err)
 		}
@@ -58,8 +60,9 @@ func TestConnectOptionsSurviveAnOutage(t *testing.T) {
 // can be observed without taking the test binary with it.
 func TestClosedHandlerExits(t *testing.T) {
 
+	var closing atomic.Bool
 	var options nats.Options
-	for _, apply := range connectOptions("konfig-test") {
+	for _, apply := range connectOptions("konfig-test", &closing) {
 		if err := apply(&options); err != nil {
 			t.Fatalf("applying an option: %v", err)
 		}
@@ -76,5 +79,37 @@ func TestClosedHandlerExits(t *testing.T) {
 	case <-exited:
 	case <-time.After(time.Second):
 		t.Fatal("the closed handler did not exit the process")
+	}
+}
+
+// And a close this process asked for is not an outage.
+//
+// Both meanings arrive through the same callback, and treating them alike made a
+// deliberate shutdown exit 1: `Close()` during a graceful stop reported failure,
+// and in tests it killed the test binary outright - which is how `cmd/controlplane`
+// spent eleven days reporting FAIL with no test name attached to explain it.
+func TestClosedHandlerDoesNotExitOnADeliberateClose(t *testing.T) {
+
+	var closing atomic.Bool
+	var options nats.Options
+	for _, apply := range connectOptions("konfig-test", &closing) {
+		if err := apply(&options); err != nil {
+			t.Fatalf("applying an option: %v", err)
+		}
+	}
+
+	exited := make(chan struct{})
+	original := exitClosed
+	exitClosed = func() { close(exited) }
+	t.Cleanup(func() { exitClosed = original })
+
+	// What Close() does before it closes the connection.
+	closing.Store(true)
+	options.ClosedCB(nil)
+
+	select {
+	case <-exited:
+		t.Fatal("a deliberate close exited the process")
+	case <-time.After(100 * time.Millisecond):
 	}
 }

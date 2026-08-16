@@ -204,3 +204,51 @@ func RevokeAgentIdentity(db *sql.DB, agentId string, organisationId uuid.UUID) e
 	}
 	return nil
 }
+
+// agentsSharingPublicKeyQuery finds the other agents already enrolled with a
+// public key, newest first.
+const agentsSharingPublicKeyQuery = `
+SELECT agent_id FROM agent_identities
+WHERE public_key = $1 AND agent_id <> $2
+ORDER BY created_at DESC
+LIMIT $3;`
+
+// AgentsSharingPublicKey returns other agent ids already enrolled with this
+// public key.
+//
+// A keypair is generated per host on first boot, so two hosts holding the same
+// one did not arrive there by chance: it is a golden image, snapshot or clone
+// that captured /etc/konfig before the agent's first run. Nothing refuses this -
+// agent_id is the primary key and public_key carries no constraint - so a fleet
+// can silently share one private key, which is precisely the property per-agent
+// identity exists to prevent. Revoking one host then leaves every other host
+// holding the same key.
+//
+// Bounded, because the answer is only used to say "this happened, and here is
+// what it collides with": a fleet cloned five hundred times does not need five
+// hundred ids in a log line to make the point.
+func AgentsSharingPublicKey(db *sql.DB, publicKey, excludingAgentId string, limit int) ([]string, error) {
+
+	if publicKey == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+
+	rows, err := db.Query(agentsSharingPublicKeyQuery, publicKey, excludingAgentId, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}

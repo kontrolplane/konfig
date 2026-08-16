@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -28,6 +29,9 @@ const enrolSubject = "agents.enrol"
 
 type MessageBus struct {
 	conn *nats.Conn
+	// closing distinguishes a shutdown this process asked for from a connection
+	// that died on its own. Only the second is fatal; see the ClosedHandler.
+	closing atomic.Bool
 	// js is set only when the server has JetStream, in which case events are
 	// persisted to a stream for replay; otherwise events are live-only.
 	js nats.JetStreamContext
@@ -43,7 +47,7 @@ const eventStreamName = "EVENTS"
 // systemd unit and its heartbeat loop, so it is green everywhere an operator would
 // look, and receives nothing forever. Every one of these options exists to make
 // the outage either survivable or loud.
-func connectOptions(name string) []nats.Option {
+func connectOptions(name string, closing *atomic.Bool) []nats.Option {
 	return []nats.Option{
 		// Named so `nats server report connections` can tell an agent from the
 		// controlplane instead of listing anonymous clients.
@@ -67,11 +71,21 @@ func connectOptions(name string) []nats.Option {
 			slog.Info("message bus reconnected", slog.String("url", conn.ConnectedUrl()))
 		}),
 		nats.ClosedHandler(func(conn *nats.Conn) {
-			// Only reachable now by an explicit Close or an unrecoverable error,
-			// since reconnects never run out. A closed connection cannot be
-			// recovered from in-process, and a process that stays up in that state
-			// is the failure this whole set exists to prevent: exit, and let the
-			// supervisor restart something that reconnects from scratch.
+			// Reachable two ways, and they mean opposite things. An **unexpected**
+			// close cannot be recovered from in-process, and a process that stays
+			// up in that state is the failure this whole set exists to prevent:
+			// exit, and let the supervisor restart something that reconnects from
+			// scratch.
+			//
+			// A close **this process asked for** is not that. Exiting on it turned
+			// every deliberate shutdown into a failure - `Close()` during a
+			// graceful stop exited 1, and in tests it killed the test binary
+			// outright, which is why `cmd/controlplane` reported FAIL with no test
+			// name attached to it.
+			if closing != nil && closing.Load() {
+				slog.Info("message bus connection closed")
+				return
+			}
 			slog.Error("message bus connection closed, exiting so the supervisor can restart", slog.Any("error", conn.LastError()))
 			exitClosed()
 		}),
@@ -98,11 +112,16 @@ func NewMessageBus(url string) (*MessageBus, error) {
 // NewNamedMessageBus connects with a client name, so the broker's own reporting
 // can tell the controlplane and the agents apart.
 func NewNamedMessageBus(url, name string) (*MessageBus, error) {
-	conn, err := nats.Connect(url, connectOptions(name)...)
+	// The bus exists before the connection so its handlers can read the
+	// shutdown flag: whether a close was asked for is the difference between a
+	// clean stop and a fatal one.
+	mb := &MessageBus{}
+
+	conn, err := nats.Connect(url, connectOptions(name, &mb.closing)...)
 	if err != nil {
 		return nil, err
 	}
-	mb := &MessageBus{conn: conn}
+	mb.conn = conn
 	mb.initEventStream()
 	return mb, nil
 }
@@ -368,7 +387,11 @@ func (mb *MessageBus) Stats() (connected bool, reconnects uint64) {
 	return mb.conn.IsConnected(), mb.conn.Stats().Reconnects
 }
 
+// Close shuts the connection down deliberately. The flag is set first, so the
+// ClosedHandler the connection fires on the way out reads this as the intended
+// stop it is rather than as an outage worth exiting over.
 func (mb *MessageBus) Close() {
+	mb.closing.Store(true)
 	if mb.conn != nil {
 		mb.conn.Close()
 	}

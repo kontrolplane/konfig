@@ -1,0 +1,99 @@
+name: security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly, because a dependency does not have to change for it to become
+    # vulnerable: the advisory arrives long after the commit that pulled it in,
+    # and a repository with no scheduled scan only learns about it the next time
+    # somebody happens to push.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # govulncheck over vulncheck's call graph rather than a plain dependency diff:
+  # it reports only advisories whose vulnerable symbol konfig actually reaches,
+  # so it is quiet enough to leave as a required check instead of the wall of
+  # unreachable CVEs that gets muted after a week.
+  govulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          # One source of truth: the toolchain is declared in go.mod, so a
+          # security patch is a one-line bump rather than five that drift.
+          go-version-file: go.mod
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - run: govulncheck ./...
+
+  # The console ships to a browser, so its dependency tree is served to whoever
+  # opens the page. --omit=dev because a build-time devDependency is not on that
+  # path, and --audit-level=high so the job fails on what is worth waking up for
+  # rather than on every transitive low.
+  npm-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+
+  # Static analysis across both languages. konfig runs arbitrary shell as root on
+  # every managed host and holds every organisation's sealing key, so the classes
+  # CodeQL is good at - injection into a command, a path that escapes its root, a
+  # comparison that should be constant time - are the ones with the largest blast
+  # radius here.
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [go, javascript-typescript]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          queries: security-and-quality
+      - uses: github/codeql-action/autobuild@v3
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:${{ matrix.language }}
+
+  # The workflows themselves are a supply chain. actionlint catches the shell
+  # bugs inside `run:` blocks that never run until the day they matter - an
+  # unquoted expansion in a release step, a `set -e` that does not apply inside a
+  # pipeline - plus the expression and schema mistakes that only show up as a
+  # workflow that silently does not trigger.
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: actionlint
+        run: |
+          set -euo pipefail
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint -color

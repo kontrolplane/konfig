@@ -72,6 +72,10 @@ func runCommandOutput(name string, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, name, args...)
 	command.WaitDelay = 10 * time.Second
 
+	// And the kill has to reach what the command started, not just the command:
+	// otherwise a shell's grandchild outlives the deadline konfig reported.
+	killWholeGroup(command)
+
 	output, err := command.CombinedOutput()
 	if err == nil {
 		return output, nil

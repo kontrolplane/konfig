@@ -1,0 +1,46 @@
+version: 2
+
+# Three ecosystems, because konfig has three and an unwatched one is the one
+# that goes stale: the Go modules the controlplane and agent are built from, the
+# npm tree the console serves to a browser, and the actions that build and
+# publish every release.
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # One pull request for the routine bumps rather than five. A patch-level
+      # update that CI passes is not worth a review each; the majors below are.
+      go-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /client
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  # The actions are the supply chain for everything that gets published. A stale
+  # third-party action with write permission on a release is the shape most
+  # CI compromises take.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions:
+        patterns: ["*"]

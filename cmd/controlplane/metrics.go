@@ -188,6 +188,11 @@ type metrics struct {
 	// attempt looks like from the controlplane.
 	agentAuth  *counters
 	enrolments *counters
+	// Hosts that enrolled with a keypair another agent already holds - a fleet
+	// cloned from an image that captured the identity directory. Its own counter
+	// because it is not an enrolment *outcome*: the enrolment succeeded, and the
+	// weakness it created is invisible in every other number here.
+	sharedKeys uint64
 
 	// Work dispatched to the fleet.
 	tasksDispatched *counters
@@ -288,6 +293,14 @@ func (m *metrics) observeAgentAuth(accepted bool) {
 	m.agentAuth.inc(`result="refused"`)
 }
 
+// observeSharedKey records a host that enrolled with a public key another agent
+// already holds.
+func (m *metrics) observeSharedKey() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sharedKeys++
+}
+
 // observeEnrolment records the outcome of one enrolment request.
 func (m *metrics) observeEnrolment(result string) {
 	m.mu.Lock()
@@ -362,6 +375,10 @@ func (m *metrics) write(out *strings.Builder) {
 	metric(out, "konfig_enrolments_total", "counter", "Agent enrolment requests, by outcome.")
 	m.enrolments.write(out, "konfig_enrolments_total")
 
+	metric(out, "konfig_agent_shared_keys_total", "counter",
+		"Agents that enrolled with a keypair another agent already holds, which defeats per-agent revocation.")
+	fmt.Fprintf(out, "konfig_agent_shared_keys_total %d\n", m.sharedKeys)
+
 	metric(out, "konfig_tasks_dispatched_total", "counter", "Tasks published to agents, by type.")
 	m.tasksDispatched.write(out, "konfig_tasks_dispatched_total")
 
@@ -424,6 +441,28 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 		r.status = http.StatusOK
 	}
 	return r.ResponseWriter.Write(b)
+}
+
+// Flush forwards to the wrapped writer.
+//
+// Wrapping a ResponseWriter hides every optional interface it implements, and
+// konfig's streaming endpoints assert for this one directly: `/jobs/{id}/stream`
+// and `/events` both do `w.(http.Flusher)` and answer **500 streaming
+// unsupported** when it fails. Adding the middleware without this took out
+// server-sent events entirely - the job stream the console and the fan-out
+// benchmark both read, which is what caught it.
+func (r *statusRecorder) Flush() {
+	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+// Unwrap lets http.ResponseController reach the original writer, so a handler
+// using the modern API (read/write deadlines, and Flush through the controller)
+// gets the real one rather than this wrapper. Cheap insurance against the same
+// class of breakage as Flush above, for the interfaces nothing asserts today.
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
 }
 
 // instrument records every served request.

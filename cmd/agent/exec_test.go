@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -87,5 +88,46 @@ func TestCommandTimeoutFromEnvironment(t *testing.T) {
 		if got := commandTimeout(); got != want {
 			t.Errorf("%s=%q gives %s, want %s", commandTimeoutEnv, value, got, want)
 		}
+	}
+}
+
+// The deadline has to reach what the command *started*, not only the command.
+//
+// This is the failure CI saw and a development mac hid: `sh -c "sleep 30"` execs
+// directly on darwin, so killing the shell killed the sleep, while on linux the
+// shell forks and the grandchild survives holding the pipes open - so the wait
+// ran the full WaitDelay (1s deadline + 10s = the 11s CI reported) and, far
+// worse, the work konfig had just declared timed out was still running on the
+// host.
+//
+// The `exec sleep` guard forces the fork on every platform, so this fails
+// everywhere if the process group handling is lost rather than only on linux.
+func TestATimedOutCommandKillsWhatItStarted(t *testing.T) {
+
+	t.Setenv(commandTimeoutEnv, "1")
+
+	marker := filepath.Join(t.TempDir(), "still-running")
+
+	start := time.Now()
+	// The shell outlives its own kill only if the child is in the same group:
+	// it spawns a background writer, then blocks. If the group is killed, the
+	// writer dies before it ever creates the marker.
+	err := runCommand("sh", "-c", "(sleep 2; touch "+marker+") & sleep 30")
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatal("a command that outlives its deadline should fail")
+	}
+
+	// Returning at the deadline rather than at the WaitDelay is the observable
+	// half: a surviving grandchild holds stdout open and stalls the wait.
+	if elapsed > 5*time.Second {
+		t.Errorf("took %s: the wait blocked past the deadline, so something the command started survived it", elapsed)
+	}
+
+	// And the substantive half: the work actually stopped.
+	time.Sleep(3 * time.Second)
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("a child of the timed-out command kept running and completed its work")
 	}
 }

@@ -239,3 +239,79 @@ func TestCredentialsAreComparedAgainstTheirHash(t *testing.T) {
 		t.Error("an empty credential matched an empty hash")
 	}
 }
+
+// A fleet built from an image that captured /etc/konfig shares one private key
+// across every host. Nothing in the schema objects - agent_id is the primary key
+// and public_key carries no constraint - so this enrols cleanly and silently
+// undoes the property per-agent identity exists to provide: revoking one host
+// leaves every other host holding its key.
+//
+// It is reported rather than refused (a fleet already in this state is working,
+// and refusing would turn a latent weakness into an outage), so what has to be
+// true is that it does not pass unnoticed.
+func TestASharedAgentKeyIsReported(t *testing.T) {
+
+	db := openTestDB(t)
+	cp := NewControlplane(storage.NewMemory(), nil)
+	cp.authDB = db
+
+	var organisationId uuid.UUID
+	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('shared-key') RETURNING id`).Scan(&organisationId); err != nil {
+		t.Fatal(err)
+	}
+	token := "shared-key-token"
+	if _, err := db.Exec(`UPDATE organisations SET agent_token = $2 WHERE id = $1`, organisationId, token); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Exec(`DELETE FROM agent_identities WHERE organisation_id = $1`, organisationId)
+		db.Exec(`DELETE FROM audit_log WHERE organisation_id = $1`, organisationId)
+		db.Exec(`DELETE FROM organisations WHERE id = $1`, organisationId)
+	})
+
+	// One key, two hosts: exactly what a cloned image produces once cloud-init
+	// has given each instance its own hostname.
+	const clonedKey = "AAAAC3NzaC1lZDI1NTE5AAAAIcloned"
+
+	first := cp.handleEnrolment(&types.EnrolRequest{AgentId: "web-01", PublicKey: clonedKey, Token: token})
+	if first.Error != "" {
+		t.Fatalf("the first host did not enrol: %s", first.Error)
+	}
+
+	before := cp.metrics.sharedKeys
+	second := cp.handleEnrolment(&types.EnrolRequest{AgentId: "web-02", PublicKey: clonedKey, Token: token})
+
+	// Still enrolled: this reports, it does not refuse.
+	if second.Error != "" {
+		t.Fatalf("the cloned host was refused rather than reported: %s", second.Error)
+	}
+	if second.Credential == "" {
+		t.Error("the cloned host got no credential")
+	}
+
+	if cp.metrics.sharedKeys != before+1 {
+		t.Errorf("shared key counter = %d, want %d: the reuse was not counted", cp.metrics.sharedKeys, before+1)
+	}
+
+	// And it is in the audit trail naming the other host, which is what an
+	// operator needs to act on it.
+	var entries int
+	if err := db.QueryRow(
+		`SELECT count(*) FROM audit_log WHERE organisation_id = $1 AND target = 'web-02'`,
+		organisationId).Scan(&entries); err != nil {
+		t.Fatal(err)
+	}
+	if entries == 0 {
+		t.Error("no audit entry recorded the shared key")
+	}
+
+	// A host with its own key is not reported, or the signal is noise.
+	before = cp.metrics.sharedKeys
+	third := cp.handleEnrolment(&types.EnrolRequest{AgentId: "web-03", PublicKey: "AAAAC3NzaC1lZDI1NTE5AAAAIunique", Token: token})
+	if third.Error != "" {
+		t.Fatalf("a distinct host did not enrol: %s", third.Error)
+	}
+	if cp.metrics.sharedKeys != before {
+		t.Error("a host with its own key was reported as sharing one")
+	}
+}

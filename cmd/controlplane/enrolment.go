@@ -142,7 +142,23 @@ func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.Enro
 		return &types.EnrolReply{Error: "could not read the agent identity"}
 	}
 
-	// A new agent.
+	// A new agent - but not necessarily a new *host*.
+	//
+	// The keypair is generated on first boot, so two agent ids presenting the
+	// same public key means a golden image, snapshot or clone captured
+	// /etc/konfig before the agent ever ran. Nothing in the schema objects:
+	// agent_id is the primary key and public_key carries no constraint, so a
+	// whole fleet can enrol sharing one private key - which is exactly the
+	// property per-agent identity exists to provide and, shared, silently does
+	// not. Revoking one host would leave every other host holding its key.
+	//
+	// Reported rather than refused, deliberately. A fleet already built this way
+	// is enrolled and working; refusing here would cut those hosts off the next
+	// time any of them lost a credential, turning a latent weakness into an
+	// outage. This makes it visible - named in the log, in the audit trail and
+	// in a metric - and leaves the decision to revoke with the operator.
+	cp.reportSharedKey(organisationId, request)
+
 	status := types.EnrolmentAccepted
 	credential := ""
 	if manualAcceptance() {
@@ -297,4 +313,34 @@ func (cp *Controlplane) revokeEnrolment(w http.ResponseWriter, r *http.Request) 
 		map[string]interface{}{"enrolment": "revoked"})
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// reportSharedKey records that a host enrolled with a public key another agent
+// already holds. See the call site for why this reports rather than refuses.
+func (cp *Controlplane) reportSharedKey(organisationId uuid.UUID, request *types.EnrolRequest) {
+
+	sharing, err := queries.AgentsSharingPublicKey(cp.authDB, request.PublicKey, request.AgentId, 5)
+	if err != nil {
+		slog.Error("checking for a shared agent key failed", slog.Any("error", err))
+		return
+	}
+	if len(sharing) == 0 {
+		return
+	}
+
+	cp.metrics.observeSharedKey()
+
+	slog.Warn("agent enrolled with a public key another agent already holds",
+		slog.String("agent_id", request.AgentId),
+		slog.String("shares_with", strings.Join(sharing, ", ")),
+		slog.String("cause", "an image or snapshot that captured the agent identity directory before first boot"))
+
+	cp.auditMachine(organisationId, types.ActorSystem, "enrolment",
+		types.AuditAgentApply, request.AgentId,
+		map[string]interface{}{
+			"shared_key_with": sharing,
+			"detail": "this host enrolled with a keypair another agent already holds, " +
+				"so revoking either one leaves the other holding its key; " +
+				"clear the agent identity directory in the image and let each host generate its own",
+		})
 }

@@ -27,13 +27,58 @@ sudo=""
 [ "$(id -u)" -ne 0 ] && sudo="sudo"
 
 asset="konfig-agent-${os}-${arch}"
-url="https://github.com/$REPO/releases/latest/download/$asset"
+
+# A specific release, or the newest. Pinning matters for the same reason it
+# matters anywhere else konfig touches: a fleet that cannot say which version it
+# installed cannot roll one back.
+if [ -n "${KONFIG_VERSION:-}" ]; then
+  base="https://github.com/$REPO/releases/download/${KONFIG_VERSION}"
+else
+  base="https://github.com/$REPO/releases/latest/download"
+fi
 
 echo "downloading $asset ..."
 tmp=$(mktemp)
-curl -fsSL "$url" -o "$tmp"
+sums=$(mktemp)
+trap 'rm -f "$tmp" "$sums"' EXIT
+curl -fsSL "$base/$asset" -o "$tmp"
+
+# Verify before installing. konfig refuses to extract an `archive` resource
+# without a sha256 and says why: something fetched over the network and run on
+# the strength of its URL alone is not verified. This binary runs as root on
+# every host it is installed on, so it is held to the standard konfig holds a
+# fleet's archives to.
+if curl -fsSL "$base/SHA256SUMS" -o "$sums" 2>/dev/null && [ -s "$sums" ]; then
+  expected=$(grep " $asset\$" "$sums" | awk '{print $1}')
+  if [ -z "$expected" ]; then
+    echo "SHA256SUMS does not list $asset; refusing to install" >&2
+    exit 1
+  fi
+
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$tmp" | awk '{print $1}')
+  elif command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 "$tmp" | awk '{print $1}')
+  else
+    echo "no sha256sum or shasum available to verify the download; refusing to install" >&2
+    exit 1
+  fi
+
+  if [ "$expected" != "$actual" ]; then
+    echo "checksum mismatch for $asset" >&2
+    echo "  expected $expected" >&2
+    echo "  actual   $actual" >&2
+    exit 1
+  fi
+  echo "verified $asset against SHA256SUMS"
+else
+  # Releases before checksums existed have no SHA256SUMS to check against.
+  # Refusing outright would make the installer useless for them, so it says so
+  # loudly rather than implying a verification it did not do.
+  echo "warning: no SHA256SUMS published for this release; the download is unverified" >&2
+fi
+
 $sudo install -m 0755 "$tmp" "$BIN_DIR/konfig-agent"
-rm -f "$tmp"
 echo "installed $BIN_DIR/konfig-agent"
 
 # Without enrolment details we can't start the agent; print how to run it.
@@ -57,6 +102,13 @@ $sudo mkdir -p /etc/konfig
   [ -n "${KONFIG_AGENT_NAME:-}" ] && echo "AGENT_NAME=$KONFIG_AGENT_NAME"
   [ -n "${KONFIG_AGENT_FACTS:-}" ] && echo "AGENT_FACTS=$KONFIG_AGENT_FACTS"
 } | $sudo tee /etc/konfig/agent.env >/dev/null
+
+# This file holds the organisation's enrolment token, and `tee` created it at the
+# caller's umask - so on a default system every local user on every host
+# installed this way could read the credential that joins the fleet. The agent
+# writes its own keypair and credential at 0600 (see cmd/agent/identity.go);
+# the installer had been less careful than the thing it installs.
+$sudo chmod 0600 /etc/konfig/agent.env
 
 $sudo tee /etc/systemd/system/konfig-agent.service >/dev/null <<EOF
 [Unit]
