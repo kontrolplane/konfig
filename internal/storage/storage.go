@@ -1,5 +1,22 @@
-// Package storage persists agents and tasks for the controlplane.
-// Storage is the interface; Fake and Postgres implement it.
+// Package storage persists the controlplane's fleet state: agents, the tasks
+// dispatched to them, and the jobs those tasks belong to.
+//
+// It is not the only thing that talks to the database, and the boundary is
+// deliberate rather than historical. Everything an organisation *declares* -
+// profiles, values, modules, reactors, orchestrations, schedules, teams, users,
+// audit - is reconciled from git and read through pkg/queries as plain functions
+// over a *sql.DB. What lives here is the state konfig *observes*: it changes on
+// every heartbeat and every dispatch, it is what a test has to drive to exercise
+// a converge, and it is the only part worth being able to fake.
+//
+// So this is an interface with two implementations and pkg/queries is not. A
+// second interface over the declared config would buy a fake nobody needs -
+// those tests want a real database precisely because the SQL is the thing under
+// test - and cost the ability to write a query without adding a method to two
+// implementations first.
+//
+// Postgres is what ships. Fake is for tests, and a test keeps it that way; see
+// fake.go.
 package storage
 
 import (
