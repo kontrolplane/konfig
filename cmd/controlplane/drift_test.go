@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"testing"
 	"time"
 
@@ -101,5 +102,69 @@ func TestConfigCacheIsInvalidatedByAWrite(t *testing.T) {
 	// does not turn caching off for the rest of the sweep.
 	if cp.configCache == nil {
 		t.Error("invalidation removed the cache instead of emptying it")
+	}
+}
+
+// A cache with no database behind it must not answer "this organisation has no
+// profiles". That empty slice renders an empty desired state, and an empty
+// desired state dispatched to a fleet is an unconfigure: every file, package and
+// service the organisation declares, gone, because a database was unreachable.
+// The render path drops the converge on an error, so this has to be one.
+func TestConfigCacheWithoutADatabaseErrorsRatherThanReportingNoConfig(t *testing.T) {
+
+	cache := newConfigCache(nil)
+
+	profiles, err := cache.listProfiles(uuid.New())
+	if err == nil {
+		t.Error("no database reported as no profiles, which would unconfigure the fleet")
+	}
+	if profiles != nil {
+		t.Errorf("profiles returned alongside the error: %+v", profiles)
+	}
+
+	values, err := cache.listValues(uuid.New())
+	if err == nil {
+		t.Error("no database reported as no values")
+	}
+	if values != nil {
+		t.Errorf("values returned alongside the error: %+v", values)
+	}
+}
+
+// Every agent in a sweep reads the same cached configuration concurrently, so
+// what the cache hands out cannot be the slice it keeps: one caller appending to
+// its copy would otherwise write into the spare capacity every later caller
+// reads, and give some agents a profile that matched a different host.
+func TestTheCacheDoesNotHandOutItsOwnSlice(t *testing.T) {
+
+	organisationId := uuid.New()
+
+	// A non-nil handle that is never dialled: the seeded entry below short-circuits
+	// listProfiles before it queries, and a nil one would take the no-database
+	// path instead of the one under test.
+	cache := newConfigCache(&sql.DB{})
+
+	// Capacity above length is the case that bites: append writes in place rather
+	// than reallocating, so the second caller sees the first caller's element.
+	stored := make([]types.Profile, 1, 4)
+	stored[0] = types.Profile{Name: "web"}
+	cache.profiles[organisationId] = stored
+
+	first, err := cache.listProfiles(organisationId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first = append(first, types.Profile{Name: "injected"})
+	first[0].Name = "rewritten"
+
+	second, err := cache.listProfiles(organisationId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second) != 1 {
+		t.Errorf("an append by one caller reached another: %d profiles", len(second))
+	}
+	if second[0].Name != "web" {
+		t.Errorf("a write through one caller's copy reached another: %q", second[0].Name)
 	}
 }

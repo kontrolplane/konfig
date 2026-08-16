@@ -65,9 +65,17 @@ type Controlplane struct {
 	storage    storage.Storage
 	messageBus *messagebus.MessageBus
 
-	// metrics accumulates converge outcomes and durations as results arrive, so
-	// a /metrics scrape never walks the task table.
-	metrics *convergeMetrics
+	// metrics accumulates request, agent, converge and sweep numbers as they
+	// happen, so a /metrics scrape never walks a table.
+	metrics *metrics
+
+	// agentCount caches the fleet's status counts for a scrape or two: it is the
+	// one number on /metrics that cannot be accumulated (an agent's status
+	// changes without this process doing anything), so it is read and held
+	// rather than recomputed per scrape.
+	agentCountMu sync.Mutex
+	agentCount   map[string]int
+	agentCountAt time.Time
 
 	// configCache holds the current drift sweep's per-organisation profiles and
 	// values, or nil outside a sweep. Invalidated by any config write.
@@ -197,7 +205,7 @@ func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *
 		lastDispatched: map[string]types.DesiredState{},
 		installTokens:  map[int64]cachedInstallationToken{},
 		driftInterval:  driftCheckInterval,
-		metrics:        newConvergeMetrics(),
+		metrics:        newMetrics(),
 	}
 
 	// The drain runs for the life of the process. With no bus (unit tests) there
@@ -252,6 +260,15 @@ func (cp *Controlplane) jobForTrigger(organisationId uuid.UUID, function, trigge
 // database disables the check (the development default). That fallback is what
 // keeps an agent too old to enrol converging instead of dropping off the fleet.
 func (cp *Controlplane) authorizeAgent(agentId string, payload map[string]interface{}) (uuid.UUID, bool) {
+	organisationId, authorized := cp.decideAgentAuth(agentId, payload)
+	// Counted here rather than at each return below, so a new refusal path cannot
+	// be added without being counted. A refused agent is the shape an
+	// impersonation attempt takes, and it produces no HTTP status to alert on.
+	cp.metrics.observeAgentAuth(authorized)
+	return organisationId, authorized
+}
+
+func (cp *Controlplane) decideAgentAuth(agentId string, payload map[string]interface{}) (uuid.UUID, bool) {
 
 	token, _ := payload["token"].(string)
 
@@ -342,7 +359,9 @@ func (cp *Controlplane) Start(port string) error {
 	router := cp.buildRouter()
 
 	slog.Info("controlplane starting", slog.String("port", port))
-	return http.ListenAndServe(":"+port, corsMiddleware(router))
+	// instrument outermost, so it counts a request the CORS layer answers itself
+	// and one that matches no route at all.
+	return http.ListenAndServe(":"+port, cp.instrument(router, corsMiddleware(router)))
 }
 
 // buildRouter assembles the HTTP routes. When authentication is enabled, the
@@ -2501,6 +2520,9 @@ func (cp *Controlplane) dispatchTask(agentId, jobId, taskType string, payload ma
 	}
 
 	err := cp.messageBus.PublishToAgent(agentId, message)
+	// A publish that fails produces no converge and therefore no converge
+	// outcome: without its own counter the work simply never appears anywhere.
+	cp.metrics.observeDispatch(taskType, err)
 	if err != nil {
 		task.Status = types.TaskStatusFailed
 		task.Error = err.Error()
@@ -2673,6 +2695,7 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 	if err := cp.storage.CreateJob(job); err != nil {
 		return nil, nil, nil, 0, err
 	}
+	cp.metrics.observeJob(function, job.Targets)
 
 	for _, host := range sshHosts {
 		if function == "converge" {

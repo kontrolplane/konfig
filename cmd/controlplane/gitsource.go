@@ -179,6 +179,9 @@ func (cp *Controlplane) watchGitSources() {
 func (cp *Controlplane) runGitSync(source types.GitSource) {
 
 	sha, counts, err := cp.syncGitSource(source)
+	// A rate rather than the age gauge below: a source failing every attempt and
+	// one failing intermittently have the same age and very different causes.
+	cp.metrics.observeGitSync(err)
 
 	syncError := ""
 	if err != nil {

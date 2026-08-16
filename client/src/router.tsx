@@ -102,7 +102,6 @@ const indexRoute = createRoute({
 export interface AgentSearch {
   q?: string
   status?: string
-  fact?: string | string[]
 }
 
 export const agentsRoute = createRoute({
@@ -118,12 +117,6 @@ export const agentsRoute = createRoute({
     const parsed: AgentSearch = {}
     if (typeof search.q === 'string' && search.q) parsed.q = search.q
     if (typeof search.status === 'string' && search.status) parsed.status = search.status
-    if (Array.isArray(search.fact)) {
-      const facts = search.fact.filter((value): value is string => typeof value === 'string')
-      if (facts.length) parsed.fact = facts
-    } else if (typeof search.fact === 'string' && search.fact) {
-      parsed.fact = search.fact
-    }
     return parsed
   },
 })

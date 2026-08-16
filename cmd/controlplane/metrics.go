@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gorilla/mux"
 
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -16,38 +19,131 @@ import (
 //
 // No client library: the format is a few lines of text, and a dependency for
 // that is not worth it. The endpoint is public (a scraper has no session), like
-// /health, and reports deployment-wide numbers only - never per-organisation
-// data, since anyone can read it.
+// /health, so it reports deployment-wide numbers only - never an organisation
+// id, a repo url, an agent id or a resource name.
 //
-// It used to serve `konfig_up 1`, hardcoded, and a gauge of agents by status,
-// which made the process that runs a root shell across a fleet the least
-// observable component in its own stack. What is here now is chosen to answer
-// one question - "is konfig healthy" - rather than to be exhaustive: converge
-// outcomes and duration, task timeouts, the bus connection, the git sync's age
-// and errors, and build info.
+// The set is chosen to cover the four things this process actually does, because
+// a gap in any one of them is a class of outage nobody can see:
+//
+//   - it serves an HTTP API (requests, latency, status)
+//   - it authorises and talks to agents over NATS (auth outcomes, dispatch,
+//     converge outcomes and duration, timeouts)
+//   - it runs background sweeps (drift, and how long one takes)
+//   - it reconciles configuration from git (sync outcomes and staleness)
+//
+// Everything is accumulated as it happens rather than computed per scrape. A
+// scrape must be cheap and must not walk a table, or the monitoring becomes a
+// load source on the thing it is monitoring.
 
-// convergeMetrics accumulates what the fleet's converges did, updated as results
-// arrive rather than computed per scrape: a scrape must not walk the task table.
-type convergeMetrics struct {
-	mu sync.Mutex
+// ---------------------------------------------------------------------------
+// primitives
 
-	// Outcomes across every converge since start, by verdict. Counters, so a
-	// scraper takes the rate.
-	resources map[types.Verdict]uint64
-	// Converges that failed as a whole, and that completed.
-	failed    uint64
-	completed uint64
-	// Durations as a histogram, because the average converge time of a fleet
-	// where one host is pathological says nothing useful.
-	buckets  []float64
+// histogram is a Prometheus histogram: cumulative bucket counts, a sum and a
+// count. Shared so converge duration and request duration cannot drift apart in
+// how they are recorded or rendered.
+type histogram struct {
+	buckets []float64
+	// counts[i] is the number of observations <= buckets[i], so the series is
+	// already cumulative and monotonic by construction rather than by a summing
+	// loop at write time that has to be got right twice.
 	counts   []uint64
 	sum      float64
 	observed uint64
-
-	// Tasks the timeout sweep gave up on: an agent that stopped answering
-	// mid-task, which is invisible in an outcome count.
-	timedOut uint64
 }
+
+func newHistogram(buckets []float64) *histogram {
+	return &histogram{buckets: buckets, counts: make([]uint64, len(buckets))}
+}
+
+func (h *histogram) observe(seconds float64) {
+	h.sum += seconds
+	h.observed++
+	for i, bound := range h.buckets {
+		if seconds <= bound {
+			h.counts[i]++
+		}
+	}
+}
+
+// write renders the histogram under a name, with an optional label set already
+// formatted as `key="value",key="value"`.
+func (h *histogram) write(out *strings.Builder, name, labels string) {
+	for i, bound := range h.buckets {
+		fmt.Fprintf(out, "%s_bucket{%s} %d\n", name, joinLabels(labels, fmt.Sprintf("le=%q", trimFloat(bound))), h.counts[i])
+	}
+	fmt.Fprintf(out, "%s_bucket{%s} %d\n", name, joinLabels(labels, `le="+Inf"`), h.observed)
+	if labels == "" {
+		fmt.Fprintf(out, "%s_sum %g\n", name, h.sum)
+		fmt.Fprintf(out, "%s_count %d\n", name, h.observed)
+		return
+	}
+	fmt.Fprintf(out, "%s_sum{%s} %g\n", name, labels, h.sum)
+	fmt.Fprintf(out, "%s_count{%s} %d\n", name, labels, h.observed)
+}
+
+// counters is a labelled counter: one uint64 per label set, rendered sorted so
+// two scrapes diff by value rather than by map order.
+type counters struct {
+	values map[string]uint64
+}
+
+func newCounters() *counters { return &counters{values: map[string]uint64{}} }
+
+func (c *counters) add(labels string, n uint64) { c.values[labels] += n }
+
+func (c *counters) inc(labels string) { c.values[labels]++ }
+
+func (c *counters) write(out *strings.Builder, name string) {
+	keys := make([]string, 0, len(c.values))
+	for key := range c.values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		fmt.Fprintf(out, "%s{%s} %d\n", name, key, c.values[key])
+	}
+}
+
+// seed registers a label set at zero, so a counter that has not fired yet is
+// still present in a scrape. Without this an alert on `rate(...refused...)` has
+// no series to evaluate until the first refusal, which is exactly the moment it
+// is needed - and a dashboard shows "no data" rather than a healthy zero.
+func (c *counters) seed(labels ...string) {
+	for _, label := range labels {
+		if _, ok := c.values[label]; !ok {
+			c.values[label] = 0
+		}
+	}
+}
+
+func joinLabels(existing, extra string) string {
+	if existing == "" {
+		return extra
+	}
+	return existing + "," + extra
+}
+
+// trimFloat renders a bucket bound the way Prometheus expects: `0.5`, `1`, `300`
+// rather than Go's default float formatting.
+func trimFloat(value float64) string {
+	return strconv.FormatFloat(value, 'g', -1, 64)
+}
+
+// metric writes a HELP/TYPE preamble.
+func metric(out *strings.Builder, name, kind, help string) {
+	fmt.Fprintf(out, "# HELP %s %s\n", name, help)
+	fmt.Fprintf(out, "# TYPE %s %s\n", name, kind)
+}
+
+func boolGauge(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+// ---------------------------------------------------------------------------
+// the accumulator
 
 // convergeBuckets are seconds, spread over what a converge actually takes: a
 // no-op is ~20µs of agent time but a second of round trip, and a package install
@@ -55,34 +151,93 @@ type convergeMetrics struct {
 // the histogram shows work that was killed rather than hiding it in +Inf.
 var convergeBuckets = []float64{0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 600}
 
-func newConvergeMetrics() *convergeMetrics {
-	return &convergeMetrics{
-		resources: map[types.Verdict]uint64{},
-		buckets:   convergeBuckets,
-		counts:    make([]uint64, len(convergeBuckets)),
+// requestBuckets are seconds for an HTTP API call. Tighter and lower than a
+// converge's: these are database reads and NATS publishes, and anything past a
+// couple of seconds is already a problem worth seeing separately.
+var requestBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+
+// sweepBuckets are seconds for a whole drift sweep, which is paced to take most
+// of the drift interval by design. The top bucket is well past a five-minute
+// interval so a sweep that overruns is visible rather than lost in +Inf.
+var sweepBuckets = []float64{1, 10, 30, 60, 120, 300, 600, 1800}
+
+// metrics accumulates everything the exposition needs. One mutex: every update
+// is a handful of integer adds, and the contention of a shared lock is nothing
+// against a per-field lock's chance of being taken in the wrong order.
+type metrics struct {
+	mu sync.Mutex
+
+	// converge outcomes, by verdict, across every converge since start.
+	resources map[types.Verdict]uint64
+	// converges that completed and that failed as a whole.
+	convergesCompleted uint64
+	convergesFailed    uint64
+	convergeDuration   *histogram
+	// tasks the timeout sweep gave up on: an agent that stopped answering
+	// mid-task, which no outcome count can show.
+	timedOut uint64
+
+	// HTTP, by method/route/status and by duration.
+	requests        *counters
+	requestDuration *histogram
+	inFlight        int64
+
+	// Agent authorisation over NATS. Not covered by the HTTP status counts
+	// above, because an agent never speaks HTTP: a refusal here is a credential
+	// that did not match an enrolled identity, which is what an impersonation
+	// attempt looks like from the controlplane.
+	agentAuth  *counters
+	enrolments *counters
+
+	// Work dispatched to the fleet.
+	tasksDispatched *counters
+	dispatchFailed  uint64
+	jobs            *counters
+	jobTargets      *counters
+
+	// Background sweeps and git.
+	sweepDuration *histogram
+	sweepAgents   uint64
+	sweeps        uint64
+	gitSyncs      *counters
+}
+
+func newMetrics() *metrics {
+	m := &metrics{
+		resources:        map[types.Verdict]uint64{},
+		convergeDuration: newHistogram(convergeBuckets),
+		requests:         newCounters(),
+		requestDuration:  newHistogram(requestBuckets),
+		agentAuth:        newCounters(),
+		enrolments:       newCounters(),
+		tasksDispatched:  newCounters(),
+		jobs:             newCounters(),
+		jobTargets:       newCounters(),
+		sweepDuration:    newHistogram(sweepBuckets),
+		gitSyncs:         newCounters(),
 	}
+
+	// The security-relevant outcomes are seeded so an alert has a series to read
+	// from the first scrape, rather than from the first time something goes
+	// wrong. See counters.seed.
+	m.agentAuth.seed(`result="accepted"`, `result="refused"`)
+	m.enrolments.seed(`result="enrolled"`, `result="pending"`, `result="refused"`)
+	m.gitSyncs.seed(`result="success"`, `result="failure"`)
+	return m
 }
 
 // observeConverge records one finished converge.
-func (m *convergeMetrics) observeConverge(report *types.StateReport, failed bool, duration time.Duration) {
+func (m *metrics) observeConverge(report *types.StateReport, failed bool, duration time.Duration) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if failed {
-		m.failed++
+		m.convergesFailed++
 	} else {
-		m.completed++
+		m.convergesCompleted++
 	}
-
-	seconds := duration.Seconds()
-	m.sum += seconds
-	m.observed++
-	for i, bound := range m.buckets {
-		if seconds <= bound {
-			m.counts[i]++
-		}
-	}
+	m.convergeDuration.observe(duration.Seconds())
 
 	if report == nil {
 		return
@@ -93,51 +248,283 @@ func (m *convergeMetrics) observeConverge(report *types.StateReport, failed bool
 	m.resources[types.VerdictSkipped] += uint64(report.Skipped)
 }
 
-// observeTimeout records a task the sweep failed for never answering.
-func (m *convergeMetrics) observeTimeout(n int) {
+// observeTimeout records tasks the sweep failed for never answering.
+func (m *metrics) observeTimeout(n int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.timedOut += uint64(n)
 }
 
+// observeRequest records one served HTTP request. The route is the mux template
+// ("/agents/{id}"), never the path: labelling by path would mint a new time
+// series per agent id and make the scrape grow with the fleet.
+func (m *metrics) observeRequest(method, route string, status int, duration time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.requests.inc(fmt.Sprintf("method=%q,route=%q,status=%q", method, route, strconv.Itoa(status)))
+	m.requestDuration.observe(duration.Seconds())
+}
+
+func (m *metrics) requestStarted() {
+	m.mu.Lock()
+	m.inFlight++
+	m.mu.Unlock()
+}
+
+func (m *metrics) requestFinished() {
+	m.mu.Lock()
+	m.inFlight--
+	m.mu.Unlock()
+}
+
+// observeAgentAuth records an agent authorisation decision made over NATS.
+func (m *metrics) observeAgentAuth(accepted bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if accepted {
+		m.agentAuth.inc(`result="accepted"`)
+		return
+	}
+	m.agentAuth.inc(`result="refused"`)
+}
+
+// observeEnrolment records the outcome of one enrolment request.
+func (m *metrics) observeEnrolment(result string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.enrolments.inc(fmt.Sprintf("result=%q", result))
+}
+
+// observeDispatch records one task published to an agent, or a publish that
+// failed. A dispatch failure is invisible in converge outcomes: the converge
+// never happened, so it never reports anything at all.
+func (m *metrics) observeDispatch(taskType string, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		m.dispatchFailed++
+		return
+	}
+	m.tasksDispatched.inc(fmt.Sprintf("type=%q", taskType))
+}
+
+// observeJob records one fan-out and how many agents it targeted. Both, because
+// they answer different questions: the count says how often the fleet is being
+// driven, and the targets say how much of it each decision moved - one reactor
+// firing against 400 hosts and 400 firing against one look identical otherwise.
+func (m *metrics) observeJob(function string, targets int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	labels := fmt.Sprintf("function=%q", function)
+	m.jobs.inc(labels)
+	m.jobTargets.add(labels, uint64(targets))
+}
+
+// observeSweep records one completed drift sweep.
+func (m *metrics) observeSweep(agents int, duration time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sweeps++
+	m.sweepAgents = uint64(agents)
+	m.sweepDuration.observe(duration.Seconds())
+}
+
+// observeGitSync records the outcome of one sync attempt.
+func (m *metrics) observeGitSync(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		m.gitSyncs.inc(`result="failure"`)
+		return
+	}
+	m.gitSyncs.inc(`result="success"`)
+}
+
 // write renders the accumulated numbers.
-func (m *convergeMetrics) write(out *strings.Builder) {
+func (m *metrics) write(out *strings.Builder) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	metric(out, "konfig_converge_resources_total", "counter",
-		"Resources converged since start, by outcome.")
-	// Sorted, so a diff of two scrapes is a diff of values rather than of order.
-	verdicts := []types.Verdict{types.VerdictChanged, types.VerdictFailed, types.VerdictSkipped, types.VerdictUnchanged}
-	for _, verdict := range verdicts {
+	metric(out, "konfig_http_requests_total", "counter", "HTTP requests served, by method, route template and status.")
+	m.requests.write(out, "konfig_http_requests_total")
+
+	metric(out, "konfig_http_request_duration_seconds", "histogram", "HTTP request duration.")
+	m.requestDuration.write(out, "konfig_http_request_duration_seconds", "")
+
+	metric(out, "konfig_http_requests_in_flight", "gauge", "HTTP requests currently being served.")
+	fmt.Fprintf(out, "konfig_http_requests_in_flight %d\n", m.inFlight)
+
+	metric(out, "konfig_agent_auth_total", "counter",
+		"Agent authorisation decisions over NATS. A refusal is a credential that did not match an enrolled identity.")
+	m.agentAuth.write(out, "konfig_agent_auth_total")
+
+	metric(out, "konfig_enrolments_total", "counter", "Agent enrolment requests, by outcome.")
+	m.enrolments.write(out, "konfig_enrolments_total")
+
+	metric(out, "konfig_tasks_dispatched_total", "counter", "Tasks published to agents, by type.")
+	m.tasksDispatched.write(out, "konfig_tasks_dispatched_total")
+
+	metric(out, "konfig_task_dispatch_failures_total", "counter", "Tasks that could not be published.")
+	fmt.Fprintf(out, "konfig_task_dispatch_failures_total %d\n", m.dispatchFailed)
+
+	metric(out, "konfig_jobs_total", "counter", "Fleet fan-outs started, by function.")
+	m.jobs.write(out, "konfig_jobs_total")
+
+	metric(out, "konfig_job_targets_total", "counter", "Agents targeted by fan-outs, by function.")
+	m.jobTargets.write(out, "konfig_job_targets_total")
+
+	metric(out, "konfig_converge_resources_total", "counter", "Resources converged since start, by outcome.")
+	// Fixed order, so a diff of two scrapes is a diff of values rather than of order.
+	for _, verdict := range []types.Verdict{types.VerdictChanged, types.VerdictFailed, types.VerdictSkipped, types.VerdictUnchanged} {
 		fmt.Fprintf(out, "konfig_converge_resources_total{outcome=%q} %d\n", verdict, m.resources[verdict])
 	}
 
 	metric(out, "konfig_converges_total", "counter", "Converges since start, by result.")
-	fmt.Fprintf(out, "konfig_converges_total{result=\"completed\"} %d\n", m.completed)
-	fmt.Fprintf(out, "konfig_converges_total{result=\"failed\"} %d\n", m.failed)
+	fmt.Fprintf(out, "konfig_converges_total{result=\"completed\"} %d\n", m.convergesCompleted)
+	fmt.Fprintf(out, "konfig_converges_total{result=\"failed\"} %d\n", m.convergesFailed)
 
-	metric(out, "konfig_task_timeouts_total", "counter",
-		"Tasks failed by the timeout sweep for never returning a result.")
+	metric(out, "konfig_task_timeouts_total", "counter", "Tasks failed by the timeout sweep for never returning a result.")
 	fmt.Fprintf(out, "konfig_task_timeouts_total %d\n", m.timedOut)
 
-	metric(out, "konfig_converge_duration_seconds", "histogram",
-		"Converge round-trip duration, dispatch to result.")
-	cumulative := uint64(0)
-	for i, bound := range m.buckets {
-		cumulative = m.counts[i]
-		fmt.Fprintf(out, "konfig_converge_duration_seconds_bucket{le=\"%g\"} %d\n", bound, cumulative)
-	}
-	fmt.Fprintf(out, "konfig_converge_duration_seconds_bucket{le=\"+Inf\"} %d\n", m.observed)
-	fmt.Fprintf(out, "konfig_converge_duration_seconds_sum %g\n", m.sum)
-	fmt.Fprintf(out, "konfig_converge_duration_seconds_count %d\n", m.observed)
+	metric(out, "konfig_converge_duration_seconds", "histogram", "Converge round-trip duration, dispatch to result.")
+	m.convergeDuration.write(out, "konfig_converge_duration_seconds", "")
+
+	metric(out, "konfig_drift_sweeps_total", "counter", "Drift sweeps completed.")
+	fmt.Fprintf(out, "konfig_drift_sweeps_total %d\n", m.sweeps)
+
+	metric(out, "konfig_drift_sweep_agents", "gauge", "Agents converged by the last drift sweep.")
+	fmt.Fprintf(out, "konfig_drift_sweep_agents %d\n", m.sweepAgents)
+
+	metric(out, "konfig_drift_sweep_duration_seconds", "histogram", "Drift sweep duration. A sweep is paced across the drift interval by design.")
+	m.sweepDuration.write(out, "konfig_drift_sweep_duration_seconds", "")
+
+	metric(out, "konfig_git_syncs_total", "counter", "Git source syncs attempted, by outcome.")
+	m.gitSyncs.write(out, "konfig_git_syncs_total")
 }
 
-// metric writes a HELP/TYPE preamble.
-func metric(out *strings.Builder, name, kind, help string) {
-	fmt.Fprintf(out, "# HELP %s %s\n", name, help)
-	fmt.Fprintf(out, "# TYPE %s %s\n", name, kind)
+// ---------------------------------------------------------------------------
+// the HTTP middleware
+
+// statusRecorder captures the status code, which http.ResponseWriter does not
+// expose. Defaults to 200 because a handler that writes a body without calling
+// WriteHeader has served a 200.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	return r.ResponseWriter.Write(b)
+}
+
+// instrument records every served request.
+//
+// Wrapped outside the router rather than registered as mux middleware so it also
+// sees requests that match no route: a 404 storm from a misconfigured client is
+// exactly the thing worth seeing, and mux middleware never runs for an unmatched
+// request. The cost of sitting outside is that the route has to be resolved
+// here, by asking the router to match without serving - `mux.CurrentRoute`
+// reads a value the router puts on the request it passes *inward*, which this
+// layer never sees.
+func (cp *Controlplane) instrument(router *mux.Router, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+
+		// The scrape must not measure itself: it would be the most frequent
+		// route in every deployment and says nothing about the fleet.
+		if r.URL.Path == "/metrics" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		started := time.Now()
+		recorder := &statusRecorder{ResponseWriter: w, status: 0}
+
+		cp.metrics.requestStarted()
+		defer cp.metrics.requestFinished()
+
+		next.ServeHTTP(recorder, r)
+
+		status := recorder.status
+		if status == 0 {
+			// A handler that returned without writing anything: net/http sends 200.
+			status = http.StatusOK
+		}
+		cp.metrics.observeRequest(r.Method, routeTemplate(router, r), status, time.Since(started))
+	})
+}
+
+// routeTemplate is the registered path pattern for a request, which is what
+// bounds the cardinality of the route label: "/agents/{id}" is one series
+// however many agents there are, where r.URL.Path would be one per host.
+//
+// An unmatched request collapses to a single "unmatched" label for the same
+// reason - a scanner probing random paths must not be able to grow the scrape,
+// which would turn the metrics endpoint into a memory leak addressable from
+// outside.
+// A request that matches a path but not its method (405) also collapses to
+// "unmatched": mux reports the mismatch but does not hand back the route it
+// belonged to, and reconstructing it would mean walking the table by hand for a
+// status that is rare and already visible in the status label.
+func routeTemplate(router *mux.Router, r *http.Request) string {
+
+	var match mux.RouteMatch
+	if !router.Match(r, &match) || match.Route == nil {
+		return "unmatched"
+	}
+
+	template, err := match.Route.GetPathTemplate()
+	if err != nil || template == "" {
+		return "unmatched"
+	}
+	return template
+}
+
+// ---------------------------------------------------------------------------
+// the endpoint
+
+// agentCountTTL bounds how often a scrape reads the agent table. Prometheus
+// scrapes every 15s by default and a fleet's status counts do not move faster
+// than that in any way worth alerting on, so a short cache keeps the endpoint
+// from turning a monitoring interval into a database read interval.
+const agentCountTTL = 10 * time.Second
+
+// agentCounts returns the number of agents by status, cached briefly.
+func (cp *Controlplane) agentCounts() map[string]int {
+
+	cp.agentCountMu.Lock()
+	defer cp.agentCountMu.Unlock()
+
+	if time.Since(cp.agentCountAt) < agentCountTTL && cp.agentCount != nil {
+		return cp.agentCount
+	}
+
+	counts := map[string]int{"online": 0, "offline": 0, "unreachable": 0}
+	agents, err := cp.storage.ListAgents()
+	if err != nil {
+		// Serve the last known counts rather than zeros: a scrape reporting a
+		// fleet of nothing because one query failed would fire every
+		// fleet-size alert at once.
+		if cp.agentCount != nil {
+			return cp.agentCount
+		}
+		return counts
+	}
+	for _, agent := range agents {
+		counts[string(agent.Status)]++
+	}
+
+	cp.agentCount = counts
+	cp.agentCountAt = time.Now()
+	return counts
 }
 
 func (cp *Controlplane) metricsHandler(w http.ResponseWriter, r *http.Request) {
@@ -154,20 +541,15 @@ func (cp *Controlplane) metricsHandler(w http.ResponseWriter, r *http.Request) {
 	metric(out, "konfig_build_info", "gauge", "Build information; always 1.")
 	fmt.Fprintf(out, "konfig_build_info{version=%q,commit=%q,go=%q} 1\n", build.Version, build.Commit, build.Go)
 
-	byStatus := map[string]int{"online": 0, "offline": 0, "unreachable": 0}
-	if agents, err := cp.storage.ListAgents(); err == nil {
-		for _, agent := range agents {
-			byStatus[string(agent.Status)]++
-		}
-	}
+	counts := cp.agentCounts()
 	metric(out, "konfig_agents", "gauge", "Number of enrolled agents by status.")
-	statuses := make([]string, 0, len(byStatus))
-	for status := range byStatus {
+	statuses := make([]string, 0, len(counts))
+	for status := range counts {
 		statuses = append(statuses, status)
 	}
 	sort.Strings(statuses)
 	for _, status := range statuses {
-		fmt.Fprintf(out, "konfig_agents{status=%q} %d\n", status, byStatus[status])
+		fmt.Fprintf(out, "konfig_agents{status=%q} %d\n", status, counts[status])
 	}
 
 	cp.metrics.write(out)
@@ -229,11 +611,4 @@ func (cp *Controlplane) writeGitSourceMetrics(out *strings.Builder) {
 	metric(out, "konfig_git_sync_age_seconds", "gauge",
 		"Age of the oldest successful git sync across organisations.")
 	fmt.Fprintf(out, "konfig_git_sync_age_seconds %g\n", oldest)
-}
-
-func boolGauge(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
 }

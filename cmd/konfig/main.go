@@ -79,8 +79,6 @@ func main() {
 		err = cmdSSHHosts(args)
 	case "seal":
 		err = cmdSeal(args)
-	case "import":
-		err = cmdImport(args)
 	case "validate":
 		err = cmdValidate(args)
 	case "fmt":
@@ -141,7 +139,6 @@ usage:
   konfig git-source rm                          remove the git source
   konfig ssh-hosts                              list the SSH inventory (declared in the config repo)
   konfig seal [--value <secret>]                seal a secret to an ENC[...] value (stdin if no --value)
-  konfig import salt -d <dir> [-o <out>]        translate a salt state tree into konfig HCL
   konfig validate [-d <dir>]                    validate a config repo locally (no controlplane)
   konfig fmt [-d <dir>] [-check] [-diff]        format the config repo's HCL (no controlplane)
   konfig version [-o json]                      print version, commit, and build date
@@ -1728,7 +1725,7 @@ func cmdCompletion(args []string) error {
 const bashCompletion = `# konfig bash completion: source this or add to ~/.bashrc:
 #   source <(konfig completion bash)
 _konfig() {
-  local commands="agents agent tasks state agent-profiles profiles values modules agent-token enrolments import run jobs events reactors orchestrations schedules apply test plan files git-source ssh-hosts seal validate fmt version completion help"
+  local commands="agents agent tasks state agent-profiles profiles values modules agent-token enrolments run jobs events reactors orchestrations schedules apply test plan files git-source ssh-hosts seal validate fmt version completion help"
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=( $(compgen -W "$commands" -- "${COMP_WORDS[1]}") )
   fi

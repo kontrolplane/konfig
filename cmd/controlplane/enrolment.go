@@ -65,6 +65,28 @@ func newCredential() (string, error) {
 // to resolve. A matching key is answered with a fresh credential, which is what
 // makes a rebuilt-but-same-key host recoverable and a rotation possible.
 func (cp *Controlplane) handleEnrolment(request *types.EnrolRequest) *types.EnrolReply {
+	reply := cp.decideEnrolment(request)
+	// Classified from the reply rather than counted at each return below: this
+	// function has eight exits and a ninth would otherwise be added silently.
+	cp.metrics.observeEnrolment(enrolmentOutcome(reply))
+	return reply
+}
+
+// enrolmentOutcome names what an enrolment reply did, for the metric.
+func enrolmentOutcome(reply *types.EnrolReply) string {
+	switch {
+	case reply == nil:
+		return "refused"
+	case reply.Error != "":
+		return "refused"
+	case reply.Status == types.EnrolmentPending:
+		return "pending"
+	default:
+		return "enrolled"
+	}
+}
+
+func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.EnrolReply {
 
 	if cp.authDB == nil {
 		// Memory mode: no organisations, no identities, nothing to enrol into.
