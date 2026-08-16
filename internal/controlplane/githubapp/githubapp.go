@@ -1,4 +1,12 @@
-package controlplane
+// Package githubapp is konfig's identity as a GitHub App: the credential that
+// lets the controlplane clone an organisation's private configuration repo.
+//
+// It holds no database and calls nothing back. What it owns is the app's own
+// credentials and two caches - installation access tokens, which last about an
+// hour, and the app's install URL, which never changes - so a git-sync sweep
+// across many organisations mints one token per installation rather than one per
+// organisation per cycle.
+package githubapp
 
 import (
 	"encoding/base64"
@@ -6,13 +14,49 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
 
+// App is a configured GitHub App, or an unconfigured one: with no id and key it
+// reports Configured() == false and every deployment that clones only public
+// repos or local paths runs with exactly that.
+type App struct {
+	appId         string
+	privateKeyPEM string
+
+	// tokens caches installation access tokens per installation id (they last
+	// about an hour), so a git-sync sweep does not mint one per org per cycle.
+	tokenMu sync.Mutex
+	tokens  map[int64]cachedToken
+
+	// installURL is the app's install URL, derived once from the app's html_url
+	// so no slug need be configured; it never changes.
+	installURLMu sync.Mutex
+	installURL   string
+}
+
+// cachedToken is an installation access token and its expiry.
+type cachedToken struct {
+	token  string
+	expiry time.Time
+}
+
+// New returns the app identified by appId and the PEM-encoded private key. Both
+// empty is valid and means no app is configured.
+func New(appId, privateKeyPEM string) *App {
+	return &App{
+		appId:         appId,
+		privateKeyPEM: privateKeyPEM,
+		tokens:        map[int64]cachedToken{},
+	}
+}
+
 // githubAPI is GitHub's REST base. A var so tests can point it at a stub.
-var githubAPI = "https://api.github.com"
+// API is GitHub's REST base. A var so tests can point it at a stub.
+var API = "https://api.github.com"
 
 // appConfigured reports whether a GitHub App is set up for cloning private
 // repos. Without it, installation-based sync is disabled and only public repos
@@ -22,8 +66,8 @@ var githubAPI = "https://api.github.com"
 // sync path, the poll loop) open indefinitely.
 var githubClient = &http.Client{Timeout: 30 * time.Second}
 
-func (cp *Controlplane) appConfigured() bool {
-	return cp.authConfig.GithubAppId != "" && cp.authConfig.GithubAppPrivateKey != ""
+func (a *App) Configured() bool {
+	return a.appId != "" && a.privateKeyPEM != ""
 }
 
 // appJWT builds the short-lived RS256 JWT that authenticates as the GitHub App
@@ -59,7 +103,7 @@ func fetchInstallationToken(appId, privateKeyPEM string, installationId int64) (
 		return "", time.Time{}, err
 	}
 
-	url := fmt.Sprintf("%s/app/installations/%d/access_tokens", githubAPI, installationId)
+	url := fmt.Sprintf("%s/app/installations/%d/access_tokens", API, installationId)
 	request, err := http.NewRequest(http.MethodPost, url, nil)
 	if err != nil {
 		return "", time.Time{}, err
@@ -91,21 +135,21 @@ func fetchInstallationToken(appId, privateKeyPEM string, installationId int64) (
 // fetching a fresh one when the cached token is missing or within a minute of
 // expiry. Tokens are cached per installation so a poll sweep does not mint one
 // per org every cycle.
-func (cp *Controlplane) installationTokenFor(installationId int64) (string, error) {
+func (a *App) InstallationToken(installationId int64) (string, error) {
 
-	cp.installTokenMu.Lock()
-	defer cp.installTokenMu.Unlock()
+	a.tokenMu.Lock()
+	defer a.tokenMu.Unlock()
 
-	if cached, ok := cp.installTokens[installationId]; ok && time.Until(cached.expiry) > time.Minute {
+	if cached, ok := a.tokens[installationId]; ok && time.Until(cached.expiry) > time.Minute {
 		return cached.token, nil
 	}
 
-	token, expiry, err := fetchInstallationToken(cp.authConfig.GithubAppId, cp.authConfig.GithubAppPrivateKey, installationId)
+	token, expiry, err := fetchInstallationToken(a.appId, a.privateKeyPEM, installationId)
 	if err != nil {
 		return "", err
 	}
 
-	cp.installTokens[installationId] = cachedInstallationToken{token: token, expiry: expiry}
+	a.tokens[installationId] = cachedToken{token: token, expiry: expiry}
 	return token, nil
 }
 
@@ -113,7 +157,7 @@ func (cp *Controlplane) installationTokenFor(installationId int64) (string, erro
 // with the installation token. The token rides an http.extraHeader passed via
 // GIT_CONFIG_* env (git 2.31+), so it never appears in the process argv or in
 // the stored repo URL, only in the controlplane's environment for the clone.
-func gitAuthHeaderEnv(token string) []string {
+func AuthHeaderEnv(token string) []string {
 	credentials := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 	return []string{
 		"GIT_CONFIG_COUNT=1",
@@ -126,21 +170,21 @@ func gitAuthHeaderEnv(token string) []string {
 // so the controlplane can clone their private repos. It is derived from the
 // app's own html_url (GET /app), so the operator never configures a slug; the
 // url never changes, so it is fetched once and cached.
-func (cp *Controlplane) appInstallURL() (string, error) {
+func (a *App) InstallURL() (string, error) {
 
-	cp.installURLMu.Lock()
-	defer cp.installURLMu.Unlock()
+	a.installURLMu.Lock()
+	defer a.installURLMu.Unlock()
 
-	if cp.cachedInstallURL != "" {
-		return cp.cachedInstallURL, nil
+	if a.installURL != "" {
+		return a.installURL, nil
 	}
 
-	appToken, err := appJWT(cp.authConfig.GithubAppId, cp.authConfig.GithubAppPrivateKey)
+	appToken, err := appJWT(a.appId, a.privateKeyPEM)
 	if err != nil {
 		return "", err
 	}
 
-	request, err := http.NewRequest(http.MethodGet, githubAPI+"/app", nil)
+	request, err := http.NewRequest(http.MethodGet, API+"/app", nil)
 	if err != nil {
 		return "", err
 	}
@@ -164,14 +208,14 @@ func (cp *Controlplane) appInstallURL() (string, error) {
 		return "", fmt.Errorf("decoding app metadata: %w", err)
 	}
 
-	cp.cachedInstallURL = body.HTMLURL + "/installations/new"
-	return cp.cachedInstallURL, nil
+	a.installURL = body.HTMLURL + "/installations/new"
+	return a.installURL, nil
 }
 
 // githubOwner extracts the account (owner) from a GitHub HTTPS repo URL, or ""
 // when the repo is not an api-cloneable github.com URL (a local path, another
 // forge, an ssh remote).
-func githubOwner(repo string) string {
+func Owner(repo string) string {
 	for _, prefix := range []string{"https://github.com/", "http://github.com/"} {
 		if rest, ok := strings.CutPrefix(repo, prefix); ok {
 			owner, _, _ := strings.Cut(rest, "/")
@@ -186,14 +230,14 @@ func githubOwner(repo string) string {
 // repo's installation from the app credentials alone, so a purged database (which
 // drops the recorded installation id) recovers on the next sync without the
 // operator reinstalling the app or re-running the connect flow.
-func (cp *Controlplane) installationForOwner(owner string) (int64, error) {
+func (a *App) InstallationForOwner(owner string) (int64, error) {
 
-	appToken, err := appJWT(cp.authConfig.GithubAppId, cp.authConfig.GithubAppPrivateKey)
+	appToken, err := appJWT(a.appId, a.privateKeyPEM)
 	if err != nil {
 		return 0, err
 	}
 
-	request, err := http.NewRequest(http.MethodGet, githubAPI+"/app/installations?per_page=100", nil)
+	request, err := http.NewRequest(http.MethodGet, API+"/app/installations?per_page=100", nil)
 	if err != nil {
 		return 0, err
 	}
@@ -230,7 +274,7 @@ func (cp *Controlplane) installationForOwner(owner string) (int64, error) {
 
 // redactToken removes an installation token from text (e.g. git's error output)
 // so it never reaches logs or the git-source status shown in the UI.
-func redactToken(text, token string) string {
+func RedactToken(text, token string) string {
 	if token == "" {
 		return text
 	}
@@ -240,7 +284,7 @@ func redactToken(text, token string) string {
 // githubRepoPath returns the "owner/name" of a GitHub repository url, or empty
 // when the url is not one. The .git suffix is optional in a clone url and is not
 // part of the API path.
-func githubRepoPath(repo string) string {
+func RepoPath(repo string) string {
 
 	for _, prefix := range []string{"https://github.com/", "http://github.com/", "git@github.com:"} {
 		rest, ok := strings.CutPrefix(repo, prefix)
@@ -284,21 +328,21 @@ func githubRepoPath(repo string) string {
 // the repository. A 404 is the interesting answer - GitHub returns it rather than
 // 403 for a repository a credential cannot see, precisely so a token cannot be
 // used to enumerate private repositories.
-func (cp *Controlplane) installationCanRead(installationId int64, repo string) error {
+func (a *App) InstallationCanRead(installationId int64, repo string) error {
 
-	path := githubRepoPath(repo)
+	path := RepoPath(repo)
 	if path == "" {
 		// Another forge, or a url konfig cannot parse. An installation is a GitHub
 		// concept, so there is nothing here it could legitimately be for.
 		return fmt.Errorf("a github app installation cannot be bound to %q, which is not a github repository", repo)
 	}
 
-	token, err := cp.installationTokenFor(installationId)
+	token, err := a.InstallationToken(installationId)
 	if err != nil {
 		return fmt.Errorf("that installation could not be used: %w", err)
 	}
 
-	request, err := http.NewRequest(http.MethodGet, githubAPI+"/repos/"+path, nil)
+	request, err := http.NewRequest(http.MethodGet, API+"/repos/"+path, nil)
 	if err != nil {
 		return err
 	}

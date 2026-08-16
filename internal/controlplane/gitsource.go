@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kontrolplane/konfig/internal/controlplane/githubapp"
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -332,12 +333,12 @@ func (cp *Controlplane) redirectToSource(w http.ResponseWriter, r *http.Request,
 // configured setup URL) with the new installation id.
 func (cp *Controlplane) githubAppInstall(w http.ResponseWriter, r *http.Request) {
 
-	if !cp.appConfigured() {
+	if !cp.githubApp.Configured() {
 		cp.redirectToSource(w, r, "error", "no github app is configured on this controlplane (set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY)")
 		return
 	}
 
-	installURL, err := cp.appInstallURL()
+	installURL, err := cp.githubApp.InstallURL()
 	if err != nil {
 		cp.redirectToSource(w, r, "error", "could not resolve the github app install url")
 		return
@@ -439,7 +440,7 @@ func (cp *Controlplane) githubAppSetup(w http.ResponseWriter, r *http.Request) {
 			cp.redirectToSource(w, r, "error", "configure a git source before connecting the github app")
 			return
 		}
-		if err := cp.installationCanRead(installationId, source.Repo); err != nil {
+		if err := cp.githubApp.InstallationCanRead(installationId, source.Repo); err != nil {
 			slog.Warn("github app setup rejected: installation cannot read the source repo",
 				slog.Any("organisation_id", organisationId),
 				slog.Int64("installation_id", installationId),
@@ -476,12 +477,12 @@ const cloneTimeout = 10 * time.Minute
 func (cp *Controlplane) cloneCredential(source types.GitSource) (string, error) {
 
 	installationId := source.GithubInstallationId
-	if installationId == 0 && cp.appConfigured() {
+	if installationId == 0 && cp.githubApp.Configured() {
 		// No recorded installation (e.g. the database was purged): resolve it from
 		// the app itself by the repo's owner, and persist it so the UI shows the
 		// connection and later syncs skip the lookup.
-		if owner := githubOwner(source.Repo); owner != "" {
-			if resolved, err := cp.installationForOwner(owner); err != nil {
+		if owner := githubapp.Owner(source.Repo); owner != "" {
+			if resolved, err := cp.githubApp.InstallationForOwner(owner); err != nil {
 				slog.Warn("could not resolve github app installation for repo", slog.String("repo", source.Repo), slog.Any("error", err))
 			} else {
 				installationId = resolved
@@ -492,11 +493,11 @@ func (cp *Controlplane) cloneCredential(source types.GitSource) (string, error) 
 		}
 	}
 
-	if installationId == 0 || !cp.appConfigured() {
+	if installationId == 0 || !cp.githubApp.Configured() {
 		return "", nil
 	}
 
-	token, err := cp.installationTokenFor(installationId)
+	token, err := cp.githubApp.InstallationToken(installationId)
 	if err != nil {
 		return "", fmt.Errorf("github app token: %w", err)
 	}
@@ -540,11 +541,11 @@ func (cp *Controlplane) syncGitSource(source types.GitSource) (string, syncCount
 		return "", counts, err
 	}
 	if token != "" {
-		clone.Env = append(os.Environ(), gitAuthHeaderEnv(token)...)
+		clone.Env = append(os.Environ(), githubapp.AuthHeaderEnv(token)...)
 	}
 
 	if output, err := clone.CombinedOutput(); err != nil {
-		return "", counts, fmt.Errorf("git clone: %s", redactToken(strings.TrimSpace(string(output)), token))
+		return "", counts, fmt.Errorf("git clone: %s", githubapp.RedactToken(strings.TrimSpace(string(output)), token))
 	}
 
 	sha, err := gitHeadSha(dir)

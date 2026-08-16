@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kontrolplane/konfig/internal/controlplane/githubapp"
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/handlers"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
@@ -318,17 +319,17 @@ func (cp *Controlplane) manifestAtRef(source types.GitSource, ref string) (confi
 	clone := exec.CommandContext(ctx, "git", "clone", source.Repo, dir)
 	clone.WaitDelay = 10 * time.Second
 	if token != "" {
-		clone.Env = append(os.Environ(), gitAuthHeaderEnv(token)...)
+		clone.Env = append(os.Environ(), githubapp.AuthHeaderEnv(token)...)
 	}
 	if output, err := clone.CombinedOutput(); err != nil {
-		return config.Manifest{}, "", fmt.Errorf("git clone: %s", redactToken(strings.TrimSpace(string(output)), token))
+		return config.Manifest{}, "", fmt.Errorf("git clone: %s", githubapp.RedactToken(strings.TrimSpace(string(output)), token))
 	}
 
 	checkout := exec.CommandContext(ctx, "git", "-C", dir, "checkout", "--detach", ref)
 	if output, err := checkout.CombinedOutput(); err != nil {
 		// Almost always a ref that does not exist, which reads better as the
 		// checkout error than as a lookup this would have to do separately.
-		return config.Manifest{}, "", fmt.Errorf("git checkout %s: %s", ref, redactToken(strings.TrimSpace(string(output)), token))
+		return config.Manifest{}, "", fmt.Errorf("git checkout %s: %s", ref, githubapp.RedactToken(strings.TrimSpace(string(output)), token))
 	}
 
 	sha, err := gitHeadSha(dir)

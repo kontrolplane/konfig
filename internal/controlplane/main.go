@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/kontrolplane/konfig/internal/controlplane/audit"
+	"github.com/kontrolplane/konfig/internal/controlplane/githubapp"
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/handlers"
 	"github.com/kontrolplane/konfig/pkg/messagebus"
@@ -161,21 +162,12 @@ type Controlplane struct {
 	secretsMu         sync.Mutex
 	dispatchedSecrets map[string][]string
 
-	// installTokens caches GitHub App installation access tokens per installation
-	// id (they last ~1h), so a git-sync sweep does not mint one per org per cycle.
-	installTokenMu sync.Mutex
-	installTokens  map[int64]cachedInstallationToken
-
-	// cachedInstallURL is the GitHub App's install URL, derived once from the
-	// app's html_url so no slug need be configured; it never changes.
-	installURLMu     sync.Mutex
-	cachedInstallURL string
-}
-
-// cachedInstallationToken is a GitHub App installation token and its expiry.
-type cachedInstallationToken struct {
-	token  string
-	expiry time.Time
+	// githubApp is konfig's identity as a GitHub App: the credential that clones
+	// an organisation's private config repo, and the two caches (installation
+	// tokens, the install URL) that keep a sweep from re-minting them. Never nil;
+	// an unconfigured app reports Configured() == false, which is what a
+	// deployment cloning only public repos or local paths runs with.
+	githubApp *githubapp.App
 }
 
 // dispatchMode selects how much of an agent's desired state a converge sends and
@@ -204,9 +196,11 @@ func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *
 		messageBus:     messageBus,
 		events:         make(chan *types.Event, eventQueueSize),
 		lastDispatched: map[string]types.DesiredState{},
-		installTokens:  map[int64]cachedInstallationToken{},
 		driftInterval:  driftCheckInterval,
 		metrics:        newMetrics(),
+		// Replaced by EnableAuthentication once the configuration is read; an
+		// unconfigured app is the correct state for a controlplane that has none.
+		githubApp: githubapp.New("", ""),
 	}
 
 	// The drain runs for the life of the process. With no bus (unit tests) there
@@ -315,6 +309,7 @@ func (cp *Controlplane) decideAgentAuth(agentId string, payload map[string]inter
 func (cp *Controlplane) EnableAuthentication(db *sql.DB, cfg variables.ServerServiceConfiguration) {
 	cp.authDB = db
 	cp.authConfig = cfg
+	cp.githubApp = githubapp.New(cfg.GithubAppId, cfg.GithubAppPrivateKey)
 
 	// Seed the partial-converge baseline from the last dispatch persisted before
 	// the restart, so the next config-change converge sends only what changed
