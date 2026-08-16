@@ -131,7 +131,7 @@ func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 	if err := cp.storage.CreateAgent(agent); err != nil {
 		t.Fatal(err)
 	}
-	cp.setLastDispatched(agent.Id, render.Merge(cp.render.MatchedProfileStates(agent, true)))
+	cp.dispatched.set(agent.Id, render.Merge(cp.render.MatchedProfileStates(agent, true)))
 	t.Cleanup(func() { db.Exec(`DELETE FROM dispatched_state WHERE agent_id = $1`, agent.Id) })
 
 	// The same commit the fleet is on changes nothing. This is the check a CI job

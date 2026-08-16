@@ -24,12 +24,12 @@ func TestPlanningTheLiveRefIsEmpty(t *testing.T) {
 	agent := &types.Agent{Id: "web-01", Facts: map[string]string{"role": "web", "hostname": "web-01"}}
 	manifest := planManifest()
 
-	cp := &Controlplane{lastDispatched: map[string]types.DesiredState{}}
+	cp := &Controlplane{dispatched: newDispatchTracker()}
 
 	// Dispatch exactly what the manifest renders, which is what a converge of
 	// this ref would have sent.
 	live := render.Merge(render.ProfileStates(agent, manifest.Profiles, cp.planVars(agent, manifest.Values), moduleLookup(manifest)))
-	cp.lastDispatched[agent.Id] = live
+	cp.dispatched.states[agent.Id] = live
 
 	planned := cp.planForAgent(agent, manifest)
 
@@ -52,7 +52,7 @@ func TestPlanReportsAddedChangedAndRemoved(t *testing.T) {
 	agent := &types.Agent{Id: "web-01", Facts: map[string]string{"role": "web", "hostname": "web-01"}}
 	manifest := planManifest()
 
-	cp := &Controlplane{lastDispatched: map[string]types.DesiredState{}}
+	cp := &Controlplane{dispatched: newDispatchTracker()}
 
 	// The baseline: the same state, minus the package (so the ref adds it), with
 	// a different file body (so the ref changes it), plus a service the ref no
@@ -65,7 +65,7 @@ func TestPlanReportsAddedChangedAndRemoved(t *testing.T) {
 	baseline.Files[0].Content = "something else entirely"
 	baseline.Services = append(baseline.Services, types.Service{Name: "retired", Ensure: "running"})
 
-	cp.lastDispatched[agent.Id] = baseline
+	cp.dispatched.states[agent.Id] = baseline
 
 	actions := map[string]string{}
 	for _, change := range cp.planForAgent(agent, manifest).Changes {
@@ -95,7 +95,7 @@ func TestPlanReportsAddedChangedAndRemoved(t *testing.T) {
 func TestNeverConvergedAgentReportsNoBaselineRatherThanEverything(t *testing.T) {
 
 	agent := &types.Agent{Id: "fresh-01", Facts: map[string]string{"role": "web"}}
-	cp := &Controlplane{lastDispatched: map[string]types.DesiredState{}}
+	cp := &Controlplane{dispatched: newDispatchTracker()}
 
 	planned := cp.planForAgent(agent, planManifest())
 
@@ -135,12 +135,12 @@ func TestASecretDoesNotProduceAPhantomChange(t *testing.T) {
 	t.Setenv("SECRETS_ENV_ALLOW", "PLAN_TEST_SECRET")
 	t.Setenv("PLAN_TEST_SECRET", "hunter2")
 
-	cp := &Controlplane{lastDispatched: map[string]types.DesiredState{}}
+	cp := &Controlplane{dispatched: newDispatchTracker()}
 	dispatched := render.Merge(render.ProfileStates(agent, manifest.Profiles, cp.planVars(agent, manifest.Values), moduleLookup(manifest)))
 	if len(dispatched.Files) == 0 || !strings.Contains(dispatched.Files[0].Content, "hunter2") {
 		t.Fatalf("the fixture did not resolve the secret, so it proves nothing: %+v", dispatched.Files)
 	}
-	cp.lastDispatched[agent.Id] = dispatched
+	cp.dispatched.states[agent.Id] = dispatched
 
 	planned := cp.planForAgent(agent, manifest)
 	if len(planned.Changes) != 0 {
@@ -166,9 +166,10 @@ func TestThePlanReportCarriesNoContent(t *testing.T) {
 
 	// A baseline holding the *old* secret, so the plan genuinely reports a change
 	// to a line containing one.
-	cp := &Controlplane{lastDispatched: map[string]types.DesiredState{
-		agent.Id: {Files: []types.File{{Name: "app_config", Path: "/etc/app.conf", Content: "password=correcthorse"}}},
-	}}
+	cp := &Controlplane{dispatched: newDispatchTracker()}
+	cp.dispatched.states[agent.Id] = types.DesiredState{
+		Files: []types.File{{Name: "app_config", Path: "/etc/app.conf", Content: "password=correcthorse"}},
+	}
 
 	planned := cp.planForAgent(agent, manifest)
 	if len(planned.Changes) != 1 || planned.Changes[0].Action != "changed" {

@@ -247,7 +247,7 @@ func TestConvergeSummaryForAFastPathAgent(t *testing.T) {
 	}
 
 	cp := NewControlplane(memory, nil)
-	cp.setLastDispatched("agent-1", types.DesiredState{
+	cp.dispatched.set("agent-1", types.DesiredState{
 		Files:    []types.File{{Name: "motd", Path: "/etc/motd"}},
 		Packages: []types.Package{{Name: "curl"}},
 		Services: []types.Service{{Name: "ssh"}},

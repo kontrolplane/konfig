@@ -101,13 +101,8 @@ type Controlplane struct {
 	// EnableAuthentication: reactors are org-scoped and postgres-backed.
 	reactors *reactor.Engine
 
-	// lastDispatched remembers the last source-resolved desired state sent to
-	// each agent, so a partial converge can diff against it and dispatch only the
-	// changed requisite closure. Persisted to dispatched_state (postgres mode)
-	// and reloaded on startup, so the diff survives a controlplane restart; in
-	// tests, which run without one, it is in-memory only.
-	dispatchMu     sync.Mutex
-	lastDispatched map[string]types.DesiredState
+	// dispatched is the partial-converge baseline: what each agent was last sent.
+	dispatched *dispatchTracker
 
 	// planLocks serialises plans per organisation. A plan clones a repo from
 	// somebody else's git host, and any org member can ask for one: without this
@@ -161,12 +156,12 @@ const (
 // NewControlplane creates a controlplane backed by the given storage and message bus.
 func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *Controlplane {
 	cp := &Controlplane{
-		storage:        store,
-		messageBus:     messageBus,
-		events:         make(chan *types.Event, eventQueueSize),
-		lastDispatched: map[string]types.DesiredState{},
-		config:         Config{DriftInterval: driftCheckInterval},
-		metrics:        newMetrics(),
+		storage:    store,
+		messageBus: messageBus,
+		events:     make(chan *types.Event, eventQueueSize),
+		dispatched: newDispatchTracker(),
+		config:     Config{DriftInterval: driftCheckInterval},
+		metrics:    newMetrics(),
 		// Replaced by EnableAuthentication once the configuration is read; a
 		// Runner with no identity matches no hosts, so this is never nil.
 		ssh: sshfleet.New(nil, nil, store, sshexec.Config{}, ""),
@@ -335,17 +330,7 @@ func (cp *Controlplane) EnableAuthentication(db *sql.DB, cfg variables.ServerSer
 	cp.ssh = sshfleet.New(db, cp, cp.storage, cp.config.SSH, cp.config.ApplierBinaryPath)
 	cp.render = render.New(db, cp.storage, &cp.secrets)
 
-	// Seed the partial-converge baseline from the last dispatch persisted before
-	// the restart, so the next config-change converge sends only what changed
-	// rather than a full state to the whole fleet.
-	if states, err := queries.LoadDispatchedStates(db); err != nil {
-		slog.Error("loading dispatched state baseline failed", slog.Any("error", err))
-	} else if len(states) > 0 {
-		cp.dispatchMu.Lock()
-		cp.lastDispatched = states
-		cp.dispatchMu.Unlock()
-		slog.Info("restored partial-converge baseline", slog.Int("count", len(states)))
-	}
+	cp.dispatched.restore(db)
 }
 
 // Start subscribes to agent messages and serves the HTTP API until the server stops.
@@ -927,8 +912,8 @@ func (cp *Controlplane) dispatchDesiredState(agentId string, state types.Desired
 	// and a no-op when there are no sources.)
 	cp.resolveFileSources(agentId, &state)
 
-	previous, hadPrevious := cp.getLastDispatched(agentId)
-	cp.setLastDispatched(agentId, state)
+	previous, hadPrevious := cp.dispatched.get(agentId)
+	cp.dispatched.set(agentId, state)
 
 	toSend := state
 	if mode == dispatchPartial && hadPrevious {
@@ -949,39 +934,6 @@ func (cp *Controlplane) dispatchDesiredState(agentId string, state types.Desired
 	}
 
 	return []*types.Task{task}
-}
-
-func (cp *Controlplane) getLastDispatched(agentId string) (types.DesiredState, bool) {
-	cp.dispatchMu.Lock()
-	defer cp.dispatchMu.Unlock()
-	state, ok := cp.lastDispatched[agentId]
-	return state, ok
-}
-
-func (cp *Controlplane) setLastDispatched(agentId string, state types.DesiredState) {
-	cp.dispatchMu.Lock()
-	cp.lastDispatched[agentId] = state
-	cp.dispatchMu.Unlock()
-
-	// Persist so the diff survives a restart. Best effort: a write failure only
-	// costs a full converge next time, so it must never block a dispatch.
-	if cp.authDB != nil {
-		if err := queries.SaveDispatchedState(cp.authDB, agentId, state); err != nil {
-			slog.Error("persisting dispatched state for agent failed", slog.String("agent_id", agentId), slog.Any("error", err))
-		}
-	}
-}
-
-func (cp *Controlplane) forgetLastDispatched(agentId string) {
-	cp.dispatchMu.Lock()
-	delete(cp.lastDispatched, agentId)
-	cp.dispatchMu.Unlock()
-
-	if cp.authDB != nil {
-		if err := queries.DeleteDispatchedState(cp.authDB, agentId); err != nil {
-			slog.Error("forgetting dispatched state for agent failed", slog.String("agent_id", agentId), slog.Any("error", err))
-		}
-	}
 }
 
 // dispatchStateRun sends a state task carrying the whole desired state. When
@@ -1362,7 +1314,7 @@ func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cp.forgetLastDispatched(agentId)
+	cp.dispatched.forget(agentId)
 	cp.emitEvent("agent", "deregistered", agentId, orgId, nil)
 	cp.auditor().Request(r, types.AuditAgentDelete, agentId, types.AuditSuccess, nil)
 
@@ -1664,7 +1616,7 @@ func (cp *Controlplane) agentsConvergeSummary(w http.ResponseWriter, r *http.Req
 		// applied, which makes every resource in it managed. Without this an idle
 		// fleet reported "not converged" while converging every ten seconds.
 		if counted == nil {
-			if dispatched, ok := cp.getLastDispatched(agentId); ok {
+			if dispatched, ok := cp.dispatched.get(agentId); ok {
 				tally.managed = len(dispatched.ResourceIds())
 			}
 		}

@@ -178,7 +178,7 @@ func (cp *Controlplane) planForAgent(agent *types.Agent, manifest config.Manifes
 	// override is not in the commit.
 	next := render.Merge(sources)
 
-	current, known := cp.getLastDispatched(agent.Id)
+	current, known := cp.dispatched.get(agent.Id)
 	if !known {
 		// The agent has never been converged, so there is no baseline. Reported
 		// rather than shown as "everything is added", which would be true but
