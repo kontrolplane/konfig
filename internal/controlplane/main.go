@@ -21,6 +21,7 @@ import (
 	"github.com/kontrolplane/konfig/internal/controlplane/audit"
 	"github.com/kontrolplane/konfig/internal/controlplane/githubapp"
 	"github.com/kontrolplane/konfig/internal/controlplane/gitsync"
+	"github.com/kontrolplane/konfig/internal/controlplane/orgsecrets"
 	"github.com/kontrolplane/konfig/internal/controlplane/reactor"
 	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/config"
@@ -149,15 +150,14 @@ type Controlplane struct {
 	// binary's OS and architecture.
 	applierBinaryPath string
 
-	// masterKey (KONFIG_MASTER_KEY, base64 32 bytes) encrypts each org's sealing
-	// private key at rest. When nil, secrets are disabled: ENC[...] values are
-	// dispatched as-is and never open.
-	masterKey []byte
+	// secrets opens sealed and referenced values while rendering a host's state,
+	// and scrubs what it opened out of anything that agent sends back. Nil until
+	// EnableAuthentication: an org's sealing keypair lives in the database.
+	secrets orgsecrets.Resolver
 
-	// dispatchedSecrets holds the plaintext secrets last revealed to each agent,
-	// so their values can be scrubbed from that agent's task reports and logs.
-	secretsMu         sync.Mutex
-	dispatchedSecrets map[string][]string
+	// masterKey is held here only to build the Resolver with, since it is read
+	// from the environment before EnableAuthentication runs.
+	masterKey []byte
 
 	// githubApp is konfig's identity as a GitHub App: the credential that clones
 	// an organisation's private config repo, and the two caches (installation
@@ -309,6 +309,7 @@ func (cp *Controlplane) EnableAuthentication(db *sql.DB, cfg variables.ServerSer
 	cp.githubApp = githubapp.New(cfg.GithubAppId, cfg.GithubAppPrivateKey)
 	cp.gitsync = gitsync.New(db, cfg, cp.githubApp, cp.auditor(), cp, cp.convergeOnSync)
 	cp.reactors = reactor.NewEngine(db, cp.auditor(), cp)
+	cp.secrets = orgsecrets.New(db, cp.auditor(), cp.masterKey)
 
 	// Seed the partial-converge baseline from the last dispatch persisted before
 	// the restart, so the next config-change converge sends only what changed
@@ -1111,139 +1112,17 @@ func (cp *Controlplane) valueFor(agent *types.Agent, reveal bool) map[string]str
 		}
 		for key, item := range value.Data {
 			merged[key] = item
-			if isSecretMarker(item) {
+			if orgsecrets.IsMarker(item) {
 				hasSecret = true
 			}
 		}
 	}
 
 	if reveal && hasSecret {
-		cp.revealSecrets(agent, merged)
+		cp.secrets.Reveal(agent, merged)
 	}
 
 	return merged
-}
-
-// isSecretMarker reports whether a value carries a secret to resolve at render
-// time rather than a literal: a sealed box or an external reference.
-func isSecretMarker(value string) bool {
-	return secrets.IsSealed(value) ||
-		strings.HasPrefix(value, "env://") ||
-		strings.HasPrefix(value, "file://")
-}
-
-// revealSecrets resolves every secret marker in place: sealed ENC[...] values
-// with the org keypair, and env://NAME / file://PATH references from the
-// controlplane's own environment and filesystem (for integrating an existing
-// secret manager that populates those). A marker that cannot be resolved is left
-// as-is (never a wrong or empty secret) with a logged error, so a
-// misconfiguration is visible. Resolved plaintexts are recorded so they can be
-// scrubbed from the agent's task reports.
-func (cp *Controlplane) revealSecrets(agent *types.Agent, merged map[string]string) {
-
-	var public, private []byte
-	if cp.masterKey != nil {
-		var err error
-		public, private, err = queries.OrgPrivateKey(cp.authDB, agent.OrganisationId, cp.masterKey)
-		if err != nil {
-			slog.Error("cannot load org key to open sealed values for agent", slog.String("agent_id", agent.Id), slog.Any("error", err))
-		}
-	}
-
-	plaintexts := []string{}
-	for key, item := range merged {
-		var plaintext string
-		var err error
-		switch {
-		case secrets.IsSealed(item):
-			if private == nil {
-				err = fmt.Errorf("secrets are not enabled (set KONFIG_MASTER_KEY)")
-			} else {
-				plaintext, err = secrets.Open(public, private, item)
-			}
-		case strings.HasPrefix(item, "env://"):
-			name := strings.TrimPrefix(item, "env://")
-			// Allow-listed: the config repo choosing which of the controlplane's
-			// own variables to read is exfiltration, not integration.
-			if err = envValueAllowed(name, secretEnvAllowList()); err == nil {
-				value, ok := os.LookupEnv(name)
-				if !ok {
-					err = fmt.Errorf("environment variable %q is not set", name)
-				}
-				plaintext = value
-			}
-		case strings.HasPrefix(item, "file://"):
-			var path string
-			if path, err = fileValuePath(strings.TrimPrefix(item, "file://"), secretFileRoot()); err == nil {
-				var raw []byte
-				raw, err = os.ReadFile(path)
-				plaintext = strings.TrimRight(string(raw), "\n")
-			}
-		default:
-			continue
-		}
-		if err != nil {
-			slog.Error("resolving secret value failed", slog.String("value_key", key), slog.String("agent_id", agent.Id), slog.Any("error", err))
-			// A secret that will not open is security-relevant and was visible
-			// only in a log line: the host converges with the literal ENC[...] or
-			// env:// marker in place of the value, which is the fail-closed
-			// behaviour, but nothing recorded that it happened. The key name and
-			// the reason are recorded; the marker itself is not, since a
-			// file:// path is a filesystem layout and an env:// name is a hint.
-			//
-			// Successful reveals are deliberately not recorded. They happen on
-			// every drift converge for every agent holding a secret, so an entry
-			// each would bury the log the item above kept deliberately narrow,
-			// and the request that caused a dispatch is already audited as
-			// agent.apply, agent.converge or run.command.
-			cp.auditor().Record(queries.RecordAuditParams{
-				OrganisationId: agent.OrganisationId,
-				ActorKind:      types.ActorSystem,
-				ActorLabel:     "state dispatch",
-				Action:         types.AuditSecretsReveal,
-				Target:         agent.Id,
-				Detail:         map[string]interface{}{"value_key": key, "error": err.Error()},
-				Outcome:        types.AuditFailure,
-			})
-			continue
-		}
-		merged[key] = plaintext
-		plaintexts = append(plaintexts, plaintext)
-	}
-
-	cp.rememberSecrets(agent.Id, plaintexts)
-}
-
-// rememberSecrets records the plaintext secrets last revealed to an agent so a
-// later task report from that agent can be scrubbed of them. Each reveal
-// replaces the set, so a removed secret stops being tracked.
-func (cp *Controlplane) rememberSecrets(agentId string, plaintexts []string) {
-	cp.secretsMu.Lock()
-	defer cp.secretsMu.Unlock()
-	if cp.dispatchedSecrets == nil {
-		cp.dispatchedSecrets = map[string][]string{}
-	}
-	if len(plaintexts) == 0 {
-		delete(cp.dispatchedSecrets, agentId)
-		return
-	}
-	cp.dispatchedSecrets[agentId] = plaintexts
-}
-
-// scrubSecrets replaces any known plaintext secret for an agent with a redaction
-// marker before its task output is stored, so a secret an agent echoes back
-// (a failed command, a diff) never lands in the database or the events log.
-// note: substring replace over the tracked set; enough for the report path.
-func (cp *Controlplane) scrubSecrets(agentId, text string) string {
-	cp.secretsMu.Lock()
-	plaintexts := cp.dispatchedSecrets[agentId]
-	cp.secretsMu.Unlock()
-	for _, plaintext := range plaintexts {
-		if plaintext != "" {
-			text = strings.ReplaceAll(text, plaintext, "[redacted]")
-		}
-	}
-	return text
 }
 
 // dispatchDesiredState sends an agent's desired state as a single state run, so
@@ -1507,13 +1386,13 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 	// detail. The status comes from whether there was an error; the report is
 	// kept either way.
 	if result, ok := payload["result"].(string); ok && result != "" {
-		task.Result = cp.scrubSecrets(task.AgentId, result)
+		task.Result = cp.secrets.Scrub(task.AgentId, result)
 	}
 
 	errorMessage, hasError := payload["error"].(string)
 	if hasError {
 		task.Status = types.TaskStatusFailed
-		task.Error = cp.scrubSecrets(task.AgentId, errorMessage)
+		task.Error = cp.secrets.Scrub(task.AgentId, errorMessage)
 	} else {
 		task.Status = types.TaskStatusCompleted
 	}
@@ -1522,7 +1401,7 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 	// a rendered secret exactly as its prose can.
 	if report, ok := payload["report"]; ok && report != nil {
 		if encoded, err := json.Marshal(report); err == nil {
-			task.Report = json.RawMessage(cp.scrubSecrets(task.AgentId, string(encoded)))
+			task.Report = json.RawMessage(cp.secrets.Scrub(task.AgentId, string(encoded)))
 		} else {
 			slog.Warn("dropping unreadable task report", slog.String("task_id", message.TaskId))
 		}
@@ -1728,12 +1607,12 @@ func (cp *Controlplane) getSealingKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if cp.masterKey == nil {
+	if !cp.secrets.Enabled() {
 		http.Error(w, "secrets are not enabled on this controlplane (set KONFIG_MASTER_KEY)", http.StatusNotImplemented)
 		return
 	}
 
-	public, err := queries.EnsureOrgKeypair(cp.authDB, organisationId, cp.masterKey)
+	public, err := cp.secrets.PublicKey(organisationId)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2644,10 +2523,10 @@ func (cp *Controlplane) convergeSSHHost(host types.SSHHost, jobId string, organi
 	cp.storage.CreateTask(task)
 
 	result, err := cp.runSSHConverge(host, organisationId)
-	task.Result = cp.scrubSecrets(task.AgentId, strings.TrimRight(result, "\n"))
+	task.Result = cp.secrets.Scrub(task.AgentId, strings.TrimRight(result, "\n"))
 	if err != nil {
 		task.Status = types.TaskStatusFailed
-		task.Error = cp.scrubSecrets(task.AgentId, err.Error())
+		task.Error = cp.secrets.Scrub(task.AgentId, err.Error())
 	} else {
 		task.Status = types.TaskStatusCompleted
 	}

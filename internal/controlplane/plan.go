@@ -16,6 +16,7 @@ import (
 
 	"github.com/kontrolplane/konfig/internal/controlplane/githubapp"
 	"github.com/kontrolplane/konfig/internal/controlplane/gitsync"
+	"github.com/kontrolplane/konfig/internal/controlplane/orgsecrets"
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/handlers"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
@@ -220,14 +221,14 @@ func (cp *Controlplane) planVars(agent *types.Agent, values []types.Value) map[s
 		}
 		for key, item := range value.Data {
 			merged[key] = item
-			if isSecretMarker(item) {
+			if orgsecrets.IsMarker(item) {
 				hasSecret = true
 			}
 		}
 	}
 
 	if hasSecret {
-		cp.revealSecrets(agent, merged)
+		cp.secrets.Reveal(agent, merged)
 	}
 
 	vars["value"] = merged

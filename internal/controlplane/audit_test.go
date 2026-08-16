@@ -8,6 +8,7 @@ import (
 	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/types"
+	"github.com/kontrolplane/konfig/pkg/variables"
 )
 
 // Recording itself is internal/controlplane/audit's job and is tested there.
@@ -21,7 +22,7 @@ func TestRevealFailureIsAudited(t *testing.T) {
 
 	db := openTestDB(t)
 	cp := NewControlplane(storage.NewFake(), nil)
-	cp.authDB = db
+	cp.EnableAuthentication(db, variables.ServerServiceConfiguration{})
 
 	var org uuid.UUID
 	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('audit-reveal') RETURNING id`).Scan(&org); err != nil {
@@ -35,7 +36,7 @@ func TestRevealFailureIsAudited(t *testing.T) {
 	agent := &types.Agent{Id: "web-01", OrganisationId: org}
 	// env:// with no allow-list configured: refused, so the marker stays.
 	merged := map[string]string{"db_password": "env://APP_DB_PASSWORD"}
-	cp.revealSecrets(agent, merged)
+	cp.secrets.Reveal(agent, merged)
 
 	if merged["db_password"] != "env://APP_DB_PASSWORD" {
 		t.Errorf("an unresolvable secret must be left as its marker, got %q", merged["db_password"])

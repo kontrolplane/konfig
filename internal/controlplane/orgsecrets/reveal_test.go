@@ -1,4 +1,4 @@
-package controlplane
+package orgsecrets
 
 import (
 	"os"
@@ -25,7 +25,10 @@ func TestRevealExternalSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cp := &Controlplane{}
+	// The zero value: secrets disabled, which is all these cases need - both
+	// are about the env:// and file:// schemes, neither of which touches a
+	// keypair or a database.
+	var resolver Resolver
 	agent := &types.Agent{Id: "a1"}
 	merged := map[string]string{
 		"from_env":  "env://KONFIG_TEST_SECRET",
@@ -34,7 +37,7 @@ func TestRevealExternalSecrets(t *testing.T) {
 		"plain":     "not-a-secret",
 	}
 
-	cp.revealSecrets(agent, merged)
+	resolver.Reveal(agent, merged)
 
 	if merged["from_env"] != "env-secret" {
 		t.Errorf("env:// not resolved: %q", merged["from_env"])
@@ -50,7 +53,7 @@ func TestRevealExternalSecrets(t *testing.T) {
 	}
 
 	// The resolved plaintexts are redacted from that agent's task output.
-	scrubbed := cp.scrubSecrets("a1", "log: env-secret and file-secret leaked")
+	scrubbed := resolver.Scrub("a1", "log: env-secret and file-secret leaked")
 	if scrubbed != "log: [redacted] and [redacted] leaked" {
 		t.Errorf("secrets not scrubbed from report: %q", scrubbed)
 	}
@@ -73,7 +76,10 @@ func TestRevealRefusesUnlistedSources(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cp := &Controlplane{}
+	// The zero value: secrets disabled, which is all these cases need - both
+	// are about the env:// and file:// schemes, neither of which touches a
+	// keypair or a database.
+	var resolver Resolver
 	merged := map[string]string{
 		"listed":     "env://APP_TOKEN",
 		"master_key": "env://KONFIG_MASTER_KEY",
@@ -81,7 +87,7 @@ func TestRevealRefusesUnlistedSources(t *testing.T) {
 		"escape":     "file://" + outside,
 	}
 
-	cp.revealSecrets(&types.Agent{Id: "a1"}, merged)
+	resolver.Reveal(&types.Agent{Id: "a1"}, merged)
 
 	if merged["listed"] != "app-secret" {
 		t.Errorf("an allow-listed variable should resolve: %q", merged["listed"])
@@ -98,7 +104,7 @@ func TestRevealRefusesUnlistedSources(t *testing.T) {
 
 	// And nothing refused may reach the scrubber, which would otherwise redact the
 	// literal marker and hide that it was refused.
-	if scrubbed := cp.scrubSecrets("a1", "the-key-that-wraps-every-org-secret"); scrubbed != "the-key-that-wraps-every-org-secret" {
+	if scrubbed := resolver.Scrub("a1", "the-key-that-wraps-every-org-secret"); scrubbed != "the-key-that-wraps-every-org-secret" {
 		t.Error("a refused value was recorded as a resolved plaintext")
 	}
 }
