@@ -72,7 +72,7 @@ jobs:
       # test and most expensive to find in production.
       - run: go test -race ./...
       - name: gofmt
-        run: test -z "$(gofmt -l pkg cmd)"
+        run: test -z "$(gofmt -l pkg cmd internal)"
 
   client:
     runs-on: ubuntu-latest
@@ -87,7 +87,19 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: client/package-lock.json
+      # Go, because the console's types are generated from pkg/types and the
+      # staleness gate below regenerates them to compare.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - run: npm ci
+      # The console's domain types are generated from pkg/types. A Go type
+      # changed without regenerating is not a build failure anywhere else: the
+      # console asks for a field the server stopped sending, gets undefined, and
+      # renders it. This is where that becomes loud.
+      - name: client types are in step with pkg/types
+        working-directory: .
+        run: make types.check
       - run: npm run typecheck
       - run: npm run build
       - run: npm run lint

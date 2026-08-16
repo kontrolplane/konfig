@@ -98,7 +98,9 @@ export function detailChips(detail: AuditEntry['detail']): string[] {
     if (typeof value === 'object') continue
 
     const rendered = String(value)
-    chips.push(`${key}=${rendered.length > DETAIL_MAX ? `${rendered.slice(0, DETAIL_MAX)}…` : rendered}`)
+    chips.push(
+      `${key}=${rendered.length > DETAIL_MAX ? `${rendered.slice(0, DETAIL_MAX)}…` : rendered}`,
+    )
   }
   // Stable order, so two entries of the same action line up column-wise when
   // read down the page rather than shuffling with object key order.
@@ -118,7 +120,11 @@ export const AUDIT_WINDOWS = [
 export type AuditWindow = (typeof AUDIT_WINDOWS)[number]['value']
 
 export function windowSince(window: AuditWindow, now = new Date()): string | undefined {
-  const hours: Record<Exclude<AuditWindow, 'all'>, number> = { '24h': 24, '7d': 24 * 7, '30d': 24 * 30 }
+  const hours: Record<Exclude<AuditWindow, 'all'>, number> = {
+    '24h': 24,
+    '7d': 24 * 7,
+    '30d': 24 * 30,
+  }
   if (window === 'all') return undefined
   return new Date(now.getTime() - hours[window] * 60 * 60 * 1000).toISOString()
 }

@@ -29,7 +29,8 @@ export function AgentTokenSection() {
       queryClient.setQueryData(organisationKeys.agentToken, r.agent_token)
       toast.success('agent token regenerated')
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'could not regenerate token'),
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : 'could not regenerate token'),
   })
 
   return (

@@ -15,7 +15,9 @@ import tailwindcss from '@tailwindcss/vite'
 // a shallow copy) must not fail the build over a version string.
 function gitOutput(command: string): string {
   try {
-    return execSync(command, { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim()
+    return execSync(command, { stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString()
+      .trim()
   } catch {
     return ''
   }
@@ -23,9 +25,7 @@ function gitOutput(command: string): string {
 
 function buildInfo() {
   const commit = process.env.KONFIG_COMMIT || gitOutput('git rev-parse HEAD') || 'unknown'
-  const modified = process.env.KONFIG_COMMIT
-    ? false
-    : gitOutput('git status --porcelain') !== ''
+  const modified = process.env.KONFIG_COMMIT ? false : gitOutput('git status --porcelain') !== ''
 
   return {
     // "dev" is not a placeholder to be tidied away later: it is what tells the

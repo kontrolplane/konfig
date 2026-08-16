@@ -48,7 +48,11 @@ export function BuildVersions() {
           commit={isError ? 'unknown' : shortCommit(controlplane)}
         />
         {controlplane?.platform && (
-          <BuildRow label="platform" version={controlplane.platform} commit={controlplane.go ?? ''} />
+          <BuildRow
+            label="platform"
+            version={controlplane.platform}
+            commit={controlplane.go ?? ''}
+          />
         )}
       </div>
 
@@ -93,8 +97,8 @@ export function BuildSkewBanner() {
       <AlertTriangleIcon aria-hidden className="size-4 shrink-0 text-warning" />
       <span className="text-muted-foreground">
         this console was built against <code className="text-xs">{verdict.console}</code> and the
-        controlplane reports <code className="text-xs">{verdict.controlplane}</code>. some fields may
-        render empty until whichever is behind is redeployed.
+        controlplane reports <code className="text-xs">{verdict.controlplane}</code>. some fields
+        may render empty until whichever is behind is redeployed.
       </span>
     </div>
   )

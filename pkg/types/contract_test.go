@@ -9,86 +9,68 @@ import (
 	"testing"
 )
 
-// The console mirrors these structs by hand in client/src/lib/api/types.ts, and
-// nothing fails when the two drift: not the build, not go test, not tsc. That has
-// cost three bugs so far. The JSON tags were renamed without the client following
-// (`onlyif`, `repo`, `rev`, `fstype`), so a guarded command rendered as unguarded
-// and a git resource rendered with no repository; `regexp`/`after`/`before` and
-// `force_reset` were added and never mirrored, so the state tab could not show why
-// one line_in_file rewrites and another appends; and splitting a converge summary
+// The console used to mirror these structs by hand, and nothing failed when the
+// two drifted: not the build, not go test, not tsc. That cost three bugs. The
+// JSON tags were renamed without the client following (`onlyif`, `repo`, `rev`,
+// `fstype`), so a guarded command rendered as unguarded and a git resource
+// rendered with no repository; `regexp`/`after`/`before` and `force_reset` were
+// added and never mirrored, so the state tab could not show why one
+// line_in_file rewrites and another appends; and splitting a converge summary
 // into changed/managed rendered "NaN applied" on every row of the fleet list.
 //
-// So the mirror is checked. For each Go type below, every JSON tag must appear as
-// a field on the named TypeScript interface. The check is deliberately one-way:
-// the client may hold fields the API does not send yet (an optimistic addition is
-// harmless), but a field the API *does* send and the client cannot name is a
+// client/src/lib/api/generated.ts is generated from this package now (`make
+// types`), and `make types.check` fails a build whose checked-in copy is stale.
+// This test is the cheaper guard beside it: it runs in `go test ./...` with no
+// node and no make, and it answers a question the staleness check cannot - not
+// "is the file current" but "does the file actually describe these types". A
+// hand-edit to a generated file, a type dropped from tygo.yaml's package list,
+// or an exclude_files entry that swallowed more than it meant to all leave a
+// stale-clean file that this catches.
+//
+// The check is deliberately one-way: the file may hold types the list below does
+// not name, but a field the API *does* send and the console cannot name is a
 // rendering bug waiting to happen.
 func TestClientTypesMirrorTheAPI(t *testing.T) {
 
-	source, err := os.ReadFile(filepath.Join("..", "..", "client", "src", "lib", "api", "types.ts"))
+	source, err := os.ReadFile(filepath.Join("..", "..", "client", "src", "lib", "api", "generated.ts"))
 	if err != nil {
-		t.Fatalf("reading the client's types: %v", err)
+		t.Fatalf("reading the generated client types (run `make types`): %v", err)
 	}
 	interfaces := parseInterfaces(string(source))
 
-	// Go type -> the TypeScript interface that mirrors it.
-	mirrors := []struct {
-		value      any
-		interface_ string
-	}{
-		{File{}, "FileResource"},
-		{Package{}, "PackageResource"},
-		{Service{}, "ServiceResource"},
-		{Command{}, "CommandResource"},
-		{UserAccount{}, "UserResource"},
-		{Group{}, "GroupResource"},
-		{Cron{}, "CronResource"},
-		{Git{}, "GitResource"},
-		{Archive{}, "ArchiveResource"},
-		{Sysctl{}, "SysctlResource"},
-		{Mount{}, "MountResource"},
-		{KernelModule{}, "KernelModuleResource"},
-		{LineInFile{}, "LineResource"},
-		{BlockInFile{}, "BlockResource"},
-		{Requirement{}, "Requirement"},
-		{Selector{}, "Selector"},
-		{Include{}, "Include"},
-		{Profile{}, "Profile"},
-		{Value{}, "Value"},
-		{Module{}, "Module"},
-		{ModuleParameter{}, "ModuleParameter"},
-		{Step{}, "Step"},
-		{Orchestration{}, "Orchestration"},
-		{StepResult{}, "StepResult"},
-		{OrchestrationRun{}, "OrchestrationRun"},
-		{Schedule{}, "Schedule"},
-		{ScheduleTarget{}, "ScheduleTarget"},
-		{Reactor{}, "Reactor"},
-		{Task{}, "Task"},
-		{Agent{}, "Agent"},
+	// Generation keeps the names identical, which is the point: the console's own
+	// aliases (a `file` block is a FileResource there, because `File` in a React
+	// codebase is the DOM's) live in types.ts, not here.
+	mirrors := []any{
+		File{}, Package{}, Service{}, Command{}, UserAccount{}, Group{}, Cron{},
+		Git{}, Archive{}, Sysctl{}, Mount{}, KernelModule{}, LineInFile{},
+		BlockInFile{}, PkgRepo{}, SystemdUnit{},
+		Requirement{}, Selector{}, Include{}, Profile{}, Value{}, Module{},
+		ModuleParameter{},
+		Step{}, Orchestration{}, StepResult{}, OrchestrationRun{},
+		Schedule{}, ScheduleTarget{}, Reactor{},
+		Task{}, Agent{}, Job{},
 		// The state response itself, and the one resource kind that only appears
 		// inside it. Their absence from this list is why `DesiredState.Beacons`
 		// could ride the wire for as long as it did with no client field to land
 		// in: the mirror caught every resource the console renders and not the
 		// envelope carrying them.
-		{Beacon{}, "BeaconResource"},
-		{Change{}, "ResourceChange"},
-		{ResourceResult{}, "ResourceResult"},
-		{StateReport{}, "StateReportData"},
-		{DesiredState{}, "DesiredState"},
+		Beacon{}, Change{}, ResourceResult{}, StateReport{}, DesiredState{},
+		// People and audit.
+		User{}, TeamMember{}, Invitation{}, AuditEntry{}, Event{}, GitSource{},
 	}
 
 	for _, mirror := range mirrors {
-		name := reflect.TypeOf(mirror.value).Name()
+		name := reflect.TypeOf(mirror).Name()
 		t.Run(name, func(t *testing.T) {
-			fields, ok := interfaces[mirror.interface_]
+			fields, ok := interfaces[name]
 			if !ok {
-				t.Fatalf("client/src/lib/api/types.ts has no interface %q for types.%s", mirror.interface_, name)
+				t.Fatalf("the generated client types have no interface for types.%s; is it excluded in tygo.yaml?", name)
 			}
-			for _, tag := range jsonTags(mirror.value) {
+			for _, tag := range jsonTags(mirror) {
 				if !fields[tag] {
-					t.Errorf("types.%s sends %q, and %s does not have it: the console cannot render a field it cannot name",
-						name, tag, mirror.interface_)
+					t.Errorf("types.%s sends %q, and the generated %s does not have it: the console cannot render a field it cannot name",
+						name, tag, name)
 				}
 			}
 		})
@@ -128,10 +110,10 @@ var (
 	fieldPattern     = regexp.MustCompile(`(?m)^\s{2}(\w+)\??:`)
 )
 
-// parseInterfaces maps each `export interface` in the client's types to the field
-// names it declares. Deliberately a small regexp rather than a TypeScript parser:
-// the file is hand-written in one consistent style, and a check nobody can read is
-// a check nobody maintains.
+// parseInterfaces maps each `export interface` in the generated types to the
+// field names it declares. Deliberately a small regexp rather than a TypeScript
+// parser: the file is machine-written in one consistent style, and a check
+// nobody can read is a check nobody maintains.
 func parseInterfaces(source string) map[string]map[string]bool {
 
 	interfaces := map[string]map[string]bool{}

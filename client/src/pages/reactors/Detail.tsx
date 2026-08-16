@@ -168,18 +168,14 @@ function ReactorDetail({ reactor }: { reactor: Reactor }) {
         {deadPatternReason(reactor) && (
           <p className="mt-2 flex items-baseline gap-1.5 text-destructive">
             <AlertTriangle aria-hidden className="size-3.5 shrink-0 translate-y-0.5" />
-            <span>
-              this reactor can never fire. {deadPatternReason(reactor)}
-            </span>
+            <span>this reactor can never fire. {deadPatternReason(reactor)}</span>
           </p>
         )}
 
         {unknownFunction(reactor) && (
           <p className="mt-2 flex items-baseline gap-1.5 text-destructive">
             <AlertTriangle aria-hidden className="size-3.5 shrink-0 translate-y-0.5" />
-            <span>
-              this reactor matches, but cannot dispatch. {unknownFunction(reactor)}
-            </span>
+            <span>this reactor matches, but cannot dispatch. {unknownFunction(reactor)}</span>
           </p>
         )}
       </FlowPanel>

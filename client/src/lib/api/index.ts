@@ -162,8 +162,15 @@ export const api = {
   },
 
   audit: {
-    list: (params: { action?: string; actor?: string; since?: string; limit?: number; offset?: number } = {}) =>
-      request<{ entries: AuditEntry[]; total: number }>(`/audit${qs(params)}`),
+    list: (
+      params: {
+        action?: string
+        actor?: string
+        since?: string
+        limit?: number
+        offset?: number
+      } = {},
+    ) => request<{ entries: AuditEntry[]; total: number }>(`/audit${qs(params)}`),
   },
 
   user: {
@@ -214,7 +221,6 @@ export const api = {
   values: {
     list: () => request<Value[]>('/values'),
   },
-
 
   // Reactors: event-to-action rules. Read-only over the API. Managed as code
   // in a git source.

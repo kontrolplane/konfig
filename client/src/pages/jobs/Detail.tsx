@@ -104,7 +104,7 @@ export function View() {
             <DetailEmpty>no agent has returned yet; results appear here as they land.</DetailEmpty>
           ) : (
             <div className="space-y-3">
-              {job.agents.map((agent) => {
+              {(job.agents ?? []).map((agent) => {
                 const body = agent.error || agent.result
                 return (
                   <DetailCard key={agent.task_id}>

@@ -51,7 +51,7 @@ test: ## go vet + go test ./...
 	go test ./...
 
 fmt: ## rewrite go and client sources in place
-	gofmt -w pkg cmd
+	gofmt -w pkg cmd internal
 	@$(MAKE) --no-print-directory client.deps
 	npm --prefix client run format
 
@@ -62,16 +62,43 @@ check: ## run every check ci runs
 	go build ./...
 	go vet ./...
 	go test ./...
-	@test -z "$$(gofmt -l pkg cmd)" || { echo 'gofmt: run `make fmt`'; gofmt -l pkg cmd; exit 1; }
+	@test -z "$$(gofmt -l pkg cmd internal)" || { echo 'gofmt: run `make fmt`'; gofmt -l pkg cmd internal; exit 1; }
 	@$(MAKE) --no-print-directory client.deps
+	@$(MAKE) --no-print-directory types.check
 	npm --prefix client run typecheck
 	npm --prefix client run lint
 	$(CLIENT_BUILD_ENV) npm --prefix client run build
 	npm --prefix client test
 
-.PHONY: client.deps
+.PHONY: client.deps types types.check
 client.deps:
 	@test -d client/node_modules || npm --prefix client ci
+
+# The console's domain types come from pkg/types rather than being kept in step
+# with it by hand. tygo is pinned as a module tool dependency, so this needs no
+# separate install and CI runs the same version.
+#
+# tsfix is not optional polish: tygo renders a Go string enum as `= string` and
+# an embedded struct as a nested property, and both are wrong for the wire shape
+# the API actually sends. See internal/tools/tsfix.
+types: ## regenerate client types from pkg/types
+	go tool tygo generate
+	go run ./internal/tools/tsfix client/src/lib/api/generated.ts
+	@$(MAKE) --no-print-directory client.deps
+	npm --prefix client run format >/dev/null
+
+# Fails when the checked-in file is not what pkg/types currently generates,
+# which is the whole point: a changed Go type that nobody regenerated for is a
+# console reading a field the server stopped sending, and that is a silent
+# failure at runtime rather than a loud one at build time.
+types.check: ## fail if the generated client types are stale
+	@go tool tygo generate
+	@go run ./internal/tools/tsfix client/src/lib/api/generated.ts >/dev/null
+	@npm --prefix client run format >/dev/null 2>&1 || true
+	@git diff --quiet -- client/src/lib/api/generated.ts || { \
+		echo 'client types are stale: run `make types` and commit the result'; \
+		git --no-pager diff -- client/src/lib/api/generated.ts; \
+		exit 1; }
 
 ##@ stack
 

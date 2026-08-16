@@ -27,7 +27,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
 
 const COLUMNS = 5
 const LIMIT = 50
@@ -89,8 +96,8 @@ export function View() {
         description={
           <>
             who ran what across this fleet, and what came of it. machine-triggered work is
-            attributed to the rule that caused it: a schedule, a reactor, a forge webhook. append-only
-            and read-only: konfig has no route that edits or deletes an entry, and{' '}
+            attributed to the rule that caused it: a schedule, a reactor, a forge webhook.
+            append-only and read-only: konfig has no route that edits or deletes an entry, and{' '}
             <code className="text-xs">RETENTION_DAYS</code> prunes it by age.
           </>
         }

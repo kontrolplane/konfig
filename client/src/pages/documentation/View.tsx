@@ -205,9 +205,9 @@ service "traefik" {
           calls it: a <code>package</code>, <code>service</code>, <code>user</code>,{' '}
           <code>group</code>, <code>kernel_module</code>, <code>sysctl</code>, <code>mount</code>,{' '}
           <code>pkgrepo</code> or <code>systemd_unit</code> label is <code>ca-certificates</code>,{' '}
-          <code>systemd-resolved</code> or <code>my-app.service</code> if that is what the host calls
-          it. <code>konfig validate</code> warns on a dashed konfig-owned name and says nothing about
-          the rest.
+          <code>systemd-resolved</code> or <code>my-app.service</code> if that is what the host
+          calls it. <code>konfig validate</code> warns on a dashed konfig-owned name and says
+          nothing about the rest.
         </Callout>
         <p>a few examples across the catalogue:</p>
         <CodeBlock
@@ -306,24 +306,24 @@ service "traefik" {
     body: (
       <>
         <p>
-          every agent reports a set of facts about its host automatically:{' '}
-          <code>hostname</code>, <code>fqdn</code>, <code>os</code>, <code>arch</code>,{' '}
-          <code>cpus</code>, <code>memory</code>, <code>ip</code> and <code>ips</code> (every
-          non-loopback address, comma separated), <code>distro</code>, <code>distro_version</code>,{' '}
-          <code>kernel</code>, <code>virtual</code> (the hypervisor or container runtime, or{' '}
-          <code>physical</code>), <code>package_manager</code>, and <code>init</code>. on a cloud
-          instance it also reports <code>cloud</code>, <code>instance_id</code>,{' '}
-          <code>instance_type</code>, <code>region</code> and <code>availability_zone</code>: the
-          provider is identified from local dmi first, so a host that is not in a cloud makes no
-          network request to find that out.
+          every agent reports a set of facts about its host automatically: <code>hostname</code>,{' '}
+          <code>fqdn</code>, <code>os</code>, <code>arch</code>, <code>cpus</code>,{' '}
+          <code>memory</code>, <code>ip</code> and <code>ips</code> (every non-loopback address,
+          comma separated), <code>distro</code>, <code>distro_version</code>, <code>kernel</code>,{' '}
+          <code>virtual</code> (the hypervisor or container runtime, or <code>physical</code>),{' '}
+          <code>package_manager</code>, and <code>init</code>. on a cloud instance it also reports{' '}
+          <code>cloud</code>, <code>instance_id</code>, <code>instance_type</code>,{' '}
+          <code>region</code> and <code>availability_zone</code>: the provider is identified from
+          local dmi first, so a host that is not in a cloud makes no network request to find that
+          out.
         </p>
         <p>
           operators add custom facts: <code>role</code>, <code>env</code>, <code>datacenter</code>:
           through the <code>AGENT_FACTS</code> environment variable, an{' '}
-          <code>/etc/konfig/facts</code> file, or an executable in{' '}
-          <code>/etc/konfig/facts.d/</code> that prints <code>key=value</code> lines: which is how a
-          host reports something konfig has no way to know, like a rack position or a licence tier.
-          built-in facts always win, so they cannot be spoofed.
+          <code>/etc/konfig/facts</code> file, or an executable in <code>/etc/konfig/facts.d/</code>{' '}
+          that prints <code>key=value</code> lines: which is how a host reports something konfig has
+          no way to know, like a rack position or a licence tier. built-in facts always win, so they
+          cannot be spoofed.
         </p>
         <Callout>
           the probed facts are cached for five minutes, so a heartbeat every ten seconds does not
@@ -708,8 +708,8 @@ GITHUB_APP_PRIVATE_KEY="$(cat acme-konfig.private-key.pem)"`}
           point a consumer at, so shipping results into elasticsearch, paging on a failed converge,
           or writing your own audit trail is a subscription rather than an in-tree plugin and an
           agent redeploy. every event is published on nats as{' '}
-          <code>events.&lt;org&gt;.&lt;category&gt;.&lt;name&gt;</code>, and the subject{' '}
-          <em>is</em> the filter:
+          <code>events.&lt;org&gt;.&lt;category&gt;.&lt;name&gt;</code>, and the subject <em>is</em>{' '}
+          the filter:
         </p>
         <CodeBlock
           language="bash"
@@ -826,17 +826,17 @@ schedule "weekly-deploy" {
           them, and a git sync that changed anything converges them straight away. one difference
           comes from the transport rather than from a choice: an agent gets a{' '}
           <strong>partial</strong> converge after a sync, because the controlplane remembers the
-          state it last sent that agent and can send only what moved, while an ssh host keeps no such
-          record and receives its whole rendered state. the applier's own check-then-apply is what
-          keeps that cheap: the connection is the expensive part, and a host already in its desired
-          state reports unchanged and writes nothing.
+          state it last sent that agent and can send only what moved, while an ssh host keeps no
+          such record and receives its whole rendered state. the applier's own check-then-apply is
+          what keeps that cheap: the connection is the expensive part, and a host already in its
+          desired state reports unchanged and writes nothing.
         </p>
         <Callout icon={ShieldCheckIcon} variant="security">
           ssh dispatch needs the controlplane to hold <code>KONFIG_SSH_KEY</code> (its private key)
           and <code>KONFIG_SSH_KNOWN_HOSTS</code> (to verify host keys); <code>converge</code>{' '}
           additionally needs <code>KONFIG_APPLIER_BINARY</code> matching the host's os/arch. unset,
-          ssh hosts are simply not dispatched to, and the drift sweep skips them entirely rather than
-          logging a failure no operator can act on.
+          ssh hosts are simply not dispatched to, and the drift sweep skips them entirely rather
+          than logging a failure no operator can act on.
         </Callout>
       </>
     ),
@@ -876,11 +876,11 @@ NATS_URL=nats://token@nats:4222 AGENT_TOKEN=<org-token> \\
   AGENT_FACTS=role=web,env=prod ./agent`}
         />
         <p>
-          provisioning a host is the same three variables through{' '}
-          <code>install.sh</code>, which picks the binary for the host's architecture, verifies it
-          against the release's <code>SHA256SUMS</code>, writes <code>/etc/konfig/agent.env</code>{' '}
-          at <code>0600</code> and installs a systemd unit. <code>KONFIG_VERSION</code> pins a
-          release rather than taking the newest:
+          provisioning a host is the same three variables through <code>install.sh</code>, which
+          picks the binary for the host's architecture, verifies it against the release's{' '}
+          <code>SHA256SUMS</code>, writes <code>/etc/konfig/agent.env</code> at <code>0600</code>{' '}
+          and installs a systemd unit. <code>KONFIG_VERSION</code> pins a release rather than taking
+          the newest:
         </p>
         <CodeBlock
           language="conf"
@@ -901,13 +901,16 @@ runcmd:
           <strong>the enrolment token ends up in cloud metadata</strong>, which is readable by
           anything running on the instance, so fetch it from the provider's secret store in{' '}
           <code>runcmd</code> rather than writing it into user-data. and{' '}
-          <strong>do not capture <code>/etc/konfig</code> in the image</strong>: the agent generates
-          its keypair there on first boot, so a snapshot taken afterwards gives every clone the same
-          private key. konfig does not refuse that - each clone has its own agent id, so each enrols
-          normally - but they then share one identity, and revoking any one of them leaves the rest
-          holding its key. the controlplane says so when it happens, in the log, the audit trail and{' '}
-          <code>konfig_agent_shared_keys_total</code>. snapshot before the agent's first run, or
-          clear <code>agent.key</code> and <code>agent.credential</code> in the image cleanup step.
+          <strong>
+            do not capture <code>/etc/konfig</code> in the image
+          </strong>
+          : the agent generates its keypair there on first boot, so a snapshot taken afterwards
+          gives every clone the same private key. konfig does not refuse that - each clone has its
+          own agent id, so each enrols normally - but they then share one identity, and revoking any
+          one of them leaves the rest holding its key. the controlplane says so when it happens, in
+          the log, the audit trail and <code>konfig_agent_shared_keys_total</code>. snapshot before
+          the agent's first run, or clear <code>agent.key</code> and <code>agent.credential</code>{' '}
+          in the image cleanup step.
         </p>
         <p>a few knobs tune how the controlplane behaves over time:</p>
         <ul>
@@ -1058,11 +1061,11 @@ konfig run --fact role=web --batch 25% converge   # in waves, not all at once`}
         <p>
           the functions are <code>ping</code>, <code>command</code>, <code>package</code>,{' '}
           <code>service</code>, <code>file</code>, <code>converge</code>, and <code>query</code>{' '}
-          (read-only: <code>disk</code>, <code>memory</code>, <code>load</code>,{' '}
-          <code>uptime</code>, <code>interfaces</code>): the same set a{' '}
-          <a href="#events">reactor</a>, a <a href="#orchestrations">schedule</a>, and an
-          orchestration step call. <code>--fact key=value</code> is repeatable and ANDs; a glob
-          value uses <code>matches</code>, otherwise <code>equals</code>. results stream live, and{' '}
+          (read-only: <code>disk</code>, <code>memory</code>, <code>load</code>, <code>uptime</code>
+          , <code>interfaces</code>): the same set a <a href="#events">reactor</a>, a{' '}
+          <a href="#orchestrations">schedule</a>, and an orchestration step call.{' '}
+          <code>--fact key=value</code> is repeatable and ANDs; a glob value uses{' '}
+          <code>matches</code>, otherwise <code>equals</code>. results stream live, and{' '}
           <code>--batch</code> (a count or a percent) paces the fan-out rather than reaching every
           matching agent at once. push and preview configuration with <code>apply</code> and{' '}
           <code>test</code>:
@@ -1090,8 +1093,8 @@ konfig plan --ref main --exit-zero             # report without gating the merge
           plan reads. it exits <strong>1</strong> when the ref would change something, so a merge
           can be gated on somebody reading it - the opposite of <code>test</code>, whose 1 means the
           dry run failed. a host that has never converged has no baseline to compare against and is
-          reported as such rather than counted as a change. the report names resources
-          (<code>file.nginx_conf changed</code>) and never their contents, so it is safe to paste
+          reported as such rather than counted as a change. the report names resources (
+          <code>file.nginx_conf changed</code>) and never their contents, so it is safe to paste
           into a pull request even when the change touches a <a href="#secrets">sealed value</a>;
           use <code>test</code> when you want the bodies.
         </p>
