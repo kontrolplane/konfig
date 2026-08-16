@@ -31,7 +31,6 @@ import { View as ReactorDetailView } from '@/pages/reactors/Detail'
 import { View as OrchestrationsView } from '@/pages/orchestrations/View'
 import { View as OrchestrationDetailView } from '@/pages/orchestrations/Detail'
 import { View as JobsView } from '@/pages/jobs/View'
-import { View as SSHHostsView } from '@/pages/ssh-hosts/View'
 import { View as JobDetailView } from '@/pages/jobs/Detail'
 import { View as OrchestrationRunsView } from '@/pages/orchestration-runs/View'
 import { View as OrchestrationRunDetailView } from '@/pages/orchestration-runs/Detail'
@@ -42,6 +41,7 @@ import { View as FilesView } from '@/pages/files/View'
 import { View as SourceView } from '@/pages/source/View'
 import { View as AccessOrganisationView } from '@/pages/access/organisation/View'
 import { View as AccessUsersView } from '@/pages/access/users/View'
+import { View as AuditView } from '@/pages/audit/View'
 import { View as AccountView } from '@/pages/account/View'
 import { View as InviteView } from '@/pages/invite/View'
 import { View as SettingsView } from '@/pages/settings/View'
@@ -220,11 +220,6 @@ const eventsRoute = createRoute({
   path: '/events',
   component: EventsView,
 })
-const sshHostsRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/ssh-hosts',
-  component: SSHHostsView,
-})
 const jobsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/jobs',
@@ -264,6 +259,11 @@ const accessUsersRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/access/users',
   component: AccessUsersView,
+})
+const auditRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/access/audit',
+  component: AuditView,
 })
 const accountRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -316,7 +316,6 @@ const routeTree = rootRoute.addChildren([
       automationOrchestrationsRoute,
       automationSchedulesRoute,
     ]),
-    sshHostsRoute,
     jobsRoute,
     jobDetailRoute,
     orchestrationRunsRoute,
@@ -326,6 +325,7 @@ const routeTree = rootRoute.addChildren([
     filesRoute,
     accessOrganisationRoute,
     accessUsersRoute,
+    auditRoute,
     accountRoute,
     settingsRoute,
     documentationRoute,

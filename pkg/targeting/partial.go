@@ -85,71 +85,31 @@ type resourceInfo struct {
 
 // collectResources maps every resource in the state (by its id) to its info.
 // Beacons are excluded; they carry no id and are handled separately.
+//
+// A kind missing from this projection was never seen as changed, so a config
+// change to it was never re-dispatched - the quietest way a partial converge can
+// be wrong. Walking the registry is what makes that unforgettable.
 func collectResources(state types.DesiredState) map[string]resourceInfo {
 
 	info := map[string]resourceInfo{}
 
-	addKind(info, state.Files, func(f types.File) string { return f.Id() }, func(f types.File) types.Requisites { return f.Requisites })
-	addKind(info, state.Packages, func(p types.Package) string { return p.Id() }, func(p types.Package) types.Requisites { return p.Requisites })
-	addKind(info, state.Services, func(s types.Service) string { return s.Id() }, func(s types.Service) types.Requisites { return s.Requisites })
-	addKind(info, state.Commands, func(c types.Command) string { return c.Id() }, func(c types.Command) types.Requisites { return c.Requisites })
-	addKind(info, state.Users, func(u types.UserAccount) string { return u.Id() }, func(u types.UserAccount) types.Requisites { return u.Requisites })
-	addKind(info, state.Groups, func(g types.Group) string { return g.Id() }, func(g types.Group) types.Requisites { return g.Requisites })
-	addKind(info, state.Crons, func(c types.Cron) string { return c.Id() }, func(c types.Cron) types.Requisites { return c.Requisites })
-	addKind(info, state.Gits, func(g types.Git) string { return g.Id() }, func(g types.Git) types.Requisites { return g.Requisites })
-	addKind(info, state.Archives, func(a types.Archive) string { return a.Id() }, func(a types.Archive) types.Requisites { return a.Requisites })
-	addKind(info, state.Sysctls, func(s types.Sysctl) string { return s.Id() }, func(s types.Sysctl) types.Requisites { return s.Requisites })
-	addKind(info, state.Mounts, func(m types.Mount) string { return m.Id() }, func(m types.Mount) types.Requisites { return m.Requisites })
-	addKind(info, state.KernelModules, func(k types.KernelModule) string { return k.Id() }, func(k types.KernelModule) types.Requisites { return k.Requisites })
-	addKind(info, state.Lines, func(l types.LineInFile) string { return l.Id() }, func(l types.LineInFile) types.Requisites { return l.Requisites })
-	addKind(info, state.Blocks, func(b types.BlockInFile) string { return b.Id() }, func(b types.BlockInFile) types.Requisites { return b.Requisites })
+	for _, resource := range state.Resources() {
+		blob, _ := json.Marshal(resource)
+		info[resource.Id()] = resourceInfo{content: blob, requisites: resource.Reqs()}
+	}
 
 	return info
 }
 
-// addKind adds one resource kind to the info map, keyed by id, with each
-// resource's canonical JSON and requisites.
-func addKind[T any](info map[string]resourceInfo, items []T, id func(T) string, requisites func(T) types.Requisites) {
-	for _, item := range items {
-		blob, _ := json.Marshal(item)
-		info[id(item)] = resourceInfo{content: blob, requisites: requisites(item)}
-	}
-}
-
 // filterResources returns state with only the resources whose id is in keep.
-// Beacons are carried through untouched.
+// Beacons are carried through untouched by the caller.
 func filterResources(state types.DesiredState, keep map[string]bool) types.DesiredState {
 
 	out := types.DesiredState{}
 
-	out.Files = filterKind(state.Files, func(f types.File) string { return f.Id() }, keep)
-	out.Packages = filterKind(state.Packages, func(p types.Package) string { return p.Id() }, keep)
-	out.Services = filterKind(state.Services, func(s types.Service) string { return s.Id() }, keep)
-	out.Commands = filterKind(state.Commands, func(c types.Command) string { return c.Id() }, keep)
-	out.Users = filterKind(state.Users, func(u types.UserAccount) string { return u.Id() }, keep)
-	out.Groups = filterKind(state.Groups, func(g types.Group) string { return g.Id() }, keep)
-	out.Crons = filterKind(state.Crons, func(c types.Cron) string { return c.Id() }, keep)
-	out.Gits = filterKind(state.Gits, func(g types.Git) string { return g.Id() }, keep)
-	out.Archives = filterKind(state.Archives, func(a types.Archive) string { return a.Id() }, keep)
-	out.Sysctls = filterKind(state.Sysctls, func(s types.Sysctl) string { return s.Id() }, keep)
-	out.Mounts = filterKind(state.Mounts, func(m types.Mount) string { return m.Id() }, keep)
-	out.KernelModules = filterKind(state.KernelModules, func(k types.KernelModule) string { return k.Id() }, keep)
-	out.Lines = filterKind(state.Lines, func(l types.LineInFile) string { return l.Id() }, keep)
-	out.Blocks = filterKind(state.Blocks, func(b types.BlockInFile) string { return b.Id() }, keep)
-
-	return out
-}
-
-// filterKind returns the items whose id is in keep, or nil when none are.
-func filterKind[T any](items []T, id func(T) string, keep map[string]bool) []T {
-	out := []T{}
-	for _, item := range items {
-		if keep[id(item)] {
-			out = append(out, item)
-		}
+	for _, kind := range types.Kinds {
+		kind.Filter(&state, &out, func(id string) bool { return keep[id] })
 	}
-	if len(out) == 0 {
-		return nil
-	}
+
 	return out
 }

@@ -1,9 +1,15 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Zap } from 'lucide-react'
+import { AlertTriangle, Zap } from 'lucide-react'
 import type { Reactor } from '@/lib/api/types'
 import { reactorsQuery } from '@/lib/queries/reactors'
-import { actsOnNoAgent, reactorPattern, reactorTarget } from '@/lib/reactor'
+import {
+  actsOnNoAgent,
+  deadPatternReason,
+  reactorPattern,
+  reactorTarget,
+  unknownFunction,
+} from '@/lib/reactor'
 import { DateTooltip } from '@/components/DateTooltip'
 import {
   ListCard,
@@ -33,6 +39,22 @@ const COLUMNS = 5
 // konfig's "*": the same wording the reactor detail page gives its category and
 // event rows. reactorPattern stays the form the search box matches, so a "*.*"
 // query still finds the rule.
+// A reactor that can never fire is marked in the list as well as on its detail
+// page: the list is where an operator scans for the one rule that is not doing
+// its job, and a dead pattern is invisible everywhere else - it parses, it syncs,
+// and nothing ever reports that it matched nothing.
+function DeadMark({ reactor }: { reactor: Reactor }) {
+  const reason = deadPatternReason(reactor) ?? unknownFunction(reactor)
+  if (!reason) return null
+
+  return (
+    <span title={reason} className="inline-flex shrink-0 items-center text-destructive">
+      <AlertTriangle aria-hidden className="size-3.5" />
+      <span className="sr-only">never fires: {reason}</span>
+    </span>
+  )
+}
+
 function Pattern({ reactor }: { reactor: Reactor }) {
   return (
     <code className="text-xs">
@@ -145,7 +167,10 @@ export function View() {
                   {reactor.name}
                 </RowName>
                 <TableCell>
-                  <Pattern reactor={reactor} />
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <Pattern reactor={reactor} />
+                    <DeadMark reactor={reactor} />
+                  </span>
                 </TableCell>
                 <RowFill>
                   <Effect reactor={reactor} />

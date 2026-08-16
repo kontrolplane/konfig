@@ -488,3 +488,138 @@ service "plain" {}
 		t.Error("an undeclared enabled must stay nil, not default to a boolean")
 	}
 }
+
+// The two kinds the resource-kind registry was sequenced before, parsed end to
+// end: the registry removed the mechanical tax, but the HCL block, the
+// conversion and the validation are the genuinely per-kind work that remains, and
+// this is what checks they were all done.
+func TestParsePkgRepoAndSystemdUnit(t *testing.T) {
+
+	document := `
+pkgrepo "docker" {
+  uri        = "https://download.docker.com/linux/debian"
+  suites     = ["bookworm"]
+  components = ["stable"]
+  key        = "-----BEGIN PGP PUBLIC KEY BLOCK-----"
+}
+
+pkgrepo "internal" {
+  uri       = "https://packages.example.test/rpm"
+  gpg_check = false
+  enabled   = false
+  refresh   = false
+}
+
+systemd_unit "myapp" {
+  content = "[Unit]\nDescription=myapp\n"
+  enabled = true
+  state   = "started"
+  require = [pkgrepo.docker]
+}
+
+systemd_unit "backup.timer" {
+  content = "[Timer]\nOnCalendar=daily\n"
+  enabled = true
+}
+`
+
+	state, err := parseHCL([]byte(document), nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	if len(state.PkgRepos) != 2 {
+		t.Fatalf("got %d pkgrepo resources, want 2", len(state.PkgRepos))
+	}
+	docker := state.PkgRepos[0]
+	if docker.URI != "https://download.docker.com/linux/debian" {
+		t.Errorf("uri is %q", docker.URI)
+	}
+	if len(docker.Suites) != 1 || docker.Suites[0] != "bookworm" {
+		t.Errorf("suites are %v", docker.Suites)
+	}
+	// Ensure defaults to present, like every other present/absent kind.
+	if docker.Ensure != "present" {
+		t.Errorf("ensure defaulted to %q", docker.Ensure)
+	}
+	// An undeclared policy field is nil, not false: the accessors are what turn
+	// that into "on", and a bool would have made "unset" indistinguishable from
+	// "explicitly off".
+	if docker.GPGCheck != nil || docker.Enabled != nil || docker.Refresh != nil {
+		t.Error("an undeclared policy field parsed as a value rather than as unset")
+	}
+
+	internal := state.PkgRepos[1]
+	if internal.Checked() || internal.Active() || internal.Refreshes() {
+		t.Error("explicitly disabled policy fields read as on")
+	}
+
+	if len(state.SystemdUnits) != 2 {
+		t.Fatalf("got %d systemd_unit resources, want 2", len(state.SystemdUnits))
+	}
+	if state.SystemdUnits[0].UnitName() != "myapp.service" {
+		t.Errorf("bare name resolved to %q", state.SystemdUnits[0].UnitName())
+	}
+	if state.SystemdUnits[1].UnitName() != "backup.timer" {
+		t.Errorf("timer name resolved to %q", state.SystemdUnits[1].UnitName())
+	}
+	// The reference form has to resolve for the new kinds too, which is what the
+	// registry-driven reference list buys: `require = [pkgrepo.docker]` is a parse
+	// error rather than a dangling id if the kind is not referenceable.
+	if len(state.SystemdUnits[0].Require) != 1 || state.SystemdUnits[0].Require[0] != "pkgrepo.docker" {
+		t.Errorf("require resolved to %v", state.SystemdUnits[0].Require)
+	}
+}
+
+// The author-time refusals. Each of these fails the whole fleet at converge time
+// if it reaches a host, which is why they are caught by `konfig validate` in the
+// pull request instead.
+func TestPkgRepoAndSystemdUnitValidation(t *testing.T) {
+
+	cases := map[string]string{
+		"repo needs a uri": `
+pkgrepo "r" {
+  gpg_check = false
+}`,
+		"repo needs a key": `
+pkgrepo "r" {
+  uri = "https://example.test"
+}`,
+		"repo cannot take two key sources": `
+pkgrepo "r" {
+  uri     = "https://example.test"
+  key     = "k"
+  key_url = "https://example.test/k"
+}`,
+		"repo name must be a filename": `
+pkgrepo "../escape" {
+  uri       = "https://example.test"
+  gpg_check = false
+}`,
+		"unit state is one of two words": `
+systemd_unit "u" {
+  content = "x"
+  state   = "running"
+}`,
+		"unit must declare something": `
+systemd_unit "u" {
+}`,
+	}
+
+	for name, document := range cases {
+		if _, err := Parse([]byte(document), nil); err == nil {
+			t.Errorf("%s: expected an error, got none", name)
+		}
+	}
+
+	// The inverse: opting out of verification deliberately is allowed, so the key
+	// check cannot simply demand a key on every repository.
+	deliberate := `
+pkgrepo "r" {
+  uri       = "https://example.test"
+  gpg_check = false
+}`
+	if _, err := Parse([]byte(deliberate), nil); err != nil {
+		t.Errorf("a deliberately unverified repository was refused: %v", err)
+	}
+}

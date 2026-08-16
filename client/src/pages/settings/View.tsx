@@ -10,6 +10,7 @@ import {
 import { getTheme, setTheme, type Theme } from '@/lib/theme'
 import { PageHeader } from '@/components/PageHeader'
 import { SettingsSection } from '@/components/SettingsSection'
+import { BuildVersions } from '@/components/BuildVersions'
 
 const THEMES: Theme[] = ['light', 'dark', 'system']
 
@@ -52,6 +53,8 @@ export function View() {
           </Select>
         </div>
       </SettingsSection>
+
+      <BuildVersions />
     </div>
   )
 }

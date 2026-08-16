@@ -1,0 +1,1318 @@
+{
+  "document": {
+    "archive": [
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "path",
+        "kind": "attribute"
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "sha256",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "source",
+        "kind": "attribute"
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "beacon": [
+      {
+        "name": "interval",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "mount_point",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "path",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "service",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "threshold",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "type",
+        "kind": "attribute"
+      }
+    ],
+    "block_in_file": [
+      {
+        "name": "block",
+        "kind": "attribute"
+      },
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "ensure",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "marker",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "path",
+        "kind": "attribute"
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "command": [
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "run",
+        "kind": "attribute"
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "cron": [
+      {
+        "name": "command",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "ensure",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "schedule",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "user",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "file": [
+      {
+        "name": "content",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "ensure",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "group",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "mode",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "owner",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "path",
+        "kind": "attribute"
+      },
+      {
+        "name": "recurse",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "render",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "source",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "validate",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "git": [
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "force_reset",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "path",
+        "kind": "attribute"
+      },
+      {
+        "name": "repository",
+        "kind": "attribute"
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "revision",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "group": [
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "ensure",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "gid",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "kernel_module": [
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "ensure",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "line_in_file": [
+      {
+        "name": "after",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "before",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "ensure",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "line",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "path",
+        "kind": "attribute"
+      },
+      {
+        "name": "regexp",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "mount": [
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "device",
+        "kind": "attribute"
+      },
+      {
+        "name": "ensure",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "fs_type",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "options",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "package": [
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "ensure",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "version",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "pkgrepo": [
+      {
+        "name": "architectures",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "components",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "description",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "enabled",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "ensure",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "gpg_check",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "key",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "key_url",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "refresh",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "suites",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "uri",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "service": [
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "enabled",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "ensure",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "sysctl": [
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "value",
+        "kind": "attribute"
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "systemd_unit": [
+      {
+        "name": "content",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "daemon_reload",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "enabled",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "ensure",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "path",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "state",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "user": [
+      {
+        "name": "authorized_keys",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "creates",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "ensure",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "gid",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "home",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "on_changes",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "on_fail",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "require",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "shell",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "uid",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "unless",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "watch",
+        "kind": "attribute",
+        "optional": true
+      }
+    ]
+  },
+  "manifest": {
+    "module": [
+      {
+        "name": "document",
+        "kind": "attribute"
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "parameter",
+        "kind": "block",
+        "fields": [
+          {
+            "name": "default",
+            "kind": "attribute",
+            "optional": true
+          },
+          {
+            "name": "name",
+            "kind": "label"
+          }
+        ]
+      }
+    ],
+    "orchestration": [
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "step",
+        "kind": "block",
+        "fields": [
+          {
+            "name": "args",
+            "kind": "attribute",
+            "optional": true
+          },
+          {
+            "name": "batch",
+            "kind": "attribute",
+            "optional": true
+          },
+          {
+            "name": "continue_on_failure",
+            "kind": "attribute",
+            "optional": true
+          },
+          {
+            "name": "function",
+            "kind": "attribute"
+          },
+          {
+            "name": "name",
+            "kind": "label"
+          },
+          {
+            "name": "require",
+            "kind": "attribute",
+            "optional": true
+          },
+          {
+            "name": "requirement",
+            "kind": "block",
+            "fields": [
+              {
+                "name": "fact",
+                "kind": "attribute"
+              },
+              {
+                "name": "operator",
+                "kind": "attribute"
+              },
+              {
+                "name": "value",
+                "kind": "attribute",
+                "optional": true
+              },
+              {
+                "name": "values",
+                "kind": "attribute",
+                "optional": true
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "profile": [
+      {
+        "name": "document",
+        "kind": "attribute"
+      },
+      {
+        "name": "include",
+        "kind": "block",
+        "fields": [
+          {
+            "name": "args",
+            "kind": "attribute",
+            "optional": true
+          },
+          {
+            "name": "module",
+            "kind": "label"
+          }
+        ]
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "priority",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "requirement",
+        "kind": "block",
+        "fields": [
+          {
+            "name": "fact",
+            "kind": "attribute"
+          },
+          {
+            "name": "operator",
+            "kind": "attribute"
+          },
+          {
+            "name": "value",
+            "kind": "attribute",
+            "optional": true
+          },
+          {
+            "name": "values",
+            "kind": "attribute",
+            "optional": true
+          }
+        ]
+      }
+    ],
+    "reactor": [
+      {
+        "name": "action",
+        "kind": "attribute"
+      },
+      {
+        "name": "args",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "category",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "event",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "function",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "webhook_url",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "schedule": [
+      {
+        "name": "args",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "batch",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "cron",
+        "kind": "attribute"
+      },
+      {
+        "name": "function",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "orchestration",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "requirement",
+        "kind": "block",
+        "fields": [
+          {
+            "name": "fact",
+            "kind": "attribute"
+          },
+          {
+            "name": "operator",
+            "kind": "attribute"
+          },
+          {
+            "name": "value",
+            "kind": "attribute",
+            "optional": true
+          },
+          {
+            "name": "values",
+            "kind": "attribute",
+            "optional": true
+          }
+        ]
+      }
+    ],
+    "ssh_host": [
+      {
+        "name": "address",
+        "kind": "attribute"
+      },
+      {
+        "name": "facts",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "port",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "user",
+        "kind": "attribute",
+        "optional": true
+      }
+    ],
+    "value": [
+      {
+        "name": "data",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "kind": "label"
+      },
+      {
+        "name": "priority",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "requirement",
+        "kind": "block",
+        "fields": [
+          {
+            "name": "fact",
+            "kind": "attribute"
+          },
+          {
+            "name": "operator",
+            "kind": "attribute"
+          },
+          {
+            "name": "value",
+            "kind": "attribute",
+            "optional": true
+          },
+          {
+            "name": "values",
+            "kind": "attribute",
+            "optional": true
+          }
+        ]
+      }
+    ]
+  }
+}

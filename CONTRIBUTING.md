@@ -59,6 +59,34 @@ Guidelines:
 - **Simplicity** - the smallest change that solves the problem. No speculative abstractions or configuration nobody asked for.
 - **Surgical diffs** - touch only what the change requires; don't reformat or refactor unrelated code.
 
+## the configuration format is additive-only
+
+konfig promises that a config repository which parses against one release parses against
+every later release before the next major. Someone else's repository is the thing that
+breaks when this is broken, and they find out at converge time on a fleet, so the rule is
+mechanical rather than a matter of care:
+
+- **Adding** a block type, an attribute, or a nested block is fine.
+- **Removing or renaming** one is a breaking change and waits for the next major.
+- **Making an optional attribute required** is a removal in disguise: a document that
+  omitted it used to parse and now does not.
+- A **rename** is a removal plus an addition. If a name really has to change, accept both
+  spellings until the next major, the way `types.UnmarshalStoredState` does for the JSON
+  tags after that rename shipped without migrating either consumer.
+
+`TestConfigFormatIsAdditiveOnly` enforces this against a snapshot of the HCL structs at
+`pkg/config/testdata/schema.json`. It fails on a removal, and it also fails on an addition
+so the snapshot cannot drift out of date and stop being a baseline. After an intentional
+addition:
+
+```sh
+go test ./pkg/config -run TestUpdateSchemaSnapshot -update
+```
+
+What the snapshot cannot see is a change in *meaning* with no change in shape - a field
+that starts defaulting differently, an `ensure` that gains a value. Those are judgement, and
+they belong in the pull request description and in a note on the roadmap entry.
+
 ## commit and pull-request hygiene
 
 - Write clear, imperative commit messages (e.g. "add cron resource guard").

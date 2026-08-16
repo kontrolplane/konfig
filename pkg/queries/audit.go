@@ -91,10 +91,7 @@ const (
 const listAuditQuery = `
 SELECT id, organisation_id, actor_kind, actor_id, actor_label, action, target, detail, outcome, created_at
 FROM audit_log
-WHERE organisation_id = $1
-  AND ($2 = '' OR action = $2)
-  AND ($3::uuid IS NULL OR actor_id = $3)
-  AND ($4::timestamptz IS NULL OR created_at >= $4)
+WHERE` + auditFilterPredicate + `
 ORDER BY created_at DESC
 LIMIT $5 OFFSET $6;
 `
@@ -116,12 +113,8 @@ func ListAudit(db *sql.DB, args ListAuditParams) ([]types.AuditEntry, error) {
 		offset = 0
 	}
 
-	var since interface{}
-	if !args.Since.IsZero() {
-		since = args.Since
-	}
-
-	rows, err := db.Query(listAuditQuery, args.OrganisationId, args.Action, args.ActorId, since, limit, offset)
+	rows, err := db.Query(listAuditQuery,
+		args.OrganisationId, args.Action, args.ActorId, nullableTime(args.Since), limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("listing audit entries: %w", err)
 	}
@@ -157,14 +150,41 @@ func ListAudit(db *sql.DB, args ListAuditParams) ([]types.AuditEntry, error) {
 	return entries, nil
 }
 
-const countAuditQuery = `SELECT count(*) FROM audit_log WHERE organisation_id = $1;`
+// The predicate is written out once and shared by the list and the count, which
+// is the only way the two cannot disagree.
+const auditFilterPredicate = `
+  organisation_id = $1
+  AND ($2 = '' OR action = $2)
+  AND ($3::uuid IS NULL OR actor_id = $3)
+  AND ($4::timestamptz IS NULL OR created_at >= $4)`
 
-// CountAudit returns how many entries an organisation has, so a paged read can
-// report a total.
-func CountAudit(db *sql.DB, organisationId uuid.UUID) (int, error) {
+const countAuditQuery = `SELECT count(*) FROM audit_log WHERE` + auditFilterPredicate + `;`
+
+// CountAudit returns how many entries match the same filters ListAudit applies,
+// so a paged read can report a total that describes the page it is paging
+// through.
+//
+// It counted the whole organisation before, ignoring every filter: a review
+// narrowed to `run.command` got a page of command entries under a total counting
+// pings, syncs and reveals as well, so the pager offered pages that came back
+// empty and the number on the screen answered a question nobody had asked. The
+// same mistake the job list made and fixed - filtering has to happen in the
+// query, not after it.
+func CountAudit(db *sql.DB, args ListAuditParams) (int, error) {
+
 	var total int
-	if err := db.QueryRow(countAuditQuery, organisationId).Scan(&total); err != nil {
+	if err := db.QueryRow(countAuditQuery,
+		args.OrganisationId, args.Action, args.ActorId, nullableTime(args.Since)).Scan(&total); err != nil {
 		return 0, fmt.Errorf("counting audit entries: %w", err)
 	}
 	return total, nil
+}
+
+// nullableTime renders a zero time as SQL NULL, which is what makes the
+// `$n::timestamptz IS NULL OR ...` guard in the predicate mean "no filter".
+func nullableTime(at time.Time) interface{} {
+	if at.IsZero() {
+		return nil
+	}
+	return at
 }

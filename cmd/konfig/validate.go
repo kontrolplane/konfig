@@ -98,6 +98,12 @@ can actually emit. exits 1 naming each problem, 0 when the repo is sound.`},
 // here as a **warning**: a repo migrated from salt is full of dashes on day one,
 // and a hard failure would make validate unadoptable exactly when it is most
 // useful.
+// `pkgrepo` and `systemd_unit` are deliberately absent for the same reason
+// `package` is: neither label is konfig's to choose. A pkgrepo's name becomes the
+// `[docker-ce]` section id dnf refers to and the filename apt reads, and a
+// systemd_unit's name is what systemctl is called with - so `systemd_unit
+// "my-app.service"` is spelled the way the host spells it, and "fixing" the dash
+// would rename a unit out from under the thing that starts it.
 var konfigOwnedNames = []string{"file", "command", "cron", "git", "archive", "line_in_file", "block_in_file", "beacon"}
 
 // konfigOwnedLabels returns the "<kind>.<name>" ids of the resources whose label

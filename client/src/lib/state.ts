@@ -156,6 +156,38 @@ export function buildStateSections(state: DesiredState): StateSection[] {
       body: b.block,
       language: 'conf',
     })),
+    // The uri is the body rather than a chip: it is the one field long enough to
+    // wrap, and it is what an operator checks against the vendor's instructions.
+    // gpg_check and enabled are chipped only when they are *off*, since both
+    // default to on — a chip on every row saying "verified" would bury the one
+    // repository that is not.
+    section(Boxes, 'package repositories', 'pkgrepo', state.pkgrepos, (r) => ({
+      badges: chips(
+        r.ensure,
+        r.suites?.join(' '),
+        r.components?.join(' '),
+        r.architectures?.length ? r.architectures.join(' ') : undefined,
+        r.key ? 'key inline' : r.key_url ? 'key fetched' : undefined,
+        r.gpg_check === false ? 'unverified' : undefined,
+        r.enabled === false ? 'disabled' : undefined,
+      ),
+      body: r.uri,
+    })),
+    // The unit file is the body, highlighted as conf: a unit is ini-shaped and is
+    // read here the way a file resource's content is.
+    section(Layers, 'systemd units', 'systemd_unit', state.systemd_units, (u) => ({
+      detail: u.path,
+      badges: chips(
+        u.ensure,
+        u.state,
+        u.enabled === undefined ? undefined : enabledChip(u.enabled),
+        // Only when turned off: a reload is what makes systemd see a changed unit,
+        // so a document that has opted out of it is the case worth surfacing.
+        u.daemon_reload === false ? 'no daemon-reload' : undefined,
+      ),
+      body: u.content || undefined,
+      language: 'conf',
+    })),
     // Beacons are not converged like the rest: a beacon arms a poll on the host
     // that emits a fleet event when its condition *changes*. They rode the state
     // response with no client field to land in, so the console could not answer

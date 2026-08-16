@@ -12,7 +12,7 @@ import { ConvergeCounts } from '@/components/ConvergeCounts'
 import { DateTooltip } from '@/components/DateTooltip'
 import { ListSearch } from '@/components/List'
 import { PageHeader } from '@/components/PageHeader'
-import { StatusBadge } from '@/components/StatusBadge'
+import { StatusDot } from '@/components/StatusBadge'
 import { Card } from '@/components/ui/card'
 import {
   Select,
@@ -44,16 +44,17 @@ function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary
         {/* Wraps rather than clips on a phone: an operator checking the fleet from
             a handset still gets the whole row, stacked. */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3.5">
+          {/* Liveness leads the row rather than sitting at its end: the name is
+              what an operator scans down, and the dot qualifies the name it is
+              beside. StatusDot states the status for assistive technology, so
+              nothing is carried by hue alone. */}
+          <StatusDot status={agent.status} />
           <span className="min-w-0 truncate font-medium">{agent.name}</span>
           {facts.ip && (
             <code className="min-w-0 truncate text-xs text-muted-foreground">{facts.ip}</code>
           )}
 
           <div className="ml-auto flex shrink-0 items-center gap-3">
-            {/* Liveness as a text badge, not a coloured dot: colour alone does not
-                survive a monochrome display or a colour-blind operator, and status
-                colour is owned by StatusBadge. */}
-            <StatusBadge status={agent.status} />
             <div className="text-right">
               <ConvergeCounts summary={summary} className="justify-end" />
               <div className="mt-0.5 whitespace-nowrap text-xs text-muted-foreground">

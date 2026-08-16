@@ -1,6 +1,8 @@
 package config
 
 import (
+	"github.com/kontrolplane/konfig/pkg/types"
+
 	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
@@ -35,11 +37,14 @@ import (
 // resourceKinds are the block types a document declares. The names match the
 // ones a requisite id uses, which is what makes `package.nftables` resolve to
 // "package.nftables".
-var resourceKinds = []string{
-	"file", "package", "service", "command", "user", "group", "cron", "git",
-	"archive", "sysctl", "mount", "kernel_module", "line_in_file",
-	"block_in_file", "beacon",
-}
+//
+// Read from the registry rather than written out again, so a kind that exists
+// cannot be un-referenceable: a name missing here parsed as an unknown variable
+// and failed the document with HCL's error rather than konfig's, which pointed
+// an author at the reference instead of at the gap. `beacon` is appended because
+// it is declarable and referenceable but is not a resource, so it is not
+// registered.
+var resourceKinds = append(types.KindNames(), "beacon")
 
 // manifestKinds are the block types konfig.hcl declares.
 var manifestKinds = []string{

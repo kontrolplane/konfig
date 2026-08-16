@@ -4,7 +4,7 @@ import { ArrowLeft, Copy, RefreshCw } from 'lucide-react'
 import { cn, copyToClipboard } from '@/lib/utils'
 import { convergeSummaryQuery } from '@/lib/queries/agents'
 import { DateTooltip } from '@/components/DateTooltip'
-import { StatusBadge } from '@/components/StatusBadge'
+import { StatusDot } from '@/components/StatusBadge'
 import { AgentDryRunDialog } from '@/components/AgentDryRunDialog'
 import { ConvergeNowButton } from '@/components/ConvergeNowButton'
 import { Badge } from '@/components/ui/badge'
@@ -63,8 +63,10 @@ export function Layout() {
       ) : (
         <>
           <div className="mb-1 flex flex-wrap items-center gap-2">
+            {/* Leads the name here for the same reason it does in the list, so an
+                operator arriving from a card sees liveness in the same place. */}
+            <StatusDot status={agent.status} />
             <h1 className="min-w-0 truncate text-xl font-semibold">{agent.name}</h1>
-            <StatusBadge status={agent.status} />
             {HEADER_FACTS.map((key) =>
               agent.facts?.[key] ? (
                 <Badge key={key} variant="secondary" className="font-mono font-normal">

@@ -236,3 +236,91 @@ func redactToken(text, token string) string {
 	}
 	return strings.ReplaceAll(text, token, "***")
 }
+
+// githubRepoPath returns the "owner/name" of a GitHub repository url, or empty
+// when the url is not one. The .git suffix is optional in a clone url and is not
+// part of the API path.
+func githubRepoPath(repo string) string {
+
+	for _, prefix := range []string{"https://github.com/", "http://github.com/", "git@github.com:"} {
+		rest, ok := strings.CutPrefix(repo, prefix)
+		if !ok {
+			continue
+		}
+		rest = strings.TrimSuffix(strings.TrimSuffix(rest, "/"), ".git")
+		owner, name, found := strings.Cut(rest, "/")
+		if !found || owner == "" || name == "" {
+			return ""
+		}
+		// A path with more segments is not a repository url.
+		if strings.Contains(name, "/") {
+			return ""
+		}
+		return owner + "/" + name
+	}
+	return ""
+}
+
+// installationCanRead reports whether an installation actually grants access to
+// the repository a git source points at.
+//
+// This is the answer to a question the roadmap left open. `/git-source/github/setup`
+// takes an `installation_id` from the query string, and while the CSRF fix
+// established that the *caller* meant to bind something, nothing established that
+// the id was theirs: a guessable integer plus a git source url was enough to ask
+// konfig to clone through somebody else's installation.
+//
+// The obvious defences are both wrong. Refusing an id already bound to another
+// organisation breaks the setup the roadmap named - one installation legitimately
+// serving two konfig orgs - and verifying that the *caller* owns the installation
+// asks a question GitHub will not answer about an app installation. So the check
+// is neither: konfig does not care who owns the installation, it cares whether
+// this installation can read this repository. An installation shared by two orgs
+// grants access to both their repositories and passes; an installation belonging
+// to a stranger does not grant access to this repository and fails.
+//
+// GitHub is the authority, which is what makes this a check rather than a
+// heuristic: the token is minted for the claimed installation and used to read
+// the repository. A 404 is the interesting answer - GitHub returns it rather than
+// 403 for a repository a credential cannot see, precisely so a token cannot be
+// used to enumerate private repositories.
+func (cp *Controlplane) installationCanRead(installationId int64, repo string) error {
+
+	path := githubRepoPath(repo)
+	if path == "" {
+		// Another forge, or a url konfig cannot parse. An installation is a GitHub
+		// concept, so there is nothing here it could legitimately be for.
+		return fmt.Errorf("a github app installation cannot be bound to %q, which is not a github repository", repo)
+	}
+
+	token, err := cp.installationTokenFor(installationId)
+	if err != nil {
+		return fmt.Errorf("that installation could not be used: %w", err)
+	}
+
+	request, err := http.NewRequest(http.MethodGet, githubAPI+"/repos/"+path, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Accept", "application/vnd.github+json")
+
+	response, err := githubClient.Do(request)
+	if err != nil {
+		return fmt.Errorf("checking repository access: %w", err)
+	}
+	defer response.Body.Close()
+
+	switch response.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusNotFound, http.StatusForbidden:
+		return fmt.Errorf("that github app installation does not have access to %s: install the app on the account that owns it, and grant it that repository", path)
+	default:
+		// A rate limit or an outage is not a refusal. Failing closed here is still
+		// right - binding an installation konfig could not verify is the thing this
+		// exists to prevent - but the message must not tell an operator their
+		// installation is wrong when konfig simply could not ask.
+		return fmt.Errorf("could not verify that installation's access to %s (github answered %s); try again", path, response.Status)
+	}
+}

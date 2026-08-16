@@ -105,7 +105,7 @@ func TestListAuditIsOrganisationScoped(t *testing.T) {
 		t.Errorf("read another organisation's entry: %s", entries[0].OrganisationId)
 	}
 
-	total, err := CountAudit(db, mine)
+	total, err := CountAudit(db, ListAuditParams{OrganisationId: mine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,5 +309,56 @@ func TestRecordAuditDefaultsOutcome(t *testing.T) {
 	}
 	if entries[0].Outcome != types.AuditSuccess {
 		t.Errorf("outcome = %q, want the success default", entries[0].Outcome)
+	}
+}
+
+// The count has to answer for the same rows the list returned. It counted the
+// whole organisation before, so a review narrowed to one action got a page of
+// that action under a total counting everything else as well: the pager offered
+// pages that came back empty, and the number on screen answered a question
+// nobody had asked.
+func TestCountAuditAppliesTheSameFilters(t *testing.T) {
+
+	db := testDB(t, "konfig_queries_audit_count_filter_test")
+	org := auditOrg(t, db, "acme")
+
+	for _, action := range []string{
+		types.AuditRunCommand, types.AuditRunCommand, types.AuditRunFunction, types.AuditGitSourceSync,
+	} {
+		if err := RecordAudit(db, RecordAuditParams{
+			OrganisationId: org,
+			ActorKind:      types.ActorUser,
+			Action:         action,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	filtered := ListAuditParams{OrganisationId: org, Action: types.AuditRunCommand}
+
+	entries, err := ListAudit(db, filtered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total, err := CountAudit(db, filtered)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(entries) != 2 {
+		t.Fatalf("filtered list returned %d entries, want 2", len(entries))
+	}
+	if total != 2 {
+		t.Errorf("filtered count = %d, want 2: the total must describe the page being paged through, not the organisation", total)
+	}
+
+	// And unfiltered still counts everything, so the fix did not narrow the
+	// default read.
+	all, err := CountAudit(db, ListAuditParams{OrganisationId: org})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all != 4 {
+		t.Errorf("unfiltered count = %d, want 4", all)
 	}
 }

@@ -146,3 +146,40 @@ func scanSSHHost(row rowScanner) (types.SSHHost, error) {
 	}
 	return host, nil
 }
+
+const listAllSSHHostsQuery = `
+SELECT id, organisation_id, name, address, ssh_user, port, facts, created_at, updated_at
+FROM ssh_hosts
+ORDER BY organisation_id, name ASC;
+`
+
+// ListAllSSHHosts returns every organisation's SSH hosts, for the drift sweep.
+//
+// Deliberately not org-scoped, unlike every read a request can reach: this one is
+// called by the controlplane's own sweep, which has no caller and no organisation
+// of its own, and scoping it would mean listing organisations first and querying
+// per organisation - the N+1 the drift check's config cache exists to avoid. Each
+// host carries its organisation, and the converge that follows renders through
+// that organisation's profiles, so the boundary is kept where the state is
+// computed rather than here.
+//
+// There is no handler that calls this, and there must not be: an operator reading
+// their fleet reads ListSSHHosts.
+func ListAllSSHHosts(db *sql.DB) ([]types.SSHHost, error) {
+
+	rows, err := db.Query(listAllSSHHostsQuery)
+	if err != nil {
+		return nil, fmt.Errorf("listing every ssh host: %w", err)
+	}
+	defer rows.Close()
+
+	hosts := []types.SSHHost{}
+	for rows.Next() {
+		host, err := scanSSHHost(rows)
+		if err != nil {
+			return nil, err
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts, rows.Err()
+}

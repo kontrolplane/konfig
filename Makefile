@@ -17,6 +17,15 @@ LDFLAGS = -X main.buildVersion=$(VERSION) \
           -X main.buildCommit=$(COMMIT) \
           -X main.buildDate=$(DATE)
 
+# The same stamp for the console, which vite reads in vite.config.ts. The console
+# and the controlplane are deployed separately and can drift apart, and the
+# symptom of that drift is not an error - the console asks for a field the older
+# controlplane does not send, gets undefined, and renders it - so both sides have
+# to be able to name their build for the console to compare them. An unstamped
+# build reports "dev", which the comparison reads as "nothing to compare" rather
+# than warning on every load of a development stack.
+CLIENT_BUILD_ENV = KONFIG_VERSION=$(VERSION) KONFIG_COMMIT=$(COMMIT) KONFIG_DATE=$(DATE)
+
 help:
 	@awk 'BEGIN { FS = ":.*##" } \
 		/^##@/ { printf "\n"; next } \
@@ -50,7 +59,7 @@ check: ## run every check ci runs
 	@$(MAKE) --no-print-directory client.deps
 	npm --prefix client run typecheck
 	npm --prefix client run lint
-	npm --prefix client run build
+	$(CLIENT_BUILD_ENV) npm --prefix client run build
 	npm --prefix client test
 
 .PHONY: client.deps

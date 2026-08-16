@@ -1,8 +1,10 @@
 package events
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -132,5 +134,45 @@ func TestCategoriesOfNamesWhereAnEventLives(t *testing.T) {
 	}
 	if got := CategoriesOf("nonsense"); len(got) != 0 {
 		t.Errorf("CategoriesOf(nonsense) = %v, want none", got)
+	}
+}
+
+// The console must be able to say the same thing `konfig validate` says: that a
+// reactor's pattern names an event konfig can never publish. That needs the
+// catalogue on both sides, and two copies of a closed set drift the moment one is
+// edited - which is exactly how the example repo ended up with two reactors on
+// `beacon.disk_low` that validated clean and never fired.
+//
+// So the console reads a fixture generated from this package, and this test is
+// what makes the fixture binding: adding an event here without regenerating it
+// fails, in the same shape as the selector-parity fixture pkg/targeting shares.
+func TestConsoleCatalogueMatches(t *testing.T) {
+
+	path := filepath.Join("..", "..", "client", "src", "lib", "event-catalogue.json")
+	blob, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the console's catalogue: %v", err)
+	}
+
+	var fixture struct {
+		Categories  map[string][]string `json:"categories"`
+		BeaconTypes []string            `json:"beacon_types"`
+		Functions   []string            `json:"functions"`
+	}
+	if err := json.Unmarshal(blob, &fixture); err != nil {
+		t.Fatalf("decoding the console's catalogue: %v", err)
+	}
+
+	regenerate := "regenerate it so the console can refuse the same patterns konfig validate does"
+
+	if !reflect.DeepEqual(fixture.Categories, Categories) {
+		t.Errorf("%s is out of date with events.Categories: %s\n  go:      %v\n  console: %v",
+			path, regenerate, Categories, fixture.Categories)
+	}
+	if !reflect.DeepEqual(fixture.BeaconTypes, BeaconTypes) {
+		t.Errorf("%s is out of date with events.BeaconTypes: %s", path, regenerate)
+	}
+	if !reflect.DeepEqual(fixture.Functions, Functions) {
+		t.Errorf("%s is out of date with events.Functions: %s", path, regenerate)
 	}
 }

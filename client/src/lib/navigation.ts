@@ -8,7 +8,6 @@
 const TRAILS: [prefix: string, trail: string[]][] = [
   ['/agents', ['fleet', 'agents']],
   ['/jobs', ['fleet', 'jobs']],
-  ['/ssh-hosts', ['fleet', 'ssh hosts']],
   ['/orchestration-runs', ['fleet', 'runs']],
   ['/events', ['fleet', 'events']],
 
@@ -29,6 +28,7 @@ const TRAILS: [prefix: string, trail: string[]][] = [
 
   ['/access/organisation', ['access', 'organisation']],
   ['/access/users', ['access', 'users']],
+  ['/access/audit', ['access', 'audit']],
 
   ['/settings', ['settings']],
   ['/documentation', ['documentation']],

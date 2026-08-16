@@ -4,7 +4,13 @@ import { useQuery } from '@tanstack/react-query'
 import { Activity, AlertTriangle, Server, Webhook, Zap } from 'lucide-react'
 import type { Reactor } from '@/lib/api/types'
 import { reactorsQuery } from '@/lib/queries/reactors'
-import { actsOnNoAgent, reactorPattern, reactorTarget } from '@/lib/reactor'
+import {
+  actsOnNoAgent,
+  deadPatternReason,
+  reactorPattern,
+  reactorTarget,
+  unknownFunction,
+} from '@/lib/reactor'
 import { DateTooltip } from '@/components/DateTooltip'
 import { FlowPanel, type FlowStage } from '@/components/Flow'
 import {
@@ -151,6 +157,28 @@ function ReactorDetail({ reactor }: { reactor: Reactor }) {
               <code className="text-xs">{reactor.category}</code> events are about the organisation,
               not an agent, so this {reactor.action} has nothing to act on. a webhook action is the
               one that fits this category.
+            </span>
+          </p>
+        )}
+
+        {/* The quietest way to write dead config: a pattern naming an event
+            konfig can never publish parses, syncs, and matches nothing forever
+            with no failure anywhere to notice. `konfig validate` refuses it at
+            author time; this catches the reactor that predates the check. */}
+        {deadPatternReason(reactor) && (
+          <p className="mt-2 flex items-baseline gap-1.5 text-destructive">
+            <AlertTriangle aria-hidden className="size-3.5 shrink-0 translate-y-0.5" />
+            <span>
+              this reactor can never fire. {deadPatternReason(reactor)}
+            </span>
+          </p>
+        )}
+
+        {unknownFunction(reactor) && (
+          <p className="mt-2 flex items-baseline gap-1.5 text-destructive">
+            <AlertTriangle aria-hidden className="size-3.5 shrink-0 translate-y-0.5" />
+            <span>
+              this reactor matches, but cannot dispatch. {unknownFunction(reactor)}
             </span>
           </p>
         )}

@@ -1,7 +1,9 @@
 // Thin typed wrapper over fetch. Requests carry the Authorization cookie
 // (credentials: 'include'); a 401 clears it and bounces to /login.
 
+import type { BuildInfo } from '@/lib/version'
 import type {
+  AuditEntry,
   Agent,
   Artifact,
   AuthenticationMethods,
@@ -20,7 +22,6 @@ import type {
   Value,
   Profile,
   Role,
-  SSHHost,
   Task,
   User,
 } from './types'
@@ -150,6 +151,21 @@ export const api = {
     streamUrl: (id: string) => `${BASE_URL}/jobs/${encodeURIComponent(id)}/stream`,
   },
 
+  // Who ran what across the fleet. Manager-gated on the controlplane, read-only
+  // by construction: there is no route that writes or deletes an entry, and the
+  // console offers none either.
+  // What this controlplane build is. Public, like /health and /metrics: it names
+  // a build and never a fleet, so the console can read it before a session
+  // exists and warn about skew on the login page.
+  version: {
+    get: () => request<BuildInfo>('/version'),
+  },
+
+  audit: {
+    list: (params: { action?: string; actor?: string; since?: string; limit?: number; offset?: number } = {}) =>
+      request<{ entries: AuditEntry[]; total: number }>(`/audit${qs(params)}`),
+  },
+
   user: {
     get: () => request<User>('/user'),
     update: (patch: Partial<Pick<User, 'first_name' | 'last_name' | 'avatar' | 'avatar_color'>>) =>
@@ -199,11 +215,6 @@ export const api = {
     list: () => request<Value[]>('/values'),
   },
 
-  // SSH hosts: the agentless half of the fleet, declared in the config repo and
-  // read-only here like everything else it declares.
-  sshHosts: {
-    list: () => request<SSHHost[]>('/ssh-hosts'),
-  },
 
   // Reactors: event-to-action rules. Read-only over the API. Managed as code
   // in a git source.

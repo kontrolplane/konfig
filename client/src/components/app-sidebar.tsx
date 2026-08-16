@@ -3,7 +3,6 @@ import { Link, useLocation } from '@tanstack/react-router'
 import {
   ActivityIcon,
   HistoryIcon,
-  TerminalIcon,
   ZapIcon,
   BookOpenIcon,
   BracesIcon,
@@ -14,6 +13,7 @@ import {
   LayoutPanelLeftIcon,
   PackageIcon,
   ServerIcon,
+  ScrollTextIcon,
   SettingsIcon,
   UserIcon,
   WorkflowIcon,
@@ -39,13 +39,11 @@ const overview = [{ title: 'dashboard', to: '/', icon: LayoutPanelLeftIcon }] as
 //
 // The sidebar split fleet from configuration, which maps the data model cleanly
 // and left every action homeless: orchestration runs hid inside the automation
-// hub and were filed under configuration even though a run is history, jobs had
-// nowhere to live at all, and ssh hosts had no page - so a half-agentless fleet
-// rendered as half a fleet. Everything that happened *to* the fleet lives here;
-// everything declared *about* it stays under configuration.
+// hub and were filed under configuration even though a run is history, and jobs
+// had nowhere to live at all. Everything that happened *to* the fleet lives
+// here; everything declared *about* it stays under configuration.
 const fleet = [
   { title: 'agents', to: '/agents', icon: ServerIcon },
-  { title: 'ssh hosts', to: '/ssh-hosts', icon: TerminalIcon },
   { title: 'jobs', to: '/jobs', icon: ZapIcon },
   { title: 'runs', to: '/orchestration-runs', icon: HistoryIcon },
   { title: 'events', to: '/events', icon: ActivityIcon },
@@ -61,6 +59,10 @@ const configuration = [
 const access = [
   { title: 'organisation', to: '/access/organisation', icon: Building2Icon },
   { title: 'users', to: '/access/users', icon: UserIcon },
+  // Under access rather than fleet, because the log records *colleagues'*
+  // actions rather than the fleet's history: it is manager-gated for the same
+  // reason membership management is, and it is read beside the people it names.
+  { title: 'audit', to: '/access/audit', icon: ScrollTextIcon },
 ] as const
 const secondary = [
   { title: 'settings', to: '/settings', icon: SettingsIcon },

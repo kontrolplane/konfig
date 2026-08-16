@@ -7,6 +7,7 @@ package config
 import (
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/kontrolplane/konfig/pkg/types"
 
@@ -39,7 +40,48 @@ type hclRoot struct {
 	KernelModules []hclKernelModule `hcl:"kernel_module,block"`
 	Lines         []hclLineInFile   `hcl:"line_in_file,block"`
 	Blocks        []hclBlockInFile  `hcl:"block_in_file,block"`
+	PkgRepos      []hclPkgRepo      `hcl:"pkgrepo,block"`
+	SystemdUnits  []hclSystemdUnit  `hcl:"systemd_unit,block"`
 	Beacons       []hclBeacon       `hcl:"beacon,block"`
+}
+
+type hclPkgRepo struct {
+	Name          string   `hcl:"name,label"`
+	Ensure        string   `hcl:"ensure,optional"`
+	URI           string   `hcl:"uri,optional"`
+	Description   string   `hcl:"description,optional"`
+	Suites        []string `hcl:"suites,optional"`
+	Components    []string `hcl:"components,optional"`
+	Architectures []string `hcl:"architectures,optional"`
+	Key           string   `hcl:"key,optional"`
+	KeyURL        string   `hcl:"key_url,optional"`
+	GPGCheck      *bool    `hcl:"gpg_check,optional"`
+	Enabled       *bool    `hcl:"enabled,optional"`
+	Refresh       *bool    `hcl:"refresh,optional"`
+	Require       []string `hcl:"require,optional"`
+	Watch         []string `hcl:"watch,optional"`
+	OnChanges     []string `hcl:"on_changes,optional"`
+	OnFail        []string `hcl:"on_fail,optional"`
+	Creates       string   `hcl:"creates,optional"`
+	Unless        string   `hcl:"unless,optional"`
+	OnlyIf        string   `hcl:"only_if,optional"`
+}
+
+type hclSystemdUnit struct {
+	Name         string   `hcl:"name,label"`
+	Ensure       string   `hcl:"ensure,optional"`
+	Content      string   `hcl:"content,optional"`
+	Path         string   `hcl:"path,optional"`
+	Enabled      *bool    `hcl:"enabled,optional"`
+	State        string   `hcl:"state,optional"`
+	DaemonReload *bool    `hcl:"daemon_reload,optional"`
+	Require      []string `hcl:"require,optional"`
+	Watch        []string `hcl:"watch,optional"`
+	OnChanges    []string `hcl:"on_changes,optional"`
+	OnFail       []string `hcl:"on_fail,optional"`
+	Creates      string   `hcl:"creates,optional"`
+	Unless       string   `hcl:"unless,optional"`
+	OnlyIf       string   `hcl:"only_if,optional"`
 }
 
 type hclBeacon struct {
@@ -409,6 +451,50 @@ func validate(state types.DesiredState) error {
 		}
 	}
 
+	for _, repo := range state.PkgRepos {
+		if err := ensurePresentAbsent("pkgrepo", repo.Name, repo.Ensure); err != nil {
+			return err
+		}
+		// The name becomes a filename on every distro konfig supports
+		// (sources.list.d/<name>.sources, yum.repos.d/<name>.repo), so a name with a
+		// separator in it would write outside the directory it belongs in.
+		if strings.ContainsAny(repo.Name, "/\\") || repo.Name == "." || repo.Name == ".." {
+			return fmt.Errorf("pkgrepo resource %q has a name that is not a valid filename: it becomes sources.list.d/<name>.sources on apt and yum.repos.d/<name>.repo on rpm hosts", repo.Name)
+		}
+		if repo.Ensure == "absent" {
+			continue
+		}
+		if repo.URI == "" {
+			return fmt.Errorf("pkgrepo resource %q needs a uri", repo.Name)
+		}
+		if repo.Key != "" && repo.KeyURL != "" {
+			return fmt.Errorf("pkgrepo resource %q sets both key and key_url (pick one source for the signing key)", repo.Name)
+		}
+		// Failing here rather than on every host is the point: a repository whose
+		// signatures are checked against a key nothing supplies breaks `apt-get
+		// update` on the whole fleet at once, and the fix is one line in the
+		// document rather than a converge report per agent.
+		if repo.Checked() && repo.Key == "" && repo.KeyURL == "" {
+			return fmt.Errorf("pkgrepo resource %q verifies signatures but declares no key or key_url: supply one, or set gpg_check = false to opt out deliberately", repo.Name)
+		}
+	}
+
+	for _, unit := range state.SystemdUnits {
+		if err := ensurePresentAbsent("systemd_unit", unit.Name, unit.Ensure); err != nil {
+			return err
+		}
+		if unit.State != "" && unit.State != "started" && unit.State != "stopped" {
+			return fmt.Errorf("systemd_unit resource %q has invalid state %q (want started or stopped)", unit.Name, unit.State)
+		}
+		// A unit konfig is asked to remove but whose path it would have to guess
+		// from a name it does not write is the one case where the default path is
+		// not safe to act on, so removal needs the content konfig wrote or an
+		// explicit path.
+		if unit.Ensure == "present" && unit.Content == "" && unit.Enabled == nil && unit.State == "" {
+			return fmt.Errorf("systemd_unit resource %q declares nothing to converge: give it content, enabled, or state", unit.Name)
+		}
+	}
+
 	for _, beacon := range state.Beacons {
 		switch beacon.Type {
 		case "file":
@@ -613,6 +699,37 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Marker:     block.Marker,
 			Ensure:     orDefault(block.Ensure, defaultPresentEnsure),
 			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
+		})
+	}
+
+	for _, block := range root.PkgRepos {
+		state.PkgRepos = append(state.PkgRepos, types.PkgRepo{
+			Name:          block.Name,
+			Ensure:        orDefault(block.Ensure, defaultPresentEnsure),
+			URI:           block.URI,
+			Description:   block.Description,
+			Suites:        block.Suites,
+			Components:    block.Components,
+			Architectures: block.Architectures,
+			Key:           block.Key,
+			KeyURL:        block.KeyURL,
+			GPGCheck:      block.GPGCheck,
+			Enabled:       block.Enabled,
+			Refresh:       block.Refresh,
+			Requisites:    requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
+		})
+	}
+
+	for _, block := range root.SystemdUnits {
+		state.SystemdUnits = append(state.SystemdUnits, types.SystemdUnit{
+			Name:         block.Name,
+			Ensure:       orDefault(block.Ensure, defaultPresentEnsure),
+			Content:      block.Content,
+			Path:         block.Path,
+			Enabled:      block.Enabled,
+			State:        block.State,
+			DaemonReload: block.DaemonReload,
+			Requisites:   requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		})
 	}
 

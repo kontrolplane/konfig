@@ -280,46 +280,11 @@ func resourceBodies(state types.DesiredState) map[string]string {
 		bodies[id] = string(encoded)
 	}
 
-	for _, r := range state.Files {
-		add(r.Id(), r)
-	}
-	for _, r := range state.Packages {
-		add(r.Id(), r)
-	}
-	for _, r := range state.Services {
-		add(r.Id(), r)
-	}
-	for _, r := range state.Commands {
-		add(r.Id(), r)
-	}
-	for _, r := range state.Users {
-		add(r.Id(), r)
-	}
-	for _, r := range state.Groups {
-		add(r.Id(), r)
-	}
-	for _, r := range state.Crons {
-		add(r.Id(), r)
-	}
-	for _, r := range state.Gits {
-		add(r.Id(), r)
-	}
-	for _, r := range state.Archives {
-		add(r.Id(), r)
-	}
-	for _, r := range state.Sysctls {
-		add(r.Id(), r)
-	}
-	for _, r := range state.Mounts {
-		add(r.Id(), r)
-	}
-	for _, r := range state.KernelModules {
-		add(r.Id(), r)
-	}
-	for _, r := range state.Lines {
-		add(r.Id(), r)
-	}
-	for _, r := range state.Blocks {
+	// Every registered kind, so a kind added to the registry is in the plan the
+	// day it exists rather than the day someone remembers this function. The
+	// reflection test over DesiredState still guards the other direction: a field
+	// added to the state without a registration fails there.
+	for _, r := range state.Resources() {
 		add(r.Id(), r)
 	}
 	for _, r := range state.Beacons {

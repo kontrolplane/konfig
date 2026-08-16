@@ -232,6 +232,44 @@ export interface BlockResource extends Requisites {
   ensure: 'present' | 'absent'
 }
 
+// A third-party package repository. The apt-only coordinates (suites,
+// components, architectures) sit beside the shared ones because one declaration
+// converges on every distro: the agent renders whichever fields its host's
+// package manager understands.
+export interface PkgRepoResource extends Requisites {
+  name: string
+  ensure: 'present' | 'absent'
+  uri?: string
+  description?: string
+  suites?: string[]
+  components?: string[]
+  architectures?: string[]
+  // The signing key, inline or fetched. The key itself is never rendered — it is
+  // long, it is not what an operator is checking, and `key_url` vs inline is the
+  // distinction worth seeing, since one is reviewed in the repository and the
+  // other is whatever the fetch returned.
+  key?: string
+  key_url?: string
+  // All three default to true when the document omits them, so the console must
+  // read an absent field as on rather than off.
+  gpg_check?: boolean
+  enabled?: boolean
+  refresh?: boolean
+}
+
+// A systemd unit: the file, the daemon-reload, and the enablement and run state.
+// `enabled` and `state` are both optional and mean "leave this half alone" when
+// absent, which is what a .timer paired with a oneshot .service needs.
+export interface SystemdUnitResource extends Requisites {
+  name: string
+  ensure: 'present' | 'absent'
+  content?: string
+  path?: string
+  enabled?: boolean
+  state?: 'started' | 'stopped'
+  daemon_reload?: boolean
+}
+
 // The full set of resources an agent should converge to. Field names track the
 // Go JSON tags on types.DesiredState.
 export interface DesiredState {
@@ -249,6 +287,8 @@ export interface DesiredState {
   kernel_modules: KernelModuleResource[]
   lines: LineResource[]
   blocks: BlockResource[]
+  pkgrepos?: PkgRepoResource[]
+  systemd_units?: SystemdUnitResource[]
   // Agent-side watchers. A beacon is not converged like the resources above: it
   // arms a poll on the host that emits a fleet event when the condition it
   // watches changes, which is what a reactor answers.
@@ -265,6 +305,37 @@ export interface DesiredState {
 }
 
 export type ResourceOutcome = 'applied' | 'unchanged' | 'failed' | 'skipped'
+
+// What triggered an audited action. Most fleet work is not a person clicking
+// something — a schedule fires on cron, a reactor answers a beacon, a forge
+// webhook starts a sync — so the kind is recorded rather than pretending a user
+// asked.
+export type ActorKind = 'user' | 'schedule' | 'reactor' | 'webhook' | 'system'
+
+// What became of the attempt. `denied` is separate from `failure` deliberately:
+// a rejected attempt is the more interesting one to review.
+export type AuditOutcome = 'success' | 'failure' | 'denied'
+
+// One append-only record of who did what to which hosts.
+//
+// `detail` carries structured context — a selector, a job id, a target count —
+// and deliberately never carries the arguments themselves: a command line or a
+// rendered value can hold a secret, and this log is readable by every manager in
+// the organisation.
+export interface AuditEntry {
+  id: string
+  organisation_id: string
+  actor_kind: ActorKind
+  // Absent for a machine actor: a schedule has no user id.
+  actor_id?: string
+  // Captured at the time, so an entry still reads after a rename or a departure.
+  actor_label?: string
+  action: string
+  target?: string
+  detail?: Record<string, unknown>
+  outcome: AuditOutcome
+  created_at: string
+}
 
 // An agent's last real converge, counted by outcome. `changed` and `managed` are
 // both in the desired state; keeping them apart is what lets a run that touched
@@ -590,19 +661,6 @@ export interface Job {
   complete: boolean
 }
 
-// A host managed over SSH rather than by an installed agent. Declared in the
-// config repo, and targeted by the same selectors, profiles and values as an
-// agent - so a half-agentless fleet is still one fleet.
-export interface SSHHost {
-  id: string
-  name: string
-  address: string
-  user: string
-  port: number
-  facts: Record<string, string>
-  created_at: string
-  updated_at: string
-}
 
 // A page of results from a paginated list endpoint.
 export interface Page<T> {

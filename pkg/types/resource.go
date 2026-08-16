@@ -1,5 +1,7 @@
 package types
 
+import "strings"
+
 // Requisites are cross-resource dependencies, referencing other resources by
 // their id ("<type>.<name>", e.g. "package.nginx"). Require orders this
 // resource after the named ones (and skips it if they fail). Watch also orders,
@@ -291,6 +293,160 @@ type BlockInFile struct {
 // Id returns the resource identifier used in requisite references.
 func (b BlockInFile) Id() string { return "block_in_file." + b.Name }
 
+// PkgRepo is a third-party package repository: the source a `package` resource
+// installs from when the host's own mirrors do not carry it.
+//
+// It is the one resource kind the breadth review found genuinely missing. Every
+// real config tree installs something from outside the distribution, and konfig's
+// answer was four fiddly resources per repository - a `file` for the source list,
+// a `file` or a `command` for the signing key, a `command` to refresh the index,
+// and a `service` or ordering to make them happen in the right sequence - shaped
+// differently on every distro. Absorbing that divergence is what a resource is
+// for, which is why the four collapse into this one.
+//
+// The fields split by what they mean rather than by which manager reads them: a
+// repository has a location (URI, and on apt the Suites/Components/Architectures
+// that finish the coordinate), an identity (its signing Key), and a policy
+// (Enabled, GPGCheck). The agent renders whichever of them its host's manager
+// understands and ignores the rest, so one declaration converges on Debian and
+// on Fedora without the document naming either.
+type PkgRepo struct {
+	Name   string `json:"name"`
+	Ensure string `json:"ensure"` // present | absent
+
+	// URI is the repository's base url.
+	URI string `json:"uri,omitempty"`
+	// Description is the human label an rpm repo carries as `name=`. Defaults to
+	// the resource name, which is what the repo is called everywhere else.
+	Description string `json:"description,omitempty"`
+
+	// Suites and Components are apt's remaining coordinates ("bookworm",
+	// "stable"), and Architectures restricts the repository to named ones so an
+	// amd64-only third party does not break `apt-get update` on an arm64 host that
+	// also has the repo. All three are ignored by rpm and apk hosts, which name a
+	// repository by its url alone.
+	Suites        []string `json:"suites,omitempty"`
+	Components    []string `json:"components,omitempty"`
+	Architectures []string `json:"architectures,omitempty"`
+
+	// Key is the repository's signing key, ASCII-armoured, inline in the
+	// document. Inline is the path konfig prefers and the reason this resource is
+	// worth having: the key is then committed, reviewed in the pull request that
+	// adds the repository, and converged byte-for-byte, rather than being whatever
+	// a `curl | apt-key add` fetched on the day each host was built.
+	Key string `json:"key,omitempty"`
+	// KeyURL fetches the key instead, for a repository whose key is too unwieldy
+	// to commit. It is a weaker guarantee - what lands depends on the fetch - so a
+	// document that can inline the key should.
+	KeyURL string `json:"key_url,omitempty"`
+
+	// GPGCheck verifies package signatures against the key. Unset means true: a
+	// repository konfig configured without signature checking is a supply chain an
+	// operator did not know they had opted into, so turning it off is a decision
+	// the document has to state.
+	GPGCheck *bool `json:"gpg_check,omitempty"`
+	// Enabled configures the repository without using it. Unset means true.
+	Enabled *bool `json:"enabled,omitempty"`
+	// Refresh runs the manager's index update after a change, so a `package` that
+	// requires this repository can be installed in the same converge. Unset means
+	// true; it is worth turning off only on a host where the update is slow and
+	// something else already does it.
+	Refresh *bool `json:"refresh,omitempty"`
+	Requisites
+}
+
+// Id returns the resource identifier used in requisite references.
+func (p PkgRepo) Id() string { return "pkgrepo." + p.Name }
+
+// Checked reports whether package signatures are verified. Unset is true: an
+// unverified repository has to be asked for.
+func (p PkgRepo) Checked() bool { return p.GPGCheck == nil || *p.GPGCheck }
+
+// Active reports whether the repository is used as well as configured.
+func (p PkgRepo) Active() bool { return p.Enabled == nil || *p.Enabled }
+
+// Refreshes reports whether a change should be followed by an index update.
+func (p PkgRepo) Refreshes() bool { return p.Refresh == nil || *p.Refresh }
+
+// Label is the human description an rpm repo carries, defaulting to the name.
+func (p PkgRepo) Label() string {
+	if p.Description != "" {
+		return p.Description
+	}
+	return p.Name
+}
+
+// SystemdUnit manages a systemd unit file: the content, the daemon-reload that
+// makes systemd see it, and the enablement and run state that follow from it.
+//
+// It is the kind the "no container resource" answer already implied. konfig
+// deliberately does not model containers, on the grounds that first-class unit
+// authoring covers them on any modern host - which is only true if authoring a
+// unit is actually first-class, and before this it was a `file` into
+// /etc/systemd/system plus a `command` running daemon-reload plus a `service`,
+// with the ordering between them written out by hand in every document that
+// needed one. It subsumes timers for free: a `.timer` is a unit like any other,
+// so the name carries the suffix.
+type SystemdUnit struct {
+	Name   string `json:"name"`   // "myapp.service", "backup.timer"; a bare name means .service
+	Ensure string `json:"ensure"` // present | absent
+
+	// Content is the unit file. A unit with no content is one konfig does not
+	// write - the host's own or a package's - which is still worth declaring when
+	// what the document wants is the enablement and state below.
+	Content string `json:"content,omitempty"`
+	// Path overrides where the unit is written. The default is
+	// /etc/systemd/system/<name>, which is where an operator-authored unit belongs:
+	// /usr/lib is the package manager's.
+	Path string `json:"path,omitempty"`
+
+	// Enabled is boot persistence, and State is whether the unit runs right now,
+	// both converged and reported separately for the same reason `service` splits
+	// them. Unset leaves that half alone, which is what a `.timer` paired with a
+	// oneshot `.service` needs: the service is enabled by nothing and started by
+	// the timer.
+	Enabled *bool  `json:"enabled,omitempty"`
+	State   string `json:"state,omitempty"` // started | stopped; empty leaves it alone
+
+	// DaemonReload runs `systemctl daemon-reload` after the file changes. Unset
+	// means true, because a changed unit systemd has not re-read is a host whose
+	// running configuration silently differs from its declared one - the exact
+	// drift konfig exists to close.
+	DaemonReload *bool `json:"daemon_reload,omitempty"`
+	Requisites
+}
+
+// Id returns the resource identifier used in requisite references.
+func (u SystemdUnit) Id() string { return "systemd_unit." + u.Name }
+
+// UnitName is the unit's name as systemd spells it: a name with no type suffix
+// is a service, which is the suffix an operator omits most often.
+func (u SystemdUnit) UnitName() string {
+	for _, suffix := range []string{
+		".service", ".timer", ".socket", ".target", ".mount", ".path",
+		".slice", ".scope", ".automount", ".swap", ".device",
+	} {
+		if strings.HasSuffix(u.Name, suffix) {
+			return u.Name
+		}
+	}
+	return u.Name + ".service"
+}
+
+// UnitPath is where the unit file is written: the declared path, or
+// /etc/systemd/system/<unit>, which is the directory an operator's own units
+// belong in.
+func (u SystemdUnit) UnitPath() string {
+	if u.Path != "" {
+		return u.Path
+	}
+	return "/etc/systemd/system/" + u.UnitName()
+}
+
+// Reloads reports whether a content change should be followed by a
+// daemon-reload. Unset is true.
+func (u SystemdUnit) Reloads() bool { return u.DaemonReload == nil || *u.DaemonReload }
+
 // Beacon is an agent-side watcher configured through the desired-state channel.
 // The agent polls it and emits a beacon event on a state transition: a file
 // changed, a service went down, disk crossed a threshold. Beacons are not
@@ -321,6 +477,8 @@ type DesiredState struct {
 	KernelModules []KernelModule `json:"kernel_modules"`
 	Lines         []LineInFile   `json:"lines"`
 	Blocks        []BlockInFile  `json:"blocks"`
+	PkgRepos      []PkgRepo      `json:"pkgrepos,omitempty"`
+	SystemdUnits  []SystemdUnit  `json:"systemd_units,omitempty"`
 	Beacons       []Beacon       `json:"beacons,omitempty"`
 }
 
@@ -337,60 +495,23 @@ type ResourceSource struct {
 }
 
 // ResourceIds returns the id ("<type>.<name>") of every resource in the state,
-// in a stable per-kind order. Used to attribute each merged resource to the
-// layer (manual apply, profile, module) that contributed it.
+// in a stable per-kind order (the registry's). Used to attribute each merged
+// resource to the layer (manual apply, profile, module) that contributed it.
 func (d DesiredState) ResourceIds() []string {
 	ids := []string{}
-	for _, f := range d.Files {
-		ids = append(ids, f.Id())
-	}
-	for _, p := range d.Packages {
-		ids = append(ids, p.Id())
-	}
-	for _, s := range d.Services {
-		ids = append(ids, s.Id())
-	}
-	for _, c := range d.Commands {
-		ids = append(ids, c.Id())
-	}
-	for _, u := range d.Users {
-		ids = append(ids, u.Id())
-	}
-	for _, g := range d.Groups {
-		ids = append(ids, g.Id())
-	}
-	for _, c := range d.Crons {
-		ids = append(ids, c.Id())
-	}
-	for _, g := range d.Gits {
-		ids = append(ids, g.Id())
-	}
-	for _, a := range d.Archives {
-		ids = append(ids, a.Id())
-	}
-	for _, s := range d.Sysctls {
-		ids = append(ids, s.Id())
-	}
-	for _, m := range d.Mounts {
-		ids = append(ids, m.Id())
-	}
-	for _, k := range d.KernelModules {
-		ids = append(ids, k.Id())
-	}
-	for _, l := range d.Lines {
-		ids = append(ids, l.Id())
-	}
-	for _, b := range d.Blocks {
-		ids = append(ids, b.Id())
+	for _, resource := range d.Resources() {
+		ids = append(ids, resource.Id())
 	}
 	return ids
 }
 
-// IsEmpty reports whether the desired state holds no resources.
+// IsEmpty reports whether the desired state holds no resources. Beacons count:
+// a state that only watches is still a state the agent must be sent.
 func (d DesiredState) IsEmpty() bool {
-	return len(d.Files) == 0 && len(d.Packages) == 0 && len(d.Services) == 0 &&
-		len(d.Commands) == 0 && len(d.Users) == 0 && len(d.Groups) == 0 &&
-		len(d.Crons) == 0 && len(d.Gits) == 0 && len(d.Archives) == 0 &&
-		len(d.Sysctls) == 0 && len(d.Mounts) == 0 && len(d.KernelModules) == 0 &&
-		len(d.Lines) == 0 && len(d.Blocks) == 0 && len(d.Beacons) == 0
+	for _, kind := range Kinds {
+		if kind.Len(&d) > 0 {
+			return false
+		}
+	}
+	return len(d.Beacons) == 0
 }

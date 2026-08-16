@@ -46,7 +46,7 @@ type stateNode struct {
 	onChanges []string
 	onFail    []string
 	guards    types.Requisites
-	apply     func(test bool) (bool, string, error)
+	apply     applyFunc
 	isService bool
 	service   types.Service
 	// changes is what the resource moved, field by field. An applier fills it
@@ -391,204 +391,102 @@ func renderReport(report types.StateReport) string {
 	return strings.Join(lines, "\n")
 }
 
+// applyFunc is what a resource kind does when it is its turn: report whether it
+// changed anything, a human line, and an error.
+type applyFunc func(test bool) (bool, string, error)
+
+// appendNode builds the stateNode every kind needs - the id, the four requisite
+// lists, the guards - so a kind's entry in buildNodes is its applier and nothing
+// else. The node is passed to the builder before its applier is set, because a
+// file's applier records changes into the node it will land in, and a service
+// decorates the node with itself so a watch can restart it.
+func appendNode[T types.Resource](nodes []*stateNode, resources []T, build func(T, *stateNode) applyFunc) []*stateNode {
+
+	for _, resource := range resources {
+		r := resource
+		requisites := r.Reqs()
+		node := &stateNode{
+			id:        r.Id(),
+			require:   requisites.Require,
+			watch:     requisites.Watch,
+			onChanges: requisites.OnChanges,
+			onFail:    requisites.OnFail,
+			guards:    requisites,
+		}
+		node.apply = build(r, node)
+		nodes = append(nodes, node)
+	}
+
+	return nodes
+}
+
+// buildNodes turns a desired state into the graph the runner orders and applies.
+//
+// The order kinds are added in is the tiebreak when nothing orders two resources
+// explicitly, so it is deliberate rather than the registry's: groups come before
+// users, because a `user` whose primary group is declared beside it (the common
+// "a group, then a same-named user in it" pattern) would otherwise be applied
+// first, useradd would create a group of its own, and the declared gid would not
+// be the one the user ended up in.
 func buildNodes(desired types.DesiredState) []*stateNode {
 
 	nodes := []*stateNode{}
 
-	for _, file := range desired.Files {
-		resource := file
-		// The node is built first so its applier can record changes into it: an
-		// applier reports what moved without knowing anything about the report it
-		// ends up in.
-		node := &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-		}
-		node.apply = func(test bool) (bool, string, error) {
-			return applyFileResource(resource, test, node.recordChange)
-		}
-		nodes = append(nodes, node)
-	}
-
-	for _, pkg := range desired.Packages {
-		resource := pkg
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-			apply:     func(test bool) (bool, string, error) { return applyPackageResource(resource, test) },
-		})
-	}
-
-	for _, service := range desired.Services {
-		resource := service
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-			apply:     func(test bool) (bool, string, error) { return applyServiceResource(resource, test) },
-			isService: true,
-			service:   resource,
-		})
-	}
-
-	for _, command := range desired.Commands {
-		resource := command
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-			apply:     func(test bool) (bool, string, error) { return applyCommandResource(resource, test) },
-		})
-	}
-
-	// Groups before users, because the order nodes are built in is the tiebreak
-	// when nothing orders them explicitly: a `user` whose primary group is declared
-	// beside it (the common "a group, then a same-named user in it" pattern) would
-	// otherwise be applied first, useradd would create a group of its own, and the
-	// declared group's gid would not be the one the user ended up in.
-	for _, group := range desired.Groups {
-		resource := group
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-			apply:     func(test bool) (bool, string, error) { return applyGroupResource(resource, test) },
-		})
-	}
-
-	for _, account := range desired.Users {
-		resource := account
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-			apply:     func(test bool) (bool, string, error) { return applyUserResource(resource, test) },
-		})
-	}
-
-	for _, cron := range desired.Crons {
-		resource := cron
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-			apply:     func(test bool) (bool, string, error) { return applyCronResource(resource, test) },
-		})
-	}
-
-	for _, git := range desired.Gits {
-		resource := git
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-			apply:     func(test bool) (bool, string, error) { return applyGitResource(resource, test) },
-		})
-	}
-
-	for _, archive := range desired.Archives {
-		resource := archive
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-			apply:     func(test bool) (bool, string, error) { return applyArchiveResource(resource, test) },
-		})
-	}
-
-	for _, sysctl := range desired.Sysctls {
-		resource := sysctl
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-			apply:     func(test bool) (bool, string, error) { return applySysctlResource(resource, test) },
-		})
-	}
-
-	for _, mount := range desired.Mounts {
-		resource := mount
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-			apply:     func(test bool) (bool, string, error) { return applyMountResource(resource, test) },
-		})
-	}
-
-	for _, module := range desired.KernelModules {
-		resource := module
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-			apply:     func(test bool) (bool, string, error) { return applyKernelModuleResource(resource, test) },
-		})
-	}
-
-	for _, line := range desired.Lines {
-		resource := line
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-			apply:     func(test bool) (bool, string, error) { return applyLineInFileResource(resource, test) },
-		})
-	}
-
-	for _, block := range desired.Blocks {
-		resource := block
-		nodes = append(nodes, &stateNode{
-			id:        resource.Id(),
-			require:   resource.Require,
-			watch:     resource.Watch,
-			onChanges: resource.OnChanges,
-			onFail:    resource.OnFail,
-			guards:    resource.Requisites,
-			apply:     func(test bool) (bool, string, error) { return applyBlockInFileResource(resource, test) },
-		})
-	}
+	nodes = appendNode(nodes, desired.Files, func(r types.File, node *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyFileResource(r, test, node.recordChange) }
+	})
+	// Repositories before packages, for the same reason groups come before users
+	// below: node order is the tiebreak when nothing orders two resources
+	// explicitly, and a package from a third-party repository declared beside it
+	// would otherwise be attempted before the repository it comes from exists.
+	nodes = appendNode(nodes, desired.PkgRepos, func(r types.PkgRepo, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyPkgRepoResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.Packages, func(r types.Package, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyPackageResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.Services, func(r types.Service, node *stateNode) applyFunc {
+		// Marked as a service on the node so a `watch` pointing at it restarts it
+		// rather than only re-running its check.
+		node.isService, node.service = true, r
+		return func(test bool) (bool, string, error) { return applyServiceResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.Commands, func(r types.Command, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyCommandResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.Groups, func(r types.Group, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyGroupResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.Users, func(r types.UserAccount, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyUserResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.Crons, func(r types.Cron, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyCronResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.Gits, func(r types.Git, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyGitResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.Archives, func(r types.Archive, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyArchiveResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.Sysctls, func(r types.Sysctl, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applySysctlResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.Mounts, func(r types.Mount, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyMountResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.KernelModules, func(r types.KernelModule, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyKernelModuleResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.Lines, func(r types.LineInFile, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyLineInFileResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.Blocks, func(r types.BlockInFile, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyBlockInFileResource(r, test) }
+	})
+	nodes = appendNode(nodes, desired.SystemdUnits, func(r types.SystemdUnit, _ *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applySystemdUnitResource(r, test) }
+	})
 
 	return nodes
 }

@@ -309,6 +309,15 @@ func (cp *Controlplane) convergeOrganisation(org uuid.UUID) {
 		}
 		cp.converge(agent.Id, dispatchPartial)
 	}
+
+	// The agentless half. An ssh_host is declared by the same profiles and
+	// targeted by the same selectors as an agent, so a sync that changed its
+	// configuration has to reach it too - before this, a merged pull request
+	// converged the agents within seconds and left the inventory hosts on their
+	// previous state until somebody ran a converge by hand. In the background,
+	// because an ssh converge dials, gathers facts and runs a remote applier, and
+	// the sync that triggered it should not wait on the whole inventory.
+	go cp.convergeOrganisationSSH(org)
 }
 
 // redirectToSource bounces the operator back to the source page with a status
@@ -412,6 +421,34 @@ func (cp *Controlplane) githubAppSetup(w http.ResponseWriter, r *http.Request) {
 
 	if action := r.URL.Query().Get("setup_action"); action != "install" && action != "update" {
 		installationId = 0
+	}
+
+	// The id itself has to be verified, not just the intent to bind one. The
+	// nonce above proves this browser started the install; it proves nothing about
+	// whose installation the id names, and a guessable integer plus a git source
+	// url was otherwise enough to have konfig clone through a stranger's.
+	//
+	// The check is "can this installation read this repository", not "does this
+	// installation belong to you": one installation legitimately serving two konfig
+	// organisations grants access to both their repositories and passes, while a
+	// stranger's does not grant access to this one and fails. Clearing (id 0) skips
+	// it, because disconnecting must keep working whatever GitHub says.
+	if installationId != 0 {
+		source, err := queries.GetGitSource(cp.authDB, organisationId)
+		if err != nil {
+			cp.redirectToSource(w, r, "error", "configure a git source before connecting the github app")
+			return
+		}
+		if err := cp.installationCanRead(installationId, source.Repo); err != nil {
+			slog.Warn("github app setup rejected: installation cannot read the source repo",
+				slog.Any("organisation_id", organisationId),
+				slog.Int64("installation_id", installationId),
+				slog.Any("error", err))
+			cp.auditRequest(r, types.AuditGitSourceSet, "github-app", types.AuditDenied,
+				map[string]interface{}{"reason": "installation has no access to the source repository"})
+			cp.redirectToSource(w, r, "error", err.Error())
+			return
+		}
 	}
 
 	if err := queries.SetGitSourceInstallation(cp.authDB, organisationId, installationId); err != nil {

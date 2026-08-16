@@ -7,6 +7,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kontrolplane/konfig/pkg/sshexec"
+
 	"github.com/kontrolplane/konfig/pkg/storage"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
@@ -166,5 +168,71 @@ func TestTheCacheDoesNotHandOutItsOwnSlice(t *testing.T) {
 	}
 	if second[0].Name != "web" {
 		t.Errorf("a write through one caller's copy reached another: %q", second[0].Name)
+	}
+}
+
+// The gate. An ssh converge needs a key, a known_hosts file and an applier
+// binary to push; without them the sweep must sit out entirely rather than fill
+// the log with failures no operator can act on from the sweep's side. These are
+// the same conditions matchingSSHHosts checks before including hosts in an
+// operator's run, which is what keeps the two from disagreeing about whether
+// agentless converge is available.
+func TestSSHDriftSweepIsGatedOnBeingAbleToConverge(t *testing.T) {
+
+	cp := &Controlplane{}
+	if cp.sshConvergeReady() {
+		t.Error("an unconfigured controlplane reported that it can converge over ssh")
+	}
+
+	// A database and ssh config but no applier binary: converge is the one ssh
+	// function that needs the binary, so this must still be closed.
+	cp = &Controlplane{authDB: &sql.DB{}, sshConfig: sshexec.Config{
+		PrivateKeyPath: "/etc/konfig/ssh_key", KnownHostsPath: "/etc/konfig/known_hosts",
+	}}
+	if cp.sshConvergeReady() {
+		t.Error("a controlplane with no applier binary reported that it can converge over ssh")
+	}
+
+	cp.applierBinaryPath = "/opt/konfig/konfig-agent"
+	if !cp.sshConvergeReady() {
+		t.Error("a fully configured controlplane reported that it cannot converge over ssh")
+	}
+
+	// And memory mode, where there are no organisations to scope an inventory to.
+	cp.authDB = nil
+	if cp.sshConvergeReady() {
+		t.Error("memory mode reported that it can converge over ssh")
+	}
+}
+
+// An unready controlplane must return rather than query, so the sweep is free on
+// every deployment that does not use agentless at all - which is most of them.
+func TestSSHSweepsReturnWithoutADatabaseCall(t *testing.T) {
+
+	// A nil authDB would panic on a query; reaching one is the failure.
+	cp := &Controlplane{driftInterval: time.Minute}
+	cp.sshDriftSweep()
+	cp.convergeOrganisationSSH(uuid.New())
+}
+
+// An inventory host takes the same deterministic splay an agent does, keyed on
+// the same string its task is recorded under. Sharing the key matters: it is what
+// makes a host's converge cadence as predictable as an agent's, and it is what
+// stops a host and an agent of the same name colliding into one slot.
+func TestSSHHostsSplayLikeAgents(t *testing.T) {
+
+	interval := 5 * time.Minute
+
+	first := driftSplay("ssh:web-01", interval)
+	if first != driftSplay("ssh:web-01", interval) {
+		t.Error("an ssh host's slot moved between sweeps")
+	}
+	if first >= interval {
+		t.Errorf("slot %v is outside the interval %v", first, interval)
+	}
+	// The prefix is load-bearing: an agent named web-01 and an inventory host
+	// named web-01 are different hosts and must not share a slot.
+	if first == driftSplay("web-01", interval) {
+		t.Error("an ssh host and a same-named agent landed in the same slot")
 	}
 }

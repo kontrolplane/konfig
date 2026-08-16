@@ -56,8 +56,28 @@ func (cp *Controlplane) watchDrift() {
 	defer ticker.Stop()
 
 	for range ticker.C {
-		cp.driftSweep()
+		cp.sweep()
 	}
+}
+
+// sweep is one drift interval's work: agents and inventory hosts, converged
+// concurrently under one config cache.
+//
+// Concurrent rather than sequential, because each sweep paces itself across the
+// whole interval - running them one after the other would start the second a
+// full interval late and halve its cadence. The cache is installed here rather
+// than inside either sweep so both read an organisation's profiles once between
+// them, and so neither can drop it while the other is still rendering against it.
+func (cp *Controlplane) sweep() {
+
+	cp.installConfigCache()
+	defer cp.dropConfigCache()
+
+	var sweeps sync.WaitGroup
+	sweeps.Add(2)
+	go func() { defer sweeps.Done(); cp.driftSweep() }()
+	go func() { defer sweeps.Done(); cp.sshDriftSweep() }()
+	sweeps.Wait()
 }
 
 // driftSweep converges every online agent once, paced across the interval.
@@ -81,12 +101,11 @@ func (cp *Controlplane) driftSweep() {
 
 	// The organisation's profiles and values are the same for every agent in this
 	// sweep, so they are read once and reused: 1000 agents in one organisation
-	// meant 1000 identical profile queries per sweep. Installed for the sweep and
-	// dropped at the end, and invalidated by any config write in between (see
-	// invalidateConfigCache), so a converge triggered by a git sync mid-sweep
-	// cannot be served last week's profiles.
-	cp.installConfigCache()
-	defer cp.dropConfigCache()
+	// meant 1000 identical profile queries per sweep. The cache is installed by
+	// `sweep` above rather than here, so the agent and ssh sweeps share one and
+	// neither drops it under the other; it is invalidated by any config write in
+	// between (see invalidateConfigCache), so a converge triggered by a git sync
+	// mid-sweep cannot be served last week's profiles.
 
 	// Sorted by slot, so the walk below is one pass with a sleep between
 	// neighbours rather than a timer per agent.
@@ -267,4 +286,131 @@ func (c *configCache) listValues(organisationId uuid.UUID) ([]types.Value, error
 	}
 	c.values[organisationId] = values
 	return handout(values), nil
+}
+
+// The agentless half of the drift check.
+//
+// `converge` has run over ssh since phase 8, but only when an operator asked for
+// it by name (`konfig run --fact ... converge`). Everything that makes konfig
+// worth running unattended - the five-minute drift check, the converge that
+// follows a git sync - reached agents only, so an ssh_host was declared by the
+// same profiles, targeted by the same selectors and counted in the same jobs, and
+// then quietly never converged. A fleet that is part agent and part agentless
+// drifted on one half and not the other, and nothing said so: the hosts were
+// present everywhere an operator would look.
+//
+// Two things are different from the agent sweep, and both come from the
+// transport rather than from a policy choice. An ssh converge opens a
+// connection, gathers facts, possibly copies a binary and runs an applier, where
+// an agent converge is a NATS publish - so the concurrency is lower. And an
+// unreachable host is a failed task rather than a host that is simply not in the
+// sweep, because ssh has no equivalent of the heartbeat that tells the agent
+// sweep who is online.
+
+// sshDriftWorkers bounds concurrent ssh converges. Lower than driftWorkers
+// because each one holds a TCP connection and a remote process for its whole
+// life, rather than being a publish that returns immediately.
+const sshDriftWorkers = 4
+
+// sshConvergeReady reports whether an agentless converge can run at all: ssh
+// configured (a key and a known_hosts file) and an applier binary to push. Both
+// are the same conditions matchingSSHHosts checks before including hosts in an
+// operator's run, so an unconfigured deployment sits the sweep out entirely
+// rather than filling the log with failures it cannot fix.
+func (cp *Controlplane) sshConvergeReady() bool {
+	return cp.authDB != nil && cp.sshConfig.Enabled() && cp.applierBinaryPath != ""
+}
+
+// sshDriftSweep converges every inventory host once, paced across the interval
+// the same way agents are.
+func (cp *Controlplane) sshDriftSweep() {
+
+	if !cp.sshConvergeReady() {
+		return
+	}
+
+	hosts, err := queries.ListAllSSHHosts(cp.authDB)
+	if err != nil {
+		slog.Error("drift check failed to list ssh hosts", slog.Any("error", err))
+		return
+	}
+	if len(hosts) == 0 {
+		return
+	}
+
+	// The same deterministic splay agents get, keyed on the same string the task
+	// is recorded under, so a host lands in the same slot every sweep and its
+	// converges stay evenly spaced.
+	slot := func(host types.SSHHost) time.Duration {
+		return driftSplay("ssh:"+host.Name, cp.driftInterval)
+	}
+	sort.Slice(hosts, func(i, j int) bool { return slot(hosts[i]) < slot(hosts[j]) })
+
+	work := make(chan types.SSHHost)
+	var workers sync.WaitGroup
+	for i := 0; i < sshDriftWorkers; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for host := range work {
+				// No job id, matching the agent drift converge: a job per host every
+				// five minutes would bury /jobs under the sweep rather than under the
+				// runs an operator actually caused.
+				cp.convergeSSHHost(host, "", host.OrganisationId)
+			}
+		}()
+	}
+
+	started := time.Now()
+	for _, host := range hosts {
+		if wait := slot(host) - time.Since(started); wait > 0 {
+			time.Sleep(wait)
+		}
+		work <- host
+	}
+	close(work)
+	workers.Wait()
+}
+
+// convergeOrganisationSSH converges an organisation's inventory hosts after a git
+// sync changed something.
+//
+// Unlike the agent path this cannot be partial: partial dispatch diffs against
+// the last state konfig sent an agent, and an ssh converge pushes a whole
+// rendered state to a host that keeps no such record. So a sync converges every
+// host in the organisation. That is the honest cost of agentless, and it is why
+// the applier's own check-then-apply matters: the connection is the expensive
+// part, and a host already in its desired state reports unchanged and writes
+// nothing.
+func (cp *Controlplane) convergeOrganisationSSH(org uuid.UUID) {
+
+	if !cp.sshConvergeReady() || org == uuid.Nil {
+		return
+	}
+
+	hosts, err := queries.ListSSHHosts(cp.authDB, org)
+	if err != nil {
+		slog.Error("listing ssh hosts for converge on sync failed", slog.Any("error", err))
+		return
+	}
+	if len(hosts) == 0 {
+		return
+	}
+
+	work := make(chan types.SSHHost)
+	var workers sync.WaitGroup
+	for i := 0; i < sshDriftWorkers; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for host := range work {
+				cp.convergeSSHHost(host, "", org)
+			}
+		}()
+	}
+	for _, host := range hosts {
+		work <- host
+	}
+	close(work)
+	workers.Wait()
 }

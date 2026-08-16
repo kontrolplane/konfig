@@ -181,6 +181,19 @@ service "traefik" {
             inside an existing file, in place.
           </li>
           <li>
+            <strong>pkgrepo</strong>: a third-party package repository, with its signing key. one
+            declaration renders as a <code>deb822</code> stanza on apt hosts, a <code>.repo</code>{' '}
+            section on rpm hosts, and a line in <code>/etc/apk/repositories</code> on alpine, so a
+            repository is declared once rather than per distribution. the key belongs inline in the
+            document, where it is reviewed in the pull request that adds the repository.
+          </li>
+          <li>
+            <strong>systemd_unit</strong>: a unit file, the <code>daemon-reload</code> that makes
+            systemd see a change to it, and the enablement and run state that follow. a name with no
+            suffix is a <code>.service</code>; timers are units like any other, so{' '}
+            <code>systemd_unit "backup.timer"</code> is how a timer is declared.
+          </li>
+          <li>
             <strong>beacon</strong>: watch a local condition and emit a fleet{' '}
             <a href="#events">event</a> when it changes.
           </li>
@@ -190,10 +203,11 @@ service "traefik" {
           <code>file "traefik_config"</code>, <code>command "bootstrap_app"</code>. a name the{' '}
           <em>host</em> owns keeps the host's own spelling, because it has to match what the system
           calls it: a <code>package</code>, <code>service</code>, <code>user</code>,{' '}
-          <code>group</code>, <code>kernel_module</code>, <code>sysctl</code> or <code>mount</code>{' '}
-          label is <code>ca-certificates</code> or <code>systemd-resolved</code> if that is what the
-          host calls it. <code>konfig validate</code> warns on a dashed konfig-owned name and says
-          nothing about the rest.
+          <code>group</code>, <code>kernel_module</code>, <code>sysctl</code>, <code>mount</code>,{' '}
+          <code>pkgrepo</code> or <code>systemd_unit</code> label is <code>ca-certificates</code>,{' '}
+          <code>systemd-resolved</code> or <code>my-app.service</code> if that is what the host calls
+          it. <code>konfig validate</code> warns on a dashed konfig-owned name and says nothing about
+          the rest.
         </Callout>
         <p>a few examples across the catalogue:</p>
         <CodeBlock
@@ -292,11 +306,32 @@ service "traefik" {
     body: (
       <>
         <p>
-          every agent reports <code>hostname</code>, <code>os</code>, and <code>arch</code>{' '}
-          automatically. operators add custom facts: <code>role</code>, <code>env</code>,{' '}
-          <code>datacenter</code>: through the <code>AGENT_FACTS</code> environment variable or an{' '}
-          <code>/etc/konfig/facts</code> file. built-in facts always win, so they cannot be spoofed.
+          every agent reports a set of facts about its host automatically:{' '}
+          <code>hostname</code>, <code>fqdn</code>, <code>os</code>, <code>arch</code>,{' '}
+          <code>cpus</code>, <code>memory</code>, <code>ip</code> and <code>ips</code> (every
+          non-loopback address, comma separated), <code>distro</code>, <code>distro_version</code>,{' '}
+          <code>kernel</code>, <code>virtual</code> (the hypervisor or container runtime, or{' '}
+          <code>physical</code>), <code>package_manager</code>, and <code>init</code>. on a cloud
+          instance it also reports <code>cloud</code>, <code>instance_id</code>,{' '}
+          <code>instance_type</code>, <code>region</code> and <code>availability_zone</code>: the
+          provider is identified from local dmi first, so a host that is not in a cloud makes no
+          network request to find that out.
         </p>
+        <p>
+          operators add custom facts: <code>role</code>, <code>env</code>, <code>datacenter</code>:
+          through the <code>AGENT_FACTS</code> environment variable, an{' '}
+          <code>/etc/konfig/facts</code> file, or an executable in{' '}
+          <code>/etc/konfig/facts.d/</code> that prints <code>key=value</code> lines: which is how a
+          host reports something konfig has no way to know, like a rack position or a licence tier.
+          built-in facts always win, so they cannot be spoofed.
+        </p>
+        <Callout>
+          the probed facts are cached for five minutes, so a heartbeat every ten seconds does not
+          re-fork <code>uname</code> and re-walk <code>PATH</code> six times a minute. custom facts
+          are re-read every time, because they are the channel through which a fact is meant to
+          change while the agent runs. <code>KONFIG_FACTS_TTL</code> changes the interval on a host
+          where something genuinely moves faster.
+        </Callout>
         <p>
           facts are both the targeting input and the interpolation context. every agent exposes{' '}
           <code>hostname</code>, <code>os</code>, <code>arch</code>, <code>agent_id</code>, and{' '}
@@ -497,6 +532,14 @@ profile "web-servers" {
           at converge if an include omits one: it renders as an empty string on the host, which is
           why <code>konfig validate</code> and the profile page both flag it.
         </Callout>
+        <Callout>
+          <strong>the format is additive-only</strong>. a repository that parses against one konfig
+          release parses against every later release before the next major: block types and
+          attributes are added, never removed or renamed, and an optional attribute never becomes
+          required. so upgrading konfig is not something your config repository has to be migrated
+          for. this is enforced rather than intended: the hcl structs are snapshotted and a test
+          fails the build on any removal, so it cannot be broken by a tidy-up that looked harmless.
+        </Callout>
         <CodeBlock
           language="bash"
           code={`konfig git-source set https://github.com/acme/config.git main
@@ -659,6 +702,43 @@ GITHUB_APP_PRIVATE_KEY="$(cat acme-konfig.private-key.pem)"`}
   args     = { name = "nginx", action = "restart" }
 }`}
         />
+        <h3>consuming the stream yourself</h3>
+        <p>
+          konfig has no returner plugin system, deliberately: the event bus is something you can
+          point a consumer at, so shipping results into elasticsearch, paging on a failed converge,
+          or writing your own audit trail is a subscription rather than an in-tree plugin and an
+          agent redeploy. every event is published on nats as{' '}
+          <code>events.&lt;org&gt;.&lt;category&gt;.&lt;name&gt;</code>, and the subject{' '}
+          <em>is</em> the filter:
+        </p>
+        <CodeBlock
+          language="bash"
+          code={`events.>                        every event, every organisation
+events.<org-uuid>.>             one organisation
+events.*.beacon.>               every beacon firing
+events.*.state.result           every converge result
+events.*.config.sync_failed     the one an on-call channel wants`}
+        />
+        <p>
+          a runnable consumer lives at <code>examples/event-consumer</code>, with the connection
+          handling already correct (unlimited reconnects, jittered backoff, manual ack after the
+          work rather than before). <code>-durable</code> makes it a jetstream consumer that resumes
+          where it stopped:
+        </p>
+        <CodeBlock
+          language="bash"
+          code={`go run ./examples/event-consumer -subject 'events.*.state.result' -durable my-sink`}
+        />
+        <Callout>
+          the stream is <strong>bounded and in memory</strong>: 10,000 messages or 24 hours,
+          whichever comes first, and a controlplane restart empties it. a durable consumer resumes
+          where it stopped, but one that was down longer than that has missed events. that is the
+          right trade for a notification stream and the wrong one for a ledger: if what you are
+          building must not miss anything, the <a href="#access">audit log</a> in postgres is the
+          durable record. events are also <strong>dropped rather than queued</strong> when a
+          consumer falls behind, because backpressure on notifications must never become
+          backpressure on the fleet's ingest.
+        </Callout>
       </>
     ),
   },
@@ -741,11 +821,22 @@ schedule "weekly-deploy" {
   facts   = { role = "db", env = "prod" }
 }`}
         />
+        <p>
+          agentless hosts converge on their own, like agents: the five-minute drift check sweeps
+          them, and a git sync that changed anything converges them straight away. one difference
+          comes from the transport rather than from a choice: an agent gets a{' '}
+          <strong>partial</strong> converge after a sync, because the controlplane remembers the
+          state it last sent that agent and can send only what moved, while an ssh host keeps no such
+          record and receives its whole rendered state. the applier's own check-then-apply is what
+          keeps that cheap: the connection is the expensive part, and a host already in its desired
+          state reports unchanged and writes nothing.
+        </p>
         <Callout icon={ShieldCheckIcon} variant="security">
           ssh dispatch needs the controlplane to hold <code>KONFIG_SSH_KEY</code> (its private key)
           and <code>KONFIG_SSH_KNOWN_HOSTS</code> (to verify host keys); <code>converge</code>{' '}
           additionally needs <code>KONFIG_APPLIER_BINARY</code> matching the host's os/arch. unset,
-          ssh hosts are simply not dispatched to.
+          ssh hosts are simply not dispatched to, and the drift sweep skips them entirely rather than
+          logging a failure no operator can act on.
         </Callout>
       </>
     ),
@@ -784,6 +875,40 @@ PORT=10720 NATS_URL=nats://token@nats:4222 \\
 NATS_URL=nats://token@nats:4222 AGENT_TOKEN=<org-token> \\
   AGENT_FACTS=role=web,env=prod ./agent`}
         />
+        <p>
+          provisioning a host is the same three variables through{' '}
+          <code>install.sh</code>, which picks the binary for the host's architecture, verifies it
+          against the release's <code>SHA256SUMS</code>, writes <code>/etc/konfig/agent.env</code>{' '}
+          at <code>0600</code> and installs a systemd unit. <code>KONFIG_VERSION</code> pins a
+          release rather than taking the newest:
+        </p>
+        <CodeBlock
+          language="conf"
+          code={`#cloud-config
+packages: [curl, ca-certificates]
+
+runcmd:
+  - |
+    curl -fsSL https://raw.githubusercontent.com/kontrolplane/konfig/main/install.sh | \\
+      KONFIG_VERSION='v0.1.0' \\
+      KONFIG_NATS_URL='nats://<token>@nats.example.com:4222' \\
+      KONFIG_AGENT_TOKEN='<org-enrolment-token>' \\
+      KONFIG_AGENT_FACTS='role=web,environment=production' \\
+      sh`}
+        />
+        <p>
+          two things bite when this is baked into an image.{' '}
+          <strong>the enrolment token ends up in cloud metadata</strong>, which is readable by
+          anything running on the instance, so fetch it from the provider's secret store in{' '}
+          <code>runcmd</code> rather than writing it into user-data. and{' '}
+          <strong>do not capture <code>/etc/konfig</code> in the image</strong>: the agent generates
+          its keypair there on first boot, so a snapshot taken afterwards gives every clone the same
+          private key. konfig does not refuse that - each clone has its own agent id, so each enrols
+          normally - but they then share one identity, and revoking any one of them leaves the rest
+          holding its key. the controlplane says so when it happens, in the log, the audit trail and{' '}
+          <code>konfig_agent_shared_keys_total</code>. snapshot before the agent's first run, or
+          clear <code>agent.key</code> and <code>agent.credential</code> in the image cleanup step.
+        </p>
         <p>a few knobs tune how the controlplane behaves over time:</p>
         <ul>
           <li>
@@ -877,8 +1002,10 @@ konfig enrolments revoke web-01    # the host must enrol again`}
           the actor and its kind, since most fleet work is not a person clicking something (a{' '}
           <a href="#orchestrations">schedule</a> fires on cron, a <a href="#events">reactor</a>{' '}
           answers a beacon, a forge webhook starts a sync), the target it touched, and whether the
-          attempt succeeded, failed, or was <strong>denied</strong>. read it at{' '}
-          <code>GET /audit</code>.
+          attempt succeeded, failed, or was <strong>denied</strong>. read it under{' '}
+          <strong>access &rsaquo; audit</strong> in the console, or at <code>GET /audit</code>,
+          filtered by action, actor, and time window. manager-only, and read-only by construction:
+          there is no route that edits or deletes an entry.
         </p>
         <Callout icon={ShieldCheckIcon} variant="security">
           an entry carries structured context (a selector, a job id, a target count) and

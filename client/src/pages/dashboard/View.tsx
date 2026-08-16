@@ -24,6 +24,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { DateTooltip } from '@/components/DateTooltip'
 import { Stat } from '@/components/Stat'
 import { StatusBadge } from '@/components/StatusBadge'
+import { BuildSkewBanner } from '@/components/BuildVersions'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -460,6 +461,10 @@ function Page({ children }: { children: ReactNode }) {
   return (
     <div>
       <PageHeader title="dashboard" description="an overview of your agent fleet and its health." />
+      {/* Renders nothing unless the console and the controlplane both named a
+          version and the two disagree, which is what keeps it from becoming
+          furniture on the page an operator sees most. */}
+      <BuildSkewBanner />
       <div className="space-y-6">{children}</div>
     </div>
   )

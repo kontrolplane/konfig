@@ -76,7 +76,10 @@ func ListAudit(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		total, err := queries.CountAudit(db, user.OrganisationId)
+		// The same args the list ran with, so the total describes the page rather
+		// than the organisation: a review narrowed to one action must not be told
+		// how many entries it is not looking at.
+		total, err := queries.CountAudit(db, args)
 		if err != nil {
 			slog.Error("counting audit entries unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
