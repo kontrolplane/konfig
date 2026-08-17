@@ -4,6 +4,7 @@ import { Link } from '@tanstack/react-router'
 import type { JobAgentResult } from '@/lib/api/types'
 import { jobQuery } from '@/features/jobs/queries'
 import { StateReport } from '@/features/agents/components/StateReport'
+import { convergeOutcome } from '@/features/agents/converge'
 import { DateTooltip } from '@/components/DateTooltip'
 import {
   DetailCard,
@@ -105,7 +106,12 @@ export function View() {
           ) : (
             <div className="space-y-3">
               {(job.agents ?? []).map((agent) => {
-                const body = agent.error || agent.result
+                // A converge that failed sends its report and the one-line count
+                // separately, so reading the error first would replace this
+                // host's whole report with the line counting it - on the one
+                // page whose job is to say which of a hundred hosts broke, and
+                // on what.
+                const { body, headline } = convergeOutcome(agent.result ?? '', agent.error ?? '')
                 return (
                   <DetailCard key={agent.task_id}>
                     <div className="flex items-center gap-3 px-4 py-2.5">
@@ -130,6 +136,7 @@ export function View() {
                       <div className="border-t border-border px-4 py-3">
                         <StateReport
                           text={body}
+                          headline={headline}
                           tone={agent.status === 'failed' ? 'failed' : 'muted'}
                           className="max-h-[20rem]"
                         />

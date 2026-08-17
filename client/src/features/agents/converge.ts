@@ -87,16 +87,32 @@ export interface TaskOutcome {
   headline: string
 }
 
+// The split itself, for the surfaces that hold a converge's two halves without
+// holding a Task: a job's per-agent result, an event's data. Both carry the
+// same `result`/`error` pair copied off the task.
+export function convergeOutcome(result: string, error: string): TaskOutcome {
+  // Only one of them, so there is nothing to split and nothing to headline.
+  if (result === '' || error === '') return { body: result || error, headline: '' }
+
+  // A command's stdout is not a report, and its error is still the thing to
+  // lead with: splitting it would headline the output with the exit status and
+  // hand it to a renderer that has no per-resource lines to find. The summary
+  // is what makes a body a report, and every report opens with one
+  // (internal/agent/state.go renderReport).
+  if (parseConvergeSummary(result) === undefined) return { body: error, headline: '' }
+
+  return { body: result, headline: error }
+}
+
 export function taskOutcome(task: Task): TaskOutcome {
   const result = task.result ?? ''
   const error = task.error ?? ''
 
-  // Only a converge splits the two. A shell task's error is its failure and its
-  // result is whatever the command printed, so there the failure stays first.
+  // Only a converge splits the two, and a task says outright whether it is one -
+  // so it is asked rather than guessed from the body.
   if (task.task_type !== 'state') return { body: error || result, headline: '' }
 
-  if (result === '') return { body: error, headline: '' }
-  return { body: result, headline: error }
+  return convergeOutcome(result, error)
 }
 
 // A task whose converge changed nothing. Only a state task can be quiet: a

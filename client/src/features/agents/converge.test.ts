@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { isNoopConverge, isNoopTask, parseConvergeSummary, taskOutcome } from './converge'
+import {
+  convergeOutcome,
+  isNoopConverge,
+  isNoopTask,
+  parseConvergeSummary,
+  taskOutcome,
+} from './converge'
 import type { Task } from '@/lib/api/types'
 
 const task = (fields: Partial<Task>): Task => ({
@@ -117,5 +123,38 @@ describe('taskOutcome', () => {
         task({ task_type: 'shell', status: 'failed', error: 'exit status 1', result: 'partial' }),
       ),
     ).toEqual({ body: 'exit status 1', headline: '' })
+  })
+})
+
+describe('convergeOutcome', () => {
+  // The surfaces that hold a converge's two halves without holding a Task: a
+  // job's per-agent result and an event's data. Both copy `result`/`error` off
+  // the task, so both split the same way.
+  const report = [
+    'summary: 1 changed, 1 failed, 0 skipped, 32 unchanged',
+    'package.nginx: applied',
+    'service.broken: failed (unit not found)',
+  ].join('\n')
+
+  it('splits a converge report from the failure counting it', () => {
+    expect(convergeOutcome(report, '1 of 34 resource(s) failed')).toEqual({
+      body: report,
+      headline: '1 of 34 resource(s) failed',
+    })
+  })
+
+  it('leaves a command that failed led by its error', () => {
+    // Stdout is not a report: headlining it with the exit status would hand a
+    // per-resource renderer a body that has no resources in it.
+    expect(convergeOutcome('bind: address already in use', 'exit status 1')).toEqual({
+      body: 'exit status 1',
+      headline: '',
+    })
+  })
+
+  it('has nothing to split when only one half arrived', () => {
+    expect(convergeOutcome(report, '')).toEqual({ body: report, headline: '' })
+    expect(convergeOutcome('', 'agent offline')).toEqual({ body: 'agent offline', headline: '' })
+    expect(convergeOutcome('', '')).toEqual({ body: '', headline: '' })
   })
 })

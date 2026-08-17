@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Activity, EyeOff, Pause, Play, ServerOff, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { agentsQuery } from '@/features/agents/queries'
-import { isNoopEvent } from '@/features/agents/converge'
+import { convergeOutcome, isNoopEvent } from '@/features/agents/converge'
 import type { FleetEvent } from '@/lib/api/types'
 import { cn, relativeTime } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
@@ -164,7 +164,11 @@ type OutcomeVariant = 'destructive' | 'info' | 'secondary' | 'success'
 
 function EventDetail({ event }: { event: FleetEvent }) {
   const data = event.data ?? {}
-  const body = text(data.error) || text(data.result)
+  // The same two halves a task carries, copied onto the event: the report in
+  // `result`, the one-line failure in `error` (internal/controlplane/main.go).
+  // The row above stays led by the failure, which is what a scan of the column
+  // is looking for; the dialog is where the report has to survive.
+  const { body, headline } = convergeOutcome(text(data.result), text(data.error))
   const failed = text(data.error) !== '' || text(data.status) === 'failed'
   // A converge report is per-resource text; render it structured, like a task's.
   const isReport = event.category === 'state' || event.category === 'job'
@@ -191,10 +195,15 @@ function EventDetail({ event }: { event: FleetEvent }) {
           {/* h3: the dialog's own title is the h2 above, so the two column
               labels nest under it rather than skipping a level. */}
           <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-            {failed ? 'error' : 'result'}
+            {headline ? 'report' : failed ? 'error' : 'result'}
           </h3>
           {isReport && body ? (
-            <StateReport text={body} tone={failed ? 'failed' : 'muted'} className="max-h-[28rem]" />
+            <StateReport
+              text={body}
+              headline={headline}
+              tone={failed ? 'failed' : 'muted'}
+              className="max-h-[28rem]"
+            />
           ) : (
             <pre
               className={cn(
