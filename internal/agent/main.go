@@ -299,6 +299,13 @@ func Run(args []string) int {
 	self.enrol(messageBus, agentId, agentName, agentToken)
 	token := self.token(agentToken)
 
+	// The clean-state marker lives beside the identity key, so an agent that
+	// restarts - or a host that reboots, or a fleet that just upgraded its agent
+	// through a converge - comes back on the converge fast path instead of
+	// full-passing. It is keyed on this binary's build, so an upgraded agent
+	// deliberately converges in full once: see stateHashCache.
+	cleanStateHash.persistIn(self.dir)
+
 	// The file source lets `source = "konfig://..."` resources fetch content by
 	// hash from the controlplane over NATS request/reply, cached locally.
 	activeFileSource = newFileSource(messageBus, token)

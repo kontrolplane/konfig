@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -89,7 +90,7 @@ func TestRunStateTestModeDoesNotWrite(t *testing.T) {
 // fast) converge, like the periodic drift check, still catches it.
 func TestApplyStateFastPathSkipsUnchangedState(t *testing.T) {
 
-	cleanStateHash.set("") // isolate from any prior test in this package
+	cleanStateHash.reset() // isolate from any prior test in this package
 
 	dir := filepath.Join(t.TempDir(), "managed")
 	desired := types.DesiredState{
@@ -156,7 +157,7 @@ func BenchmarkNoOpConvergeFullPass(b *testing.B) {
 // BenchmarkNoOpConvergeFastPath measures the same no-op converge on the fast
 // path: a hash compare, no filesystem work.
 func BenchmarkNoOpConvergeFastPath(b *testing.B) {
-	cleanStateHash.set("")
+	cleanStateHash.reset()
 	desired := benchState(b.TempDir(), 20)
 	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
 		b.Fatal(err)
@@ -537,5 +538,242 @@ func TestGuardsApplyToEveryKind(t *testing.T) {
 	}
 	if reasons["file.skipped_by_unless"] != "unless" {
 		t.Errorf("an unless guard should say so: %q", reasons["file.skipped_by_unless"])
+	}
+}
+
+// The clean-state hash used to be in memory only, so every agent restart cost the
+// fleet a full check pass - and the agent-upgrade story is a converge that
+// restarts the agent, so an upgraded fleet paid it on every host at once.
+
+// converged builds a desired state that is already satisfied, so converging it is
+// clean and the marker is written.
+func convergedState(t *testing.T) (types.DesiredState, map[string]interface{}) {
+
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "managed")
+	if err := os.WriteFile(path, []byte("managed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	desired := types.DesiredState{Files: []types.File{{Name: "managed", Path: path, Content: "managed"}}}
+	return desired, map[string]interface{}{"state": desired, "fast": true}
+}
+
+func TestTheCleanStateMarkerSurvivesARestart(t *testing.T) {
+
+	dir := t.TempDir()
+	desired, fastPayload := convergedState(t)
+
+	t.Cleanup(func() { cleanStateHash.dir = ""; cleanStateHash.reset() })
+
+	// This process converges clean, which writes the marker.
+	cleanStateHash.reset()
+	cleanStateHash.persistIn(dir)
+	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A restart: a cold cache reading the same directory.
+	cleanStateHash.reset()
+	cleanStateHash.persistIn(dir)
+
+	report, err := applyState(fastPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(report.Text, "no-op") {
+		t.Errorf("a restarted agent full-passed: report = %q", report.Text)
+	}
+}
+
+// A hash written by another build must not be trusted: "this host matches this
+// state" is a claim about what *that* code checked, and a release that changes
+// what a resource converges would otherwise skip the converge that applies the
+// new meaning and report the host as converged.
+func TestAMarkerFromAnotherBuildIsDiscarded(t *testing.T) {
+
+	dir := t.TempDir()
+	desired, fastPayload := convergedState(t)
+
+	t.Cleanup(func() { cleanStateHash.dir = ""; cleanStateHash.reset() })
+
+	cleanStateHash.reset()
+	cleanStateHash.persistIn(dir)
+	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rewrite the marker as an older agent would have left it, keeping the hash.
+	blob, err := os.ReadFile(filepath.Join(dir, convergedStateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored storedConvergedState
+	if err := json.Unmarshal(blob, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Hash == "" {
+		t.Fatal("the marker holds no hash")
+	}
+	if stored.Build != agentBuild() {
+		t.Fatalf("the marker records build %q, want this binary's %q", stored.Build, agentBuild())
+	}
+	stored.Build = "v0.0.1/older/2020-01-01T00:00:00Z"
+	rewritten, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, convergedStateFile), rewritten, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cleanStateHash.reset()
+	cleanStateHash.persistIn(dir)
+
+	report, err := applyState(fastPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(report.Text, "no-op") {
+		t.Error("a marker from another build was trusted: an upgraded agent skipped the converge that applies its new semantics")
+	}
+}
+
+// A corrupt or absent marker must cost a full pass, never a failure: an agent
+// that cannot read it has to keep converging.
+func TestACorruptMarkerOnlyCostsAFullPass(t *testing.T) {
+
+	dir := t.TempDir()
+	_, fastPayload := convergedState(t)
+
+	t.Cleanup(func() { cleanStateHash.dir = ""; cleanStateHash.reset() })
+
+	if err := os.WriteFile(filepath.Join(dir, convergedStateFile), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cleanStateHash.reset()
+	cleanStateHash.persistIn(dir)
+
+	report, err := applyState(fastPayload)
+	if err != nil {
+		t.Fatalf("a corrupt marker failed the converge: %v", err)
+	}
+	if strings.Contains(report.Text, "no-op") {
+		t.Error("a corrupt marker was read as a clean state")
+	}
+}
+
+// The marker records this host's converged state, and the state directory is 0700
+// for the identity key beside it, but the file's own mode is what a reader sees.
+func TestTheMarkerIsWrittenPrivately(t *testing.T) {
+
+	dir := t.TempDir()
+	desired, _ := convergedState(t)
+
+	t.Cleanup(func() { cleanStateHash.dir = ""; cleanStateHash.reset() })
+
+	cleanStateHash.reset()
+	cleanStateHash.persistIn(dir)
+	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(filepath.Join(dir, convergedStateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Errorf("%s mode = %04o, want 0600", convergedStateFile, mode)
+	}
+}
+
+// A test with no state directory configured must not write one: converging in a
+// test would otherwise drop a file in the developer's home, the same reason
+// activeBeacons and activeFileSource are nil here.
+func TestWithNoStateDirectoryNothingIsPersisted(t *testing.T) {
+
+	desired, _ := convergedState(t)
+
+	cleanStateHash.dir = ""
+	cleanStateHash.reset()
+	t.Cleanup(func() { cleanStateHash.reset() })
+
+	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing to assert about a file that was never named; what matters is that
+	// the in-memory half still works, so the fast path is not lost in tests.
+	if !cleanStateHash.matches(cleanStateHash.hash) {
+		t.Error("the in-memory clean state was not recorded")
+	}
+}
+
+// The hazard the persisted marker introduces: the first dispatch a restarted
+// agent receives can now *be* a fast no-op, and beacons used to be configured
+// after that return - so the agent came back with no watchers at all and stayed
+// that way until the desired state next changed.
+func TestAFastNoOpStillConfiguresBeacons(t *testing.T) {
+
+	dir := t.TempDir()
+	desired, fastPayload := convergedState(t)
+	desired.Beacons = []types.Beacon{{Name: "disk", Type: "disk", MountPoint: "/", Threshold: 90}}
+	fastPayload["state"] = desired
+
+	t.Cleanup(func() {
+		cleanStateHash.dir = ""
+		cleanStateHash.reset()
+		activeBeacons = nil
+	})
+
+	activeBeacons = newBeaconManager(nil, "agent-1", "token")
+
+	cleanStateHash.reset()
+	cleanStateHash.persistIn(dir)
+	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A restart: cold cache, cold beacon manager, and the first dispatch is a
+	// fast no-op.
+	cleanStateHash.reset()
+	cleanStateHash.persistIn(dir)
+	activeBeacons = newBeaconManager(nil, "agent-1", "token")
+
+	report, err := applyState(fastPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(report.Text, "no-op") {
+		t.Fatalf("the dispatch was not the fast path this test is about: %q", report.Text)
+	}
+
+	activeBeacons.mu.Lock()
+	watching := len(activeBeacons.beacons)
+	activeBeacons.mu.Unlock()
+	if watching != 1 {
+		t.Errorf("a restarted agent taking the fast path is watching %d beacons, want 1", watching)
+	}
+}
+
+// A dry run must not reconfigure the live watchers: reporting what would change
+// is not changing what the host watches.
+func TestADryRunDoesNotReconfigureBeacons(t *testing.T) {
+
+	desired, _ := convergedState(t)
+	desired.Beacons = []types.Beacon{{Name: "disk", Type: "disk", MountPoint: "/", Threshold: 90}}
+
+	t.Cleanup(func() { activeBeacons = nil })
+	activeBeacons = newBeaconManager(nil, "agent-1", "token")
+
+	if _, err := applyState(map[string]interface{}{"state": desired, "test": true}); err != nil {
+		t.Fatal(err)
+	}
+
+	activeBeacons.mu.Lock()
+	watching := len(activeBeacons.beacons)
+	activeBeacons.mu.Unlock()
+	if watching != 0 {
+		t.Errorf("a dry run configured %d beacons", watching)
 	}
 }

@@ -4,12 +4,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/kontrolplane/konfig/internal/version"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -17,12 +21,80 @@ import (
 // clean, so a redundant "fast" re-dispatch of the exact same state can skip the
 // whole check pass. It is read and written only from the task-handling
 // goroutine, but is package-global, so a mutex guards it.
-// note: in-memory, lost on agent restart, then the next converge full-passes.
+//
+// It is persisted beside the identity key, because in memory it was lost on every
+// agent restart and the next converge full-passed. That is a cost the fleet pays
+// exactly when it can least afford it: the agent-upgrade story is a converge that
+// restarts the agent, so an upgraded fleet did its most expensive converge on
+// every host at once, and a host that merely rebooted paid the same.
+//
+// It is keyed on the agent's own build, and a hash written by a different build
+// is discarded rather than trusted. This does mean an upgraded agent full-passes
+// once, which is the very case the persistence was asked for - and it is the right
+// answer anyway: "this host matches this state" is a claim about what *this* code
+// checks, and a release that changes what a resource converges (a `sysctl` that
+// learns to persist, a `recurse` that learns to diff) would otherwise skip the
+// converge that applies the new meaning and report the host as converged. The
+// upgrade pass costs one local check pass per host - no controlplane round trip,
+// no network, and the same work the 5-minute drift check does regardless - which
+// is a price worth paying once per release rather than once per restart.
+const convergedStateFile = "converged.json"
+
 var cleanStateHash = &stateHashCache{}
+
+// storedConvergedState is what the file holds. The build is recorded alongside
+// the hash so a hash from another binary can be recognised as such; a bare hash
+// would be indistinguishable from one this build wrote.
+type storedConvergedState struct {
+	Hash  string `json:"hash"`
+	Build string `json:"build"`
+}
 
 type stateHashCache struct {
 	mu   sync.Mutex
 	hash string
+	// dir is where the hash is persisted, empty until the agent points the cache
+	// at its state directory. Unit tests leave it empty and the cache stays in
+	// memory, which mirrors activeBeacons and activeFileSource being nil in
+	// tests: converging a state in a test must not write into a developer's home.
+	dir string
+}
+
+// persistIn points the cache at the agent's state directory and reads back what
+// a previous process left there. Called once at start-up, with the directory the
+// identity already resolved, so the hash lands beside the key rather than
+// resolving a second opinion about where the agent's state lives.
+func (c *stateHashCache) persistIn(dir string) {
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.dir = dir
+
+	blob, err := os.ReadFile(filepath.Join(dir, convergedStateFile))
+	if err != nil {
+		// Absent on first boot, which is not worth a line in the log.
+		if !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("cannot read the converged-state marker; the next converge will full-pass",
+				slog.Any("error", err))
+		}
+		return
+	}
+
+	var stored storedConvergedState
+	if err := json.Unmarshal(blob, &stored); err != nil {
+		slog.Warn("the converged-state marker is unreadable; the next converge will full-pass",
+			slog.Any("error", err))
+		return
+	}
+
+	if stored.Build != agentBuild() {
+		slog.Info("the converged-state marker was written by another build; converging in full once",
+			slog.String("marker", stored.Build), slog.String("agent", agentBuild()))
+		return
+	}
+
+	c.hash = stored.Hash
 }
 
 func (c *stateHashCache) matches(hash string) bool {
@@ -32,9 +104,58 @@ func (c *stateHashCache) matches(hash string) bool {
 }
 
 func (c *stateHashCache) set(hash string) {
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	// Already what we hold: no write. A converge of an unchanged state is the
+	// common case, and rewriting the same bytes on every one of them would put a
+	// pointless write on the drift-check path.
+	if c.hash == hash {
+		return
+	}
 	c.hash = hash
+
+	if c.dir == "" {
+		return
+	}
+
+	blob, err := json.Marshal(storedConvergedState{Hash: hash, Build: agentBuild()})
+	if err != nil {
+		return
+	}
+	// Failure is never fatal, exactly as it is not for the identity key: an agent
+	// that cannot write here keeps converging, it just full-passes after a
+	// restart, which is what it did before this existed.
+	if err := os.WriteFile(filepath.Join(c.dir, convergedStateFile), append(blob, '\n'), 0o600); err != nil {
+		slog.Warn("cannot persist the converged-state marker; the next restart will full-pass",
+			slog.Any("error", err))
+	}
+}
+
+// reset forgets the clean state, so the next converge runs a full check pass.
+// In-memory only: it is for tests and benchmarks that need a cold cache, not for
+// invalidating what is on disk.
+func (c *stateHashCache) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.hash = ""
+}
+
+// agentBuild identifies the code that made the "this host matches that state"
+// claim. Version alone would be too coarse - a release binary and a local build
+// of the same tag would agree - so the commit and the build date are in it too,
+// which means a `make build` during development invalidates the marker rather
+// than letting a semantics change ride an old one.
+func agentBuild() string {
+
+	info := version.Current()
+
+	build := info.Version + "/" + info.Commit + "/" + info.Date
+	if info.Modified {
+		build += "+modified"
+	}
+	return build
 }
 
 // stateNode is one resource in a state run: its id, requisites, and how to
@@ -94,18 +215,27 @@ func applyState(payload map[string]interface{}) (types.StateReport, error) {
 	digest := sha256.Sum256(blob)
 	stateHash := hex.EncodeToString(digest[:])
 
+	// Beacons before the fast path, not after it. They are the backstop the fast
+	// path leans on ("skipping here only defers correction to the drift check and
+	// the beacons"), and once the clean-state hash survives a restart, the first
+	// dispatch a restarted agent receives can *be* a fast no-op - which used to
+	// mean an agent came back with no watchers at all and stayed that way until
+	// the desired state next changed. configure() is a map rebuild that preserves
+	// each surviving beacon's observed state, so running it on a no-op costs
+	// nothing and re-baselines nothing.
+	//
+	// A dry run still does not touch the live watchers: it reports what would
+	// change, and reconfiguring what the host actually watches is a change.
+	if !test && activeBeacons != nil {
+		activeBeacons.configure(desired.Beacons)
+	}
+
 	// Fast path: a reconnect/heartbeat re-dispatch of the exact state we last
 	// converged clean is a no-op: skip the check pass entirely. The 5-minute
 	// drift check (never fast) and beacons remain the backstop for out-of-band
 	// drift, so skipping here only defers correction to that window.
 	if fast && !test && cleanStateHash.matches(stateHash) {
 		return types.StateReport{Text: "no-op: desired state unchanged since last converge (fast path)"}, nil
-	}
-
-	// A dry run reports what resources would change; it does not reconfigure the
-	// live beacon watchers.
-	if !test && activeBeacons != nil {
-		activeBeacons.configure(desired.Beacons)
 	}
 
 	report, err := runState(desired, test)
