@@ -57,8 +57,13 @@ func runQuery(payload map[string]interface{}) (string, *queryResult, error) {
 		rows, err = queryUptime()
 	case "interfaces":
 		rows, err = queryInterfaces()
+	case "packages":
+		// The one query whose rows are per-*package* rather than per-host, which is
+		// what makes "which hosts have openssl 3.0.2" and advisory matching
+		// answerable at all. See inventory.go for why it is a query and not a fact.
+		rows, err = queryPackages()
 	default:
-		return "", nil, fmt.Errorf("unknown query %q (disk, memory, load, uptime, interfaces)", kind)
+		return "", nil, fmt.Errorf("unknown query %q (disk, memory, load, uptime, interfaces, packages)", kind)
 	}
 	if err != nil {
 		return "", nil, err

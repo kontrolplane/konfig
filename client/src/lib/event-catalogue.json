@@ -4,6 +4,7 @@
     "agent": ["registered", "online", "offline", "deregistered"],
     "beacon": ["agent_booted", "file_changed", "service_up", "service_down", "disk_high"],
     "config": ["synced", "sync_failed"],
+    "inventory": ["collected"],
     "job": ["returned"],
     "orchestration": ["started", "step", "completed"],
     "reactor": ["fired"],

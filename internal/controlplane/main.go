@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kontrolplane/konfig/internal/controlplane/advisories"
 	"github.com/kontrolplane/konfig/internal/controlplane/audit"
 	"github.com/kontrolplane/konfig/internal/controlplane/githubapp"
 	"github.com/kontrolplane/konfig/internal/controlplane/gitsync"
@@ -132,6 +133,11 @@ type Controlplane struct {
 	// an unconfigured app reports Configured() == false, which is what a
 	// deployment cloning only public repos or local paths runs with.
 	githubApp *githubapp.App
+
+	// advisories relays what an advisory database says about the packages agents
+	// report holding. Off unless the deployment turns it on, because asking sends
+	// the fleet's software inventory to a third party - see the package comment.
+	advisories *advisories.Client
 }
 
 // dispatchMode selects how much of an agent's desired state a converge sends and
@@ -329,6 +335,7 @@ func (cp *Controlplane) EnableAuthentication(db *sql.DB, cfg variables.ServerSer
 	cp.secrets = orgsecrets.New(db, cp.auditor(), cp.config.MasterKey)
 	cp.ssh = sshfleet.New(db, cp, cp.storage, cp.config.SSH, cp.config.ApplierBinaryPath)
 	cp.render = render.New(db, cp.storage, &cp.secrets)
+	cp.advisories = advisories.New()
 
 	cp.dispatched.restore(db)
 }
@@ -537,6 +544,11 @@ func (cp *Controlplane) registerAgentRoutes(router *mux.Router) {
 	router.HandleFunc("/agents/{id}/test", cp.testAgent).Methods("POST")
 	router.HandleFunc("/agents/{id}/state", cp.getAgentState).Methods("GET")
 	router.HandleFunc("/agents/{id}/profiles", cp.getAgentProfiles).Methods("GET")
+	// The installed-package inventory a `query packages` collected, and what
+	// advisory data says about the fleet's. Reads, both of them: the second is a
+	// relay of somebody else's opinion and changes nothing (see inventory.go).
+	router.HandleFunc("/agents/{id}/inventory", cp.listInventory).Methods("GET")
+	router.HandleFunc("/vulnerabilities", cp.vulnerabilities).Methods("GET")
 	router.HandleFunc("/tasks/{id}", cp.getTask).Methods("GET")
 	router.HandleFunc("/run", cp.run).Methods("POST")
 	router.HandleFunc("/jobs", cp.listJobs).Methods("GET")
@@ -1144,6 +1156,11 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 			"job_id": task.JobId, "status": status, "result": task.Result, "error": task.Error,
 		})
 	}
+	// A `query packages` result is the fleet's package inventory, and this is the
+	// only place it is written. Recorded after the task is stored, so a failure
+	// here loses the inventory rather than the task.
+	cp.recordInventory(task, orgId)
+
 	if task.TaskType == "state" {
 		cp.emitEvent("state", "result", task.AgentId, orgId, map[string]interface{}{
 			"status": status, "result": task.Result, "error": task.Error,
@@ -1315,6 +1332,15 @@ func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cp.dispatched.forget(agentId)
+	// The inventory goes with the agent. Leaving it behind would keep a
+	// decommissioned host in every advisory answer, and the answer is a list of
+	// hosts to act on.
+	if cp.authDB != nil {
+		if err := queries.DeleteInventory(cp.authDB, agentId); err != nil {
+			slog.Error("forgetting the package inventory for a deregistered agent failed",
+				slog.String("agent_id", agentId), slog.Any("error", err))
+		}
+	}
 	cp.emitEvent("agent", "deregistered", agentId, orgId, nil)
 	cp.auditor().Request(r, types.AuditAgentDelete, agentId, types.AuditSuccess, nil)
 
@@ -1987,7 +2013,7 @@ func resolveFunction(function string, args map[string]interface{}) (string, map[
 		// call site on /run - a query is a read of the fleet, not a change to it).
 		kind, _ := args["query"].(string)
 		if kind == "" {
-			return "", nil, fmt.Errorf("query requires a query argument (disk, memory, load, uptime, interfaces)")
+			return "", nil, fmt.Errorf("query requires a query argument (disk, memory, load, uptime, interfaces, packages)")
 		}
 		payload := map[string]interface{}{"query": kind}
 		if path, ok := args["path"].(string); ok && path != "" {

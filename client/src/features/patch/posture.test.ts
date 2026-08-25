@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest'
 
 import type { Agent } from '@/lib/api/types'
 import {
+  cveOf,
   groupRows,
   groupableFacts,
   parseCount,
   parseFlag,
   rowState,
+  severityRank,
   sortRows,
   toCSV,
   toRow,
@@ -209,5 +211,32 @@ describe('export', () => {
   it('quotes a value that would otherwise break the row', () => {
     const csv = toCSV([toRow(agent('host,with"comma', { pending_updates: '1' }))])
     expect(csv).toContain('"host,with""comma"')
+  })
+})
+
+describe('advisory helpers', () => {
+  // A CVE number is what an operator has in hand; the advisory's own id is what
+  // the database calls it. Showing only the second means a reader searching for
+  // what they were sent finds nothing.
+  it('finds the CVE among an advisory’s aliases', () => {
+    expect(cveOf(['DSA-5678-1', 'CVE-2024-1234'])).toBe('CVE-2024-1234')
+    expect(cveOf(['GHSA-xxxx'])).toBe('')
+    expect(cveOf(undefined)).toBe('')
+  })
+
+  it('orders the severity words databases actually use', () => {
+    expect(severityRank('CRITICAL')).toBeGreaterThan(severityRank('HIGH'))
+    expect(severityRank('HIGH')).toBeGreaterThan(severityRank('MEDIUM'))
+    // Different databases spell the middle differently, and they have to rank
+    // the same or one distribution's advisories all read as unknown.
+    expect(severityRank('MODERATE')).toBe(severityRank('MEDIUM'))
+    expect(severityRank('low')).toBeGreaterThan(severityRank(''))
+  })
+
+  // A severity nobody mapped must not be styled as reassuring: unknown ranks
+  // below low, and the badge reads as neutral rather than as good news.
+  it('ranks an unrecognised severity as unknown, not as low', () => {
+    expect(severityRank('spicy')).toBe(0)
+    expect(severityRank('')).toBe(0)
   })
 })

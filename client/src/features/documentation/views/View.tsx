@@ -321,10 +321,16 @@ service "traefik" {
           never refreshes an index to answer a fact. a host whose package manager cannot classify a
           security update omits that fact rather than reporting zero, because &ldquo;none&rdquo; and
           &ldquo;nobody could tell&rdquo; are different answers and only one means the host is
-          clean. on a cloud instance it also reports <code>cloud</code>, <code>instance_id</code>,{' '}
-          <code>instance_type</code>, <code>region</code> and <code>availability_zone</code>: the
-          provider is identified from local dmi first, so a host that is not in a cloud makes no
-          network request to find that out.
+          clean. the console&rsquo;s <strong>patch</strong> page reads all three, beside the
+          installed-package inventory a <code>query packages</code> collects and whatever advisory
+          data says about it (off unless the control plane sets{' '}
+          <code>KONFIG_ADVISORIES_ENABLED=true</code>, since asking sends the fleet&rsquo;s package
+          names and versions to the advisory service). konfig reports exposure from what hosts said
+          they hold; it relays advisory data and is not a scanner. on a cloud instance it also
+          reports <code>cloud</code>, <code>instance_id</code>, <code>instance_type</code>,{' '}
+          <code>region</code> and <code>availability_zone</code>: the provider is identified from
+          local dmi first, so a host that is not in a cloud makes no network request to find that
+          out.
         </p>
         <p>
           operators add custom facts: <code>role</code>, <code>env</code>, <code>datacenter</code>:
@@ -1077,10 +1083,10 @@ konfig run --fact role=web --batch 25% converge   # in waves, not all at once`}
           the functions are <code>ping</code>, <code>command</code>, <code>package</code>,{' '}
           <code>service</code>, <code>file</code>, <code>converge</code>, and <code>query</code>{' '}
           (read-only: <code>disk</code>, <code>memory</code>, <code>load</code>, <code>uptime</code>
-          , <code>interfaces</code>): the same set a <a href="#events">reactor</a>, a{' '}
-          <a href="#orchestrations">schedule</a>, and an orchestration step call.{' '}
-          <code>--fact key=value</code> is repeatable and ANDs; a glob value uses{' '}
-          <code>matches</code>, otherwise <code>equals</code>. results stream live, and{' '}
+          , <code>interfaces</code>, <code>packages</code>): the same set a{' '}
+          <a href="#events">reactor</a>, a <a href="#orchestrations">schedule</a>, and an
+          orchestration step call. <code>--fact key=value</code> is repeatable and ANDs; a glob
+          value uses <code>matches</code>, otherwise <code>equals</code>. results stream live, and{' '}
           <code>--batch</code> (a count or a percent) paces the fan-out rather than reaching every
           matching agent at once. push and preview configuration with <code>apply</code> and{' '}
           <code>test</code>:

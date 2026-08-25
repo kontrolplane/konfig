@@ -21,6 +21,7 @@ import {
   type PatchRow,
   type PatchState,
 } from '../posture'
+import { Vulnerabilities } from '../components/Vulnerabilities'
 import { DateTooltip } from '@/components/DateTooltip'
 import { PageHeader } from '@/components/PageHeader'
 import { Stat } from '@/components/Stat'
@@ -233,6 +234,11 @@ export function View() {
           </Select>
         </div>
       )}
+
+      {/* Advisories above the host table: "what is known against us" is the
+          question somebody arrives with, and "which hosts are behind" is the one
+          they work through afterwards. */}
+      <Vulnerabilities />
 
       {isLoading && (
         <div className="space-y-3">

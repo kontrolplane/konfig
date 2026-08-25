@@ -10,6 +10,7 @@ import type {
   ConvergeSummary,
   DesiredState,
   GitSource,
+  InstalledPackage,
   Module,
   Reactor,
   Orchestration,
@@ -24,6 +25,7 @@ import type {
   Role,
   Task,
   User,
+  VulnerabilityReport,
 } from './types'
 
 export const BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:10720'
@@ -130,12 +132,27 @@ export const api = {
       }),
     // Profiles currently applying to this agent.
     profiles: (id: string) => request<Profile[]>(`/agents/${encodeURIComponent(id)}/profiles`),
+    // The packages this agent reported installed, from its last
+    // `query packages`. Empty for an agent that has never run one, which is not
+    // the same as an agent with nothing installed.
+    inventory: (id: string) =>
+      request<InstalledPackage[]>(`/agents/${encodeURIComponent(id)}/inventory`),
     remove: (id: string) =>
       request<void>(`/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
 
   tasks: {
     get: (id: string) => request<Task>(`/tasks/${encodeURIComponent(id)}`),
+  },
+
+  // What advisory data says about the packages the fleet reported holding.
+  //
+  // Always a report, never a bare list: three different things read as "no
+  // vulnerabilities" - lookup not configured, no inventory collected, and a
+  // fleet with nothing known against it - and only the last is good news.
+  vulnerabilities: {
+    list: (params: { id?: string } = {}) =>
+      request<VulnerabilityReport>(`/vulnerabilities${qs(params)}`),
   },
 
   // Fleet jobs: every fan-out, whoever or whatever triggered it. Read-only, so

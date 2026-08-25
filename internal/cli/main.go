@@ -80,6 +80,10 @@ func Run(argv []string) int {
 		err = cmdGitSource(args)
 	case "ssh-hosts":
 		err = cmdSSHHosts(args)
+	case "inventory":
+		err = cmdInventory(args)
+	case "vulnerabilities":
+		err = cmdVulnerabilities(args)
 	case "seal":
 		err = cmdSeal(args)
 	case "validate":
@@ -143,6 +147,8 @@ usage:
   konfig git-source sync                        sync the git source now
   konfig git-source rm                          remove the git source
   konfig ssh-hosts                              list the SSH inventory (declared in the config repo)
+  konfig inventory <agent>                      the packages an agent reported installed
+  konfig vulnerabilities [--id CVE-...]         advisories matching the fleet's inventory
   konfig seal [--value <secret>]                seal a secret to an ENC[...] value (stdin if no --value)
   konfig validate [-d <dir>]                    validate a config repo locally (no controlplane)
   konfig fmt [-d <dir>] [-check] [-diff]        format the config repo's HCL (no controlplane)
@@ -151,7 +157,7 @@ usage:
 
 functions (for konfig run):
   ping | command <cmd> | package <name> [absent] | service <name> [stopped] | file <path> |
-  converge | query <disk|memory|load|uptime|interfaces> [path]
+  converge | query <disk|memory|load|uptime|interfaces|packages> [path]
 
 targeting (--fact is repeatable and ANDs; --agent narrows it further):
   --fact role=web           equals, or a glob match when the value contains * ? [
@@ -505,7 +511,7 @@ func cmdRun(args []string) error {
 
 functions: ping | command <cmd> | package <name> [absent] |
            service <name> [stopped] | file <path> | converge |
-           query <disk|memory|load|uptime|interfaces> [path]
+           query <disk|memory|load|uptime|interfaces|packages> [path]
 
 query is the only read-only function: it answers a question about a host
 rather than changing it, and its results are grouped rather than listed
@@ -1730,7 +1736,7 @@ func cmdCompletion(args []string) error {
 const bashCompletion = `# konfig bash completion: source this or add to ~/.bashrc:
 #   source <(konfig completion bash)
 _konfig() {
-  local commands="agents agent tasks state agent-profiles profiles values modules agent-token enrolments run jobs events reactors orchestrations schedules apply test plan files git-source ssh-hosts seal validate fmt version completion help"
+  local commands="agents agent tasks state agent-profiles profiles values modules agent-token enrolments run jobs events reactors orchestrations schedules apply test plan files git-source ssh-hosts inventory vulnerabilities seal validate fmt version completion help"
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=( $(compgen -W "$commands" -- "${COMP_WORDS[1]}") )
   fi

@@ -58,6 +58,8 @@ func TestClientTypesMirrorTheAPI(t *testing.T) {
 		Beacon{}, Change{}, ResourceResult{}, StateReport{}, DesiredState{},
 		// People and audit.
 		User{}, TeamMember{}, Invitation{}, AuditEntry{}, Event{}, GitSource{},
+		// The package inventory and what advisory data says about it.
+		InstalledPackage{}, Vulnerability{}, VulnerabilityReport{},
 	}
 
 	for _, mirror := range mirrors {

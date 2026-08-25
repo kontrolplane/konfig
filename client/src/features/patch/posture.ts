@@ -234,3 +234,41 @@ export function toCSV(rows: PatchRow[]): string {
   }
   return lines.join('\n') + '\n'
 }
+
+// Advisory helpers. They live beside the posture arithmetic because they have the
+// same shape - small, pure, and load-bearing for what a reader concludes.
+
+/**
+ * cveOf picks the CVE number out of an advisory's aliases.
+ *
+ * A CVE number is what an operator has in hand; the advisory's own id is what the
+ * database calls it. Showing only the second means a reader searching for what
+ * they were sent finds nothing.
+ */
+export function cveOf(aliases: string[] | undefined): string {
+  return (aliases ?? []).find((alias) => alias.toUpperCase().startsWith('CVE-')) ?? ''
+}
+
+/**
+ * severityRank orders the words advisory databases use, so a table can be read
+ * worst-first without knowing every database's vocabulary.
+ *
+ * An unrecognised word ranks as unknown rather than as low: a severity nobody
+ * mapped must not be styled as reassuring.
+ */
+export function severityRank(severity: string): number {
+  switch (severity.trim().toUpperCase()) {
+    case 'CRITICAL':
+      return 4
+    case 'HIGH':
+      return 3
+    case 'MEDIUM':
+    case 'MODERATE':
+      return 2
+    case 'LOW':
+    case 'NEGLIGIBLE':
+      return 1
+    default:
+      return 0
+  }
+}

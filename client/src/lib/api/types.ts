@@ -32,6 +32,14 @@ export type {
   Task,
   TaskStatus,
 
+  // The package inventory a `query packages` collected, and what advisory data
+  // says about it. The two are separate types on purpose: the first is a fact
+  // konfig collected and can vouch for, the second is a relay of somebody
+  // else's opinion.
+  InstalledPackage,
+  Vulnerability,
+  VulnerabilityReport,
+
   // Desired state and its resources.
   Requisites,
   ResourceResult,

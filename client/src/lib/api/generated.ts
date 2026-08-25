@@ -230,6 +230,82 @@ export interface GitSource {
 }
 
 //////////
+// source: inventory.go
+
+/**
+ * InstalledPackage is one package a host holds.
+ * Ecosystem is the distribution's package set as advisory data names it
+ * ("Debian:12", "Alpine:v3.19"), because a package name means different code in
+ * two distributions and an advisory is published against one of them. It is
+ * empty on a host whose distribution konfig has no mapping for, which reads as
+ * "cannot be matched" rather than as a guess.
+ */
+export interface InstalledPackage {
+  ecosystem: string
+  package: string
+  version: string
+}
+/**
+ * Vulnerability is one advisory, with the hosts whose inventory matches it.
+ * Id is the advisory's own identifier in the database it came from (a DSA, an
+ * RHSA, an OSV id); Aliases carries the CVE numbers it is also known by, which
+ * is what somebody searching for "CVE-2024-1234" actually has in hand.
+ */
+export interface Vulnerability {
+  id: string
+  aliases?: string[]
+  summary?: string
+  severity?: string
+  /**
+   * Package and Ecosystem name what matched, and Version the installed version
+   * that matched - so the row says why this host is listed rather than only that
+   * it is.
+   */
+  ecosystem: string
+  package: string
+  version: string
+  /**
+   * Agents are the hosts holding that exact version.
+   */
+  agents: string[]
+}
+/**
+ * VulnerabilityReport is an organisation's exposure, with the honesty about its
+ * own coverage that makes it readable.
+ * Enabled and Source exist because this is the one thing in konfig that depends
+ * on an external service: a report with Enabled false is not a clean fleet, it is
+ * no answer, and a page that could not tell those apart would be the worst
+ * possible version of this feature.
+ */
+export interface VulnerabilityReport {
+  /**
+   * Enabled is whether advisory lookup is configured at all.
+   */
+  enabled: boolean
+  /**
+   * Source names where the advisory data came from, so a relayed verdict is
+   * never mistaken for konfig's own.
+   */
+  source?: string
+  /**
+   * Error is why a lookup could not be completed, when it could not.
+   */
+  error?: string
+  /**
+   * InventoriedHosts is how many agents have reported an inventory, and
+   * TotalHosts how many exist. An answer covering nine of a thousand hosts is
+   * not a statement about the fleet, and the difference has to be on the page.
+   */
+  inventoried_hosts: number /* int */
+  total_hosts: number /* int */
+  /**
+   * OldestCollected is when the stalest inventory in the answer was taken.
+   */
+  oldest_collected?: string
+  vulnerabilities: Vulnerability[]
+}
+
+//////////
 // source: invitation.go
 
 /**

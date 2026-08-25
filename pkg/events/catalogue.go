@@ -33,6 +33,11 @@ var Categories = map[string][]string{
 	"schedule":      {"fired", "failed"},
 	// Never emitted for a reactor-category trigger, which would loop.
 	"reactor": {"fired"},
+	// A host's installed-package inventory was collected. Worth an event because
+	// it is what an exposure answer's coverage is built from: a reactor can chase
+	// the hosts that have not reported one, and "the inventory is three weeks old"
+	// is otherwise invisible until somebody reads the number.
+	"inventory": {"collected"},
 }
 
 // BeaconTypes are the conditions a `beacon` resource can watch.
