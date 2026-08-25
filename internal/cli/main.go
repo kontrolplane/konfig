@@ -157,7 +157,7 @@ usage:
 
 functions (for konfig run):
   ping | command <cmd> | package <name> [absent] | service <name> [stopped] | file <path> |
-  converge | query <disk|memory|load|uptime|interfaces|packages> [path]
+  converge | reboot [required] | query <disk|memory|load|uptime|interfaces|packages> [path]
 
 targeting (--fact is repeatable and ANDs; --agent narrows it further):
   --fact role=web           equals, or a glob match when the value contains * ? [
@@ -511,7 +511,12 @@ func cmdRun(args []string) error {
 
 functions: ping | command <cmd> | package <name> [absent] |
            service <name> [stopped] | file <path> | converge |
-           query <disk|memory|load|uptime|interfaces|packages> [path]
+           reboot [required] | query <disk|memory|load|uptime|interfaces|packages> [path]
+
+reboot takes the host down and reports that it will, rather than failing the
+way 'command reboot' does when the connection drops mid-command. 'reboot
+required' restarts only a host that says it needs to, asked of the host at
+that moment rather than read off the cached reboot_required fact.
 
 query is the only read-only function: it answers a question about a host
 rather than changing it, and its results are grouped rather than listed
@@ -626,6 +631,11 @@ func functionArgs(function string, rest []string) map[string]interface{} {
 			args["path"] = rest[1]
 		}
 		return args
+	case "reboot":
+		// `reboot required` restarts only a host that says it needs one. Spelled as
+		// a bare word rather than a flag, matching `package nginx absent` and
+		// `service nginx stopped`.
+		return map[string]interface{}{"required": len(rest) > 0 && rest[0] == "required"}
 	}
 	return map[string]interface{}{}
 }

@@ -233,7 +233,7 @@ func TestFunctionsSSHCannotServeMatchNoHosts(t *testing.T) {
 		PrivateKeyPath: "/tmp/key", KnownHostsPath: "/tmp/known_hosts",
 	}, "/opt/konfig/konfig-agent")
 
-	for _, function := range []string{"reboot", "restart-the-world", ""} {
+	for _, function := range []string{"restart-the-world", "drain", ""} {
 		if hosts := runner.Matching(uuid.New(), types.Selector{}, function); hosts != nil {
 			t.Errorf("%q matched ssh hosts, but no ssh transport runs it: %v", function, hosts)
 		}

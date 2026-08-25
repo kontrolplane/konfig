@@ -128,7 +128,7 @@ func Runnable(function string) bool {
 func appliedOverSSH(function string) bool {
 
 	switch function {
-	case "package", "service", "file", "query":
+	case "package", "service", "file", "query", "reboot":
 		return true
 	default:
 		return false

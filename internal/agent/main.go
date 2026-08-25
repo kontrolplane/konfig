@@ -218,6 +218,12 @@ func executeTaskType(taskType string, payload map[string]interface{}) (string, a
 	case "service":
 		text, err := applyService(payload)
 		return text, nil, err
+	case "reboot":
+		// Its own type rather than a `shell` running `reboot`, because the
+		// connection dies mid-command and a failed task cannot be told apart from a
+		// reboot that worked. See reboot.go.
+		text, err := applyReboot(payload)
+		return text, nil, err
 	case "state":
 		report, err := applyState(payload)
 		return report.Text, &report, err

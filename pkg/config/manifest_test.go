@@ -106,6 +106,10 @@ orchestration "rolling-deploy" {
     function = "converge"
     batch    = "25%"
     require  = ["migrate"]
+    wait {
+      for     = "converged"
+      timeout = "10m"
+    }
   }
 }
 
@@ -159,6 +163,17 @@ ssh_host "appliance" {
 	}
 	if len(steps[0].Selector.Requirements) != 1 || steps[0].Selector.Requirements[0].Value != "database" {
 		t.Errorf("unexpected step selector: %+v", steps[0].Selector)
+	}
+
+	// The health gate. A step with no wait block must have no gate at all rather
+	// than an empty one, because an empty gate is a wait with no definition of
+	// healthy: it can only pass instantly or hang.
+	if _, gated := steps[0].Gate(); gated {
+		t.Errorf("a step with no wait block came back gated: %+v", steps[0].Wait)
+	}
+	gate, gated := steps[1].Gate()
+	if !gated || gate.For != "converged" || gate.Timeout != "10m" {
+		t.Errorf("unexpected health gate: %+v (gated=%v)", gate, gated)
 	}
 
 	if len(manifest.Schedules) != 2 {
@@ -233,6 +248,51 @@ orchestration "o" {
   step "s" {
     function = "converge"
     require  = ["missing"]
+  }
+}
+`,
+		"step waiting for something konfig cannot observe": `
+orchestration "o" {
+  step "s" {
+    function = "reboot"
+    wait {
+      for = "healthy"
+    }
+  }
+}
+`,
+		"step with an unreadable wait timeout": `
+orchestration "o" {
+  step "s" {
+    function = "reboot"
+    wait {
+      for     = "online"
+      timeout = "soon"
+    }
+  }
+}
+`,
+		"step with a wait timeout that would fail at once": `
+orchestration "o" {
+  step "s" {
+    function = "reboot"
+    wait {
+      for     = "online"
+      timeout = "0s"
+    }
+  }
+}
+`,
+		"step with two health gates": `
+orchestration "o" {
+  step "s" {
+    function = "reboot"
+    wait {
+      for = "online"
+    }
+    wait {
+      for = "converged"
+    }
   }
 }
 `,

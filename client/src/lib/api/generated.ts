@@ -443,12 +443,59 @@ export interface Include {
 export interface Step {
   name: string
   selector: Selector
-  function: string // ping|command|package|service|file|converge
+  function: string // ping|command|package|service|file|converge|reboot
   args?: { [key: string]: any }
   batch?: string // e.g. "25%" or "5"
   require?: string[] // step names that must succeed first
   continue_on_failure?: boolean
+  /**
+   * Wait is the health gate: after each wave, the engine waits for the hosts it
+   * just touched to be healthy again before taking the next one.
+   */
+  wait?: Wait
 }
+/**
+ * Wait is a step's health gate.
+ * It is the piece that makes coordinated patching possible, and the piece a
+ * per-host patch tool structurally cannot have. `batch = "25%"` already stops a
+ * fleet from taking an action all at once, but a batch that returns is not a
+ * batch that is *healthy*: a wave of hosts that took a reboot has answered its
+ * task and then gone away, and dispatching the next wave on the strength of that
+ * answer is how every replica of a service ends up down in the same minute. The
+ * gate holds the run until the wave is back and converging, so the availability
+ * promise is about the service rather than about the dispatch.
+ * A timeout is a failure of the step, not a shrug: hosts that never came back are
+ * exactly what an operator has to know about before the run continues.
+ */
+export interface Wait {
+  /**
+   * For is what counts as healthy:
+   *   online     - the agent is connected again and has been heard from since
+   *                the wave ran. A host that never went down passes at once.
+   *   converged  - online, and its most recent converge since the wave finished
+   *                completed without a failed resource. This is "green", and it
+   *                is what a patched host has to reach before the next batch of
+   *                its peers is touched.
+   */
+  for: string
+  /**
+   * Timeout bounds the wait, as a duration ("15m"). Empty takes the engine's
+   * default; a wave that does not come back inside it fails the step.
+   */
+  timeout?: string
+}
+/**
+ * What a gate can wait for. Two, and deliberately only two: a longer list of
+ * health notions would each need a definition of "green" that konfig can
+ * actually observe, and konfig observes exactly these.
+ */
+export const WaitForOnline = 'online'
+/**
+ * What a gate can wait for. Two, and deliberately only two: a longer list of
+ * health notions would each need a definition of "green" that konfig can
+ * actually observe, and konfig observes exactly these.
+ */
+export const WaitForConverged = 'converged'
 /**
  * Orchestration is an org-scoped, ordered document of steps: a multi-agent
  * workflow ("migrate the db, then rolling-restart the web tier").

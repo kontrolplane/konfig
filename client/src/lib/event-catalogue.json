@@ -11,5 +11,5 @@
     "schedule": ["fired", "failed"],
     "state": ["result"]
   },
-  "functions": ["ping", "command", "package", "service", "file", "converge", "query"]
+  "functions": ["ping", "command", "package", "service", "file", "converge", "query", "reboot"]
 }

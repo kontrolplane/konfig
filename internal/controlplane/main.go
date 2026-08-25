@@ -2050,6 +2050,14 @@ func resolveFunction(function string, args map[string]interface{}) (string, map[
 		}
 		return "file_read", map[string]interface{}{"path": path}, nil
 
+	case "reboot":
+		// `required = true` reboots only a host that says it needs to, asked of the
+		// host at that moment rather than read off the `reboot_required` fact, which
+		// is on an hour-long cache - the wrong freshness for a decision taken
+		// seconds after an upgrade. See internal/agent/reboot.go.
+		required, _ := args["required"].(bool)
+		return "reboot", map[string]interface{}{"required": required}, nil
+
 	default:
 		return "", nil, fmt.Errorf("unknown function %q", function)
 	}
@@ -2248,7 +2256,7 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// Rolling fan-out: dispatch a wave, wait for it to return, then the next.
 		// Runs in the background so the request returns the job immediately.
-		go cp.runBatched(job.Id, online, batchSize, dispatch)
+		go cp.runBatched(job.Id, online, batchSize, dispatch, nil)
 	}
 
 	handlers.JSON(w, http.StatusOK, map[string]interface{}{
@@ -2306,7 +2314,13 @@ func parseBatch(spec string, total int) (int, error) {
 
 // runBatched dispatches agents in waves of the given size, waiting for each
 // wave's tasks to return (or time out) before starting the next.
-func (cp *Controlplane) runBatched(jobId string, agents []*types.Agent, size int, dispatch func(*types.Agent) (string, error)) {
+// gate is what an orchestration step's health gate looks like from here: given a
+// wave and the moment its work finished, report whether it may proceed. Nil for
+// `/run` and for a schedule, which pace a fan-out but make no promise about the
+// service behind it.
+type gate func(wave []*types.Agent, since time.Time) error
+
+func (cp *Controlplane) runBatched(jobId string, agents []*types.Agent, size int, dispatch func(*types.Agent) (string, error), passes gate) error {
 
 	// Deferred, so the early return on cancellation clears it too: otherwise a
 	// cancelled id stays in the map for the life of the process, which is a slow
@@ -2324,7 +2338,7 @@ func (cp *Controlplane) runBatched(jobId string, agents []*types.Agent, size int
 		if cp.jobCancelled(jobId) {
 			slog.Info("batch job cancelled between waves",
 				slog.String("job_id", jobId), slog.Int("dispatched", start), slog.Int("targets", len(agents)))
-			return
+			return nil
 		}
 
 		end := start + size
@@ -2332,8 +2346,10 @@ func (cp *Controlplane) runBatched(jobId string, agents []*types.Agent, size int
 			end = len(agents)
 		}
 
+		wave := agents[start:end]
+
 		taskIds := []string{}
-		for _, agent := range agents[start:end] {
+		for _, agent := range wave {
 			id, err := dispatch(agent)
 			if err != nil {
 				slog.Error("batch job dispatch to agent failed", slog.String("job_id", jobId), slog.String("agent_id", agent.Id), slog.Any("error", err))
@@ -2343,7 +2359,25 @@ func (cp *Controlplane) runBatched(jobId string, agents []*types.Agent, size int
 		}
 
 		cp.waitForTasks(taskIds, batchWaveTimeout)
+
+		// The gate goes here, between the wave returning and the next one being
+		// dispatched, because that is the only place it means anything: a wave that
+		// returned is not a wave that is healthy, and the whole point is to not
+		// touch the next slice of a service until this one is back. `since` is now
+		// rather than when the wave started, so a host that has answered its task
+		// and is about to go down cannot satisfy the gate on the heartbeat it sent
+		// a moment ago.
+		if passes == nil {
+			continue
+		}
+		if err := passes(wave, time.Now()); err != nil {
+			slog.Error("a wave did not come back; stopping the rollout",
+				slog.String("job_id", jobId), slog.Int("dispatched", end), slog.Int("targets", len(agents)), slog.Any("error", err))
+			return err
+		}
 	}
+
+	return nil
 }
 
 // Cancelling a batched run.
@@ -2436,7 +2470,7 @@ func (cp *Controlplane) rerunJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		go cp.runBatched(rerun.Id, online, batchSize, dispatch)
+		go cp.runBatched(rerun.Id, online, batchSize, dispatch, nil)
 	}
 
 	handlers.JSON(w, http.StatusAccepted, map[string]interface{}{

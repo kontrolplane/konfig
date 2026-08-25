@@ -137,7 +137,7 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 				}
 			}
 		} else {
-			go cp.runBatched(job.Id, online, batchSize, dispatch)
+			go cp.runBatched(job.Id, online, batchSize, dispatch, nil)
 		}
 	}
 }

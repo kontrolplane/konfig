@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/kontrolplane/konfig/pkg/cron"
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -125,6 +126,14 @@ type hclStep struct {
 	Require           []string          `hcl:"require,optional"`
 	ContinueOnFailure bool              `hcl:"continue_on_failure,optional"`
 	Requirements      []hclRequirement  `hcl:"requirement,block"`
+	// The health gate. A block rather than two attributes so an absent gate is
+	// absent rather than a pair of empty strings that has to be interpreted.
+	Wait []hclWait `hcl:"wait,block"`
+}
+
+type hclWait struct {
+	For     string `hcl:"for"`
+	Timeout string `hcl:"timeout,optional"`
 }
 
 type hclManifestSchedule struct {
@@ -254,6 +263,10 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 					return Manifest{}, true, fmt.Errorf("orchestration %q: step %q requires unknown step %q", o.Name, s.Name, required)
 				}
 			}
+			gate, err := toWait(o.Name, s)
+			if err != nil {
+				return Manifest{}, true, err
+			}
 			steps = append(steps, types.Step{
 				Name:              s.Name,
 				Selector:          toSelector(s.Requirements),
@@ -262,6 +275,7 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 				Batch:             s.Batch,
 				Require:           emptyToNil(s.Require),
 				ContinueOnFailure: s.ContinueOnFailure,
+				Wait:              gate,
 			})
 		}
 		manifest.Orchestrations = append(manifest.Orchestrations, types.Orchestration{Name: o.Name, Steps: steps})
@@ -571,4 +585,46 @@ func emptyToNil(list []string) []string {
 		return nil
 	}
 	return list
+}
+
+// toWait converts a step's health gate, refusing anything the engine could not
+// honour.
+//
+// Validated here rather than at run time on purpose: a gate spelled wrong is the
+// worst possible thing to discover during a patch window, and a run that
+// silently ignored an unrecognised `for` would take the next wave of a service
+// down while the manifest claims it waits. The same argument the reactor event
+// catalogue makes about a pattern nothing can match.
+func toWait(orchestration string, step hclStep) (*types.Wait, error) {
+
+	if len(step.Wait) == 0 {
+		return nil, nil
+	}
+	if len(step.Wait) > 1 {
+		return nil, fmt.Errorf("orchestration %q: step %q declares %d wait blocks; a step has one health gate",
+			orchestration, step.Name, len(step.Wait))
+	}
+
+	gate := step.Wait[0]
+
+	switch gate.For {
+	case types.WaitForOnline, types.WaitForConverged:
+	default:
+		return nil, fmt.Errorf("orchestration %q: step %q waits for %q (want %s or %s)",
+			orchestration, step.Name, gate.For, types.WaitForOnline, types.WaitForConverged)
+	}
+
+	if gate.Timeout != "" {
+		duration, err := time.ParseDuration(gate.Timeout)
+		if err != nil {
+			return nil, fmt.Errorf("orchestration %q: step %q has an unreadable wait timeout %q: %w",
+				orchestration, step.Name, gate.Timeout, err)
+		}
+		if duration <= 0 {
+			return nil, fmt.Errorf("orchestration %q: step %q has a wait timeout of %s, which would fail the gate immediately",
+				orchestration, step.Name, gate.Timeout)
+		}
+	}
+
+	return &types.Wait{For: gate.For, Timeout: gate.Timeout}, nil
 }

@@ -269,6 +269,18 @@ func (cp *Controlplane) executeStep(organisationId uuid.UUID, orchestration stri
 		return false, "", 0, 0
 	}
 
+	// The health gate, when the step declares one: after each wave, hold the
+	// rollout until the hosts it just touched are back. Nil otherwise, which is
+	// what every step did before this existed.
+	var passes gate
+	if wait, gated := step.Gate(); gated {
+		passes = func(wave []*types.Agent, since time.Time) error {
+			return cp.awaitWaveHealthy(job.Id, wave, wait, since)
+		}
+	}
+
+	gateFailed := error(nil)
+
 	if batchSize == 0 {
 		ids := make([]string, 0, len(online))
 		for _, agent := range online {
@@ -280,9 +292,19 @@ func (cp *Controlplane) executeStep(organisationId uuid.UUID, orchestration stri
 			ids = append(ids, id)
 		}
 		cp.waitForTasks(ids, orchestrationStepTimeout)
+
+		// An unbatched step is one wave, so its gate runs once, after it. A step
+		// that reboots the whole tier at once is a choice an author made; the gate
+		// still has to hold the *run* until the tier is back, or the next step is
+		// dispatched at a fleet that is not there.
+		if passes != nil {
+			gateFailed = passes(online, time.Now())
+		}
 	} else {
-		// runBatched blocks per wave, which is exactly the pacing a step wants.
-		cp.runBatched(job.Id, online, batchSize, dispatch)
+		// runBatched blocks per wave, which is exactly the pacing a step wants, and
+		// it is where the gate belongs: between one wave coming back and the next
+		// going out.
+		gateFailed = cp.runBatched(job.Id, online, batchSize, dispatch, passes)
 	}
 
 	report, err := cp.buildJobReport(job)
@@ -297,6 +319,16 @@ func (cp *Controlplane) executeStep(organisationId uuid.UUID, orchestration stri
 		if agent.Status == types.TaskStatusFailed {
 			succeeded = false
 		}
+	}
+
+	// A gate that did not pass fails the step whatever the tasks said, and that is
+	// the point: every task in a reboot wave "succeeded" - the hosts acknowledged
+	// the reboot and went down. The step's verdict has to be about the service, not
+	// about the dispatch, or the run marches on over a tier that never came back.
+	if gateFailed != nil {
+		slog.Error("orchestration step failed its health gate",
+			slog.String("step", step.Name), slog.Any("error", gateFailed))
+		succeeded = false
 	}
 
 	return succeeded, job.Id, report.Returned, report.Total

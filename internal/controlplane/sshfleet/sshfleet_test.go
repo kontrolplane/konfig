@@ -17,10 +17,10 @@ func TestRunnable(t *testing.T) {
 
 	runnable := map[string]bool{
 		"ping": true, "command": true, "converge": true,
-		"package": true, "service": true, "file": true, "query": true,
+		"package": true, "service": true, "file": true, "query": true, "reboot": true,
 		// Not a function konfig has, and the empty string is what an unset one
 		// arrives as: neither may quietly match hosts.
-		"reboot": false, "": false,
+		"restart-the-world": false, "": false,
 	}
 
 	for function, want := range runnable {
@@ -37,7 +37,7 @@ func TestMatchingWhatNeedsTheApplier(t *testing.T) {
 
 	runner := New(nil, nil, nil, sshexec.Config{}, "")
 
-	for _, function := range []string{"converge", "package", "service", "file", "query"} {
+	for _, function := range []string{"converge", "package", "service", "file", "query", "reboot"} {
 		if hosts := runner.Matching(uuid.New(), types.Selector{}, function); hosts != nil {
 			t.Errorf("%q matched ssh hosts with no applier binary configured: %v", function, hosts)
 		}

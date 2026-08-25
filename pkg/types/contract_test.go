@@ -47,7 +47,7 @@ func TestClientTypesMirrorTheAPI(t *testing.T) {
 		BlockInFile{}, PkgRepo{}, SystemdUnit{},
 		Requirement{}, Selector{}, Include{}, Profile{}, Value{}, Module{},
 		ModuleParameter{},
-		Step{}, Orchestration{}, StepResult{}, OrchestrationRun{},
+		Step{}, Wait{}, Orchestration{}, StepResult{}, OrchestrationRun{},
 		Schedule{}, ScheduleTarget{}, Reactor{},
 		Task{}, Agent{}, Job{},
 		// The state response itself, and the one resource kind that only appears

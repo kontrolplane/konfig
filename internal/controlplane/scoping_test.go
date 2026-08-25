@@ -404,7 +404,7 @@ func TestCancelStopsTheNextWave(t *testing.T) {
 		return "", errors.New("no bus in this test")
 	}
 
-	cp.runBatched(jobId, agents, 2, dispatch)
+	cp.runBatched(jobId, agents, 2, dispatch, nil)
 
 	// The wave in flight completes - konfig cannot recall work already sent -
 	// but nothing after it is dispatched.
@@ -434,7 +434,7 @@ func TestUncancelledRunsDispatchEveryWave(t *testing.T) {
 	cp.runBatched("job", agents, 2, func(*types.Agent) (string, error) {
 		atomic.AddInt32(&dispatched, 1)
 		return "", errors.New("no bus in this test")
-	})
+	}, nil)
 
 	if got := atomic.LoadInt32(&dispatched); got != 6 {
 		t.Errorf("dispatched %d of 6 agents", got)

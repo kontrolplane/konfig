@@ -46,7 +46,7 @@ var BeaconTypes = []string{"file", "service", "disk"}
 // Functions are the fleet execution functions, which is also the set a reactor's
 // `run` action and an orchestration step can name. `query` is the only read-only
 // one: it answers a question about a host rather than changing it.
-var Functions = []string{"ping", "command", "package", "service", "file", "converge", "query"}
+var Functions = []string{"ping", "command", "package", "service", "file", "converge", "query", "reboot"}
 
 // KnownCategory reports whether the category is one konfig emits.
 func KnownCategory(category string) bool {

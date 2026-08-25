@@ -121,6 +121,21 @@ func runOneShotTask(args []string) int {
 		return 1
 	}
 
+	// Anything the task registered to happen after its result was reported has to
+	// happen before this process exits, or it never happens at all. `reboot` is the
+	// case: it answers first and goes down second, and in one-shot mode - which is
+	// how an ssh_host is reached - the answer *is* the exit. Without this, every
+	// agentless reboot reported "rebooting" and every host stayed up.
+	// Anything a deferred action reported goes to stderr, which is the only place
+	// left: the result has already been written, and it had to be, because over ssh
+	// a reboot that worked is a dropped connection and the message has to have
+	// arrived before the floor goes. See the note in reboot.go about what `reboot`
+	// reports and what it does not.
+	for _, err := range deferredActions.wait() {
+		fmt.Fprintln(os.Stderr, "a deferred action failed:", err)
+		taskErr = err
+	}
+
 	if taskErr != nil {
 		return 1
 	}
