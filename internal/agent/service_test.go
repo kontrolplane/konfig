@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -149,5 +150,88 @@ func TestPastTense(t *testing.T) {
 		if got := pastTense(actions); got != want {
 			t.Errorf("pastTense(%v) = %q, want %q", actions, got, want)
 		}
+	}
+}
+
+// TestEnablementDecision is the rule both kinds now go through, and the note is
+// why it exists. A `static` unit counts as enabled - it has no [Install] section
+// and is available whenever something pulls it in - so `enabled = true` against
+// one was reported as satisfied and said nothing, and an operator read
+// "unchanged" as "konfig is enforcing this". Nothing on the host is.
+func TestEnablementDecision(t *testing.T) {
+
+	cases := []struct {
+		name       string
+		want       bool
+		declared   bool
+		state      serviceEnablement
+		wantAction string
+		wantNote   bool
+		wantError  bool
+	}{
+		{
+			name: "a disabled unit is enabled", want: true, declared: true,
+			state: classifySystemdEnablement("disabled"), wantAction: "enable",
+		},
+		{
+			name: "an enabled unit is disabled", want: false, declared: true,
+			state: classifySystemdEnablement("enabled"), wantAction: "disable",
+		},
+		{
+			name: "an enabled unit asked to be enabled is silent", want: true, declared: true,
+			state: classifySystemdEnablement("enabled"),
+		},
+		{
+			// The item's case: satisfied, but not by konfig, and it has to say so.
+			name: "a static unit asked to be enabled is noted", want: true, declared: true,
+			state: classifySystemdEnablement("static"), wantNote: true,
+		},
+		{
+			// A masked unit is not enabled, and `enabled = false` is satisfied by
+			// something konfig did not do, which is the same shape.
+			name: "a masked unit asked to be disabled is noted", want: false, declared: true,
+			state: classifySystemdEnablement("masked"), wantNote: true,
+		},
+		{
+			name: "a static unit asked to be disabled cannot be honoured", want: false, declared: true,
+			state: classifySystemdEnablement("static"), wantError: true,
+		},
+		{
+			name: "a masked unit asked to be enabled cannot be honoured", want: true, declared: true,
+			state: classifySystemdEnablement("masked"), wantError: true,
+		},
+		{
+			// Nothing was declared, so there is nothing to enforce and nothing to
+			// report: an implication of `ensure` must not fail or narrate.
+			name: "an undeclared enablement on a static unit is silent", want: true, declared: false,
+			state: classifySystemdEnablement("static"),
+		},
+		{
+			name: "an unreadable state with a declaration is an error", want: true, declared: true,
+			state: classifySystemdEnablement("something-new"), wantError: true,
+		},
+		{
+			name: "an unreadable state with no declaration is silent", want: true, declared: false,
+			state: classifySystemdEnablement("something-new"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			action, note, err := enablementDecision("service", "myapp", tc.want, tc.declared, tc.state)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("err = %v, wantError = %v", err, tc.wantError)
+			}
+			if action != tc.wantAction {
+				t.Errorf("action = %q, want %q", action, tc.wantAction)
+			}
+			if (note != "") != tc.wantNote {
+				t.Errorf("note = %q, wantNote = %v", note, tc.wantNote)
+			}
+			// A note that does not name the reason is no better than silence.
+			if tc.wantNote && !strings.Contains(note, tc.state.reason) {
+				t.Errorf("note %q does not carry the reason %q", note, tc.state.reason)
+			}
+		})
 	}
 }

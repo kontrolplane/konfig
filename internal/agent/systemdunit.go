@@ -78,7 +78,7 @@ func applySystemdUnitResource(unit types.SystemdUnit, test bool) (bool, string, 
 		actions = append(actions, "reloaded")
 	}
 
-	enablementChanged, enablementAction, err := convergeUnitEnablement(unit, name, test)
+	enablementChanged, enablementAction, note, err := convergeUnitEnablement(unit, name, unitEnablement(name), test)
 	if err != nil {
 		return fileChanged, "", err
 	}
@@ -99,9 +99,10 @@ func applySystemdUnitResource(unit types.SystemdUnit, test bool) (bool, string, 
 
 	changed := fileChanged || enablementChanged || stateChanged
 	if !changed {
-		return false, "", nil
+		// Nothing to do, but possibly something to say.
+		return false, note, nil
 	}
-	return true, unitMessage(actions, test), nil
+	return true, withNote(unitMessage(actions, test), note), nil
 }
 
 // removeSystemdUnit stops and disables the unit before deleting its file, in that
@@ -122,7 +123,10 @@ func removeSystemdUnit(unit types.SystemdUnit, name string, test bool) (bool, st
 		}
 	}
 
-	if unitEnabled(name) {
+	// Only what can actually be disabled: `systemctl disable` against a static
+	// unit does nothing, and reporting it as a change would be a converge that
+	// claims to have removed an enablement symlink that never existed.
+	if state := unitEnablement(name); state.enabled && state.changeable {
 		changed = true
 		actions = append(actions, "disabled")
 		if !test {
@@ -158,29 +162,34 @@ func removeSystemdUnit(unit types.SystemdUnit, name string, test bool) (bool, st
 // the document did not declare it: an unset `enabled` on a `.timer` paired with
 // a oneshot `.service` is what leaves the service enabled by nothing and started
 // by the timer.
-func convergeUnitEnablement(unit types.SystemdUnit, name string, test bool) (bool, string, error) {
+//
+// It returns a note alongside the action: a declaration this host cannot enforce
+// - `enabled = true` on a `static` unit - is a no-op that has to say so, or an
+// operator reads "unchanged" as "konfig is enforcing this" when nothing is. See
+// enablementDecision.
+// The host's reported enablement is passed in rather than read here, so the
+// decision - the part that has to be right - is testable without a systemd to run
+// against, and the exec stays at the one call site that has a real unit name.
+func convergeUnitEnablement(unit types.SystemdUnit, name string, state serviceEnablement, test bool) (bool, string, string, error) {
 
-	if unit.Enabled == nil {
-		return false, "", nil
+	want := unit.Enabled != nil && *unit.Enabled
+
+	action, note, err := enablementDecision("systemd_unit", unit.Name, want, unit.Enabled != nil, state)
+	if err != nil || action == "" {
+		return false, "", note, err
 	}
 
-	want := *unit.Enabled
-	if unitEnabled(name) == want {
-		return false, "", nil
-	}
-
-	verb := "enable"
 	past := "enabled"
-	if !want {
-		verb, past = "disable", "disabled"
+	if action == "disable" {
+		past = "disabled"
 	}
 	if test {
-		return true, past, nil
+		return true, past, note, nil
 	}
-	if err := runCommand("systemctl", verb, name); err != nil {
-		return false, "", err
+	if err := runCommand("systemctl", action, name); err != nil {
+		return false, "", note, err
 	}
-	return true, past, nil
+	return true, past, note, nil
 }
 
 // convergeUnitState converges whether the unit runs right now.
@@ -235,36 +244,18 @@ func unitActive(name string) bool {
 	return probeSucceeds("systemctl", "is-active", "--quiet", name)
 }
 
-// unitEnabled reports whether the unit starts at boot.
+// unitEnablement reads what the host says about a unit's boot persistence.
 //
 // The exit code alone is not enough: `is-enabled` exits non-zero for `static`
 // and `indirect` too, which are units that have no enablement to converge rather
-// than units that are off. Treating those as disabled would have konfig run
-// `systemctl enable` against them on every converge, fail, and report a change
-// that never happened - the same trap the `service` resource's enablement
-// classification exists to avoid.
-func unitEnabled(name string) bool {
+// than units that are off. This used to be its own reduce-it-to-a-bool copy of
+// the classification the `service` resource already had, which is how the two
+// kinds came to disagree about a masked unit and how a `static` one could be
+// reported as satisfied with nothing said. One classification, two kinds.
+func unitEnablement(name string) serviceEnablement {
 
 	output, _ := probeCombined("systemctl", "is-enabled", name)
-	return unitEnablementWord(strings.TrimSpace(string(output)))
-}
-
-// unitEnablementWord classifies what `systemctl is-enabled` printed. Split out
-// from the probe so the classification - the part that is easy to get wrong and
-// impossible to see going wrong - is testable without a systemd to run against.
-func unitEnablementWord(word string) bool {
-
-	switch word {
-	// Genuinely enabled, or enabled by something other than a symlink konfig
-	// could add: `static` has no [Install] section, `indirect` is enabled through
-	// another unit, `generated`/`transient` are systemd's own. All of them are
-	// satisfied rather than off, because running `systemctl enable` against them
-	// fails and would report a change on every converge.
-	case "enabled", "enabled-runtime", "static", "indirect", "alias", "generated", "transient":
-		return true
-	default:
-		return false
-	}
+	return classifySystemdEnablement(strings.TrimSpace(string(output)))
 }
 
 // unitMessage renders what happened, in the order it happened.

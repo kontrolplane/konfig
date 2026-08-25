@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -58,32 +59,72 @@ func TestDaemonReloadDefaultsToOn(t *testing.T) {
 	}
 }
 
-// `systemctl is-enabled` exits non-zero for static and indirect units as well as
-// disabled ones, so reading the exit code alone would have konfig run `systemctl
-// enable` against a static unit on every converge, fail, and report a change that
-// never happened. The word is what carries the meaning.
-func TestStaticAndIndirectUnitsAreNotTreatedAsDisabled(t *testing.T) {
+// `systemd_unit` used to reduce `systemctl is-enabled` to a bool of its own,
+// beside the three-state classification the `service` resource already had. The
+// two disagreed - a masked unit, a generated one - and the bool could not express
+// "there is no enablement here to converge", which is how a declaration this host
+// cannot enforce came to be reported as satisfied with nothing said.
+func TestAStaticUnitSaysTheDeclarationIsInert(t *testing.T) {
 
-	// unitEnabled reads a real systemctl, so the classification it depends on is
-	// exercised through the same word list here rather than by faking a process.
-	enabled := map[string]bool{
-		"enabled":         true,
-		"enabled-runtime": true,
-		"static":          true,
-		"indirect":        true,
-		"alias":           true,
-		"generated":       true,
-		"transient":       true,
-		"disabled":        false,
-		"masked":          false,
-		"":                false,
-		"not-found":       false,
+	on, off := true, false
+	static := classifySystemdEnablement("static")
+
+	// The case the whole item is about: asking for what the host already is, by
+	// something other than konfig. Nothing to do, and it has to say so.
+	changed, action, note, err := convergeUnitEnablement(
+		types.SystemdUnit{Name: "myapp", Enabled: &on}, "myapp.service", static, true)
+	if err != nil || changed || action != "" {
+		t.Fatalf("changed=%v action=%q err=%v, want a silent no-op", changed, action, err)
+	}
+	if note == "" || !strings.Contains(note, "[Install]") {
+		t.Errorf("note = %q, want it to name why nothing enforces this", note)
 	}
 
-	for word, want := range enabled {
-		if got := unitEnablementWord(word); got != want {
-			t.Errorf("is-enabled %q classified as %v, want %v", word, got, want)
-		}
+	// The other side of the same unit cannot be honoured at all, which is an
+	// error rather than a note: konfig cannot disable a static unit.
+	if _, _, _, err := convergeUnitEnablement(
+		types.SystemdUnit{Name: "myapp", Enabled: &off}, "myapp.service", static, true); err == nil {
+		t.Error("enabled = false on a static unit was accepted")
+	}
+
+	// And an undeclared enablement gets neither: nothing was asked, so there is
+	// nothing to report. This is what keeps a `.timer` paired with a oneshot
+	// `.service` quiet.
+	_, _, note, err = convergeUnitEnablement(types.SystemdUnit{Name: "myapp"}, "myapp.service", static, true)
+	if err != nil || note != "" {
+		t.Errorf("an undeclared enablement produced note=%q err=%v", note, err)
+	}
+}
+
+// A declaration konfig *can* honour still converges, which is the half the note
+// must not have broken.
+func TestADisabledUnitIsStillEnabled(t *testing.T) {
+
+	on := true
+
+	changed, action, note, err := convergeUnitEnablement(
+		types.SystemdUnit{Name: "myapp", Enabled: &on}, "myapp.service",
+		classifySystemdEnablement("disabled"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || action != "enabled" || note != "" {
+		t.Errorf("changed=%v action=%q note=%q, want a plain enable", changed, action, note)
+	}
+}
+
+// A resource that both did something and could not enforce something else has to
+// report both, not only the half that moved.
+func TestANoteRidesAlongsideWhatChanged(t *testing.T) {
+
+	if got := withNote("written, reloaded", "enabled = true is not enforced here: because"); got != "written, reloaded; enabled = true is not enforced here: because" {
+		t.Errorf("message = %q", got)
+	}
+	if got := withNote("", "a note"); got != "a note" {
+		t.Errorf("a note with nothing beside it = %q", got)
+	}
+	if got := withNote("written", ""); got != "written" {
+		t.Errorf("a message with no note = %q", got)
 	}
 }
 

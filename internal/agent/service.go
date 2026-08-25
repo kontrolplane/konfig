@@ -67,7 +67,7 @@ func applyServiceResource(service types.Service, test bool) (bool, string, error
 		actions = append(actions, "stop")
 	}
 
-	enableAction, err := manager.enablementAction(service)
+	enableAction, note, err := manager.enablementAction(service)
 	if err != nil {
 		return false, "", err
 	}
@@ -76,10 +76,12 @@ func applyServiceResource(service types.Service, test bool) (bool, string, error
 	}
 
 	if len(actions) == 0 {
-		return false, "", nil
+		// Nothing to do, but possibly something to say: a declaration this host
+		// cannot enforce is reported as the no-op it is, with the reason.
+		return false, note, nil
 	}
 	if test {
-		return true, "would " + strings.Join(actions, " and "), nil
+		return true, withNote("would "+strings.Join(actions, " and "), note), nil
 	}
 
 	for _, action := range actions {
@@ -100,7 +102,22 @@ func applyServiceResource(service types.Service, test bool) (bool, string, error
 
 	// The past tense of what was done: "started", "started and enabled", or
 	// "disabled" on its own when the service was already in the right run state.
-	return true, pastTense(actions), nil
+	return true, withNote(pastTense(actions), note), nil
+}
+
+// withNote appends an inert-declaration note to what a converge did, so a
+// resource that both changed something and could not enforce something else
+// reports both rather than only the half that moved.
+func withNote(message, note string) string {
+
+	switch {
+	case note == "":
+		return message
+	case message == "":
+		return note
+	default:
+		return message + "; " + note
+	}
 }
 
 // pastTense renders the actions a converge took as the words a report uses.
@@ -345,37 +362,61 @@ func openrcEnabled(output, name string) bool {
 
 // enablementAction returns the action needed to bring boot persistence in line
 // with the declaration: "enable", "disable", or "" when nothing is needed.
+func (m serviceManager) enablementAction(service types.Service) (string, string, error) {
+
+	want, declared := service.BootPersistent()
+	return enablementDecision("service", service.Name, want, declared, m.enablement(service.Name))
+}
+
+// enablementDecision resolves a declared boot persistence against what the host
+// reports: the action to take, a note when the declaration is inert here, or an
+// error when it cannot be honoured at all.
+//
+// The note is the whole point of it existing. A `static` or `indirect` unit
+// counts as enabled - it has no [Install] section and is available whenever
+// something pulls it in - so a declaration asking for exactly that was reported
+// as satisfied and said nothing, and an operator read "unchanged" as "konfig is
+// enforcing this". It is not: nothing on this host is, and if the unit's vendor
+// changes its mind in the next release konfig will not notice. Right verdict,
+// wrong words, so the words are now there.
+//
+// It stays an `unchanged` verdict rather than becoming a fifth one. The four
+// verdicts are exhaustive and add up to the resources in a run, which is the
+// invariant that makes a summary checkable against the lines under it, and this
+// is the same shape as a satisfied guard: a resource that did nothing, and why.
 //
 // An explicit `enabled` is a request, so a host that cannot honour it is an
 // error. An unset one is only an implication of `ensure` (see
 // types.Service.BootPersistent), so the same host is left alone rather than
-// failing a resource over something the declaration never asked for.
-func (m serviceManager) enablementAction(service types.Service) (string, error) {
-
-	want, declared := service.BootPersistent()
-	state := m.enablement(service.Name)
+// failing a resource over something the declaration never asked for - and it gets
+// no note either, since nothing was asked.
+func enablementDecision(kind, name string, want, declared bool, state serviceEnablement) (string, string, error) {
 
 	switch {
 	case !state.known:
 		if declared {
-			return "", fmt.Errorf("service resource %q declares enabled = %v, but boot persistence cannot be read on this host: %s", service.Name, want, state.reason)
+			return "", "", fmt.Errorf("%s resource %q declares enabled = %v, but boot persistence cannot be read on this host: %s", kind, name, want, state.reason)
 		}
-		return "", nil
-
-	case state.enabled == want:
-		return "", nil
+		return "", "", nil
 
 	case !state.changeable:
-		if declared {
-			return "", fmt.Errorf("service resource %q cannot be %s: %s", service.Name, enabledWord(want), state.reason)
+		if !declared {
+			return "", "", nil
 		}
-		return "", nil
+		if state.enabled != want {
+			return "", "", fmt.Errorf("%s resource %q cannot be %s: %s", kind, name, enabledWord(want), state.reason)
+		}
+		// Asked for what the host already is, by something other than konfig.
+		return "", fmt.Sprintf("enabled = %v is not enforced here: %s", want, state.reason), nil
+
+	case state.enabled == want:
+		return "", "", nil
 
 	case want:
-		return "enable", nil
+		return "enable", "", nil
 
 	default:
-		return "disable", nil
+		return "disable", "", nil
 	}
 }
 
