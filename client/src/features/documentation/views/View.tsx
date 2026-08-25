@@ -315,11 +315,16 @@ service "traefik" {
           <code>memory</code>, <code>ip</code> and <code>ips</code> (every non-loopback address,
           comma separated), <code>distro</code>, <code>distro_version</code>, <code>kernel</code>,{' '}
           <code>virtual</code> (the hypervisor or container runtime, or <code>physical</code>),{' '}
-          <code>package_manager</code>, and <code>init</code>. on a cloud instance it also reports{' '}
-          <code>cloud</code>, <code>instance_id</code>, <code>instance_type</code>,{' '}
-          <code>region</code> and <code>availability_zone</code>: the provider is identified from
-          local dmi first, so a host that is not in a cloud makes no network request to find that
-          out.
+          <code>package_manager</code>, and <code>init</code>. it also reports its patch posture:{' '}
+          <code>pending_updates</code>, <code>security_updates</code> and{' '}
+          <code>reboot_required</code>, read from the package metadata the host already has - konfig
+          never refreshes an index to answer a fact. a host whose package manager cannot classify a
+          security update omits that fact rather than reporting zero, because &ldquo;none&rdquo; and
+          &ldquo;nobody could tell&rdquo; are different answers and only one means the host is
+          clean. on a cloud instance it also reports <code>cloud</code>, <code>instance_id</code>,{' '}
+          <code>instance_type</code>, <code>region</code> and <code>availability_zone</code>: the
+          provider is identified from local dmi first, so a host that is not in a cloud makes no
+          network request to find that out.
         </p>
         <p>
           operators add custom facts: <code>role</code>, <code>env</code>, <code>datacenter</code>:

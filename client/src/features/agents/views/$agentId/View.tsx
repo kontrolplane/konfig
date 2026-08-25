@@ -29,6 +29,9 @@ const SYSTEM_FACTS = [
   'distro_version',
   'package_manager',
   'init',
+  'pending_updates',
+  'security_updates',
+  'reboot_required',
 ]
 const BUILT_IN_FACTS = new Set([...IDENTITY_FACTS, ...SYSTEM_FACTS])
 

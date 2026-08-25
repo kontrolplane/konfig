@@ -102,6 +102,14 @@ func collectFacts() map[string]string {
 		facts[key] = value
 	}
 
+	// The patch posture, on its own cache and refreshed off this goroutine: these
+	// probes fork a package manager, and a heartbeat that waited for one on a host
+	// with a locked dpkg database would take longer than the controlplane's own
+	// offline threshold. See patchFactsCache.
+	for key, value := range patchFacts.get() {
+		facts[key] = value
+	}
+
 	return facts
 }
 
