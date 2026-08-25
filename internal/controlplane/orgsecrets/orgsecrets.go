@@ -54,10 +54,12 @@ type Resolver struct {
 	// open: secrets are off.
 	masterKey []byte
 
-	// dispatched holds the plaintexts last revealed to each agent, so that
-	// agent's task reports can be scrubbed of them.
+	// dispatched holds, per agent, every spelling of the secrets last revealed to
+	// it, so that agent's task reports can be scrubbed of them. Expanded once at
+	// reveal time rather than on every scrub: a report is scrubbed on every task
+	// an agent returns, and the expansion depends only on the secret.
 	mu         sync.Mutex
-	dispatched map[string][]string
+	dispatched map[string]*redactor
 }
 
 // New returns a Resolver. A nil masterKey means secrets are disabled, which is a
@@ -195,26 +197,26 @@ func (r *Resolver) remember(agentId string, plaintexts []string) {
 		return
 	}
 	if r.dispatched == nil {
-		r.dispatched = map[string][]string{}
+		r.dispatched = map[string]*redactor{}
 	}
-	r.dispatched[agentId] = plaintexts
+	r.dispatched[agentId] = newRedactor(plaintexts)
 }
 
-// Scrub replaces any known plaintext secret for an agent with a redaction
-// marker, before its output is stored, so a secret an agent echoes back (a
-// failed command, a diff) never lands in the database or the events log.
+// Scrub replaces any known secret for an agent with a redaction marker, before
+// its output is stored, so a secret an agent echoes back (a failed command, a
+// diff, a converge report) never lands in the database or the events log.
 //
-// note: substring replace over the tracked set; enough for the report path.
+// It matches more than the literal plaintext. A report is encoded to JSON and
+// then scrubbed as text, so a secret containing a quote arrived escaped and did
+// not match itself; a command that pipes a value through `base64` returns
+// something the plaintext cannot be found in; a tool that wraps its output puts
+// a newline through the middle of a token. See redact.go for what is covered and
+// for the honest statement of what is not.
 func (r *Resolver) Scrub(agentId, text string) string {
 
 	r.mu.Lock()
-	plaintexts := r.dispatched[agentId]
+	redactions := r.dispatched[agentId]
 	r.mu.Unlock()
 
-	for _, plaintext := range plaintexts {
-		if plaintext != "" {
-			text = strings.ReplaceAll(text, plaintext, "[redacted]")
-		}
-	}
-	return text
+	return redactions.scrub(text)
 }
