@@ -86,7 +86,7 @@ func applyFileResource(file types.File, test bool, record changeRecorder) (bool,
 	case "", "file":
 		return applyPlainFile(file, test, record)
 	case "directory":
-		return applyDirectory(file, test)
+		return applyDirectory(file, test, record)
 	case "symlink":
 		return applySymlink(file, test)
 	case "absent":
@@ -294,9 +294,30 @@ func ownershipToApply(path, owner, group string) (int, int, error) {
 	return uid, gid, nil
 }
 
+// maxRecordedEntries caps how many drifted entries a recursive converge names
+// individually. A tree with ten thousand wrong modes is one fact, not ten
+// thousand, and a report nobody can read is the same as no report; the count in
+// the message stays exact whatever the cap does.
+const maxRecordedEntries = 10
+
 // applyDirectory ensures a directory exists at the path with the desired mode
-// and ownership. With Recurse it applies mode and ownership to the contents too.
-func applyDirectory(file types.File, test bool) (bool, string, error) {
+// and ownership. With Recurse it converges the contents too.
+//
+// It used to decide the whole thing from the top-level directory and then walk
+// the tree regardless, which made the report wrong in both directions at once. A
+// dry run over-reported: `test` returned "would change" for any recursed tree,
+// so a fleet with one recursive resource never previewed clean and any `watch` on
+// it fired on every run - the report crying wolf until nobody reads it. A real
+// converge under-reported the mirror image: when the top-level directory already
+// matched, the walk silently corrected every entry beneath it and the resource
+// still returned `unchanged`, so a tree that was actively drifting looked
+// converged and a `watch` that should have restarted a service never fired.
+//
+// Now the tree is diffed entry by entry and only what differs is touched, so a
+// clean tree is `unchanged` and a dirty one says which entries moved. The check
+// and the correction happen in one walk pass, per entry - see recurseTree for why
+// that is a security property and not only an efficiency one.
+func applyDirectory(file types.File, test bool, record changeRecorder) (bool, string, error) {
 
 	dirMode, err := parseFileMode(file.Mode, defaultDirMode)
 	if err != nil {
@@ -305,88 +326,219 @@ func applyDirectory(file types.File, test bool) (bool, string, error) {
 
 	info, statErr := os.Stat(file.Path)
 	exists := statErr == nil && info.IsDir()
-	modeMatches := exists && info.Mode().Perm() == dirMode
 
 	ownershipMatches, err := fileOwnershipMatches(file.Path, file.Owner, file.Group)
 	if err != nil {
 		return false, "", err
 	}
 
-	// note: non-recurse converges are cheap to check; a recurse always walks
-	// the tree, so it reports "changed" whenever recurse is requested rather than
-	// diffing every entry first.
-	if exists && modeMatches && ownershipMatches && !file.Recurse {
-		return false, "", nil
+	// The directory itself, field by field, the way applyPlainFile reports.
+	topChanged := false
+	switch {
+	case !exists:
+		record("directory", "", "created")
+		topChanged = true
+	default:
+		if info.Mode().Perm() != dirMode {
+			record("mode", fmt.Sprintf("%04o", info.Mode().Perm()), fmt.Sprintf("%04o", dirMode))
+			topChanged = true
+		}
+		if !ownershipMatches {
+			record("ownership", "", strings.TrimPrefix(file.Owner+":"+file.Group, ":"))
+			topChanged = true
+		}
 	}
 
-	if test {
+	// Nothing to walk in a directory that does not exist yet: it is created empty,
+	// and the entries a later converge finds are somebody else's.
+	if !exists && test {
 		return true, "would change", nil
 	}
 
-	if err := os.MkdirAll(file.Path, dirMode); err != nil {
-		return false, "", err
-	}
-	if err := os.Chmod(file.Path, dirMode); err != nil {
-		return false, "", err
-	}
-	if err := applyFileOwnership(file.Path, file.Owner, file.Group); err != nil {
-		return false, "", err
-	}
-
-	if file.Recurse {
-		if err := recurseOwnership(file, dirMode); err != nil {
+	if !exists {
+		if err := os.MkdirAll(file.Path, dirMode); err != nil {
 			return false, "", err
 		}
 	}
 
-	if exists && modeMatches && ownershipMatches {
+	// The contents. The walk corrects as it goes unless this is a dry run, so the
+	// entries it reports and the entries it fixed are the same set by construction.
+	drifted := []string{}
+	if file.Recurse {
+		drifted, err = recurseTree(file, dirMode, test)
+		if err != nil {
+			return false, "", err
+		}
+	}
+
+	if !topChanged && len(drifted) == 0 {
 		return false, "", nil
 	}
-	return true, "", nil
+
+	// Relative to the tree, because the resource id already names the root and a
+	// change list of absolute paths repeating it is unreadable at any width.
+	for index, path := range drifted {
+		if index >= maxRecordedEntries {
+			break
+		}
+		record(relativeToTree(file.Path, path), "", "mode and ownership")
+	}
+
+	if test {
+		return true, directoryMessage(len(drifted), true), nil
+	}
+
+	if topChanged {
+		if err := os.Chmod(file.Path, dirMode); err != nil {
+			return false, "", err
+		}
+		if err := applyFileOwnership(file.Path, file.Owner, file.Group); err != nil {
+			return false, "", err
+		}
+	}
+
+	return true, directoryMessage(len(drifted), false), nil
 }
 
-// recurseOwnership applies the declared mode and ownership to everything under a
-// directory resource.
+// directoryMessage names what the contents did. The top-level directory's own
+// move is carried in the change list rather than repeated here, which is what
+// the structured half exists for; the entry count is the part a change list
+// cannot state, because it is capped and this is not.
+func directoryMessage(drifted int, test bool) string {
+
+	if drifted == 0 {
+		if test {
+			return "would change"
+		}
+		return ""
+	}
+
+	entries := "entries"
+	if drifted == 1 {
+		entries = "entry"
+	}
+	if test {
+		return fmt.Sprintf("would change %d %s under the tree", drifted, entries)
+	}
+	return fmt.Sprintf("corrected %d %s under the tree", drifted, entries)
+}
+
+// relativeToTree names an entry the way a report reads it: relative to the
+// resource's own path, falling back to the full path if the two cannot be
+// related, which is a bug rather than something to hide.
+func relativeToTree(root, path string) string {
+
+	relative, err := filepath.Rel(root, path)
+	if err != nil {
+		return path
+	}
+	return relative
+}
+
+// recurseTree walks a directory resource's contents, returning the entries whose
+// mode or ownership differs from what is declared and, unless this is a dry run,
+// correcting each one as it is found.
 //
-// It walks past symlinks without touching them, and chowns with Lchown. The
-// version before it did neither: os.Chmod and os.Chown follow a symlink to its
-// target, so any user who could create a link inside a `recurse = true` tree
-// could have konfig chmod and chown a file of their choosing, as root, on the
-// next converge. A link to /etc/shadow was a local privilege escalation with a
-// converge as the trigger. Nothing in the tree is worth following: a link's own
-// mode is meaningless on Linux, and its target is either inside the tree (and
-// walked on its own) or outside it (and none of this resource's business).
-func recurseOwnership(file types.File, dirMode os.FileMode) error {
+// Checking and correcting in the same pass is deliberate, and not only because it
+// halves the walk. Collecting paths first and chmod'ing them afterwards would
+// reintroduce the privilege escalation this walk was written to close: os.Chmod
+// follows a symlink, so any user who could swap an entry for a link between the
+// two passes would have konfig chmod a file of their choosing, as root. Deciding
+// and acting on the same directory entry leaves no window to swap anything into.
+//
+// It walks past symlinks without touching them, and chowns with Lchown. Nothing
+// in the tree is worth following: a link's own mode is meaningless on Linux, and
+// its target is either inside the tree (and walked on its own) or outside it (and
+// none of this resource's business).
+func recurseTree(file types.File, dirMode os.FileMode, test bool) ([]string, error) {
 
 	desiredUid, desiredGid := -1, -1
 	if file.Owner != "" || file.Group != "" {
 		var err error
 		desiredUid, desiredGid, err = resolveOwnership(file.Owner, file.Group)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 
+	drifted := []string{}
+
 	// WalkDir reads the type from the directory entry, so a symlink is identified
 	// without a stat that would follow it.
-	return filepath.WalkDir(file.Path, func(path string, entry os.DirEntry, err error) error {
+	err := filepath.WalkDir(file.Path, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
-
-		if chmodErr := os.Chmod(path, dirMode); chmodErr != nil {
-			return chmodErr
+		// The resource itself is reported by applyDirectory; this walk is about its
+		// contents, and counting the root would make a clean tree read as one drifted
+		// entry whenever the directory's own mode moved.
+		if path == file.Path {
+			return nil
 		}
-		if desiredUid < 0 && desiredGid < 0 {
+
+		// Info on the entry, which is an lstat and so does not follow anything. A
+		// stat that fails now (the entry was removed mid-walk) is not this
+		// resource's drift.
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			if os.IsNotExist(infoErr) {
+				return nil
+			}
+			return infoErr
+		}
+
+		modeWrong := info.Mode().Perm() != dirMode
+		ownershipWrong, ownershipErr := entryOwnershipWrong(info, desiredUid, desiredGid)
+		if ownershipErr != nil {
+			return ownershipErr
+		}
+		if !modeWrong && !ownershipWrong {
+			return nil
+		}
+
+		drifted = append(drifted, path)
+		if test {
+			return nil
+		}
+
+		if modeWrong {
+			if chmodErr := os.Chmod(path, dirMode); chmodErr != nil {
+				return chmodErr
+			}
+		}
+		if !ownershipWrong {
 			return nil
 		}
 		// Lchown even though the entry is not a link: if something swaps it for one
 		// between the readdir and here, Lchown changes the link and not its target.
 		return os.Lchown(path, desiredUid, desiredGid)
 	})
+
+	return drifted, err
+}
+
+// entryOwnershipWrong reports whether an already-stat'ed entry is owned by
+// somebody other than what was declared. It reads the ids off the FileInfo the
+// walk already has rather than stat'ing the path again, which is both a syscall
+// per entry saved and one fewer path lookup that could resolve somewhere else.
+func entryOwnershipWrong(info os.FileInfo, desiredUid, desiredGid int) (bool, error) {
+
+	if desiredUid < 0 && desiredGid < 0 {
+		return false, nil
+	}
+
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false, fmt.Errorf("cannot read ownership of %q on this platform", info.Name())
+	}
+
+	if desiredUid >= 0 && int(stat.Uid) != desiredUid {
+		return true, nil
+	}
+	return desiredGid >= 0 && int(stat.Gid) != desiredGid, nil
 }
 
 // applySymlink ensures a symlink at the path points at Content (the target).

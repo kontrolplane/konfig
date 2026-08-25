@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -404,3 +405,304 @@ func assertNoTemporaryFiles(t *testing.T, directory string) {
 // noChanges discards the change records an applier makes, for tests that are
 // about what it did to the filesystem rather than what it reported.
 func noChanges(string, string, string) {}
+
+// The recursive `file` used to be wrong in both directions at once, and both are
+// regressions worth pinning: a dry run said "would change" for any recursed tree
+// however clean it was, and a real converge said "unchanged" while it quietly
+// corrected every entry beneath a top-level directory that happened to match.
+// The first made the report cry wolf; the second made a `watch` on the tree miss
+// the drift it exists to react to.
+
+// tree builds a directory whose entries all already hold mode, so the resource
+// has nothing to do unless the test dirties something.
+func tree(t *testing.T, mode os.FileMode) string {
+
+	t.Helper()
+
+	root := filepath.Join(t.TempDir(), "tree")
+	if err := os.MkdirAll(filepath.Join(root, "sub"), mode); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"one.conf", "sub/two.conf"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("x\n"), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// WriteFile and MkdirAll are both masked by the umask, so the modes are set
+	// explicitly rather than requested.
+	for _, name := range []string{".", "sub", "one.conf", "sub/two.conf"} {
+		if err := os.Chmod(filepath.Join(root, name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func recursedDirectory(path string) types.File {
+	return types.File{Name: "tree", Path: path, Ensure: "directory", Mode: "0750", Recurse: true}
+}
+
+func TestACleanRecursedTreeIsUnchanged(t *testing.T) {
+
+	root := tree(t, 0o750)
+
+	for _, test := range []bool{false, true} {
+		changed, message, err := applyFileResource(recursedDirectory(root), test, noChanges)
+		if err != nil {
+			t.Fatalf("test=%v: %v", test, err)
+		}
+		if changed {
+			t.Errorf("test=%v: a clean tree reported changed (%q); any watch on it fires every converge", test, message)
+		}
+	}
+}
+
+func TestADirtyEntryIsReportedAndNamed(t *testing.T) {
+
+	root := tree(t, 0o750)
+	dirty := filepath.Join(root, "sub", "two.conf")
+	if err := os.Chmod(dirty, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	changes := map[string]string{}
+	changed, message, err := applyFileResource(recursedDirectory(root), false, func(field, _, to string) {
+		changes[field] = to
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("a corrected entry was reported as unchanged: a watch on the tree never fires")
+	}
+	if message != "corrected 1 entry under the tree" {
+		t.Errorf("message = %q", message)
+	}
+	// Named relative to the tree, so the change list is readable and says which
+	// entry moved rather than only that one did.
+	if _, named := changes[filepath.Join("sub", "two.conf")]; !named {
+		t.Errorf("the drifted entry was not named in the changes: %v", changes)
+	}
+	// And it was actually corrected, not only reported.
+	info, err := os.Stat(dirty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o750 {
+		t.Errorf("entry mode = %04o, want 0750", info.Mode().Perm())
+	}
+
+	// The second converge finds nothing, which is the whole point.
+	changed, _, err = applyFileResource(recursedDirectory(root), false, noChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed {
+		t.Error("the converge after the correction still reported a change")
+	}
+}
+
+// A dry run has to name what it would touch and touch nothing.
+func TestARecursedDryRunPreviewsWithoutWriting(t *testing.T) {
+
+	root := tree(t, 0o750)
+	dirty := filepath.Join(root, "one.conf")
+	if err := os.Chmod(dirty, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, message, err := applyFileResource(recursedDirectory(root), true, noChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("a dry run over a drifted tree reported no change")
+	}
+	if message != "would change 1 entry under the tree" {
+		t.Errorf("message = %q", message)
+	}
+
+	info, err := os.Stat(dirty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("a dry run corrected the entry: mode = %04o", info.Mode().Perm())
+	}
+}
+
+// The top-level directory's own mode is a change, and it must not be counted as
+// an entry under the tree: that would make every such converge read as one
+// drifted entry that does not exist.
+func TestTheTreeRootIsNotOneOfItsEntries(t *testing.T) {
+
+	root := tree(t, 0o750)
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	changes := map[string]string{}
+	changed, message, err := applyFileResource(recursedDirectory(root), false, func(field, from, to string) {
+		changes[field] = from + "->" + to
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("the directory's own mode was not reported")
+	}
+	if message != "" {
+		t.Errorf("message = %q, want the root's move to be carried in the change list alone", message)
+	}
+	if changes["mode"] != "0700->0750" {
+		t.Errorf("mode change = %q", changes["mode"])
+	}
+}
+
+// A tree with more drifted entries than the report names must still count them
+// all: the cap is on what is listed, not on what is true.
+func TestTheEntryCountIsExactPastTheCap(t *testing.T) {
+
+	root := tree(t, 0o750)
+	for index := 0; index < maxRecordedEntries+5; index++ {
+		path := filepath.Join(root, fmt.Sprintf("extra-%02d.conf", index))
+		if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	named := 0
+	_, message, err := applyFileResource(recursedDirectory(root), true, func(string, string, string) { named++ })
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("would change %d entries under the tree", maxRecordedEntries+5)
+	if message != want {
+		t.Errorf("message = %q, want %q", message, want)
+	}
+	if named != maxRecordedEntries {
+		t.Errorf("named %d entries, want the cap of %d", named, maxRecordedEntries)
+	}
+}
+
+// A recursed directory that does not exist yet is created, and nothing about its
+// (empty) contents is invented.
+func TestARecursedDirectoryIsCreated(t *testing.T) {
+
+	path := filepath.Join(t.TempDir(), "new", "tree")
+
+	changed, message, err := applyFileResource(recursedDirectory(path), false, noChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || message != "" {
+		t.Errorf("changed=%v message=%q, want a bare change", changed, message)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o750 {
+		t.Errorf("directory mode = %04o, isDir=%v", info.Mode().Perm(), info.IsDir())
+	}
+
+	if changed, _, err = applyFileResource(recursedDirectory(path), false, noChanges); err != nil || changed {
+		t.Errorf("the converge after creation reported changed=%v err=%v", changed, err)
+	}
+}
+
+// A symlink inside the tree is neither touched nor counted. It was already not
+// touched; counting it would have every tree holding one report drift forever,
+// since the walk can never make a link's mode match.
+func TestASymlinkInTheTreeIsNotDrift(t *testing.T) {
+
+	root := tree(t, 0o750)
+	if err := os.Symlink(filepath.Join(root, "one.conf"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, message, err := applyFileResource(recursedDirectory(root), false, noChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed {
+		t.Errorf("a symlink in the tree was reported as drift (%q)", message)
+	}
+}
+
+// Ownership drift is the half a test cannot arrange without root, so the
+// comparison is tested directly. It reads the ids off the FileInfo the walk
+// already holds, which is a syscall per entry saved and one fewer path lookup
+// that could resolve somewhere else between the check and the chown.
+func TestEntryOwnershipComparison(t *testing.T) {
+
+	path := filepath.Join(t.TempDir(), "entry")
+	if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid, gid, err := fileOwnerIds(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		uid, gid int
+		want     bool
+	}{
+		{"nothing declared", -1, -1, false},
+		{"already owned as declared", uid, gid, false},
+		{"a declared owner it does not have", uid + 1, -1, true},
+		{"a declared group it does not have", -1, gid + 1, true},
+		{"only the group declared, and held", -1, gid, false},
+	}
+
+	for _, c := range cases {
+		got, err := entryOwnershipWrong(info, c.uid, c.gid)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got != c.want {
+			t.Errorf("%s: entryOwnershipWrong(uid=%d, gid=%d) = %v, want %v", c.name, c.uid, c.gid, got, c.want)
+		}
+	}
+}
+
+// BenchmarkNoOpRecurseConverge is the quick pillar applied to this fix. A clean
+// recursed tree used to chmod and chown every entry on every converge - the walk
+// ran whatever the state of the tree - and now it reads each entry and writes
+// nothing. The number is the per-converge cost of a tree that has not moved,
+// which on a fleet is paid every drift check.
+func BenchmarkNoOpRecurseConverge(b *testing.B) {
+
+	root := filepath.Join(b.TempDir(), "tree")
+	if err := os.MkdirAll(root, 0o750); err != nil {
+		b.Fatal(err)
+	}
+	for index := 0; index < 200; index++ {
+		path := filepath.Join(root, fmt.Sprintf("f%03d", index))
+		if err := os.WriteFile(path, []byte("managed\n"), 0o750); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o750); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	file := recursedDirectory(root)
+	if changed, _, err := applyFileResource(file, false, noChanges); err != nil || changed {
+		b.Fatalf("the tree is not clean before the benchmark: changed=%v err=%v", changed, err)
+	}
+
+	b.ResetTimer()
+	for index := 0; index < b.N; index++ {
+		applyFileResource(file, false, noChanges)
+	}
+}
