@@ -98,12 +98,48 @@ func New(db *sql.DB, fleet Fleet, tasks TaskStore, config sshexec.Config, applie
 	return &Runner{db: db, fleet: fleet, tasks: tasks, config: config, applierBinary: applierBinary}
 }
 
-// Runnable reports whether a function can run over SSH. ping and command are
-// pure remote execution; converge copies the applier binary to the host and runs
-// it there. The declarative single-resource functions still route through a
-// converge, so they are not listed here.
+// Where an ad-hoc task is written on an ssh_host while the applier runs it.
+const remoteTaskPath = "/opt/konfig/task.json"
+
+// Runnable reports whether a function can run over SSH.
+//
+// It used to be ping, command and converge, with everything else agent-only -
+// which made a part-agentless fleet render as half a fleet: the same selector
+// that reached every host for `command` reached only some of them for `package`.
+// The gap was never capability. The applier binary this package already pushes to
+// converge a host *is* the agent's resource code, so `package`, `service`, `file`
+// and `query` are one more file pushed and one more argument, and expressing them
+// as shell one-liners over ssh instead would be a second definition of what "the
+// package is present" means, diverging from the first on the day a distribution
+// changes.
 func Runnable(function string) bool {
-	return function == "ping" || function == "command" || function == "converge"
+
+	switch function {
+	case "ping", "command", "converge":
+		return true
+	default:
+		return appliedOverSSH(function)
+	}
+}
+
+// appliedOverSSH reports whether a function is served by pushing the applier and
+// running one task with it, as opposed to ping and command, which need nothing on
+// the host at all.
+func appliedOverSSH(function string) bool {
+
+	switch function {
+	case "package", "service", "file", "query":
+		return true
+	default:
+		return false
+	}
+}
+
+// needsApplier reports whether a function cannot run without the applier binary.
+// ping and command deliberately do not, so a controlplane with SSH configured and
+// no applier binary still reaches its inventory for pure remote execution.
+func needsApplier(function string) bool {
+	return function == "converge" || appliedOverSSH(function)
 }
 
 // Matching returns the org's ssh inventory hosts whose facts match the selector,
@@ -116,9 +152,9 @@ func (r *Runner) Matching(organisationId uuid.UUID, selector types.Selector, fun
 		return nil
 	}
 
-	// Converge needs the applier binary to copy to the host; without it, ssh
-	// hosts sit out a converge rather than failing it.
-	if function == "converge" && r.applierBinary == "" {
+	// Anything that runs the applier needs the binary to copy to the host;
+	// without it, ssh hosts sit out those functions rather than failing them.
+	if needsApplier(function) && r.applierBinary == "" {
 		return nil
 	}
 
@@ -141,27 +177,98 @@ func (r *Runner) Matching(organisationId uuid.UUID, selector types.Selector, fun
 // outcome as a task under the job, so agentless and agent results aggregate
 // identically. The task's agent id is "ssh:<name>" so the two transports are
 // distinguishable in a job report.
-func (r *Runner) Run(host types.SSHHost, jobId string, organisationId uuid.UUID, function string, args map[string]interface{}) {
-
-	command := "true" // ping: a no-op that succeeds when the connection does.
-	taskType := "ping"
-	if function == "command" {
-		command, _ = args["command"].(string)
-		taskType = "shell"
-	}
+//
+// It takes the resolved task type and payload rather than the fleet function and
+// its arguments, so both transports go through the controlplane's one mapping
+// from a function to what a host actually does. Resolving it again here is how the
+// two would come to disagree about a default.
+func (r *Runner) Run(host types.SSHHost, jobId string, organisationId uuid.UUID, taskType string, payload map[string]interface{}) {
 
 	task := r.startTask(host, jobId, taskType)
 
-	output, err := sshexec.Run(r.config, host, command)
-	task.Result = strings.TrimRight(output, "\n")
+	var result string
+	var report json.RawMessage
+	var err error
+
+	switch taskType {
+	case "ping":
+		// A no-op that succeeds exactly when the connection does.
+		result, err = sshexec.Run(r.config, host, "true")
+	case "shell":
+		command, _ := payload["command"].(string)
+		result, err = sshexec.Run(r.config, host, command)
+	default:
+		result, report, err = r.applyTask(host, taskType, payload)
+	}
+
+	// Scrubbed, which it was not before: a `command` an operator ran over ssh
+	// that echoed a secret put the plaintext in the task record, the database and
+	// the event stream, while the converge path beside it had been scrubbing all
+	// along. Same treatment for both transports and every function.
+	task.Result = r.fleet.Scrub(task.AgentId, strings.TrimRight(result, "\n"))
+	if len(report) > 0 {
+		task.Report = json.RawMessage(r.fleet.Scrub(task.AgentId, string(report)))
+	}
 	if err != nil {
 		task.Status = types.TaskStatusFailed
-		task.Error = err.Error()
+		task.Error = r.fleet.Scrub(task.AgentId, err.Error())
 	} else {
 		task.Status = types.TaskStatusCompleted
 	}
 
 	r.finishTask(task, jobId, organisationId)
+}
+
+// applyTask runs one ad-hoc task on the host with the pushed applier, which is
+// the same switch the connected agent runs against the same resource code.
+//
+// The task file is removed afterwards. It is not secret today - a package name,
+// a service name, a path - but it is the file a future function with an argument
+// worth hiding would carry, and a converge's own pushed state is 0600 for exactly
+// that reason.
+func (r *Runner) applyTask(host types.SSHHost, taskType string, payload map[string]interface{}) (string, json.RawMessage, error) {
+
+	client, err := sshexec.Dial(r.config, host)
+	if err != nil {
+		return "", nil, err
+	}
+	defer client.Close()
+
+	if err := r.ensureApplier(client); err != nil {
+		return "", nil, err
+	}
+
+	envelope, err := json.Marshal(map[string]interface{}{"task_type": taskType, "payload": payload})
+	if err != nil {
+		return "", nil, err
+	}
+	if err := client.PushFile(remoteTaskPath, envelope, "0600"); err != nil {
+		return "", nil, err
+	}
+	defer client.Run("rm -f " + remoteTaskPath)
+
+	// The applier exits non-zero on a failed task and still prints the outcome, so
+	// the output is decoded either way and the error inside it is what is
+	// reported: ssh's "process exited with status 1" says nothing an operator can
+	// act on, and the applier's own message says everything.
+	output, runErr := client.Run(fmt.Sprintf("%s task %s", remoteApplierPath, remoteTaskPath))
+
+	var outcome struct {
+		Result string          `json:"result"`
+		Error  string          `json:"error"`
+		Report json.RawMessage `json:"report"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &outcome); err != nil {
+		if runErr != nil {
+			return output, nil, runErr
+		}
+		return output, nil, fmt.Errorf("the applier returned no readable outcome: %w", err)
+	}
+
+	if outcome.Error != "" {
+		return outcome.Result, outcome.Report, fmt.Errorf("%s", outcome.Error)
+	}
+	return outcome.Result, outcome.Report, nil
 }
 
 // Converge converges one inventory host by copying the applier binary and the

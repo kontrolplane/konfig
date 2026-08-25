@@ -128,15 +128,66 @@ func TestARunRecordsATaskAndReturnsToTheJob(t *testing.T) {
 // apart: one is a reachability check, the other ran something an operator typed.
 func TestPingAndCommandRecordDifferentTaskTypes(t *testing.T) {
 
-	for function, want := range map[string]string{"ping": "ping", "command": "shell"} {
+	for _, taskType := range []string{"ping", "shell"} {
 		tasks := &recordingTasks{}
 		runner := New(nil, &recordingFleet{}, tasks, sshexec.Config{}, "")
 
-		runner.Run(host("db-01"), "job-1", uuid.New(), function, map[string]interface{}{"command": "uptime"})
+		runner.Run(host("db-01"), "job-1", uuid.New(), taskType, map[string]interface{}{"command": "uptime"})
 
-		if got := tasks.last(t).TaskType; got != want {
-			t.Errorf("%s recorded task type %q, want %q", function, got, want)
+		if got := tasks.last(t).TaskType; got != taskType {
+			t.Errorf("recorded task type %q, want %q", got, taskType)
 		}
+	}
+}
+
+// A `command` an operator ran over ssh that echoed a secret used to put the
+// plaintext straight into the task record, the database and the event stream,
+// while the converge path beside it had been scrubbing all along. Every function
+// on both transports goes through the scrubber now.
+func TestAFailedRunScrubsWhatItStores(t *testing.T) {
+
+	fleet := &recordingFleet{secret: "hunter2"}
+	tasks := &recordingTasks{}
+	// A key path carrying the secret, so the dial's error text contains it.
+	runner := New(nil, fleet, tasks, sshexec.Config{
+		PrivateKeyPath: "/nonexistent/hunter2.pem",
+		KnownHostsPath: "/nonexistent/known_hosts",
+	}, "")
+
+	runner.Run(host("db-01"), "job-1", uuid.New(), "shell", map[string]interface{}{"command": "echo hi"})
+
+	finished := tasks.last(t)
+	if finished.Status != types.TaskStatusFailed {
+		t.Fatalf("the run did not fail as the fixture assumes: %+v", finished)
+	}
+	if strings.Contains(finished.Error, "hunter2") {
+		t.Errorf("a secret reached the stored error: %q", finished.Error)
+	}
+	if !strings.Contains(finished.Error, "[redacted]") {
+		t.Errorf("the error was not scrubbed at all, so the fixture proves nothing: %q", finished.Error)
+	}
+}
+
+// An applier-backed function that cannot reach the host has to fail the task
+// rather than record a silent success, and it must record the task type the
+// agent transport would, so a job report reads the same whichever transport
+// served the host.
+func TestAnApplierTaskThatCannotDialFails(t *testing.T) {
+
+	tasks := &recordingTasks{}
+	runner := New(nil, &recordingFleet{}, tasks, sshexec.Config{
+		PrivateKeyPath: "/nonexistent/key.pem",
+		KnownHostsPath: "/nonexistent/known_hosts",
+	}, "/nonexistent/konfig-agent")
+
+	runner.Run(host("db-01"), "job-1", uuid.New(), "package", map[string]interface{}{"name": "nginx", "ensure": "present"})
+
+	finished := tasks.last(t)
+	if finished.TaskType != "package" {
+		t.Errorf("task type = %q, want the same type an agent records", finished.TaskType)
+	}
+	if finished.Status != types.TaskStatusFailed || finished.Error == "" {
+		t.Errorf("an unreachable host did not fail the task with a reason: %+v", finished)
 	}
 }
 
@@ -172,9 +223,9 @@ func TestAFailedConvergeScrubsWhatItStores(t *testing.T) {
 	}
 }
 
-// SSH hosts sit out what they cannot serve rather than reporting failures. A
-// package or service function routes through a converge, and matching hosts to
-// it here would record a task per host that no transport ever runs.
+// SSH hosts sit out what they cannot serve rather than reporting failures.
+// Matching a host to a function no transport runs would record a task per host
+// that nothing ever answers.
 func TestFunctionsSSHCannotServeMatchNoHosts(t *testing.T) {
 
 	// A handle that is never dialled: every case below returns before the query.
@@ -182,7 +233,7 @@ func TestFunctionsSSHCannotServeMatchNoHosts(t *testing.T) {
 		PrivateKeyPath: "/tmp/key", KnownHostsPath: "/tmp/known_hosts",
 	}, "/opt/konfig/konfig-agent")
 
-	for _, function := range []string{"package", "service", "file", "query", ""} {
+	for _, function := range []string{"reboot", "restart-the-world", ""} {
 		if hosts := runner.Matching(uuid.New(), types.Selector{}, function); hosts != nil {
 			t.Errorf("%q matched ssh hosts, but no ssh transport runs it: %v", function, hosts)
 		}

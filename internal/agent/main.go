@@ -181,6 +181,21 @@ func (a *Agent) runTask(message *types.Message) (string, any, error) {
 		return "", nil, fmt.Errorf("task is missing a payload")
 	}
 
+	return executeTaskType(taskType, payload)
+}
+
+// executeTaskType is what a task type actually does, separated from where the
+// task came from.
+//
+// It is package-level and takes no Agent because the connected agent is not the
+// only caller any more: the one-shot `task` mode runs the same switch for an
+// agentless host over ssh, which is what makes `package`, `service`, `file` and
+// `query` on an ssh_host the same code an agent runs rather than a second
+// implementation that can disagree with it. None of these ever needed the
+// receiver - a shell command and a package install are host operations, not
+// connection operations.
+func executeTaskType(taskType string, payload map[string]interface{}) (string, any, error) {
+
 	switch taskType {
 	case "ping":
 		return "pong", nil, nil
@@ -189,7 +204,7 @@ func (a *Agent) runTask(message *types.Message) (string, any, error) {
 		if !ok {
 			return "", nil, fmt.Errorf("shell task is missing a command")
 		}
-		text, err := a.runShellCommand(command)
+		text, err := runShellCommand(command)
 		return text, nil, err
 	case "file":
 		text, err := applyFile(payload)
@@ -223,7 +238,7 @@ func (a *Agent) runTask(message *types.Message) (string, any, error) {
 // deadline as everything else the agent execs, which matters most here: this is
 // the one exec a single operator mistake reaches every host with, and an
 // unbounded one wedged every agent in the fleet at once.
-func (a *Agent) runShellCommand(command string) (string, error) {
+func runShellCommand(command string) (string, error) {
 
 	output, err := runCommandOutput("sh", "-c", command)
 	return string(output), err
@@ -248,12 +263,15 @@ func Run(args []string) int {
 
 	slog.SetDefault(newLogger(os.Getenv("LOG_LEVEL")))
 
-	// One-shot subcommands: converge a pushed state (the agentless applier) or
-	// print facts, then exit without ever connecting to NATS.
+	// One-shot subcommands: converge a pushed state, run one ad-hoc task (both
+	// the agentless applier), or print facts, then exit without ever connecting to
+	// NATS.
 	if len(args) > 0 {
 		switch args[0] {
 		case "apply":
 			return runApply(args[1:])
+		case "task":
+			return runOneShotTask(args[1:])
 		case "facts":
 			return runFacts()
 		case "version", "--version":

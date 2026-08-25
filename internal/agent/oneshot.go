@@ -7,10 +7,11 @@ import (
 	"os"
 )
 
-// One-shot mode lets the agent binary converge a single pushed state and exit,
-// with no NATS connection. The controlplane uses it as the agentless applier:
-// it copies this binary to an ssh_host and runs `konfig-agent apply`, so ssh
-// converge reuses the exact resource appliers an agent runs, no separate code.
+// One-shot mode lets the agent binary do one thing and exit, with no NATS
+// connection. The controlplane uses it as the agentless applier: it copies this
+// binary to an ssh_host and runs `konfig-agent apply` or `konfig-agent task`, so
+// an agentless host reuses the exact code an agent runs rather than a second
+// implementation of it that can disagree.
 
 // runApply reads a state-run payload ({"state": ..., "test": ...}) from --state
 // or stdin, converges it, and prints the report. Sources must already be inlined
@@ -61,4 +62,81 @@ func runFacts() int {
 		return 1
 	}
 	return 0
+}
+
+// oneShotResult is what `konfig-agent task` prints: the same three fields an
+// agent publishes back over NATS (result, error, report), so an agentless task
+// and an agent's task are recorded by the controlplane from one shape.
+type oneShotResult struct {
+	Result string `json:"result,omitempty"`
+	Error  string `json:"error,omitempty"`
+	Report any    `json:"report,omitempty"`
+}
+
+// runOneShotTask reads a task ({"task_type": ..., "payload": ...}) from a file
+// or stdin, runs it, and prints the outcome as JSON.
+//
+// It is the ad-hoc half of what the agentless transport was missing. `ping` and
+// `command` over ssh need nothing on the host, so they never came through here -
+// but `package`, `service`, `file` and `query` are the agent's own resource code,
+// and reimplementing them as shell one-liners over ssh would be a second
+// definition of what "the package is present" means. The binary is already
+// pushed for converge; running one task with it is dispatch plumbing.
+//
+// A failed task still prints its report and exits 1: the two travel together for
+// the same reason they do over NATS - a converge where nine resources changed and
+// one failed has a failure *and* a detail, and putting the detail in the error is
+// how the detail ends up with no home.
+func runOneShotTask(args []string) int {
+
+	data, err := readOneShotInput(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "reading task:", err)
+		return 1
+	}
+
+	var envelope struct {
+		TaskType string                 `json:"task_type"`
+		Payload  map[string]interface{} `json:"payload"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		fmt.Fprintln(os.Stderr, "decoding task:", err)
+		return 1
+	}
+	if envelope.Payload == nil {
+		envelope.Payload = map[string]interface{}{}
+	}
+
+	result, report, taskErr := executeTaskType(envelope.TaskType, envelope.Payload)
+
+	outcome := oneShotResult{Result: result, Report: report}
+	if taskErr != nil {
+		outcome.Error = taskErr.Error()
+	}
+
+	// A result that cannot be encoded must not be silently reported as an empty
+	// success: the caller reads this to decide whether the host did the thing.
+	if err := json.NewEncoder(os.Stdout).Encode(outcome); err != nil {
+		fmt.Fprintln(os.Stderr, "encoding the result:", err)
+		return 1
+	}
+
+	if taskErr != nil {
+		return 1
+	}
+	return 0
+}
+
+// readOneShotInput reads the payload from the named file, or stdin when the name
+// is absent or "-".
+func readOneShotInput(args []string) ([]byte, error) {
+
+	path := ""
+	if len(args) > 0 {
+		path = args[0]
+	}
+	if path == "" || path == "-" {
+		return io.ReadAll(os.Stdin)
+	}
+	return os.ReadFile(path)
 }

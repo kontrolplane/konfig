@@ -2089,8 +2089,11 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 	}
 
 	// Agentless hosts (ssh inventory) participate in remote execution: the same
-	// selector matches them, and ping/command run over SSH. Other functions
-	// need the on-host converge code (a later slice), so they stay agent-only.
+	// selector matches them, and ping/command run over SSH while package, service,
+	// file and query run through the applier this controlplane already pushes to
+	// converge them. What an ssh host cannot serve it sits out rather than failing
+	// (see sshfleet.Runnable), so "one config tree, two transports" holds for
+	// ad-hoc execution the way it holds for converge.
 	sshHosts := cp.ssh.Matching(organisationId, selector, function)
 
 	job := &types.Job{
@@ -2108,10 +2111,13 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 	cp.metrics.observeJob(function, job.Targets)
 
 	for _, host := range sshHosts {
-		if function == "converge" {
+		if converge {
 			go cp.ssh.Converge(host, job.Id, organisationId)
 		} else {
-			go cp.ssh.Run(host, job.Id, organisationId, function, args)
+			// The resolved task type and payload, not the function and its args:
+			// both transports go through resolveFunction once, so a default it
+			// applies cannot differ by transport.
+			go cp.ssh.Run(host, job.Id, organisationId, taskType, payload)
 		}
 	}
 

@@ -814,8 +814,11 @@ schedule "weekly-deploy" {
           a host with no installed agent can still be managed over <strong>ssh</strong>. declare an{' '}
           <code>ssh_host</code> in <a href="#config-repo">the manifest</a> with an address and{' '}
           <code>facts</code>, and the same selectors, profiles, and values target it like any agent.
-          the controlplane runs functions over ssh and, for <code>converge</code>, copies an applier
-          binary and the rendered state to the host and runs it there:
+          every fleet function reaches it: <code>ping</code> and <code>command</code> need nothing
+          on the host, and <code>converge</code>, <code>package</code>, <code>service</code>,{' '}
+          <code>file</code> and <code>query</code> copy an applier binary to the host and run the
+          same code an agent runs, so the two transports cannot disagree about what a function
+          means:
         </p>
         <CodeBlock
           code={`ssh_host "legacy-db-01" {
@@ -837,10 +840,13 @@ schedule "weekly-deploy" {
         </p>
         <Callout icon={ShieldCheckIcon} variant="security">
           ssh dispatch needs the controlplane to hold <code>KONFIG_SSH_KEY</code> (its private key)
-          and <code>KONFIG_SSH_KNOWN_HOSTS</code> (to verify host keys); <code>converge</code>{' '}
-          additionally needs <code>KONFIG_APPLIER_BINARY</code> matching the host's os/arch. unset,
-          ssh hosts are simply not dispatched to, and the drift sweep skips them entirely rather
-          than logging a failure no operator can act on.
+          and <code>KONFIG_SSH_KNOWN_HOSTS</code> (to verify host keys); every function that runs
+          the applier - <code>converge</code>, <code>package</code>, <code>service</code>,{' '}
+          <code>file</code>, <code>query</code> - additionally needs{' '}
+          <code>KONFIG_APPLIER_BINARY</code> matching the host's os/arch. unset, ssh hosts sit out
+          those functions (<code>ping</code> and <code>command</code> still run) rather than failing
+          them, and with no ssh key at all they are simply not dispatched to and the drift sweep
+          skips them entirely rather than logging a failure no operator can act on.
         </Callout>
       </>
     ),

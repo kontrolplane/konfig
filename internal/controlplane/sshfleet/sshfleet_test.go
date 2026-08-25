@@ -9,9 +9,19 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
+// Every fleet function an agent serves, an ssh host now serves too. It used to be
+// ping, command and converge, which made a part-agentless fleet render as half a
+// fleet: the same selector that reached every host for `command` reached only
+// some of them for `package`.
 func TestRunnable(t *testing.T) {
 
-	runnable := map[string]bool{"ping": true, "command": true, "converge": true, "package": false, "service": false, "file": false}
+	runnable := map[string]bool{
+		"ping": true, "command": true, "converge": true,
+		"package": true, "service": true, "file": true, "query": true,
+		// Not a function konfig has, and the empty string is what an unset one
+		// arrives as: neither may quietly match hosts.
+		"reboot": false, "": false,
+	}
 
 	for function, want := range runnable {
 		if Runnable(function) != want {
@@ -20,14 +30,23 @@ func TestRunnable(t *testing.T) {
 	}
 }
 
-func TestMatchingConvergeNeedsApplier(t *testing.T) {
+// Everything that runs the applier needs the binary to push. ping and command
+// deliberately do not, so a controlplane with SSH configured and no applier
+// binary still reaches its inventory for pure remote execution.
+func TestMatchingWhatNeedsTheApplier(t *testing.T) {
 
-	// converge over ssh needs the applier binary; without it configured, ssh
-	// hosts sit out a converge (even though ping/command would still run).
 	runner := New(nil, nil, nil, sshexec.Config{}, "")
 
-	if hosts := runner.Matching(uuid.New(), types.Selector{}, "converge"); hosts != nil {
-		t.Errorf("expected no ssh hosts for converge without an applier, got %v", hosts)
+	for _, function := range []string{"converge", "package", "service", "file", "query"} {
+		if hosts := runner.Matching(uuid.New(), types.Selector{}, function); hosts != nil {
+			t.Errorf("%q matched ssh hosts with no applier binary configured: %v", function, hosts)
+		}
+	}
+
+	for _, function := range []string{"ping", "command"} {
+		if needsApplier(function) {
+			t.Errorf("%q was made to need the applier, which would strand a deployment that never set one", function)
+		}
 	}
 }
 
