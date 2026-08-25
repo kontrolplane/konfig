@@ -224,9 +224,14 @@ type Archive struct {
 func (a Archive) Id() string { return "archive." + a.Name }
 
 // Sysctl sets a kernel parameter (Name, e.g. net.ipv4.ip_forward) to Value.
+//
+// Persist additionally renders a drop-in under /etc/sysctl.d, so the value
+// survives a reboot. It is opt-in: setting the running value alone is what the
+// resource has always meant, and a document that says nothing keeps meaning it.
 type Sysctl struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	Name    string `json:"name"`
+	Value   string `json:"value"`
+	Persist bool   `json:"persist,omitempty"`
 	Requisites
 }
 
@@ -234,12 +239,17 @@ type Sysctl struct {
 func (s Sysctl) Id() string { return "sysctl." + s.Name }
 
 // Mount ensures a filesystem is mounted (or not) at Name (the mount point).
+//
+// Persist additionally converges the entry in /etc/fstab, so the mount survives
+// a reboot (and an `unmounted` one stays gone across one). It is opt-in: mounting
+// at runtime alone is what the resource has always meant.
 type Mount struct {
 	Name    string `json:"name"` // mount point
 	Device  string `json:"device"`
 	FsType  string `json:"fs_type,omitempty"`
 	Options string `json:"options,omitempty"`
 	Ensure  string `json:"ensure"` // mounted | unmounted
+	Persist bool   `json:"persist,omitempty"`
 	Requisites
 }
 

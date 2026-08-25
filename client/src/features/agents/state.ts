@@ -130,9 +130,16 @@ export function buildStateSections(state: DesiredState): StateSection[] {
       badges: [],
       body: a.source,
     })),
-    section(SlidersHorizontal, 'sysctls', 'sysctl', state.sysctls, (s) => ({ badges: [s.value] })),
+    // `persist` is the difference between a parameter that survives a reboot and
+    // one that quietly does not, which is not something a value alone can say.
+    section(SlidersHorizontal, 'sysctls', 'sysctl', state.sysctls, (s) => ({
+      badges: chips(s.value, s.persist ? 'persisted' : undefined),
+    })),
     section(HardDrive, 'mounts', 'mount', state.mounts, (m) => ({
-      badges: chips(m.ensure, m.device, m.fs_type),
+      // Same reason as sysctl above: whether the entry is in fstab is the
+      // difference between a mount that comes back after a reboot and one that
+      // does not, and the device and type cannot say which.
+      badges: chips(m.ensure, m.device, m.fs_type, m.persist ? 'persisted' : undefined),
     })),
     section(Puzzle, 'kernel modules', 'kernel_module', state.kernel_modules, (k) => ({
       badges: [k.ensure],

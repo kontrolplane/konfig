@@ -174,7 +174,11 @@ service "traefik" {
             extract a tarball.
           </li>
           <li>
-            <strong>sysctl / mount / kernel_module</strong>: runtime kernel and mount state.
+            <strong>sysctl / mount / kernel_module</strong>: kernel and mount state.{' '}
+            <code>persist = true</code> on a <code>sysctl</code> or a <code>mount</code> converges
+            the drop-in under <code>/etc/sysctl.d</code> or the <code>/etc/fstab</code> entry
+            alongside the running value, so a reboot does not undo it. Without it the resource
+            manages the running system only.
           </li>
           <li>
             <strong>line_in_file / block_in_file</strong>: manage a single line or a marked block

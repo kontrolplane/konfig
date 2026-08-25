@@ -230,6 +230,7 @@ type hclArchive struct {
 type hclSysctl struct {
 	Name      string   `hcl:"name,label"`
 	Value     string   `hcl:"value"`
+	Persist   bool     `hcl:"persist,optional"`
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
@@ -245,6 +246,7 @@ type hclMount struct {
 	FsType    string   `hcl:"fs_type,optional"`
 	Options   string   `hcl:"options,optional"`
 	Ensure    string   `hcl:"ensure,optional"`
+	Persist   bool     `hcl:"persist,optional"`
 	Require   []string `hcl:"require,optional"`
 	Watch     []string `hcl:"watch,optional"`
 	OnChanges []string `hcl:"on_changes,optional"`
@@ -655,6 +657,7 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 		state.Sysctls = append(state.Sysctls, types.Sysctl{
 			Name:       block.Name,
 			Value:      block.Value,
+			Persist:    block.Persist,
 			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		})
 	}
@@ -666,6 +669,7 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			FsType:     block.FsType,
 			Options:    block.Options,
 			Ensure:     orDefault(block.Ensure, defaultMountEnsure),
+			Persist:    block.Persist,
 			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		})
 	}

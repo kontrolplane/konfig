@@ -615,6 +615,11 @@
         "optional": true
       },
       {
+        "name": "persist",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
         "name": "require",
         "kind": "attribute",
         "optional": true
@@ -850,6 +855,11 @@
       },
       {
         "name": "only_if",
+        "kind": "attribute",
+        "optional": true
+      },
+      {
+        "name": "persist",
         "kind": "attribute",
         "optional": true
       },

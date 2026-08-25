@@ -469,11 +469,11 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 	nodes = appendNode(nodes, desired.Archives, func(r types.Archive, _ *stateNode) applyFunc {
 		return func(test bool) (bool, string, error) { return applyArchiveResource(r, test) }
 	})
-	nodes = appendNode(nodes, desired.Sysctls, func(r types.Sysctl, _ *stateNode) applyFunc {
-		return func(test bool) (bool, string, error) { return applySysctlResource(r, test) }
+	nodes = appendNode(nodes, desired.Sysctls, func(r types.Sysctl, node *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applySysctlResource(r, test, node.recordChange) }
 	})
-	nodes = appendNode(nodes, desired.Mounts, func(r types.Mount, _ *stateNode) applyFunc {
-		return func(test bool) (bool, string, error) { return applyMountResource(r, test) }
+	nodes = appendNode(nodes, desired.Mounts, func(r types.Mount, node *stateNode) applyFunc {
+		return func(test bool) (bool, string, error) { return applyMountResource(r, test, node.recordChange) }
 	})
 	nodes = appendNode(nodes, desired.KernelModules, func(r types.KernelModule, _ *stateNode) applyFunc {
 		return func(test bool) (bool, string, error) { return applyKernelModuleResource(r, test) }

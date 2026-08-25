@@ -185,12 +185,14 @@ archive "release" {
 }
 
 sysctl "net.ipv4.ip_forward" {
-  value = "1"
+  value   = "1"
+  persist = true
 }
 
 mount "/mnt/data" {
-  device = "/dev/sdb1"
+  device  = "/dev/sdb1"
   fs_type = "ext4"
+  persist = true
 }
 
 kernel_module "br_netfilter" {}
@@ -235,10 +237,10 @@ block_in_file "sshd" {
 	if len(state.Archives) != 1 || state.Archives[0].Sha256 != "deadbeef" || state.Archives[0].Creates != "/opt/app/VERSION" {
 		t.Errorf("unexpected archives: %+v", state.Archives)
 	}
-	if len(state.Sysctls) != 1 || state.Sysctls[0].Value != "1" {
+	if len(state.Sysctls) != 1 || state.Sysctls[0].Value != "1" || !state.Sysctls[0].Persist {
 		t.Errorf("unexpected sysctls: %+v", state.Sysctls)
 	}
-	if len(state.Mounts) != 1 || state.Mounts[0].Device != "/dev/sdb1" || state.Mounts[0].Ensure != "mounted" {
+	if len(state.Mounts) != 1 || state.Mounts[0].Device != "/dev/sdb1" || state.Mounts[0].Ensure != "mounted" || !state.Mounts[0].Persist {
 		t.Errorf("unexpected mounts (ensure should default mounted): %+v", state.Mounts)
 	}
 	if len(state.KernelModules) != 1 || state.KernelModules[0].Ensure != "present" {

@@ -720,13 +720,20 @@ export interface Archive extends Requisites {
 }
 /**
  * Sysctl sets a kernel parameter (Name, e.g. net.ipv4.ip_forward) to Value.
+ * Persist additionally renders a drop-in under /etc/sysctl.d, so the value
+ * survives a reboot. It is opt-in: setting the running value alone is what the
+ * resource has always meant, and a document that says nothing keeps meaning it.
  */
 export interface Sysctl extends Requisites {
   name: string
   value: string
+  persist?: boolean
 }
 /**
  * Mount ensures a filesystem is mounted (or not) at Name (the mount point).
+ * Persist additionally converges the entry in /etc/fstab, so the mount survives
+ * a reboot (and an `unmounted` one stays gone across one). It is opt-in: mounting
+ * at runtime alone is what the resource has always meant.
  */
 export interface Mount extends Requisites {
   name: string // mount point
@@ -734,6 +741,7 @@ export interface Mount extends Requisites {
   fs_type?: string
   options?: string
   ensure: string // mounted | unmounted
+  persist?: boolean
 }
 /**
  * KernelModule ensures a kernel module is loaded or unloaded.
