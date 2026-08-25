@@ -22,7 +22,7 @@ import type { FleetEvent, OrchestrationRun } from '@/lib/api/types'
 import { cn } from '@/lib/utils'
 import { PageHeader } from '@/components/PageHeader'
 import { DateTooltip } from '@/components/DateTooltip'
-import { Stat } from '@/components/Stat'
+import { Stat, StatBand } from '@/components/Stat'
 import { StatusBadge } from '@/components/StatusBadge'
 import { BuildSkewBanner } from '@/features/settings/components/BuildVersions'
 import { Badge } from '@/components/ui/badge'
@@ -69,14 +69,6 @@ const chartVar = (index: number) => `var(--chart-${(index % 5) + 1})`
 // AttachedRow joins its cells into one connected surface: a single Card outline
 // wrapping a hairline grid (gap-px over bg-border), so a row reads as one panel
 // split into cells rather than floating cards.
-function AttachedRow({ cols, children }: { cols: string; children: ReactNode }) {
-  return (
-    <Card className="overflow-hidden p-0">
-      <div className={cn('grid gap-px bg-border', cols)}>{children}</div>
-    </Card>
-  )
-}
-
 // A chart cell for use inside an AttachedRow: title, optional caption, and body.
 function Panel({
   title,
@@ -618,7 +610,7 @@ export function View() {
         />
       )}
 
-      <AttachedRow cols="grid-cols-2 sm:grid-cols-4">
+      <StatBand cols="grid-cols-2 sm:grid-cols-4">
         <Stat
           label="agents"
           value={total}
@@ -653,9 +645,9 @@ export function View() {
           to="/agents"
           search={{ status: 'unreachable' }}
         />
-      </AttachedRow>
+      </StatBand>
 
-      <AttachedRow cols="grid-cols-1 sm:grid-cols-3">
+      <StatBand cols="grid-cols-1 sm:grid-cols-3">
         <Stat
           label="operating systems"
           value={byOperatingSystem.length}
@@ -678,9 +670,9 @@ export function View() {
           size="compact"
           alert={healthPct < 50}
         />
-      </AttachedRow>
+      </StatBand>
 
-      <AttachedRow cols="grid-cols-2 sm:grid-cols-4">
+      <StatBand cols="grid-cols-2 sm:grid-cols-4">
         <Stat
           label="converged"
           value={converged}
@@ -711,11 +703,11 @@ export function View() {
           sub="no converge yet"
           size="compact"
         />
-      </AttachedRow>
+      </StatBand>
 
       <ConvergeHistory />
 
-      <AttachedRow cols="lg:grid-cols-3">
+      <StatBand cols="lg:grid-cols-3">
         <PieBreakdown title="by status" rows={byStatus} />
         <PieBreakdown
           title="operating systems"
@@ -727,7 +719,7 @@ export function View() {
           description={`${byArchitecture.length} ${byArchitecture.length === 1 ? 'architecture' : 'architectures'}`}
           rows={byArchitecture}
         />
-      </AttachedRow>
+      </StatBand>
 
       <SectionCard title="agents" to="/agents" isEmpty={recent.length === 0} empty="no agents yet.">
         <Table>

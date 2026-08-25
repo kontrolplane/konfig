@@ -1,7 +1,23 @@
 import type { ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import { cn } from '@/lib/utils'
+import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+
+// A band of connected stat cells: one card, a hairline grid, no cell borders of
+// their own.
+//
+// It lived in the dashboard, which is where the shape was invented, and the
+// patch page needed the same one - so it moved here beside the cell it is a band
+// of. Two copies of a five-line layout is how two pages that should read as one
+// system stop doing so.
+export function StatBand({ cols, children }: { cols: string; children: ReactNode }) {
+  return (
+    <Card className="overflow-hidden p-0">
+      <div className={cn('grid gap-px bg-border', cols)}>{children}</div>
+    </Card>
+  )
+}
 
 // One metric in a stat band: label, value, and a muted icon. Cells sit inside a
 // connected card's hairline grid (gap-px over bg-border), so the cell owns no

@@ -1,16 +1,16 @@
-import { useMemo, useState } from 'react'
-import { Link } from '@tanstack/react-router'
+import { useMemo, useState, type ComponentProps } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  ChevronRight,
   CircleHelpIcon,
   DownloadIcon,
   PackageIcon,
   RotateCcwIcon,
   ShieldAlertIcon,
+  ShieldCheckIcon,
 } from 'lucide-react'
 
 import { agentsQuery } from '@/features/agents/queries'
+import { Vulnerabilities } from '../components/Vulnerabilities'
 import {
   groupRows,
   groupableFacts,
@@ -21,11 +21,21 @@ import {
   type PatchRow,
   type PatchState,
 } from '../posture'
-import { Vulnerabilities } from '../components/Vulnerabilities'
 import { DateTooltip } from '@/components/DateTooltip'
+import {
+  ListCard,
+  ListEmpty,
+  ListLoading,
+  ListNoMatches,
+  RowChevron,
+  RowFill,
+  RowLink,
+  RowName,
+} from '@/components/List'
 import { PageHeader } from '@/components/PageHeader'
-import { Stat } from '@/components/Stat'
+import { Stat, StatBand } from '@/components/Stat'
 import { StatusDot } from '@/components/StatusBadge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import {
@@ -35,7 +45,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Skeleton } from '@/components/ui/skeleton'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
 
 // The patch page reads facts and nothing else. There is no patch API, on
 // purpose: the agent reports `pending_updates`, `security_updates` and
@@ -44,36 +61,33 @@ import { Skeleton } from '@/components/ui/skeleton'
 // `--fact security_updates!=0`. This view is the reading of those facts, and the
 // arithmetic behind it lives in ../posture so it can be tested without a DOM.
 
-// How each state reads. `unknown` is deliberately not styled as an alarm and
-// deliberately not styled as fine: a host that reported nothing has not told
-// anybody it is patched, and the page's whole worth is being able to say a fleet
-// is clean without lying about the hosts that never answered.
-const STATE_LABEL: Record<PatchState, string> = {
-  security: 'security updates',
-  reboot: 'reboot pending',
-  pending: 'updates pending',
-  clean: 'up to date',
-  unknown: 'not reported',
+// How each state reads, in the outcome vocabulary the rest of the console uses.
+// Through Badge's variants rather than hand-written colours, which is what those
+// variants exist for: a call site writing `text-amber-600 dark:text-amber-400`
+// gets the dark half subtly wrong and stops matching the pages either side of it.
+//
+// `unknown` is deliberately neither an alarm nor an all-clear. A host that
+// reported nothing has not told anybody it is patched, and this page's whole
+// worth is being able to say a fleet is clean without lying about the hosts that
+// never answered.
+type BadgeVariant = ComponentProps<typeof Badge>['variant']
+
+const STATE: Record<PatchState, { label: string; variant: BadgeVariant }> = {
+  security: { label: 'security updates', variant: 'error' },
+  reboot: { label: 'reboot pending', variant: 'warning' },
+  pending: { label: 'updates pending', variant: 'info' },
+  clean: { label: 'up to date', variant: 'success' },
+  // Neutral, and neither of the two above: nothing is being claimed about this
+  // host either way.
+  unknown: { label: 'not reported', variant: 'secondary' },
 }
 
-const STATE_CLASS: Record<PatchState, string> = {
-  security: 'bg-destructive/10 text-destructive',
-  reboot: 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
-  pending: 'bg-muted text-muted-foreground',
-  clean: 'bg-muted text-muted-foreground',
-  unknown: 'bg-muted text-muted-foreground italic',
-}
-
-function StateBadge({ state }: { state: PatchState }) {
-  return (
-    <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${STATE_CLASS[state]}`}>
-      {STATE_LABEL[state]}
-    </span>
-  )
-}
+// Named once so the header, the rows, and every colSpan agree about the width of
+// the table. Off-by-one here is an empty state that does not span its own table.
+const COLUMNS = 7
 
 // A count that was never reported renders as an em dash, not a zero. The same
-// rule the CSV follows and for the same reason: a zero here is the console
+// rule the CSV export follows and for the same reason: a zero here is the console
 // vouching for a host on nobody's behalf.
 function Count({ value, alert }: { value: number | null; alert?: boolean }) {
   if (value === null) {
@@ -89,50 +103,71 @@ function Count({ value, alert }: { value: number | null; alert?: boolean }) {
 }
 
 function HostRow({ row }: { row: PatchRow }) {
-  return (
-    <Link
-      to="/agents/$agentId"
-      params={{ agentId: row.id }}
-      className="group block outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-4 py-3 last:border-b-0 hover:bg-muted/30">
-        <StatusDot status={row.status} />
-        <span className="min-w-0 truncate font-medium">{row.name}</span>
-        <StateBadge state={rowState(row)} />
+  const state = STATE[rowState(row)]
 
-        <div className="ml-auto flex shrink-0 items-center gap-4 text-sm tabular-nums">
-          <span className="w-16 text-right" title="pending updates">
-            <Count value={row.pending} />
-          </span>
-          <span className="w-16 text-right" title="security updates">
-            <Count value={row.security} alert />
-          </span>
-          <span className="w-20 text-right text-xs text-muted-foreground">
-            last seen <DateTooltip date={row.lastSeen} />
-          </span>
-          <ChevronRight
-            aria-hidden
-            className="size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground"
-          />
-        </div>
-      </div>
-    </Link>
+  return (
+    <RowLink to="/agents/$agentId" params={{ agentId: row.id }}>
+      <TableCell className="w-8 pr-0">
+        <StatusDot status={row.status} />
+      </TableCell>
+      <RowName to="/agents/$agentId" params={{ agentId: row.id }}>
+        {row.name}
+      </RowName>
+      <RowFill>
+        <Badge variant={state.variant}>{state.label}</Badge>
+      </RowFill>
+      <TableCell className="text-right tabular-nums">
+        <Count value={row.pending} />
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        <Count value={row.security} alert />
+      </TableCell>
+      <TableCell className="whitespace-nowrap text-right text-xs text-muted-foreground">
+        <DateTooltip date={row.lastSeen} />
+      </TableCell>
+      <RowChevron />
+    </RowLink>
   )
 }
 
-// The column headings, stated once above the list so the two bare numbers on
-// every row are not two bare numbers.
-function ColumnHeadings() {
+function HostTable({
+  rows,
+  loading,
+  grouped,
+}: {
+  rows: PatchRow[]
+  loading: boolean
+  grouped: boolean
+}) {
   return (
-    <div className="flex items-center gap-x-3 border-b bg-muted/40 px-4 py-2 text-[11px] uppercase tracking-wider text-muted-foreground">
-      <span>host</span>
-      <div className="ml-auto flex shrink-0 items-center gap-4">
-        <span className="w-16 text-right">pending</span>
-        <span className="w-16 text-right">security</span>
-        <span className="w-20 text-right">last seen</span>
-        <span className="size-4" aria-hidden />
-      </div>
-    </div>
+    <Table>
+      <TableHeader>
+        <TableRow className="hover:bg-transparent">
+          <TableHead className="w-8" />
+          <TableHead>host</TableHead>
+          <TableHead>posture</TableHead>
+          <TableHead className="text-right">pending</TableHead>
+          <TableHead className="text-right">security</TableHead>
+          <TableHead className="text-right">last seen</TableHead>
+          <TableHead className="w-10" />
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {loading && <ListLoading colSpan={COLUMNS} />}
+        {!loading && rows.length === 0 && grouped && (
+          <ListNoMatches colSpan={COLUMNS} label="hosts" />
+        )}
+        {!loading && rows.length === 0 && !grouped && (
+          <ListEmpty
+            colSpan={COLUMNS}
+            icon={ShieldCheckIcon}
+            title="no agents are registered"
+            hint="an agent reports its patch posture on its heartbeat, so this fills in as the fleet enrols."
+          />
+        )}
+        {!loading && rows.map((row) => <HostRow key={row.id} row={row} />)}
+      </TableBody>
+    </Table>
   )
 }
 
@@ -178,112 +213,108 @@ export function View() {
         }
       />
 
-      <Card className="mb-4 grid gap-px overflow-hidden bg-border p-0 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat
-          label="security updates"
-          value={counts.security}
-          sub={`${counts.securityPackages} package(s) across the fleet`}
-          icon={<ShieldAlertIcon className="size-4" />}
-          alert={counts.security > 0}
-          loading={isLoading}
-        />
-        <Stat
-          label="updates pending"
-          value={counts.pending}
-          sub={`${counts.pendingPackages} package(s) across the fleet`}
-          icon={<PackageIcon className="size-4" />}
-          loading={isLoading}
-        />
-        <Stat
-          label="awaiting reboot"
-          value={counts.reboot}
-          sub="a patch applied that is not running yet"
-          icon={<RotateCcwIcon className="size-4" />}
-          loading={isLoading}
-        />
-        {/* Its own tile rather than folded into a clean count. A host that
-            reported nothing has not said it is patched, and a page that quietly
-            counted it as clean would be the one thing this page must not do. */}
-        <Stat
-          label="not reported"
-          value={counts.unknown}
-          sub="no posture from these hosts, which is not the same as clean"
-          icon={<CircleHelpIcon className="size-4" />}
-          loading={isLoading}
-        />
-      </Card>
-
-      {facts.length > 0 && (
-        <div className="mb-3 flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">group by</span>
-          <Select
-            value={groupBy || 'none'}
-            onValueChange={(v) => setGroupBy(v === 'none' ? '' : v)}
-          >
-            <SelectTrigger className="h-8 w-44" aria-label="group hosts by a fact">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="none">nothing</SelectItem>
-              {facts.map((fact) => (
-                <SelectItem key={fact} value={fact}>
-                  {fact}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      )}
+      <div className="mb-4">
+        <StatBand cols="grid-cols-2 sm:grid-cols-4">
+          {/* The tile counts *hosts*; the sub counts the updates waiting on them,
+              which is a sum across hosts and not a number of distinct packages -
+              "8 packages across the fleet" read as the latter and was wrong. It is
+              dropped at zero, where it says nothing the headline has not. */}
+          <Stat
+            label="security updates"
+            value={counts.security}
+            sub={
+              counts.securityPackages > 0
+                ? `${counts.securityPackages} waiting in total`
+                : undefined
+            }
+            icon={<ShieldAlertIcon className="size-4" />}
+            alert={counts.security > 0}
+            loading={isLoading}
+          />
+          <Stat
+            label="updates pending"
+            value={counts.pending}
+            sub={
+              counts.pendingPackages > 0 ? `${counts.pendingPackages} waiting in total` : undefined
+            }
+            icon={<PackageIcon className="size-4" />}
+            loading={isLoading}
+          />
+          <Stat
+            label="awaiting reboot"
+            value={counts.reboot}
+            sub="a patch applied that is not running yet"
+            icon={<RotateCcwIcon className="size-4" />}
+            loading={isLoading}
+          />
+          {/* Its own tile rather than folded into a clean count. A host that
+              reported nothing has not said it is patched, and a page that quietly
+              counted it as clean would be the one thing this page must not do. */}
+          <Stat
+            label="not reported"
+            value={counts.unknown}
+            sub="no posture from these hosts, which is not the same as clean"
+            icon={<CircleHelpIcon className="size-4" />}
+            loading={isLoading}
+          />
+        </StatBand>
+      </div>
 
       {/* Advisories above the host table: "what is known against us" is the
           question somebody arrives with, and "which hosts are behind" is the one
           they work through afterwards. */}
       <Vulnerabilities />
 
-      {isLoading && (
-        <div className="space-y-3">
-          {Array.from({ length: 4 }).map((_, index) => (
-            <Skeleton key={index} className="h-14 rounded-xl" />
-          ))}
-        </div>
-      )}
+      <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <h2 className="text-sm font-medium">hosts</h2>
+        {facts.length > 0 && (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">group by</span>
+            <Select
+              value={groupBy || 'none'}
+              onValueChange={(value) => setGroupBy(value === 'none' ? '' : value)}
+            >
+              <SelectTrigger className="h-8 w-44" aria-label="group hosts by a fact">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">nothing</SelectItem>
+                {facts.map((fact) => (
+                  <SelectItem key={fact} value={fact}>
+                    {fact}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </div>
 
       {/* An unreachable control plane must not render as a patched fleet, which
           is what an empty table would read as here. */}
-      {isError && (
+      {isError ? (
         <Card className="py-10 text-center text-sm text-muted-foreground">
           could not load the fleet. the request to the control plane failed, so this is not a
           statement about anybody&rsquo;s patch level.
         </Card>
-      )}
-
-      {!isLoading && !isError && rows.length === 0 && (
-        <Card className="py-10 text-center text-sm text-muted-foreground">
-          no agents are registered, so there is no posture to report.
-        </Card>
-      )}
-
-      {!isLoading &&
-        !isError &&
+      ) : (
         groups.map((group) => (
           <div key={group.key || 'all'} className="mb-4">
             {group.key && (
               <div className="mb-1.5 flex items-baseline gap-2">
-                <h2 className="text-sm font-medium">{group.key}</h2>
+                <h3 className="text-sm font-medium">{group.key}</h3>
                 <span className="text-xs tabular-nums text-muted-foreground">
                   {group.totals.hosts} host(s)
                   {group.totals.security > 0 && `, ${group.totals.security} with security updates`}
                 </span>
               </div>
             )}
-            <Card className="overflow-hidden p-0">
-              <ColumnHeadings />
-              {group.rows.map((row) => (
-                <HostRow key={row.id} row={row} />
-              ))}
-            </Card>
+            <ListCard>
+              <HostTable rows={group.rows} loading={isLoading} grouped={groupBy !== ''} />
+            </ListCard>
           </div>
-        ))}
+        ))
+      )}
     </div>
   )
 }
