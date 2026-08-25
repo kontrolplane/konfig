@@ -29,6 +29,7 @@ import { jobDetailRoute, jobsRoute } from '@/features/jobs/routes'
 import { legalRoute, publicLegalRoutes } from '@/features/legal/routes'
 import { moduleDetailRoute, modulesRoute } from '@/features/modules/routes'
 import { orchestrationRoutes } from '@/features/orchestrations/routes'
+import { patchRoute } from '@/features/patch/routes'
 import { profileDetailRoute, profilesRoute } from '@/features/profiles/routes'
 import { reactorDetailRoute } from '@/features/reactors/routes'
 import { scheduleDetailRoute } from '@/features/schedules/routes'
@@ -47,6 +48,7 @@ const routeTree = rootRoute.addChildren([
   appRoute.addChildren([
     indexRoute,
     ...agentRoutes,
+    patchRoute,
     profilesRoute,
     profileDetailRoute,
     valuesRoute,

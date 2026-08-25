@@ -13,6 +13,7 @@ import {
   LayoutPanelLeftIcon,
   PackageIcon,
   ServerIcon,
+  ShieldAlertIcon,
   ScrollTextIcon,
   SettingsIcon,
   UserIcon,
@@ -44,6 +45,9 @@ const overview = [{ title: 'dashboard', to: '/', icon: LayoutPanelLeftIcon }] as
 // here; everything declared *about* it stays under configuration.
 const fleet = [
   { title: 'agents', to: '/agents', icon: ServerIcon },
+  // Beside agents rather than under configuration: what a host is waiting on is
+  // something that happened to it, not something declared about it.
+  { title: 'patch', to: '/patch', icon: ShieldAlertIcon },
   { title: 'jobs', to: '/jobs', icon: ZapIcon },
   { title: 'runs', to: '/orchestration-runs', icon: HistoryIcon },
   { title: 'events', to: '/events', icon: ActivityIcon },
