@@ -50,6 +50,14 @@ const agentStateRoute = createRoute({
   component: lazyRouteComponent(() => import('./views/$agentId/state/View'), 'View'),
 })
 
+// The inventory this host reported, which is the counterpart to `state`: what it
+// actually holds against what it is told to hold.
+const agentPackagesRoute = createRoute({
+  getParentRoute: () => agentDetailRoute,
+  path: 'packages',
+  component: lazyRouteComponent(() => import('./views/$agentId/packages/View'), 'View'),
+})
+
 const agentSettingsRoute = createRoute({
   getParentRoute: () => agentDetailRoute,
   path: 'settings',
@@ -62,6 +70,7 @@ export const agentRoutes = [
     agentOverviewRoute,
     agentTasksRoute,
     agentStateRoute,
+    agentPackagesRoute,
     agentSettingsRoute,
   ]),
 ]

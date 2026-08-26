@@ -9,6 +9,7 @@ import { fromSearchParams, matches } from '@/features/agents/agent-filter'
 import type { Agent, AgentStatus, ConvergeSummary } from '@/lib/api/types'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { ConvergeCounts } from '@/features/agents/components/ConvergeCounts'
+import { PatchFlag } from '@/features/patch/components/PatchBadge'
 import { DateTooltip } from '@/components/DateTooltip'
 import { ListSearch } from '@/components/List'
 import { PageHeader } from '@/components/PageHeader'
@@ -53,6 +54,10 @@ function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary
           {facts.ip && (
             <code className="min-w-0 truncate text-xs text-muted-foreground">{facts.ip}</code>
           )}
+          {/* Only the two states worth interrupting a fleet scan for. A host that
+              is up to date, or one that predates these facts, gets no badge -
+              badging every row would bury the two that need patching. */}
+          <PatchFlag agent={agent} />
 
           <div className="ml-auto flex shrink-0 items-center gap-3">
             <div className="text-right">

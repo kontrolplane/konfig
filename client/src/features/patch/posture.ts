@@ -272,3 +272,17 @@ export function severityRank(severity: string): number {
       return 0
   }
 }
+
+/**
+ * anyReported is whether a single host in the fleet has said anything about its
+ * patch posture.
+ *
+ * It is what surfaces outside the patch page gate on. A dashboard tile reading
+ * "0 security updates" across a fleet whose agents predate these facts is not a
+ * reassuring number, it is a wrong one - so those surfaces show nothing at all
+ * rather than a zero nobody can stand behind, and the patch page (which explains
+ * coverage properly) is where an operator finds out why.
+ */
+export function anyReported(rows: PatchRow[]): boolean {
+  return rows.some((row) => rowState(row) !== 'unknown')
+}

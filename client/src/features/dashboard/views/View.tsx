@@ -8,11 +8,15 @@ import {
   ArrowRight,
   CheckCircle2,
   CircleDashed,
+  CircleHelp,
   CircleOff,
   Cpu,
   MonitorCog,
+  Package,
   RefreshCw,
+  RotateCcw,
   Server,
+  ShieldAlert,
 } from 'lucide-react'
 import { agentsQuery, latestStateTasksQuery } from '@/features/agents/queries'
 import { orchestrationRunsQuery } from '@/features/orchestrations/queries'
@@ -23,6 +27,7 @@ import { cn } from '@/lib/utils'
 import { PageHeader } from '@/components/PageHeader'
 import { DateTooltip } from '@/components/DateTooltip'
 import { Stat, StatBand } from '@/components/Stat'
+import { anyReported, toRow as toPatchRow, totals as patchTotals } from '@/features/patch/posture'
 import { StatusBadge } from '@/components/StatusBadge'
 import { BuildSkewBanner } from '@/features/settings/components/BuildVersions'
 import { Badge } from '@/components/ui/badge'
@@ -464,10 +469,21 @@ function Page({ children }: { children: ReactNode }) {
 
 // A fleet alarm that doubles as the jump to the agents list: the operator's next
 // question after a bad number is always "which machines?".
-function AlertBanner({ headline, detail }: { headline: ReactNode; detail: string }) {
+function AlertBanner({
+  headline,
+  detail,
+  to = '/agents',
+}: {
+  headline: ReactNode
+  detail: string
+  // Where the banner sends the reader. A banner that counts something and lands
+  // on a page that does not show it makes them find it again by hand, which is
+  // the same complaint the stat tiles' own filters answer.
+  to?: string
+}) {
   return (
     <Link
-      to="/agents"
+      to={to}
       className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive transition-colors hover:bg-destructive/10"
     >
       <AlertTriangle aria-hidden className="size-4 shrink-0" />
@@ -520,6 +536,13 @@ export function View() {
     return status === 'pending' || status === 'running'
   }).length
   const neverConverged = total - converged - convergeFailed - converging
+
+  // Patch posture, read from the facts these agents already carry rather than
+  // from a request of its own, and through the patch feature's own functions so
+  // "security updates" means the same thing here as it does there.
+  const patchRows = list.map(toPatchRow)
+  const patch = patchTotals(patchRows)
+  const fleetReportsPatch = anyReported(patchRows)
 
   const byStatus = countBy(list, (agent) => agent.status)
   const byOperatingSystem = countBy(list, (agent) => agent.facts?.os || 'unknown')
@@ -596,6 +619,23 @@ export function View() {
             </>
           }
           detail="offline or unreachable."
+        />
+      )}
+
+      {/* Security only. Pending updates and a waiting reboot are on the patch
+          page and in the band below; a banner for each would be three banners
+          nobody reads, and the one that has to interrupt is the one with a known
+          exploit behind it. */}
+      {patch.security > 0 && (
+        <AlertBanner
+          to="/patch"
+          headline={
+            <>
+              {patch.security} of {total} {total === 1 ? 'agent has' : 'agents have'} security
+              updates pending
+            </>
+          }
+          detail={`${patch.securityPackages} waiting in total.`}
         />
       )}
 
@@ -704,6 +744,47 @@ export function View() {
           size="compact"
         />
       </StatBand>
+
+      {/* Hidden entirely when no agent reports posture: a band of zeroes across a
+          fleet whose agents predate these facts is not a reassuring number, it is
+          a wrong one. The patch page explains coverage properly. */}
+      {fleetReportsPatch && (
+        <StatBand cols="grid-cols-2 sm:grid-cols-4">
+          <Stat
+            label="security updates"
+            value={patch.security}
+            icon={<ShieldAlert className="size-4" />}
+            sub={`${patch.securityPackages} waiting in total`}
+            size="compact"
+            alert={patch.security > 0}
+            to="/patch"
+          />
+          <Stat
+            label="updates pending"
+            value={patch.pending}
+            icon={<Package className="size-4" />}
+            sub={`${patch.pendingPackages} waiting in total`}
+            size="compact"
+            to="/patch"
+          />
+          <Stat
+            label="awaiting reboot"
+            value={patch.reboot}
+            icon={<RotateCcw className="size-4" />}
+            sub="patched but not running it"
+            size="compact"
+            to="/patch"
+          />
+          <Stat
+            label="posture unknown"
+            value={patch.unknown}
+            icon={<CircleHelp className="size-4" />}
+            sub="these hosts have not said"
+            size="compact"
+            to="/patch"
+          />
+        </StatBand>
+      )}
 
       <ConvergeHistory />
 

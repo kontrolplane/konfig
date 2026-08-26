@@ -1,4 +1,4 @@
-import { useMemo, useState, type ComponentProps } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   CircleHelpIcon,
@@ -10,17 +10,9 @@ import {
 } from 'lucide-react'
 
 import { agentsQuery } from '@/features/agents/queries'
+import { PatchBadge } from '../components/PatchBadge'
 import { Vulnerabilities } from '../components/Vulnerabilities'
-import {
-  groupRows,
-  groupableFacts,
-  rowState,
-  toCSV,
-  toRow,
-  totals,
-  type PatchRow,
-  type PatchState,
-} from '../posture'
+import { groupRows, groupableFacts, toCSV, toRow, totals, type PatchRow } from '../posture'
 import { DateTooltip } from '@/components/DateTooltip'
 import {
   ListCard,
@@ -35,7 +27,6 @@ import {
 import { PageHeader } from '@/components/PageHeader'
 import { Stat, StatBand } from '@/components/Stat'
 import { StatusDot } from '@/components/StatusBadge'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import {
@@ -61,27 +52,6 @@ import {
 // `--fact security_updates!=0`. This view is the reading of those facts, and the
 // arithmetic behind it lives in ../posture so it can be tested without a DOM.
 
-// How each state reads, in the outcome vocabulary the rest of the console uses.
-// Through Badge's variants rather than hand-written colours, which is what those
-// variants exist for: a call site writing `text-amber-600 dark:text-amber-400`
-// gets the dark half subtly wrong and stops matching the pages either side of it.
-//
-// `unknown` is deliberately neither an alarm nor an all-clear. A host that
-// reported nothing has not told anybody it is patched, and this page's whole
-// worth is being able to say a fleet is clean without lying about the hosts that
-// never answered.
-type BadgeVariant = ComponentProps<typeof Badge>['variant']
-
-const STATE: Record<PatchState, { label: string; variant: BadgeVariant }> = {
-  security: { label: 'security updates', variant: 'error' },
-  reboot: { label: 'reboot pending', variant: 'warning' },
-  pending: { label: 'updates pending', variant: 'info' },
-  clean: { label: 'up to date', variant: 'success' },
-  // Neutral, and neither of the two above: nothing is being claimed about this
-  // host either way.
-  unknown: { label: 'not reported', variant: 'secondary' },
-}
-
 // Named once so the header, the rows, and every colSpan agree about the width of
 // the table. Off-by-one here is an empty state that does not span its own table.
 const COLUMNS = 7
@@ -103,8 +73,6 @@ function Count({ value, alert }: { value: number | null; alert?: boolean }) {
 }
 
 function HostRow({ row }: { row: PatchRow }) {
-  const state = STATE[rowState(row)]
-
   return (
     <RowLink to="/agents/$agentId" params={{ agentId: row.id }}>
       <TableCell className="w-8 pr-0">
@@ -114,7 +82,7 @@ function HostRow({ row }: { row: PatchRow }) {
         {row.name}
       </RowName>
       <RowFill>
-        <Badge variant={state.variant}>{state.label}</Badge>
+        <PatchBadge row={row} />
       </RowFill>
       <TableCell className="text-right tabular-nums">
         <Count value={row.pending} />

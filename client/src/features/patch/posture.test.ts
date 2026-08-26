@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { Agent } from '@/lib/api/types'
 import {
+  anyReported,
   cveOf,
   groupRows,
   groupableFacts,
@@ -238,5 +239,27 @@ describe('advisory helpers', () => {
   it('ranks an unrecognised severity as unknown, not as low', () => {
     expect(severityRank('spicy')).toBe(0)
     expect(severityRank('')).toBe(0)
+  })
+})
+
+describe('whether a fleet says anything about its posture', () => {
+  // What every surface outside the patch page gates on. A dashboard band reading
+  // "0 security updates" across a fleet whose agents predate these facts is not
+  // a reassuring number, it is a wrong one.
+  it('is false when no host has reported', () => {
+    const silent = [agent('a', { role: 'web' }), agent('b', { role: 'db' })].map(toRow)
+    expect(anyReported(silent)).toBe(false)
+  })
+
+  it('is true as soon as one host has, even reporting clean', () => {
+    const mixed = [
+      agent('a', { role: 'web' }),
+      agent('b', { pending_updates: '0', reboot_required: 'false' }),
+    ].map(toRow)
+    expect(anyReported(mixed)).toBe(true)
+  })
+
+  it('is false for an empty fleet', () => {
+    expect(anyReported([])).toBe(false)
   })
 })

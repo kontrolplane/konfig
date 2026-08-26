@@ -21,6 +21,9 @@ const tabs = [
   { label: 'overview', to: '/agents/$agentId', exact: true },
   { label: 'tasks', to: '/agents/$agentId/tasks', exact: false },
   { label: 'state', to: '/agents/$agentId/state', exact: false },
+  // Beside state, deliberately: one is what the host is told to hold, the other
+  // is what it reported holding.
+  { label: 'packages', to: '/agents/$agentId/packages', exact: false },
   { label: 'settings', to: '/agents/$agentId/settings', exact: false },
 ] as const
 

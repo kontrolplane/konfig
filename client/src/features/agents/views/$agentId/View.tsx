@@ -1,6 +1,15 @@
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, ChevronRight, Clock, Copy, Cpu, MemoryStick, RefreshCw } from 'lucide-react'
+import {
+  Activity,
+  ChevronRight,
+  Clock,
+  Copy,
+  Cpu,
+  MemoryStick,
+  RefreshCw,
+  ShieldAlert,
+} from 'lucide-react'
 import { copyToClipboard } from '@/lib/utils'
 import { convergeSummaryQuery } from '@/features/agents/queries'
 import { agentProfilesQuery } from '@/features/profiles/queries'
@@ -11,6 +20,8 @@ import { ConvergeCounts } from '@/features/agents/components/ConvergeCounts'
 import { DateTooltip } from '@/components/DateTooltip'
 import { DetailCard, DetailEmpty, DetailRow, DetailSection } from '@/components/Detail'
 import { KeyValueGrid } from '@/components/KeyValueGrid'
+import { PatchBadge } from '@/features/patch/components/PatchBadge'
+import { rowState, toRow as toPatchRow } from '@/features/patch/posture'
 import { Stat } from '@/components/Stat'
 import { StatusBadge } from '@/components/StatusBadge'
 import { useAgent, useAgentId } from './agent'
@@ -48,6 +59,18 @@ export function View() {
 
   const summary = summaries?.[agentId]
   const facts = agent.facts ?? {}
+
+  // Through the patch feature's own reading of the facts, so this page and the
+  // patch page cannot disagree about what the same host is waiting on.
+  const patchRow = toPatchRow(agent)
+  const posture = rowState(patchRow)
+  const patchSummary = [
+    patchRow.pending === null ? null : `${patchRow.pending} pending`,
+    patchRow.security ? `${patchRow.security} security` : null,
+    patchRow.rebootRequired ? 'reboot required' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 
   // A failed summary fetch must not fall through to "not converged": that is a
   // real fleet state, and an operator would go hunting drift on the host instead
@@ -124,6 +147,20 @@ export function View() {
             value={converge}
             icon={<RefreshCw aria-hidden className="size-4" />}
           />
+          {/* Patch posture beside liveness and convergence, because it answers
+              the same kind of question about this host - and only when the host
+              has actually said something, since a cell reading "up to date" for
+              an agent that never reported would be the console vouching for it. */}
+          {posture !== 'unknown' && (
+            <Stat
+              size="compact"
+              label="patch"
+              value={<PatchBadge row={patchRow} />}
+              icon={<ShieldAlert aria-hidden className="size-4" />}
+              sub={patchSummary}
+              alert={posture === 'security'}
+            />
+          )}
         </div>
       </Card>
 
