@@ -3,7 +3,9 @@ import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { PackageIcon } from 'lucide-react'
 
+import { usePatchFeature } from '@/features/patch/enabled'
 import { agentInventoryQuery } from '@/features/patch/queries'
+import { NotFound } from '@/pages/NotFound'
 import { useAgentId } from '../agent'
 import { ListCard, ListEmpty, ListLoading, ListNoMatches, ListSearch } from '@/components/List'
 import { Card } from '@/components/ui/card'
@@ -32,6 +34,7 @@ export function View() {
   const agentId = useAgentId()
   const { data, isLoading, isError } = useQuery(agentInventoryQuery(agentId))
   const [search, setSearch] = useState('')
+  const patch = usePatchFeature()
 
   const packages = useMemo(() => data ?? [], [data])
   const wanted = search.trim().toLowerCase()
@@ -42,6 +45,13 @@ export function View() {
           installed.version.toLowerCase().includes(wanted),
       )
     : packages
+
+  // Below every hook, not beside the others: an early return above a useMemo is
+  // a conditional hook. The tab is hidden when the feature is off, so this is for
+  // the bookmark and the typed URL - /agents/{id}/inventory 404s without it, and
+  // "not found" is a truer answer than an empty package list.
+  if (!patch.resolved) return null
+  if (!patch.enabled) return <NotFound />
 
   if (isError) {
     return (

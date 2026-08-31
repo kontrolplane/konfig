@@ -12,19 +12,30 @@ import {
 import type { Agent } from '@/lib/api/types'
 import { View } from './views/View'
 import { agentKeys } from '@/features/agents/queries'
+import { patchKeys } from '@/features/patch/queries'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
-// The dashboard shows patch posture only when the fleet has one to show. That
-// condition is the whole test: a band of zeroes across a fleet whose agents
-// predate these facts is a wrong number on the page an operator trusts most.
+// The dashboard shows patch posture only when the feature is on *and* the fleet
+// has one to show. Both conditions are the whole test: a band of zeroes across a
+// fleet whose agents predate these facts is a wrong number on the page an
+// operator trusts most, and a tile linking to a page this deployment does not
+// have is a dead end on the same page.
 
 function host(id: string, facts: Record<string, string>): Agent {
   return { id, name: id, status: 'online', last_seen: '2026-08-26T08:00:00Z', facts } as Agent
 }
 
-async function render(agents: Agent[]): Promise<string> {
+async function render(agents: Agent[], patchEnabled = true): Promise<string> {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(agentKeys.all, agents)
+  // The dashboard reads the advisory report for one bit only: whether this
+  // deployment has the patch feature at all.
+  client.setQueryData(patchKeys.vulnerabilities(undefined), {
+    enabled: patchEnabled,
+    inventoried_hosts: 0,
+    total_hosts: agents.length,
+    vulnerabilities: [],
+  })
   // Everything else the dashboard reads stays empty; those panels have their own
   // empty states and none of them is what this is about.
   client.setQueryData([...agentKeys.all, 'latest-state'], [])
@@ -67,6 +78,29 @@ describe('the dashboard patch band', () => {
     expect(body).not.toContain('security updates')
     expect(body).not.toContain('awaiting reboot')
     // The rest of the dashboard is unaffected.
+    expect(body).toContain('agents')
+  })
+
+  it('is hidden when the patch feature is off, however much the fleet reports', async () => {
+    const body = text(
+      await render(
+        [
+          host('web-01', {
+            os: 'linux',
+            pending_updates: '9',
+            security_updates: '2',
+            reboot_required: 'true',
+          }),
+        ],
+        false,
+      ),
+    )
+
+    // Not the band, and not the banner either: a security count that interrupts
+    // the operator has to lead somewhere, and /patch is not a page here.
+    expect(body).not.toContain('security updates')
+    expect(body).not.toContain('awaiting reboot')
+    expect(body).not.toContain('security updates pending')
     expect(body).toContain('agents')
   })
 

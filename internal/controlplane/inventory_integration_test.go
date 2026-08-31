@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/mux"
 
+	"github.com/kontrolplane/konfig/internal/controlplane/advisories"
 	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/internal/testdb"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
@@ -294,6 +296,44 @@ func TestWithLookupOffTheReportSaysSoRatherThanNothing(t *testing.T) {
 	}
 	if report.Source != "" {
 		t.Errorf("a disabled report names a source: %q", report.Source)
+	}
+}
+
+// /vulnerabilities keeps answering while the feature is off - it is how the
+// console and the CLI learn that it is off - but nothing else does.
+//
+// The inventory read is the rest of the feature, and it is gated by the same
+// switch: the patch page, the per-host packages tab and `konfig inventory` are
+// one feature asked from three places, and a deployment that never opted in
+// should not find two of the three answering anyway.
+func TestWithLookupOffTheInventoryReadIsNotThere(t *testing.T) {
+
+	read := func(cp *Controlplane, org uuid.UUID) *httptest.ResponseRecorder {
+		request := httptest.NewRequest("GET", "/agents/web-01/inventory", nil)
+		request = mux.SetURLVars(request, map[string]string{"id": "web-01"})
+		ctx := context.WithValue(request.Context(), middlewares.OrganisationClaim, org.String())
+		recorder := httptest.NewRecorder()
+		cp.listInventory(recorder, request.WithContext(ctx))
+		return recorder
+	}
+
+	// On, which is what the fixture sets: the read answers.
+	cp, org, _ := inventoryFixture(t, oneAdvisory(t))
+	if recorder := read(cp, org); recorder.Code != http.StatusOK {
+		t.Fatalf("with the feature on, the inventory read = %d: %s", recorder.Code, recorder.Body.String())
+	}
+
+	// Off: not found, and it names the switch. A bare 404 on a route the
+	// documentation describes is indistinguishable from a broken deployment.
+	t.Setenv("KONFIG_ADVISORIES_ENABLED", "")
+	cp.advisories = advisories.New()
+
+	recorder := read(cp, org)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("with the feature off, the inventory read = %d, want 404", recorder.Code)
+	}
+	if !strings.Contains(recorder.Body.String(), "KONFIG_ADVISORIES_ENABLED") {
+		t.Errorf("the 404 does not name the switch: %q", recorder.Body.String())
 	}
 }
 

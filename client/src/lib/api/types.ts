@@ -144,6 +144,44 @@ export interface Page<T> {
   limit: number
 }
 
+// What a git ref would change across the fleet (POST /plan).
+//
+// A handler-level shape rather than a domain type: the plan is computed per
+// request and stored nowhere, so it has no Go struct in pkg/types to generate
+// from. The field names are the contract with internal/controlplane/plan.go.
+//
+// A plan carries resource *ids* and never content - no diff bodies, no rendered
+// values - which is what makes it safe to read beside a pull request even when a
+// change touches a sealed value.
+export interface PlanResource {
+  // "<kind>.<name>", e.g. "file.app_config".
+  id: string
+  action: 'added' | 'removed' | 'changed'
+}
+
+export interface PlanAgent {
+  agent_id: string
+  changes: PlanResource[]
+  unchanged: number
+  // Set when the agent's state could not be rendered from the ref, which is
+  // itself a finding: the ref would fail to converge on this host.
+  error?: string
+}
+
+export interface PlanReport {
+  ref: string
+  sha: string
+  // Agents with a difference, most to do first; agents with none are counted
+  // rather than listed.
+  agents: PlanAgent[]
+  matched: number
+  changed: number
+  // Agents whose plan could not be computed. Counted apart from `changed`
+  // because "we cannot tell" is not "nothing changes", and a reader must not
+  // fold one into the other.
+  no_baseline: number
+}
+
 // Which sign-in methods this deployment offers (GET /authentication/methods).
 // `enabled` is false when the controlplane runs without a database:
 // authentication is off and the console needs no sign-in. A handler-level

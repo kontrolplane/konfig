@@ -32,6 +32,7 @@ import { DateTooltip } from '@/components/DateTooltip'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { InventoryRow } from '@/components/List'
 import { DetailCard, DetailColumns, DetailRow, DetailSection } from '@/components/Detail'
+import { PlanPanel } from '@/features/source/components/PlanPanel'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -426,6 +427,10 @@ export function View() {
             </DetailRow>
           </DetailCard>
         </DetailSection>
+
+        {/* Below the repository, because a plan is read against the branch and
+            commit named directly above it. */}
+        <PlanPanel branch={gitSource.branch} />
 
         <p className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
           <span>

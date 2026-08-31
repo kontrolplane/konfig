@@ -39,6 +39,13 @@ compose.override.yml
 # Build output
 bin
 
+# Release output: cross-compiled binaries, the staging dir the packaging step
+# copies one architecture into, and the built .deb/.rpm packages. All three are
+# produced by .github/workflows/ci.yml and by running nfpm locally.
+dist/
+build/
+packages/
+
 # Compiled binaries from `go build ./cmd/...` run at the repo root
 # (use `make build`, which outputs to bin/, instead)
 /agent

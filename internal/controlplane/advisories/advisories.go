@@ -12,9 +12,16 @@
 // So it is **off by default**, and that is not timidity. Asking OSV about a
 // fleet's packages sends that fleet's software inventory to a third party, which
 // is a decision for whoever runs the deployment and not one a config-management
-// tool may make on their behalf. Unset, every read returns a report that says
-// plainly that lookup is not configured - never an empty list, which would read
-// as a clean fleet.
+// tool may make on their behalf.
+//
+// The switch below is the whole patch feature's, not just this package's: the
+// console's patch page, the per-host packages tab and the inventory read are
+// gated on Enabled too (see the controlplane's patchEnabled), because opting
+// into the feature is the same decision as agreeing to the lookup. Unset, those
+// are not there at all; the one read that keeps answering is /vulnerabilities,
+// which returns a report saying plainly that lookup is not configured - never an
+// empty list, which would read as a clean fleet - and is how the console and the
+// CLI learn the feature is off.
 package advisories
 
 import (

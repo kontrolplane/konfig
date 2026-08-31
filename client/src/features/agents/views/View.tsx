@@ -10,6 +10,7 @@ import type { Agent, AgentStatus, ConvergeSummary } from '@/lib/api/types'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { ConvergeCounts } from '@/features/agents/components/ConvergeCounts'
 import { PatchFlag } from '@/features/patch/components/PatchBadge'
+import { usePatchFeature } from '@/features/patch/enabled'
 import { DateTooltip } from '@/components/DateTooltip'
 import { ListSearch } from '@/components/List'
 import { PageHeader } from '@/components/PageHeader'
@@ -32,7 +33,15 @@ function toStatusFilter(value: string): AgentStatus | 'all' {
   return STATUSES.find((s) => s === value) ?? 'all'
 }
 
-function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary }) {
+function AgentCard({
+  agent,
+  summary,
+  patch,
+}: {
+  agent: Agent
+  summary?: ConvergeSummary
+  patch: boolean
+}) {
   const facts = agent.facts ?? {}
 
   return (
@@ -56,8 +65,10 @@ function AgentCard({ agent, summary }: { agent: Agent; summary?: ConvergeSummary
           )}
           {/* Only the two states worth interrupting a fleet scan for. A host that
               is up to date, or one that predates these facts, gets no badge -
-              badging every row would bury the two that need patching. */}
-          <PatchFlag agent={agent} />
+              badging every row would bury the two that need patching. Nor does
+              any host where the feature is off: the facts arrive regardless, but
+              a flag pointing at patch work this console cannot show is noise. */}
+          {patch && <PatchFlag agent={agent} />}
 
           <div className="ml-auto flex shrink-0 items-center gap-3">
             <div className="text-right">
@@ -159,6 +170,7 @@ export function View() {
 
   const { data, isLoading, isError } = useQuery(agentsQuery())
   const { data: summaries } = useQuery(convergeSummaryQuery())
+  const { enabled: patchEnabled } = usePatchFeature()
 
   // The server has no pagination or filters; the whole fleet is small enough
   // to filter here.
@@ -248,7 +260,7 @@ export function View() {
         <ul className="space-y-3">
           {agents.map((a) => (
             <li key={a.id}>
-              <AgentCard agent={a} summary={summaries?.[a.id]} />
+              <AgentCard agent={a} summary={summaries?.[a.id]} patch={patchEnabled} />
             </li>
           ))}
         </ul>

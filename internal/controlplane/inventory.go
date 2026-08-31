@@ -73,7 +73,34 @@ func (cp *Controlplane) recordInventory(task *types.Task, organisationId uuid.UU
 }
 
 // listInventory serves one agent's packages.
+// patchDisabledMessage is what every gated patch surface answers with. It names
+// the variable, because a 404 on a route the documentation describes is
+// otherwise indistinguishable from a broken deployment.
+const patchDisabledMessage = "the patch feature is not enabled on this controlplane (set KONFIG_ADVISORIES_ENABLED=true)"
+
+// patchEnabled reports whether the patch feature is switched on at all.
+//
+// One switch for the whole feature rather than one per surface: the inventory
+// read, the console's patch page and the advisory relay are the same feature
+// asked from three places, and a deployment that has not opted into it should
+// not have to discover that two of the three answer anyway.
+// KONFIG_ADVISORIES_ENABLED is the switch because opting into the feature is the
+// same decision as agreeing to the lookup, and advisories.New already reads it.
+//
+// /vulnerabilities is the single surface that stays reachable while off, and it
+// has to be: it is what the console and `konfig vulnerabilities` read to learn
+// that the feature is off.
+func (cp *Controlplane) patchEnabled() bool { return cp.advisories.Enabled() }
+
 func (cp *Controlplane) listInventory(w http.ResponseWriter, r *http.Request) {
+
+	// Before the agent is looked up: whether the feature is on is not a fact
+	// about this agent, and answering it first keeps a disabled deployment from
+	// confirming which agent ids exist.
+	if !cp.patchEnabled() {
+		http.Error(w, patchDisabledMessage, http.StatusNotFound)
+		return
+	}
 
 	agent, ok := cp.agentInCallerOrg(w, r, mux.Vars(r)["id"])
 	if !ok {
@@ -114,9 +141,19 @@ func (cp *Controlplane) vulnerabilities(w http.ResponseWriter, r *http.Request) 
 		Vulnerabilities: []types.Vulnerability{},
 	}
 
-	// Coverage first, and reported whether or not lookup is on: "nine of a
-	// thousand hosts have ever reported an inventory" is the single most important
-	// sentence on the page, and it is true independently of the advisory service.
+	// Off is answered before anything is counted. What this owes a reader who
+	// cannot open the feature is the reason, not fleet numbers they have no page
+	// to read them on. Still a report rather than an empty list, for the reason
+	// the whole type exists: an empty list reads as a clean fleet.
+	if !report.Enabled {
+		report.Error = "advisory lookup is not configured, so this is not a statement about the fleet"
+		handlers.JSON(w, http.StatusOK, report)
+		return
+	}
+
+	// Coverage before findings: "nine of a thousand hosts have ever reported an
+	// inventory" is the single most important sentence on the page, and it is true
+	// independently of what the advisory service goes on to say.
 	if cp.authDB != nil {
 		hosts, oldest, err := queries.InventoryCoverage(cp.authDB, organisationId)
 		if err == nil {
@@ -134,10 +171,7 @@ func (cp *Controlplane) vulnerabilities(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	if !report.Enabled || cp.authDB == nil {
-		if !report.Enabled {
-			report.Error = "advisory lookup is not configured, so this is not a statement about the fleet"
-		}
+	if cp.authDB == nil {
 		handlers.JSON(w, http.StatusOK, report)
 		return
 	}

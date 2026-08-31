@@ -323,14 +323,18 @@ service "traefik" {
           &ldquo;nobody could tell&rdquo; are different answers and only one means the host is
           clean. the console&rsquo;s <strong>patch</strong> page reads all three, beside the
           installed-package inventory a <code>query packages</code> collects and whatever advisory
-          data says about it (off unless the control plane sets{' '}
-          <code>KONFIG_ADVISORIES_ENABLED=true</code>, since asking sends the fleet&rsquo;s package
-          names and versions to the advisory service). konfig reports exposure from what hosts said
-          they hold; it relays advisory data and is not a scanner. on a cloud instance it also
-          reports <code>cloud</code>, <code>instance_id</code>, <code>instance_type</code>,{' '}
-          <code>region</code> and <code>availability_zone</code>: the provider is identified from
-          local dmi first, so a host that is not in a cloud makes no network request to find that
-          out.
+          data says about it. that page, the per-host <strong>packages</strong> tab and{' '}
+          <code>konfig vulnerabilities</code> are one feature, and the whole of it is off unless the
+          control plane sets <code>KONFIG_ADVISORIES_ENABLED=true</code>: opting in is the same
+          decision as agreeing to the lookup, since asking sends the fleet&rsquo;s package names and
+          versions to the advisory service. the facts themselves are collected either way, so a
+          deployment that leaves the feature off can still target them —{' '}
+          <code>konfig run converge --fact security_updates!=0</code>. konfig reports exposure from
+          what hosts said they hold; it relays advisory data and is not a scanner. on a cloud
+          instance it also reports <code>cloud</code>, <code>instance_id</code>,{' '}
+          <code>instance_type</code>, <code>region</code> and <code>availability_zone</code>: the
+          provider is identified from local dmi first, so a host that is not in a cloud makes no
+          network request to find that out.
         </p>
         <p>
           operators add custom facts: <code>role</code>, <code>env</code>, <code>datacenter</code>:
@@ -906,18 +910,14 @@ schedule "weekly-deploy" {
     title: 'running & modes',
     body: (
       <>
-        <p>the controlplane runs in one of two modes, chosen by whether it has a database:</p>
-        <ul>
-          <li>
-            <strong>in-memory</strong>: no <code>DATABASE_URL</code>. state lives in memory and
-            every api route is open. for local development.
-          </li>
-          <li>
-            <strong>postgres</strong>: <code>DATABASE_URL</code> set. state persists, github login
-            is enabled, and all routes are guarded. profiles, values, modules, the file store, and
-            git sources are available only here.
-          </li>
-        </ul>
+        <p>
+          the controlplane requires postgres: <code>DATABASE_URL</code> is mandatory and startup
+          fails with one line when it is unset. there used to be a second, in-memory mode for local
+          development, and it was removed rather than fixed - every route that mattered went through
+          a database that was not there, so authentication was off, the git source could not sync,
+          and no configuration could be rendered. a mode that cannot converge a host is not a mode.{' '}
+          <code>compose.yaml</code> brings up a local postgres for development.
+        </p>
         <p>
           an agent needs only an outbound <code>NATS_URL</code> and, to join an organisation, that
           org's enrolment token as <code>AGENT_TOKEN</code> (the global token leaves it unassigned).
@@ -998,9 +998,47 @@ runcmd:
         <p>
           three endpoints are public, like a health check has to be: <code>/health</code>,{' '}
           <code>/version</code> (the build a controlplane is running, for diagnosing skew mid-
-          rollout), and <code>/metrics</code>, which serves prometheus text with{' '}
-          <code>konfig_up</code> and <code>konfig_agents</code> by status. metrics are fleet-wide
-          counts only, never per-organisation data.
+          rollout), and <code>/metrics</code>, which serves prometheus text. metrics are fleet-wide
+          counts only, never per-organisation data: no organisation id, no repo url, no agent id, no
+          resource name. the full set, grouped by the four things a controlplane does:
+        </p>
+        <ul>
+          <li>
+            <strong>process</strong>: <code>konfig_up</code>, <code>konfig_build_info</code>{' '}
+            (version, commit and go version as labels), <code>konfig_agents</code> by status,{' '}
+            <code>konfig_db_connections</code> by state, <code>konfig_db_wait_total</code>.
+          </li>
+          <li>
+            <strong>http</strong>: <code>konfig_http_requests_total</code> by method, route template
+            and status, <code>konfig_http_request_duration_seconds</code>,{' '}
+            <code>konfig_http_requests_in_flight</code>.
+          </li>
+          <li>
+            <strong>agents &amp; execution</strong>: <code>konfig_agent_auth_total</code>,{' '}
+            <code>konfig_enrolments_total</code> by outcome,{' '}
+            <code>konfig_agent_shared_keys_total</code>, <code>konfig_tasks_dispatched_total</code>{' '}
+            by type, <code>konfig_task_dispatch_failures_total</code>,{' '}
+            <code>konfig_task_timeouts_total</code>, <code>konfig_jobs_total</code> and{' '}
+            <code>konfig_job_targets_total</code> by function, <code>konfig_converges_total</code>{' '}
+            by result, <code>konfig_converge_resources_total</code> by outcome,{' '}
+            <code>konfig_converge_duration_seconds</code>, <code>konfig_nats_connected</code>,{' '}
+            <code>konfig_nats_reconnects_total</code>.
+          </li>
+          <li>
+            <strong>sweeps &amp; git</strong>: <code>konfig_drift_sweeps_total</code>,{' '}
+            <code>konfig_drift_sweep_agents</code>, <code>konfig_drift_sweep_duration_seconds</code>{' '}
+            (a sweep is paced across the drift interval by design, so a long one is not a slow one),{' '}
+            <code>konfig_git_syncs_total</code> by outcome, <code>konfig_git_sources</code>,{' '}
+            <code>konfig_git_sources_failing</code>, <code>konfig_git_sync_age_seconds</code>.
+          </li>
+        </ul>
+        <p>
+          three of them answer "is konfig healthy" on their own and are worth alerting on before
+          anything else: <code>konfig_git_sync_age_seconds</code> climbing means the fleet is
+          converging on a stale commit, <code>konfig_task_dispatch_failures_total</code> rising
+          means work is not reaching hosts, and <code>konfig_nats_connected</code> at 0 means none
+          of it is. a starter dashboard and those three alerts ship in{' '}
+          <code>examples/grafana/</code>.
         </p>
         <Callout icon={ShieldCheckIcon} variant="security">
           the agent converges with the privileges it runs as, and credentials cross the network:
@@ -1016,12 +1054,11 @@ runcmd:
     body: (
       <>
         <p>
-          in <a href="#deployment">postgres mode</a> every route is guarded and everything
-          org-scoped (agents, profiles, values, modules, the file store, the git source, and
-          secrets) belongs to an <strong>organisation</strong>. sign in with github, or with a
-          username and password when the deployment configures <code>BASIC_AUTH_USER</code> and{' '}
-          <code>BASIC_AUTH_PASSWORD</code>; the login page offers only the methods that actually
-          work on that stack.
+          every route is guarded and everything is org-scoped (agents, profiles, values, modules,
+          the file store, the git source, and secrets) belongs to an <strong>organisation</strong>.
+          sign in with github, or with a username and password when the deployment configures{' '}
+          <code>BASIC_AUTH_USER</code> and <code>BASIC_AUTH_PASSWORD</code>; the login page offers
+          only the methods that actually work on that stack.
         </p>
         <p>
           each member holds a <strong>role</strong>. <code>owner</code> and <code>admin</code> are{' '}
@@ -1031,10 +1068,20 @@ runcmd:
         </p>
         <p>
           invite from <strong>access → users</strong> with the role the person should land on. the
-          invite is a link carrying a token that expires; accepting it joins that organisation.{' '}
+          invite is a link carrying a token; accepting it joins that organisation.{' '}
           <strong>teams</strong> group members and agents (attach an agent to a team from its
           settings tab) so a large fleet is navigable by who looks after what.
         </p>
+        <Callout>
+          konfig sends no email, and will not: the link is the invitation and you hand it over
+          yourself. an SMTP configuration is a dependency, a deliverability problem and a second
+          thing to run, in exchange for saving one paste — and a deployment that cannot reach the
+          public internet is a deployment where invitations silently stop arriving. the link is a{' '}
+          <strong>credential</strong>, so treat it as one: it works <strong>once</strong>, expires
+          after <strong>seven days</strong>, and revoking it from the same page stops it
+          immediately. pending invitations stay listed with their link, so closing the tab does not
+          lose it.
+        </Callout>
         <Callout>teams are organisation, not permission: a role is what gates writes.</Callout>
         <p>
           an agent joins with that org's <strong>agent token</strong>, shown on the organisation

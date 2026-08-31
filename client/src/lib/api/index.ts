@@ -20,6 +20,7 @@ import type {
   Job,
   Member,
   Page,
+  PlanReport,
   Value,
   Profile,
   Role,
@@ -230,6 +231,15 @@ export const api = {
       request<Record<string, string>>(`/profiles/${encodeURIComponent(id)}/test`, {
         method: 'POST',
       }),
+  },
+
+  // What a git ref would change across the fleet, before it merges. Nothing is
+  // dispatched and no agent is contacted: the controlplane clones the ref,
+  // renders each agent's would-be state with the same code a converge uses, and
+  // diffs it against the state that agent was last sent.
+  plan: {
+    ref: (ref: string) =>
+      request<PlanReport>('/plan', { method: 'POST', body: JSON.stringify({ ref }) }),
   },
 
   // Values: org-scoped key/value data targeted at agents by a selector, merged

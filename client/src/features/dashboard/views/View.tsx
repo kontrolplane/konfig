@@ -27,6 +27,7 @@ import { cn } from '@/lib/utils'
 import { PageHeader } from '@/components/PageHeader'
 import { DateTooltip } from '@/components/DateTooltip'
 import { Stat, StatBand } from '@/components/Stat'
+import { usePatchFeature } from '@/features/patch/enabled'
 import { anyReported, toRow as toPatchRow, totals as patchTotals } from '@/features/patch/posture'
 import { StatusBadge } from '@/components/StatusBadge'
 import { BuildSkewBanner } from '@/features/settings/components/BuildVersions'
@@ -516,6 +517,7 @@ function FactSummary({ rows }: { rows: { key: string; count: number }[] }) {
 export function View() {
   const { data: agents, isLoading, isError } = useQuery(agentsQuery())
   const { data: stateTasks } = useQuery(latestStateTasksQuery())
+  const { enabled: patchEnabled } = usePatchFeature()
 
   const list = agents ?? []
   const total = list.length
@@ -540,9 +542,11 @@ export function View() {
   // Patch posture, read from the facts these agents already carry rather than
   // from a request of its own, and through the patch feature's own functions so
   // "security updates" means the same thing here as it does there.
+  // Every tile and banner below links to /patch, so they follow the feature's
+  // switch: a deployment that never turned it on has no page for them to lead to.
   const patchRows = list.map(toPatchRow)
   const patch = patchTotals(patchRows)
-  const fleetReportsPatch = anyReported(patchRows)
+  const fleetReportsPatch = patchEnabled && anyReported(patchRows)
 
   const byStatus = countBy(list, (agent) => agent.status)
   const byOperatingSystem = countBy(list, (agent) => agent.facts?.os || 'unknown')
@@ -626,7 +630,7 @@ export function View() {
           page and in the band below; a banner for each would be three banners
           nobody reads, and the one that has to interrupt is the one with a known
           exploit behind it. */}
-      {patch.security > 0 && (
+      {patchEnabled && patch.security > 0 && (
         <AlertBanner
           to="/patch"
           headline={

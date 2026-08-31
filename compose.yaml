@@ -64,6 +64,22 @@ services:
       # generates one into .env; unset, secrets are simply off and a sealed value
       # fails to open rather than opening with a key everybody has.
       - KONFIG_MASTER_KEY=${KONFIG_MASTER_KEY:-}
+      # The patch feature: the installed-package inventory a `konfig run query
+      # packages` collects, matched against OSV. One switch for the whole of it -
+      # the console's patch page, the per-host packages tab, the inventory read
+      # and the advisory lookup - because opting in is the same decision as
+      # agreeing to the lookup, and asking sends this fleet's package names and
+      # versions to a third party. Point KONFIG_ADVISORIES_URL at an
+      # OSV-compatible mirror to get the answer without the egress.
+      #
+      # Unset, the pages are simply not there and the reads answer 404. The one
+      # exception is `konfig vulnerabilities` (GET /vulnerabilities), which keeps
+      # answering to say the lookup is not configured - never an empty list,
+      # which would read as a clean fleet. Agents still collect the
+      # pending_updates / security_updates / reboot_required facts either way, so
+      # `--fact security_updates!=0` targets hosts with the feature off.
+      - KONFIG_ADVISORIES_ENABLED=${KONFIG_ADVISORIES_ENABLED:-}
+      - KONFIG_ADVISORIES_URL=${KONFIG_ADVISORIES_URL:-}
       # Username/password login for the CLI and web client (the seeded owner).
       # Blank both to offer github sign-in only, which is what `make stack.up.github`
       # does; the login page renders whichever methods are configured

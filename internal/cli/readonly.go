@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -34,12 +36,22 @@ type listing struct {
 	path    string
 	headers string
 	rows    func(data []byte, writer *tabwriter.Writer) error
+
+	// filters registers a command's own query flags before the flag set is
+	// parsed, and returns the query those flags select. A list that narrows by
+	// more than a subject in the path (the audit log by action, actor and time)
+	// needs it; the rest leave it nil and read exactly as before.
+	filters func(fs *flag.FlagSet) func() (url.Values, error)
 }
 
 func (l listing) run(name string, args []string) error {
 
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
 	o := bindCommon(fs)
+	var query func() (url.Values, error)
+	if l.filters != nil {
+		query = l.filters(fs)
+	}
 	fs.Parse(args)
 
 	path := l.path
@@ -49,6 +61,16 @@ func (l listing) run(name string, args []string) error {
 			return usageErrorf("usage: konfig %s <agent>", name)
 		}
 		path = fmt.Sprintf(path, fs.Arg(0))
+	}
+
+	if query != nil {
+		values, err := query()
+		if err != nil {
+			return err
+		}
+		if encoded := values.Encode(); encoded != "" {
+			path += "?" + encoded
+		}
 	}
 
 	data, err := o.do("GET", path, nil)
@@ -487,4 +509,116 @@ func enrolmentsWrite(method string, args []string, verb string) error {
 
 	fmt.Printf("%s %s\n", agentId, verb)
 	return nil
+}
+
+// cmdAudit is the audit trail from the CLI, which is where compliance scripts
+// live. The log was readable over the API and in the console and nowhere a cron
+// job could reach it without hand-rolling a request.
+//
+// --since takes a duration as well as a timestamp. The API only accepts RFC3339
+// (a range it can compare), and "what happened in the last day" is the question
+// an operator actually types, so the conversion happens here rather than asking
+// them to produce a timestamp in a shell.
+func cmdAudit(args []string) error {
+	return listing{
+		path:    "/audit",
+		headers: "CREATED\tACTOR\tACTION\tTARGET\tOUTCOME",
+		filters: func(fs *flag.FlagSet) func() (url.Values, error) {
+			action := fs.String("action", "", "only this action")
+			actor := fs.String("actor", "", "only this actor (a user uuid)")
+			since := fs.String("since", "", "only entries after this: a duration (24h) or an RFC3339 timestamp")
+			limit := fs.Int("limit", 0, "how many entries to return")
+			describe(fs, synopsis{
+				use:     "audit [--action <a>] [--actor <uuid>] [--since <d>]",
+				summary: "who did what to which hosts, newest first.",
+				examples: []string{
+					"konfig audit",
+					"konfig audit --since 24h",
+					"konfig audit --action run_function -o json",
+				},
+				notes: []string{`every fan-out is attributed, including the machine ones: a schedule, a
+reactor or a forge webhook appears as the actor by rule name rather than as
+a user. reading the log requires a manager role.`},
+			})
+			return func() (url.Values, error) {
+				values := url.Values{}
+				if *action != "" {
+					values.Set("action", *action)
+				}
+				if *actor != "" {
+					values.Set("actor", *actor)
+				}
+				if *limit > 0 {
+					values.Set("limit", strconv.Itoa(*limit))
+				}
+				if *since != "" {
+					stamp, err := sinceTimestamp(*since)
+					if err != nil {
+						return nil, err
+					}
+					values.Set("since", stamp)
+				}
+				return values, nil
+			}
+		},
+		rows: func(data []byte, writer *tabwriter.Writer) error {
+			// Paged, like every other history here: the envelope carries the
+			// total so a page cannot read as the whole log. The key is
+			// "entries" rather than the "items" the other paged routes use -
+			// this is what /audit sends, and reading it as "items" would print
+			// an empty table for a log that is not empty.
+			var page struct {
+				Items []types.AuditEntry `json:"entries"`
+				Total int                `json:"total"`
+			}
+			if err := json.Unmarshal(data, &page); err != nil {
+				return err
+			}
+			for _, entry := range page.Items {
+				fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n",
+					entry.CreatedAt.Format(time.RFC3339), auditActor(entry),
+					entry.Action, entry.Target, entry.Outcome)
+			}
+			// Flushed before the note so the note lands under the table
+			// rather than above it; run() flushes again and that is harmless.
+			if page.Total > len(page.Items) {
+				if err := writer.Flush(); err != nil {
+					return err
+				}
+				fmt.Printf("\nshowing %d of %d; --limit for more\n", len(page.Items), page.Total)
+			}
+			return nil
+		},
+	}.run("audit", args)
+}
+
+// auditActor names who acted. A machine actor carries a label and no user id (a
+// schedule, a reactor, a webhook by rule name), so falling back to the id would
+// print an empty column for exactly the entries nobody can otherwise attribute.
+func auditActor(entry types.AuditEntry) string {
+	if entry.ActorLabel != "" {
+		return string(entry.ActorKind) + ":" + entry.ActorLabel
+	}
+	if entry.ActorId != nil {
+		return string(entry.ActorKind) + ":" + entry.ActorId.String()
+	}
+	return string(entry.ActorKind)
+}
+
+// sinceTimestamp turns --since into the RFC3339 the API compares against,
+// accepting a duration ("24h", "30m") as well as a timestamp.
+func sinceTimestamp(value string) (string, error) {
+
+	if stamp, err := time.Parse(time.RFC3339, value); err == nil {
+		return stamp.Format(time.RFC3339), nil
+	}
+
+	window, err := time.ParseDuration(value)
+	if err != nil {
+		return "", usageErrorf("--since %q: want a duration (24h) or an RFC3339 timestamp", value)
+	}
+	if window < 0 {
+		window = -window
+	}
+	return time.Now().Add(-window).UTC().Format(time.RFC3339), nil
 }

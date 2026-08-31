@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { usePatchFeature } from '@/features/patch/enabled'
 import { useAgent, useAgentId } from './agent'
 
 // The operator-defined facts worth surfacing in the header for at-a-glance
@@ -22,7 +23,9 @@ const tabs = [
   { label: 'tasks', to: '/agents/$agentId/tasks', exact: false },
   { label: 'state', to: '/agents/$agentId/state', exact: false },
   // Beside state, deliberately: one is what the host is told to hold, the other
-  // is what it reported holding.
+  // is what it reported holding. Shown only where the patch feature is on - the
+  // inventory behind it is collected for that feature and the read 404s without
+  // it (see @/features/patch/enabled).
   { label: 'packages', to: '/agents/$agentId/packages', exact: false },
   { label: 'settings', to: '/agents/$agentId/settings', exact: false },
 ] as const
@@ -33,6 +36,8 @@ export function Layout() {
   const { data: summaries } = useQuery(convergeSummaryQuery())
   const queryClient = useQueryClient()
   const fetching = useIsFetching() > 0
+  const { enabled: patchEnabled } = usePatchFeature()
+  const visibleTabs = patchEnabled ? tabs : tabs.filter((t) => t.label !== 'packages')
 
   // Resources not in their desired state on this agent's last converge; shown as
   // a red count on the state tab so drift or failures are visible from the nav.
@@ -113,7 +118,7 @@ export function Layout() {
             <ul className="-mb-px flex gap-1">
               {/* each item is flex so the anchor fills its row and the active 2px
                   underline lands on the nav's border, not a baseline above it. */}
-              {tabs.map((t) => (
+              {visibleTabs.map((t) => (
                 <li key={t.label} className="flex">
                   <Link
                     to={t.to}

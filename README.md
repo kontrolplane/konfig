@@ -39,7 +39,7 @@ Applying this config **converges** each machine: konfig installs what is missing
 
 ## highlights
 
-konfig converges fourteen kinds of resource: `file`, `package`, `service`, `command`, `user`, `group`, `cron`, `git`, `archive`, `sysctl`, `mount`, `kernel_module`, `line_in_file`, and `block_in_file`. Each one is checked before it is touched, so a converge that finds nothing to do costs almost nothing. A `package` can pin a `version` and a `service` can say whether it starts at boot, which means an upgrade somebody applied by hand and a unit somebody disabled are both drift, and both are corrected on the next run. `require`, `watch`, and `on_changes` order the run and drive what follows a change, like restarting a service when its config file moves.
+konfig converges sixteen kinds of resource: `file`, `package`, `service`, `command`, `user`, `group`, `cron`, `git`, `archive`, `sysctl`, `mount`, `kernel_module`, `line_in_file`, `block_in_file`, `pkgrepo`, and `systemd_unit`. Each one is checked before it is touched, so a converge that finds nothing to do costs almost nothing. A `package` can pin a `version` and a `service` can say whether it starts at boot, which means an upgrade somebody applied by hand and a unit somebody disabled are both drift, and both are corrected on the next run. `require`, `watch`, and `on_changes` order the run and drive what follows a change, like restarting a service when its config file moves.
 
 Config lives in git and nowhere else. An org points at a repository, and one `konfig.hcl` declares its profiles, values, and modules alongside its reactors, orchestrations, and schedules; the controlplane reconciles the org to match on every sync. None of it can be written over the API or the console, so there is no second source of truth to drift from: delete a block and the object goes with it. Which hosts a profile applies to is decided by the facts they report rather than by a list you keep, so a machine picks up the right config by existing. Values keep shared data out of the documents that use it, and modules make a bundle of config reusable with parameters.
 
@@ -66,6 +66,26 @@ curl -X POST "localhost:10720/agents/<agent-id>/apply" --data-binary @config.hcl
 # or run a command across the fleet
 konfig run --fact role=edge command 'systemctl reload traefik'
 ```
+
+Installing the agent on a real host: a `.deb` or `.rpm` from the [latest
+release](https://github.com/kontrolplane/konfig/releases/latest), or the
+one-liner in `install.sh` where a package manager is not what you have.
+
+```sh
+# debian/ubuntu
+apt install ./konfig-agent_<version>_amd64.deb
+
+# rhel/fedora/rocky
+dnf install ./konfig-agent-<version>-1.x86_64.rpm
+
+# then: enrolment details in /etc/konfig/agent.env, and
+systemctl enable --now konfig-agent
+```
+
+The package installs the binary, a systemd unit, and an empty `agent.env` at
+`0600`; it does not start the agent, because an agent with no enrolment details
+can only fail. Upgrading is `package "konfig-agent" { version = "..." }` — the
+one binary konfig could not previously manage was its own.
 
 ## architecture
 

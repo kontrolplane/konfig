@@ -7,6 +7,7 @@
 // is the page's heading, and the header would have to wait on a query to know it.
 const TRAILS: [prefix: string, trail: string[]][] = [
   ['/agents', ['fleet', 'agents']],
+  ['/patch', ['fleet', 'patch']],
   ['/jobs', ['fleet', 'jobs']],
   ['/orchestration-runs', ['fleet', 'runs']],
   ['/events', ['fleet', 'events']],

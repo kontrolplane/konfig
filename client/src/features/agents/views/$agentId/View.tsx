@@ -21,6 +21,7 @@ import { DateTooltip } from '@/components/DateTooltip'
 import { DetailCard, DetailEmpty, DetailRow, DetailSection } from '@/components/Detail'
 import { KeyValueGrid } from '@/components/KeyValueGrid'
 import { PatchBadge } from '@/features/patch/components/PatchBadge'
+import { usePatchFeature } from '@/features/patch/enabled'
 import { rowState, toRow as toPatchRow } from '@/features/patch/posture'
 import { Stat } from '@/components/Stat'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -55,6 +56,7 @@ export function View() {
     isError: profilesFailed,
   } = useQuery(agentProfilesQuery(agentId))
   const { data: summaries, isError: summariesFailed } = useQuery(convergeSummaryQuery())
+  const { enabled: patchEnabled } = usePatchFeature()
   if (!agent) return null
 
   const summary = summaries?.[agentId]
@@ -150,8 +152,12 @@ export function View() {
           {/* Patch posture beside liveness and convergence, because it answers
               the same kind of question about this host - and only when the host
               has actually said something, since a cell reading "up to date" for
-              an agent that never reported would be the console vouching for it. */}
-          {posture !== 'unknown' && (
+              an agent that never reported would be the console vouching for it.
+              Behind the feature's own switch too: the facts arrive whether or not
+              the deployment opted in, and a cell about patching on a console with
+              no patch page is an offer it cannot keep (see
+              @/features/patch/enabled). */}
+          {patchEnabled && posture !== 'unknown' && (
             <Stat
               size="compact"
               label="patch"

@@ -12,6 +12,7 @@ import {
 import { agentsQuery } from '@/features/agents/queries'
 import { PatchBadge } from '../components/PatchBadge'
 import { Vulnerabilities } from '../components/Vulnerabilities'
+import { usePatchFeature } from '../enabled'
 import { groupRows, groupableFacts, toCSV, toRow, totals, type PatchRow } from '../posture'
 import { DateTooltip } from '@/components/DateTooltip'
 import {
@@ -24,6 +25,7 @@ import {
   RowLink,
   RowName,
 } from '@/components/List'
+import { NotFound } from '@/pages/NotFound'
 import { PageHeader } from '@/components/PageHeader'
 import { Stat, StatBand } from '@/components/Stat'
 import { StatusDot } from '@/components/StatusBadge'
@@ -152,11 +154,19 @@ function downloadCSV(rows: PatchRow[]) {
 export function View() {
   const { data, isLoading, isError } = useQuery(agentsQuery())
   const [groupBy, setGroupBy] = useState('')
+  const patch = usePatchFeature()
 
   const rows = useMemo(() => (data ?? []).map(toRow), [data])
   const counts = useMemo(() => totals(rows), [rows])
   const facts = useMemo(() => groupableFacts(rows), [rows])
   const groups = useMemo(() => groupRows(rows, groupBy), [rows, groupBy])
+
+  // The route stays in the tree - it is assembled statically, so it has to - and
+  // the gate lives here instead. Nothing at all until the answer arrives: a page
+  // that renders "not found" first and the fleet a moment later teaches the
+  // reader to distrust both.
+  if (!patch.resolved) return null
+  if (!patch.enabled) return <NotFound />
 
   return (
     <div>

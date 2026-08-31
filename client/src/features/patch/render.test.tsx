@@ -104,7 +104,13 @@ const withAdvisories = {
 // page's rows are router links and its dates are tooltips, and leaving either out
 // throws inside a boundary that renders nothing - which is a test that passes
 // against a blank page.
-async function render(agents: Agent[], report: VulnerabilityReport): Promise<string> {
+async function render(
+  agents: Agent[],
+  report: VulnerabilityReport,
+  // The floor that catches a render thrown into the router's error boundary.
+  // Lowered for the one case whose correct output *is* a short page.
+  minimum = 1000,
+): Promise<string> {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(agentKeys.all, agents)
   client.setQueryData(patchKeys.vulnerabilities(undefined), report)
@@ -133,7 +139,7 @@ async function render(agents: Agent[], report: VulnerabilityReport): Promise<str
 
   // A router error boundary turns a thrown render into an empty string, so an
   // assertion on content would pass vacuously against nothing at all.
-  expect(markup.length).toBeGreaterThan(1000)
+  expect(markup.length).toBeGreaterThan(minimum)
   return markup
 }
 
@@ -168,22 +174,30 @@ describe('the patch page', () => {
     expect(body).toContain('—')
   })
 
-  it('says advisory lookup is off rather than showing a clean fleet', async () => {
+  it('does not exist at all when the feature is off', async () => {
+    // A deployment that never set KONFIG_ADVISORIES_ENABLED has no patch page,
+    // and the fleet in hand has plenty of posture to show - which is the point:
+    // the switch decides, not the data. What must never happen is the page
+    // rendering its counts with the advisory panel quietly missing, because a
+    // half-page is the one outcome that reads as a broken console.
     const body = text(
-      await render(fleet, {
-        enabled: false,
-        error: 'advisory lookup is not configured',
-        inventoried_hosts: 0,
-        total_hosts: 4,
-        vulnerabilities: [],
-      } as VulnerabilityReport),
+      await render(
+        fleet,
+        {
+          enabled: false,
+          error: 'advisory lookup is not configured',
+          inventoried_hosts: 0,
+          total_hosts: 4,
+          vulnerabilities: [],
+        } as VulnerabilityReport,
+        200,
+      ),
     )
 
-    expect(body).toContain('not configured')
-    expect(body).toContain('no answer')
-    // The instruction has to name the trade it makes, not just the switch.
-    expect(body).toContain('KONFIG_ADVISORIES_ENABLED')
-    expect(body).toContain('sends the fleet')
+    expect(body).toContain('page not found')
+    expect(body).not.toContain('patch posture')
+    expect(body).not.toContain('web-01')
+    expect(body).not.toContain('known advisories')
   })
 
   it('says how much of the fleet an advisory answer actually covers', async () => {
@@ -216,7 +230,8 @@ describe('the patch page', () => {
   it('tells a fleet with no agents how the page fills in', async () => {
     const body = text(
       await render([], {
-        enabled: false,
+        enabled: true,
+        source: 'https://api.osv.dev',
         inventoried_hosts: 0,
         total_hosts: 0,
         vulnerabilities: [],

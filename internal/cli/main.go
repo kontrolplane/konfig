@@ -60,6 +60,8 @@ func Run(argv []string) int {
 		err = cmdRun(args)
 	case "jobs":
 		err = cmdJobs(args)
+	case "audit":
+		err = cmdAudit(args)
 	case "events":
 		err = cmdEvents(args)
 	case "reactors":
@@ -128,6 +130,8 @@ usage:
   konfig run --fact role=web --targets          preview the matched agents, dispatch nothing
   konfig jobs [id]                              list jobs, or show one
   konfig jobs cancel <id>                       stop a rolling run before its next wave
+  konfig jobs rerun <id>                        re-dispatch a job to the agents that failed it
+  konfig audit [--action|--actor|--since]       the audit trail: who did what, newest first
   konfig events                                 tail fleet events (Ctrl-C to stop)
   konfig reactors                               list event→action rules (declared in the config repo)
   konfig orchestrations                         list orchestrations (declared in the config repo)
@@ -911,6 +915,10 @@ func cmdJobs(args []string) error {
 	if fs.NArg() >= 2 && fs.Arg(0) == "cancel" {
 		return o.cancelJob(fs.Arg(1))
 	}
+	// `jobs rerun <id>` re-dispatches to the hosts that failed, and only those.
+	if fs.NArg() >= 2 && fs.Arg(0) == "rerun" {
+		return o.rerunJob(fs.Arg(1))
+	}
 	if fs.NArg() >= 1 {
 		return o.showJob(fs.Arg(0))
 	}
@@ -976,6 +984,40 @@ func (o *opts) cancelJob(jobId string) error {
 	if reply.AlreadyDispatched > 0 {
 		fmt.Printf("  %d agent(s) were already sent this job and will still run it\n", reply.AlreadyDispatched)
 	}
+	return nil
+}
+
+// rerunJob re-dispatches a job to the agents that failed it. The rerun is a new
+// job rather than a mutation of the old one, so the CLI prints the new id: the
+// failed run stays in history as it happened, and following the retry means
+// following a different job.
+func (o *opts) rerunJob(jobId string) error {
+
+	data, err := o.do("POST", "/jobs/"+jobId+"/rerun", []byte("{}"))
+	if err != nil {
+		return err
+	}
+	if o.output == "json" {
+		printJSON(data)
+		return nil
+	}
+
+	var reply struct {
+		Job    jobReport `json:"job"`
+		Agents []string  `json:"agents"`
+	}
+	if err := json.Unmarshal(data, &reply); err != nil {
+		return err
+	}
+
+	fmt.Printf("job %s: rerunning on %d agent(s) that failed\n", reply.Job.Id, len(reply.Agents))
+	for _, agentId := range reply.Agents {
+		fmt.Printf("  %s\n", agentId)
+	}
+	// An agent that has gone offline since is targeted and fails immediately
+	// rather than being skipped, so the rerun's own report is the honest place
+	// to read what happened - not this line.
+	fmt.Printf("\nkonfig jobs %s\n", reply.Job.Id)
 	return nil
 }
 
@@ -1746,7 +1788,7 @@ func cmdCompletion(args []string) error {
 const bashCompletion = `# konfig bash completion: source this or add to ~/.bashrc:
 #   source <(konfig completion bash)
 _konfig() {
-  local commands="agents agent tasks state agent-profiles profiles values modules agent-token enrolments run jobs events reactors orchestrations schedules apply test plan files git-source ssh-hosts inventory vulnerabilities seal validate fmt version completion help"
+  local commands="agents agent tasks state agent-profiles profiles values modules agent-token enrolments run jobs audit events reactors orchestrations schedules apply test plan files git-source ssh-hosts inventory vulnerabilities seal validate fmt version completion help"
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=( $(compgen -W "$commands" -- "${COMP_WORDS[1]}") )
   fi

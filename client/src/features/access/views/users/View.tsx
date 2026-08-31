@@ -204,8 +204,17 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
                   copy
                 </Button>
               </div>
+              {/* A position, not an apology for a missing feature. konfig sends
+                  no email by design: an SMTP configuration is a dependency, a
+                  deliverability problem and a second thing to run, in exchange
+                  for saving one paste. What makes the handoff safe is stated
+                  here rather than left to be discovered - the link is a
+                  credential, and an operator handing one over should know what
+                  it can do. */}
               <p className="text-xs text-muted-foreground">
-                there is no email delivery: share this link with the invitee directly.
+                konfig sends no email. the link <strong>is</strong> the invitation: hand it over
+                yourself, on whatever you already trust. it works once, expires in seven days, and
+                revoking it stops it immediately.
               </p>
             </div>
           )}

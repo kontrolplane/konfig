@@ -21,11 +21,14 @@ import {
 // What advisory data says about the packages the fleet reported holding.
 //
 // The panel's job is as much about what it refuses to imply as what it shows.
-// Three different situations render as an empty list - lookup not configured, no
-// host has reported an inventory, and a fleet with nothing known against it - and
-// only the last is good news, so each says which one it is. Anything relayed
-// names its source, because a verdict from an external database must never read
-// as konfig's own.
+// Two different situations render as an empty list - no host has reported an
+// inventory, and a fleet with nothing known against it - and only the second is
+// good news, so each says which one it is. Anything relayed names its source,
+// because a verdict from an external database must never read as konfig's own.
+//
+// A third used to be handled here: lookup not configured. It is not any more,
+// because the page this panel sits on does not exist when the feature is off
+// (see ../enabled), so a report with `enabled` false never reaches this render.
 
 const COLUMNS = 5
 
@@ -83,16 +86,6 @@ export function Vulnerabilities() {
       return 'the request for advisory data failed, so this is not a statement about the fleet’s exposure.'
     }
     if (!report) return null
-    if (!report.enabled) {
-      return (
-        <>
-          advisory lookup is not configured, so this is <strong>no answer</strong> rather than a
-          clean fleet. set <code>KONFIG_ADVISORIES_ENABLED=true</code> on the control plane to turn
-          it on — note that doing so sends the fleet&rsquo;s package names and versions to the
-          advisory service.
-        </>
-      )
-    }
     if (report.error) return `lookup incomplete: ${report.error}`
     if (report.inventoried_hosts === 0) {
       return (

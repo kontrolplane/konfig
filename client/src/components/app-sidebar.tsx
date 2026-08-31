@@ -20,6 +20,7 @@ import {
   WorkflowIcon,
 } from 'lucide-react'
 
+import { usePatchFeature } from '@/features/patch/enabled'
 import { Logo } from '@/components/Logo'
 import { NavUser } from '@/components/nav-user'
 import {
@@ -73,13 +74,14 @@ const secondary = [
   { title: 'documentation', to: '/documentation', icon: BookOpenIcon },
 ] as const
 
-function NavList({
-  items,
-  pathname,
-}: {
-  items: typeof overview | typeof fleet | typeof configuration | typeof access | typeof secondary
-  pathname: string
-}) {
+// One nav entry, whichever group it came from. Named so NavList can take a
+// group that has been filtered - a `.filter()` over a literal tuple is an array,
+// not the tuple, and the feature switch below needs to pass one.
+type NavItem = (
+  typeof overview | typeof fleet | typeof configuration | typeof access | typeof secondary
+)[number]
+
+function NavList({ items, pathname }: { items: readonly NavItem[]; pathname: string }) {
   return (
     <SidebarMenu>
       {items.map((item) => (
@@ -104,6 +106,14 @@ function NavList({
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const { pathname } = useLocation()
 
+  // The patch feature is off unless the deployment turned it on, and an entry
+  // pointing at a page that answers "not found" is worse than no entry: it reads
+  // as a broken console rather than as a feature nobody enabled. Hidden until
+  // the controlplane says otherwise, which is also what an unresolved answer
+  // should look like.
+  const { enabled: patchEnabled } = usePatchFeature()
+  const fleetItems = patchEnabled ? fleet : fleet.filter((item) => item.to !== '/patch')
+
   return (
     <Sidebar collapsible="offcanvas" {...props}>
       <SidebarHeader>
@@ -126,7 +136,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         <SidebarGroup>
           <SidebarGroupLabel>fleet</SidebarGroupLabel>
           <SidebarGroupContent>
-            <NavList items={fleet} pathname={pathname} />
+            <NavList items={fleetItems} pathname={pathname} />
           </SidebarGroupContent>
         </SidebarGroup>
         <SidebarGroup>
