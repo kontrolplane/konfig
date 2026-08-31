@@ -176,13 +176,19 @@ bench: ## fan-out benchmark against postgres (what people deploy)
 	token=$$(curl -sf -u bench:bench -X POST http://localhost:17021/authentication/login | tr -d "\n\t " | sed -E "s/.*\"token\":\"([^\"]+)\".*/\1/"); \
 	go run ./cmd/benchmark -nats nats://localhost:42422 -controlplane http://localhost:17021 -token "$$token" $(BENCH_FLAGS)'
 
-# Generates KONFIG_MASTER_KEY into .env when it is not already set. It wraps
-# every organisation's sealing private key, so a committed default would mean
-# every deployment of the README's on-ramp shares one publicly known key, and
-# anyone with the repo could open anyone's secrets. Generated per deployment,
-# once, and never printed.
+# Generates KONFIG_MASTER_KEY into .env when it is not already set. The leading
+# newline is not cosmetic: appending to a file whose last line is unterminated
+# concatenates onto that line instead, which produced a .env with no
+# KONFIG_MASTER_KEY in it at all while this target reported generating one -
+# secrets silently off on a stack that was told to enable them. An extra blank
+# line in a dotenv file costs nothing; that failure cost a green e2e.
+#
+# The key itself wraps every organisation's sealing private key, so a committed
+# default would mean every deployment of the README's on-ramp shares one
+# publicly known key, and anyone with the repo could open anyone's secrets.
+# Generated per deployment, once, and never printed.
 env: ## write a KONFIG_MASTER_KEY into .env
 	@test -f .env || cp .env.example .env
 	@grep -qE '^KONFIG_MASTER_KEY=.+' .env || { \
-		printf 'KONFIG_MASTER_KEY=%s\n' "$$(head -c 32 /dev/urandom | base64)" >> .env; \
+		printf '\nKONFIG_MASTER_KEY=%s\n' "$$(head -c 32 /dev/urandom | base64)" >> .env; \
 		echo 'generated KONFIG_MASTER_KEY into .env: it wraps this deployment'"'"'s sealed secrets, so keep it, back it up, and do not commit it'; }
