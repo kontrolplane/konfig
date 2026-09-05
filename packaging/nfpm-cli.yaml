@@ -1,0 +1,38 @@
+# The CLI as a package. Nothing to configure and no service to run: `konfig`
+# talks to a controlplane over HTTPS and is configured by KONFIG_ENDPOINT and
+# KONFIG_TOKEN, so this is a binary and its licence.
+#
+# ARCH and VERSION come from the environment; see the build job in
+# .github/workflows/ci.yml.
+name: konfig
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: admin
+priority: optional
+maintainer: kontrolplane <https://github.com/kontrolplane>
+vendor: kontrolplane
+homepage: https://github.com/kontrolplane/konfig
+license: MIT
+description: |
+  konfig CLI: the controlplane from a terminal.
+  Targeted remote execution, converges, plans, and the audit trail, over the
+  same API the console uses.
+
+contents:
+  # A staged path rather than dist/konfig-linux-${ARCH}: nfpm expands
+  # environment variables in a package's own fields but not inside a content
+  # glob, so the release workflow copies the architecture it is building into
+  # this fixed name first.
+  - src: ./build/konfig
+    dst: /usr/bin/konfig
+
+  # A plain file, not `type: license`: that type is honoured by the rpm
+  # packager and silently dropped by the deb one, so the licence was shipped
+  # with one format and not the other.
+  - src: ./LICENSE
+    dst: /usr/share/doc/konfig/copyright
+
+deb:
+  fields:
+    Bugs: https://github.com/kontrolplane/konfig/issues

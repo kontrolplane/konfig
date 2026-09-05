@@ -1,0 +1,62 @@
+# If you prefer the allow list template instead of the deny list, see community template:
+# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
+#
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Code coverage profiles and other test artifacts
+*.out
+coverage.*
+*.coverprofile
+profile.cov
+
+# Dependency directories (remove the comment below to include it)
+# vendor/
+
+# Go workspace file
+go.work
+go.work.sum
+
+# env file
+.env
+
+# Local compose overrides. Compose loads these automatically, so a stray one
+# silently changes what `make stack.up` starts; CI writes one for the e2e.
+compose.override.yaml
+compose.override.yml
+
+# Editor/IDE
+# .idea/
+.vscode/
+
+# Build output
+bin
+
+# Release output: cross-compiled binaries, the staging dir the packaging step
+# copies one architecture into, and the built .deb/.rpm packages. All three are
+# produced by .github/workflows/ci.yml and by running nfpm locally.
+dist/
+build/
+packages/
+
+# Compiled binaries from `go build ./cmd/...` run at the repo root
+# (use `make build`, which outputs to bin/, instead)
+/agent
+/benchmark
+/controlplane
+/konfig
+
+
+# React
+node_modules/
+client/dist/.DS_Store
+
+# macOS finder metadata
+.DS_Store

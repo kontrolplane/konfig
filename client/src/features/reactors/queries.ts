@@ -1,0 +1,15 @@
+// Query factories for reactors. Reactors are config data (no polling): the keys
+// + `queryOptions` live here so every hook reads from one place.
+
+import { queryOptions } from '@tanstack/react-query'
+import { api } from '@/lib/api'
+
+export const reactorKeys = {
+  all: ['reactors'] as const,
+}
+
+export const reactorsQuery = () =>
+  queryOptions({
+    queryKey: reactorKeys.all,
+    queryFn: () => api.reactors.list(),
+  })

@@ -1,0 +1,450 @@
+name: continuous-integration
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: "22"
+  NFPM_VERSION: "2.41.1"
+  CONTROLPLANE: http://localhost:10720
+  ENROLMENT_TOKEN: konfig-ci-enrolment-token
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: gofmt
+        run: test -z "$(gofmt -l pkg cmd internal)"
+      - name: go vet
+        run: go vet ./...
+
+      - name: install client dependencies
+        working-directory: client
+        run: npm ci
+      - name: generated client types are current
+        run: make types.check
+      - name: typecheck
+        working-directory: client
+        run: npm run typecheck
+      - name: eslint
+        working-directory: client
+        run: npm run lint
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: konfig
+          POSTGRES_DB: konfig
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      KONFIG_TEST_DATABASE_URL: postgres://postgres:konfig@localhost:5432/konfig?sslmode=disable
+      KONFIG_TEST_NATS_URL: nats://localhost:4222
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      # nats needs -js for the JetStream-gated tests, and a service container
+      # takes no command.
+      - name: start nats with jetstream
+        run: |
+          docker run -d --name nats -p 4222:4222 nats:2-alpine -js
+          for _ in $(seq 1 30); do
+            docker logs nats 2>&1 | grep -q "Server is ready" && exit 0
+            sleep 1
+          done
+          echo "nats did not become ready"
+          docker logs nats
+          exit 1
+
+      - name: go test
+        run: go test -race ./...
+
+      - name: install client dependencies
+        working-directory: client
+        run: npm ci
+      - name: npm test
+        working-directory: client
+        run: npm test
+
+      # The stack publishes its own nats on 4222.
+      - name: stop nats
+        run: docker rm -f nats
+
+      - name: configure the stack
+        run: |
+          make env
+          printf '\nAGENT_ENROLMENT_TOKEN=%s\n' "$ENROLMENT_TOKEN" >> .env
+      - name: seed a config repo
+        run: |
+          mkdir -p ../konfig-state
+          cd ../konfig-state
+          git init -q -b main
+          printf 'profile "all" {\n  document = "all.hcl"\n}\n' > konfig.hcl
+          printf 'file "ci_marker" {\n  path    = "/tmp/konfig-ci"\n  content = "ok\\n"\n}\n' > all.hcl
+          git -c user.email=ci@example.com -c user.name=ci add -A
+          git -c user.email=ci@example.com -c user.name=ci commit -q -m "ci config repo"
+      - name: mount the config repo into the controlplane
+        run: |
+          cat > compose.override.yaml <<'YAML'
+          services:
+            controlplane:
+              volumes:
+                - ../konfig-state:/konfig-state:ro
+              environment:
+                - GIT_CONFIG_COUNT=1
+                - GIT_CONFIG_KEY_0=safe.directory
+                - GIT_CONFIG_VALUE_0=*
+          YAML
+          docker compose config --quiet
+      - name: start the stack
+        run: docker compose up --build -d
+      - name: wait for the controlplane
+        run: |
+          for _ in $(seq 1 60); do
+            curl -sf -o /dev/null "$CONTROLPLANE/health" && exit 0
+            sleep 2
+          done
+          echo "controlplane did not become healthy"
+          docker compose logs
+          exit 1
+
+      - name: unauthenticated reads are refused
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$CONTROLPLANE/agents")
+          test "$code" = "401" || { echo "expected 401, got $code"; exit 1; }
+
+      - name: sign in
+        run: |
+          session=$(curl -sf -u admin:admin -X POST "$CONTROLPLANE/authentication/login" | jq -r '.token // ""')
+          if [ -z "$session" ]; then
+            echo "could not sign in"
+            docker compose logs controlplane
+            exit 1
+          fi
+          echo "SESSION=$session" >> "$GITHUB_ENV"
+
+      - name: the organisation holds the token the agents carry
+        run: |
+          bound=$(curl -sf "$CONTROLPLANE/organisation/agent-token" -H "Cookie: Authorization=$SESSION" | jq -r '.agent_token // ""')
+          if [ "$bound" != "$ENROLMENT_TOKEN" ]; then
+            echo "the organisation holds '$bound', the agents carry '$ENROLMENT_TOKEN'"
+            docker compose logs controlplane
+            exit 1
+          fi
+
+      - name: the client serves
+        run: |
+          for _ in $(seq 1 60); do
+            curl -sf -o /dev/null http://localhost:5173/ && exit 0
+            sleep 2
+          done
+          echo "the client did not come up"
+          docker compose logs client
+          exit 1
+
+      - name: the git source syncs and reconciles
+        run: |
+          curl -sf -X PUT "$CONTROLPLANE/git-source" \
+            -H "Cookie: Authorization=$SESSION" -H 'Content-Type: application/json' \
+            -d '{"repo":"/konfig-state","branch":"main"}' >/dev/null || {
+            echo "could not set the git source"
+            docker compose logs controlplane
+            exit 1
+          }
+          curl -s -X POST "$CONTROLPLANE/git-source/sync" -H "Cookie: Authorization=$SESSION" >/dev/null
+
+          for _ in $(seq 1 30); do
+            source=$(curl -s "$CONTROLPLANE/git-source" -H "Cookie: Authorization=$SESSION")
+            sha=$(echo "$source" | jq -r '.last_sha // ""')
+            err=$(echo "$source" | jq -r '.last_error // ""')
+            if [ -n "$sha" ] && [ -z "$err" ]; then break; fi
+            sleep 2
+          done
+          if [ -z "$sha" ] || [ -n "$err" ]; then
+            echo "the git source did not sync cleanly (last_error: $err)"
+            docker compose logs controlplane
+            exit 1
+          fi
+          echo "synced at $sha"
+
+          profiles=$(curl -s "$CONTROLPLANE/profiles" -H "Cookie: Authorization=$SESSION" | jq 'length')
+          test "$profiles" = "1" || {
+            echo "expected 1 reconciled profile, got $profiles"
+            docker compose logs controlplane
+            exit 1
+          }
+
+      - name: an agent converges what the manifest declared
+        run: |
+          for _ in $(seq 1 60); do
+            agents=$(curl -s "$CONTROLPLANE/agents" -H "Cookie: Authorization=$SESSION" | jq 'length')
+            [ "$agents" -gt 0 ] && break
+            sleep 2
+          done
+          test "$agents" -gt 0 || {
+            echo "no agent enrolled"
+            docker compose logs controlplane kontrolplane-application-01
+            exit 1
+          }
+
+          for _ in $(seq 1 60); do
+            if docker compose exec -T kontrolplane-application-01 cat /tmp/konfig-ci 2>/dev/null | grep -q '^ok$'; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "the declared file never appeared on the agent"
+          docker compose exec -T kontrolplane-application-01 ls -la /tmp || true
+          docker compose logs controlplane kontrolplane-application-01
+          exit 1
+
+      - name: metrics serve
+        run: curl -sf "$CONTROLPLANE/metrics" | grep -q konfig_up
+
+      - name: the organisation has a sealing key
+        run: |
+          key=$(curl -sf "$CONTROLPLANE/organisation/sealing-key" -H "Cookie: Authorization=$SESSION" | jq -r '.public_key // ""')
+          test -n "$key" || {
+            echo "no sealing key issued: secrets are off"
+            docker compose logs controlplane
+            exit 1
+          }
+
+      - name: stop the stack
+        if: always()
+        run: docker compose down -v
+
+      - name: fan-out benchmark
+        run: make bench BENCH_FLAGS="-max-first 4s -max-complete 20s"
+
+  build:
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: resolve the version
+        id: version
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "package=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            # deb and rpm reject a ref name as a version.
+            echo "package=0.0.0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: build the binaries
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          version_pkg="github.com/kontrolplane/konfig/internal/version"
+          ldflags="-s -w \
+            -X ${version_pkg}.buildVersion=${GITHUB_REF_NAME} \
+            -X ${version_pkg}.buildCommit=$(git rev-parse --short HEAD) \
+            -X ${version_pkg}.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os=${target%/*}; arch=${target#*/}
+            for cmd in agent konfig controlplane; do
+              name="konfig-$cmd-$os-$arch"
+              # install.sh and the config-check action fetch the CLI as konfig-<os>-<arch>.
+              [ "$cmd" = "konfig" ] && name="konfig-$os-$arch"
+              CGO_ENABLED=0 GOOS=$os GOARCH=$arch \
+                go build -ldflags "$ldflags" -o "dist/$name" "./cmd/$cmd"
+            done
+          done
+
+      - name: verify the binaries
+        run: |
+          set -euo pipefail
+          count=$(find dist -type f | wc -l)
+          test "$count" -eq 12 || { echo "expected 12 binaries, built $count"; ls -l dist; exit 1; }
+          for binary in dist/*; do
+            test -s "$binary" || { echo "$binary is empty"; exit 1; }
+          done
+
+      - name: install client dependencies
+        working-directory: client
+        run: npm ci
+      - name: build the console
+        working-directory: client
+        run: npm run build
+
+      - name: build the packages
+        env:
+          VERSION: ${{ steps.version.outputs.package }}
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
+            | tar -xz -C /usr/local/bin nfpm
+          mkdir -p packages build
+          for arch in amd64 arm64; do
+            export ARCH="$arch"
+            # nfpm expands the environment in its own fields but not in a content glob.
+            install -m 0755 "dist/konfig-agent-linux-$arch" build/konfig-agent
+            install -m 0755 "dist/konfig-linux-$arch" build/konfig
+            for component in agent cli; do
+              for format in deb rpm; do
+                nfpm package -f "packaging/nfpm-${component}.yaml" -p "$format" -t packages
+              done
+            done
+          done
+
+      - name: verify the packages
+        run: |
+          set -euo pipefail
+          count=$(find packages -type f | wc -l)
+          test "$count" -eq 8 || { echo "expected 8 packages, built $count"; ls -l packages; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: release-artifacts
+          path: |
+            dist/
+            packages/
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+
+      - name: checksums
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -- konfig-* > SHA256SUMS)
+          (cd packages && sha256sum -- *.deb *.rpm > SHA256SUMS)
+
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*
+            packages/*
+
+      - name: publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # A pre-release tag must not move `latest`: install.sh follows it.
+          prerelease=""
+          case "$GITHUB_REF_NAME" in
+            *-*) prerelease="--prerelease" ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" dist/* packages/* \
+            --repo "$GITHUB_REPOSITORY" --generate-notes $prerelease
+
+  image:
+    needs: [lint, test]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        include:
+          - component: controlplane
+            dockerfile: ./cmd/controlplane/Dockerfile
+          - component: agent
+            dockerfile: ./cmd/agent/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}/${{ matrix.component }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/${{ matrix.component }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

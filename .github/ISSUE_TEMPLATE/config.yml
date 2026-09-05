@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/kontrolplane/konfig/tree/main/docs
+    about: Guides for configuration, the CLI, the API, and deployment.
+  - name: Security vulnerability
+    url: https://github.com/kontrolplane/konfig/security/advisories/new
+    about: Report vulnerabilities privately: please do not open a public issue.

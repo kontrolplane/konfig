@@ -1,0 +1,30 @@
+[Unit]
+Description=konfig agent
+Documentation=https://github.com/kontrolplane/konfig
+After=network-online.target
+Wants=network-online.target
+# Never give up on the unit. With systemd's default limit (5 starts in 10s) a
+# NATS blip at boot turns into a permanently failed agent that nobody notices
+# until a converge does not land. Lives in [Unit], not [Service].
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# NATS_URL and AGENT_TOKEN live here. The package ships the file empty and
+# 0600: it holds the organisation's enrolment token, and every local user on
+# the host being able to read the credential that joins the fleet is not a
+# default worth having.
+EnvironmentFile=/etc/konfig/agent.env
+ExecStart=/usr/bin/konfig-agent
+Restart=always
+# Back off between restarts rather than systemd's default 100ms.
+RestartSec=5
+
+# Deliberately unhardened. The agent converges with the privileges it runs as,
+# and installing a package, writing under /etc and restarting a unit are what it
+# is for: ProtectSystem or a ReadOnlyPaths set here would break the product and
+# then be worked around. The agent's own identity (keypair and credential) is
+# written 0600 under /etc/konfig by the agent itself.
+
+[Install]
+WantedBy=multi-user.target

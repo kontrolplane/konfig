@@ -1,0 +1,42 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          traefik
+# Required-Start:
+# Required-Stop:
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: demo traefik service, managed by the SysV `service` command
+### END INIT INFO
+
+DAEMON=/usr/local/bin/traefik-daemon
+
+case "$1" in
+  start)
+    if pgrep -f "$DAEMON" >/dev/null 2>&1; then
+      echo "traefik already running"
+      exit 0
+    fi
+    setsid "$DAEMON" >/var/log/traefik.log 2>&1 &
+    echo "traefik started"
+    ;;
+  stop)
+    pkill -f "$DAEMON" 2>/dev/null
+    echo "traefik stopped"
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+  status)
+    if pgrep -f "$DAEMON" >/dev/null 2>&1; then
+      echo "traefik is running"
+      exit 0
+    fi
+    echo "traefik is stopped"
+    exit 3
+    ;;
+  *)
+    echo "usage: $0 {start|stop|restart|status}"
+    exit 1
+    ;;
+esac

@@ -1,0 +1,73 @@
+# The three alerts that answer "is konfig healthy" when nobody is looking at the
+# dashboard.
+#
+# Prometheus rule format, so this loads into Prometheus, Mimir, or Grafana's own
+# alerting through a Mimir/Loki-managed rule group - none of which requires the
+# dashboard beside it.
+#
+# Three, deliberately. Every other series konfig exposes is worth a graph and
+# not a page: they explain an outage once you are looking, but they do not tell
+# you to look. These three do, because each one means work is not reaching the
+# fleet and nothing else on the dashboard would say so - a controlplane with a
+# dead NATS connection serves a perfectly healthy /health, and a git source that
+# stopped syncing looks exactly like a fleet with nothing to do.
+#
+# Load with:
+#   rule_files:
+#     - alerts.yml
+
+groups:
+  - name: konfig
+    rules:
+      # NATS is the only path from the controlplane to an agent. With it down,
+      # every converge, every fan-out and every drift sweep silently reaches
+      # nobody, while the API keeps answering and the agent count keeps
+      # reporting whatever it last knew.
+      - alert: KonfigNatsDisconnected
+        expr: konfig_nats_connected == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: konfig controlplane has lost its NATS connection
+          description: >-
+            No task can reach any agent while this holds. Converges, ad-hoc runs
+            and drift sweeps are all dispatched over NATS; the API and /health
+            stay green regardless, so this alert is the only thing that will say
+            so. Check the NATS server and the controlplane's NATS_URL.
+
+      # Git is the source of truth, so a source that stopped syncing means the
+      # fleet is converging - successfully, and forever - on a stale commit.
+      # Nothing fails: the hosts are healthy, they are just running last week's
+      # configuration.
+      #
+      # An hour is deliberately loose. The default sync interval is minutes, so
+      # this fires on a source that is genuinely stuck rather than on one that
+      # missed a poll.
+      - alert: KonfigGitSyncStale
+        expr: max(konfig_git_sync_age_seconds) > 3600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: konfig has not synced its git source in over an hour
+          description: >-
+            The fleet is converging on a commit that is at least an hour old.
+            Nothing will fail and no host will report an error - the agents are
+            doing exactly what they were last told. Check the source page in the
+            console, or GET /git-source, for the last sync error.
+
+      # A task that could not be published never left the controlplane. The job
+      # exists, the agent is online, and the work simply did not happen - which
+      # is the failure most likely to be read as "the converge did nothing".
+      - alert: KonfigTaskDispatchFailing
+        expr: rate(konfig_task_dispatch_failures_total[5m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: konfig is failing to publish tasks to agents
+          description: >-
+            Work is not reaching hosts. Usually this follows NATS trouble, so
+            check KonfigNatsDisconnected first; if that is clear, the bus is up
+            and individual publishes are being rejected.

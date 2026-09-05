@@ -1,0 +1,190 @@
+package events
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// The catalogue is only worth anything if it stays true: konfig validate refuses
+// a reactor pattern that is not in it, so an emit site this file does not
+// describe turns a working reactor into a rejected one.
+//
+// Rather than trusting a comment, read the call sites. Every emitEvent in the
+// controlplane and every beacon emit in the agent is a string literal pair, so
+// the ones written literally can be checked directly; the handful built from a
+// helper (a sync outcome, a beacon's transition) are named below with the
+// function that produces them, so adding one there fails here too.
+//
+// The pattern matches both spellings deliberately: the controlplane's own
+// emitEvent, and the EmitEvent a subsystem package calls back through. A
+// subsystem that emits does so through the interface, so matching only the
+// lowercase form would stop reading exactly the call sites that moved out.
+var emitCall = regexp.MustCompile(`[eE]mitEvent\(\s*"([a-z_]+)",\s*"([a-z_]+)"`)
+
+func TestCatalogueCoversEveryLiteralEmitSite(t *testing.T) {
+
+	// Every directory that can emit. A new subsystem package carved out of the
+	// controlplane has to be added here, or its events stop being checked -
+	// which is the failure this test exists to prevent, so it is worth the line.
+	for _, dir := range []string{
+		"../../internal/controlplane",
+		"../../internal/controlplane/gitsync",
+		"../../internal/agent",
+	} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, entry := range entries {
+			if !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+				continue
+			}
+			source, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, match := range emitCall.FindAllStringSubmatch(string(source), -1) {
+				category, event := match[1], match[2]
+				if !KnownCategory(category) {
+					t.Errorf("%s/%s emits category %q, which the catalogue does not list",
+						entry.Name(), dir, category)
+					continue
+				}
+				if !contains(Categories[category], event) {
+					t.Errorf("%s emits %s.%s, which the catalogue does not list (has %v)",
+						entry.Name(), category, event, Categories[category])
+				}
+			}
+		}
+	}
+}
+
+// The events built by a helper rather than written at the call site: a git sync
+// names its event from its outcome, and a beacon from its transition. They are
+// checked by reading the functions that return them.
+func TestCatalogueCoversTheDerivedEventNames(t *testing.T) {
+
+	cases := []struct {
+		file     string
+		category string
+	}{
+		{"../../internal/controlplane/gitsync/gitsync.go", "config"},
+		{"../../internal/agent/beacon.go", "beacon"},
+	}
+
+	// A quoted lower_snake literal returned by the file. Over-broad on purpose:
+	// a name this misses is a name the catalogue is not checked against, and the
+	// cost of a false positive is one line in the allow-list below.
+	returned := regexp.MustCompile(`return "([a-z][a-z_]+)"`)
+
+	// Strings these files return that are not event names.
+	notEvents := map[string]bool{
+		// fileSignature's "no such file" signature, not an event.
+		"absent": true,
+	}
+
+	for _, tc := range cases {
+		source, err := os.ReadFile(tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range returned.FindAllStringSubmatch(string(source), -1) {
+			name := match[1]
+			if notEvents[name] {
+				continue
+			}
+			if !contains(Categories[tc.category], name) {
+				t.Errorf("%s returns %q, which is not in the %s catalogue (has %v)",
+					filepath.Base(tc.file), name, tc.category, Categories[tc.category])
+			}
+		}
+	}
+}
+
+func TestKnownEventWildcards(t *testing.T) {
+
+	cases := []struct {
+		category, event string
+		want            bool
+	}{
+		{"beacon", "service_down", true},
+		{"beacon", "disk_high", true},
+		// The example config repo's long-standing typo: the beacon emits
+		// disk_high, so a reactor on disk_low never fired.
+		{"beacon", "disk_low", false},
+		{"agent", "registered", true},
+		{"agent", "service_down", false},
+		{"typo", "registered", false},
+		// A reactor with an empty event matches its whole category.
+		{"beacon", "", true},
+		{"typo", "", false},
+		// An empty category with a named event is legal: it matches that event
+		// wherever it comes from.
+		{"", "service_down", true},
+		{"", "not_an_event", false},
+		// Both empty: matches everything, which is a reactor on the whole bus.
+		{"", "", true},
+	}
+
+	for _, tc := range cases {
+		if got := KnownEvent(tc.category, tc.event); got != tc.want {
+			t.Errorf("KnownEvent(%q, %q) = %v, want %v", tc.category, tc.event, got, tc.want)
+		}
+	}
+}
+
+func TestCategoriesOfNamesWhereAnEventLives(t *testing.T) {
+	if got := CategoriesOf("service_down"); len(got) != 1 || got[0] != "beacon" {
+		t.Errorf("CategoriesOf(service_down) = %v, want [beacon]", got)
+	}
+	if got := CategoriesOf("nonsense"); len(got) != 0 {
+		t.Errorf("CategoriesOf(nonsense) = %v, want none", got)
+	}
+}
+
+// The console must be able to say the same thing `konfig validate` says: that a
+// reactor's pattern names an event konfig can never publish. That needs the
+// catalogue on both sides, and two copies of a closed set drift the moment one is
+// edited - which is exactly how the example repo ended up with two reactors on
+// `beacon.disk_low` that validated clean and never fired.
+//
+// So the console reads a fixture generated from this package, and this test is
+// what makes the fixture binding: adding an event here without regenerating it
+// fails, in the same shape as the selector-parity fixture pkg/targeting shares.
+func TestConsoleCatalogueMatches(t *testing.T) {
+
+	path := filepath.Join("..", "..", "client", "src", "lib", "event-catalogue.json")
+	blob, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the console's catalogue: %v", err)
+	}
+
+	var fixture struct {
+		Categories  map[string][]string `json:"categories"`
+		BeaconTypes []string            `json:"beacon_types"`
+		Functions   []string            `json:"functions"`
+	}
+	if err := json.Unmarshal(blob, &fixture); err != nil {
+		t.Fatalf("decoding the console's catalogue: %v", err)
+	}
+
+	regenerate := "regenerate it so the console can refuse the same patterns konfig validate does"
+
+	if !reflect.DeepEqual(fixture.Categories, Categories) {
+		t.Errorf("%s is out of date with events.Categories: %s\n  go:      %v\n  console: %v",
+			path, regenerate, Categories, fixture.Categories)
+	}
+	if !reflect.DeepEqual(fixture.BeaconTypes, BeaconTypes) {
+		t.Errorf("%s is out of date with events.BeaconTypes: %s", path, regenerate)
+	}
+	if !reflect.DeepEqual(fixture.Functions, Functions) {
+		t.Errorf("%s is out of date with events.Functions: %s", path, regenerate)
+	}
+}

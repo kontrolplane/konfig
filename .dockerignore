@@ -1,0 +1,6 @@
+# The agent and controlplane images build with the repository root as their
+# context, so without this every build uploads the console's dependency tree and
+# build output to the daemon - hundreds of megabytes that no image copies.
+node_modules
+client/node_modules
+client/dist

@@ -1,0 +1,58 @@
+# The agent as a package, so the fleet's own upgrade story is the one konfig
+# tells everyone else:
+#
+#   package "konfig-agent" { version = "1.2.0" }
+#
+# For a tool whose flagship resource is `package`, shipping only a curl-pipe
+# installer meant the one binary an operator could not manage with konfig was
+# konfig's own agent.
+#
+# ARCH and VERSION come from the environment; see the build job in
+# .github/workflows/ci.yml.
+name: konfig-agent
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: admin
+priority: optional
+maintainer: kontrolplane <https://github.com/kontrolplane>
+vendor: kontrolplane
+homepage: https://github.com/kontrolplane/konfig
+license: MIT
+description: |
+  konfig agent: converges a host to its declared state.
+  Connects outbound to NATS, reports facts, and applies the desired state the
+  controlplane dispatches. No listening port.
+
+contents:
+  # A staged path rather than dist/konfig-agent-linux-${ARCH}: nfpm expands
+  # environment variables in a package's own fields but not inside a content
+  # glob, so the release workflow copies the architecture it is building into
+  # this fixed name first.
+  - src: ./build/konfig-agent
+    dst: /usr/bin/konfig-agent
+
+  - src: ./packaging/konfig-agent.service
+    dst: /lib/systemd/system/konfig-agent.service
+
+  # Config, not content: an upgrade must never overwrite the file holding the
+  # enrolment details, which is the whole reason the host is in the fleet.
+  - src: ./packaging/agent.env
+    dst: /etc/konfig/agent.env
+    type: config|noreplace
+    file_info:
+      mode: 0600
+
+  # A plain file, not `type: license`: that type is honoured by the rpm
+  # packager and silently dropped by the deb one, so the licence was shipped
+  # with one format and not the other.
+  - src: ./LICENSE
+    dst: /usr/share/doc/konfig-agent/copyright
+
+scripts:
+  postinstall: ./packaging/postinstall.sh
+  preremove: ./packaging/preremove.sh
+
+deb:
+  fields:
+    Bugs: https://github.com/kontrolplane/konfig/issues

@@ -1,0 +1,171 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Every command the agent runs is bounded.
+//
+// Nothing that left the process had a deadline before this. A converge runs
+// inline on the single NATS subscription callback, so one `apt-get` blocked on the
+// dpkg lock, one `systemctl` waiting on a unit that never settles, or one `git`
+// prompting for credentials stopped the agent from processing any further task,
+// for as long as the host stayed up. The agent kept heartbeating throughout, so
+// the fleet showed it online and idle rather than stuck, and the only way out was
+// to notice and restart it by hand.
+//
+// The default is deliberately generous: a package install over a slow mirror is
+// legitimately minutes long, and killing real work is a worse failure than waiting
+// for it. What the bound buys is that a hang ends, is reported as a timeout naming
+// the command, and leaves the agent able to take the next task.
+const defaultCommandTimeout = 15 * time.Minute
+
+// commandTimeoutEnv raises or lowers the bound for a fleet whose commands are
+// slower than that, so the escape hatch does not require a rebuild.
+const commandTimeoutEnv = "KONFIG_COMMAND_TIMEOUT"
+
+// commandTimeout is the deadline every agent command runs under.
+func commandTimeout() time.Duration {
+
+	raw := strings.TrimSpace(os.Getenv(commandTimeoutEnv))
+	if raw == "" {
+		return defaultCommandTimeout
+	}
+
+	// Seconds, matching the other duration knobs the deployment exposes
+	// (DRIFT_INTERVAL, JWT_TOKEN_EXPIRY). A value that does not parse, or is not
+	// positive, falls back rather than leaving the agent unbounded.
+	seconds, err := strconv.Atoi(raw)
+	if err != nil || seconds <= 0 {
+		return defaultCommandTimeout
+	}
+
+	return time.Duration(seconds) * time.Second
+}
+
+// runCommand runs a command under the agent's deadline and returns an error that
+// includes the combined output on failure, so state reports carry the tool's own
+// message.
+func runCommand(name string, args ...string) error {
+	_, err := runCommandOutput(name, args...)
+	return err
+}
+
+// runCommandOutput is runCommand for the callers that need what the command
+// printed. Both share one deadline and one error shape.
+func runCommandOutput(name string, args ...string) ([]byte, error) {
+
+	timeout := commandTimeout()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	// CommandContext kills the process when the deadline passes; without WaitDelay
+	// a child that ignores the kill (or holds the pipes open) can still block the
+	// wait, which is the hang this is here to end.
+	command := exec.CommandContext(ctx, name, args...)
+	command.WaitDelay = 10 * time.Second
+
+	// And the kill has to reach what the command started, not just the command:
+	// otherwise a shell's grandchild outlives the deadline konfig reported.
+	killWholeGroup(command)
+
+	output, err := command.CombinedOutput()
+	if err == nil {
+		return output, nil
+	}
+
+	// The context's deadline is the interesting failure, and exec reports it as a
+	// plain "signal: killed" without saying why, which is unreadable in a converge
+	// report. Name the bound and how to raise it.
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return output, fmt.Errorf("%s %s: timed out after %s (raise %s, in seconds, if this command is legitimately slower): %s",
+			name, strings.Join(args, " "), timeout, commandTimeoutEnv, strings.TrimSpace(string(output)))
+	}
+
+	return output, fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(output)))
+}
+
+// commandExists reports whether a binary is on the host's PATH.
+func commandExists(name string) bool {
+	_, err := exec.LookPath(name)
+	return err == nil
+}
+
+// probeTimeout bounds the commands konfig runs to *read* the host: is-active,
+// dpkg-query, rpm -q, rev-parse, sysctl -n. Each of those answers in
+// milliseconds when the host is healthy, so a separate, much shorter bound than
+// the work commands is the honest one: a probe that has not answered in half a
+// minute is a symptom (a hung systemd, a corrupt package database), and waiting
+// the full work timeout on it only delays saying so.
+const probeTimeout = 30 * time.Second
+
+// probeOutput runs a read-only command and returns its standard output.
+//
+// Standard output only, deliberately: every caller parses what comes back (a
+// version, a status word, a revision), and folding stderr in would put a
+// warning line into a value comparison.
+func probeOutput(name string, args ...string) ([]byte, error) {
+
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+
+	command := exec.CommandContext(ctx, name, args...)
+	command.WaitDelay = 5 * time.Second
+
+	output, err := command.Output()
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return output, fmt.Errorf("%s %s: timed out after %s", name, strings.Join(args, " "), probeTimeout)
+	}
+
+	return output, err
+}
+
+// probeSucceeds runs a read-only command whose exit code is the answer.
+func probeSucceeds(name string, args ...string) bool {
+
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+
+	command := exec.CommandContext(ctx, name, args...)
+	command.WaitDelay = 5 * time.Second
+
+	return command.Run() == nil
+}
+
+// probeCombined runs a read-only command and returns stdout and stderr together,
+// for the one caller that reads a word systemd prints on either.
+func probeCombined(name string, args ...string) ([]byte, error) {
+
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+
+	command := exec.CommandContext(ctx, name, args...)
+	command.WaitDelay = 5 * time.Second
+
+	output, err := command.CombinedOutput()
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return output, fmt.Errorf("%s %s: timed out after %s", name, strings.Join(args, " "), probeTimeout)
+	}
+
+	return output, err
+}
+
+// commandContext and probeContext hand the same two deadlines to the callers that
+// cannot use the helpers above because they wire stdin or read the two streams
+// separately (crontab, the fleet `command` function). The bound lives here either
+// way, so there is one place to change it and no call site quietly running
+// without one.
+func commandContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), commandTimeout())
+}
+
+func probeContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), probeTimeout)
+}

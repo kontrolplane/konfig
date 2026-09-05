@@ -1,0 +1,409 @@
+package storage
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kontrolplane/konfig/pkg/types"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+)
+
+// seedConvergeHistory writes the fixture both storage backends are checked
+// against: two agents with interleaved state and command tasks, one dry run, and
+// one task belonging to an agent that does not exist. Timestamps are distinct so
+// the newest-first ordering is unambiguous.
+func seedConvergeHistory(t *testing.T, store Storage) {
+	t.Helper()
+
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
+
+	agents := []*types.Agent{
+		{Id: "agent-a", Status: types.AgentStatusOnline, LastSeen: base},
+		{Id: "agent-b", Status: types.AgentStatusOnline, LastSeen: base},
+	}
+	for _, agent := range agents {
+		if err := store.CreateAgent(agent); err != nil {
+			t.Fatalf("CreateAgent %s: %v", agent.Id, err)
+		}
+	}
+
+	tasks := []*types.Task{
+		// agent-a, oldest to newest.
+		{Id: "a-state-old", AgentId: "agent-a", TaskType: "state", Status: types.TaskStatusCompleted, Result: "file.motd: unchanged", CreatedAt: base},
+		{Id: "a-command", AgentId: "agent-a", TaskType: "command", Status: types.TaskStatusCompleted, Result: "ok", CreatedAt: base.Add(time.Minute)},
+		{Id: "a-state-mid", AgentId: "agent-a", TaskType: "state", Status: types.TaskStatusCompleted, Result: "file.motd: created", CreatedAt: base.Add(2 * time.Minute)},
+		// A dry run must never be returned: it reports what would change.
+		{Id: "a-state-test", AgentId: "agent-a", TaskType: "state", Status: types.TaskStatusCompleted, Payload: map[string]interface{}{"test": true}, Result: "file.motd: would change", CreatedAt: base.Add(3 * time.Minute)},
+		{Id: "a-state-new", AgentId: "agent-a", TaskType: "state", Status: types.TaskStatusCompleted, Payload: map[string]interface{}{"test": false}, Result: "no-op: desired state unchanged since last converge (fast path)", CreatedAt: base.Add(4 * time.Minute)},
+		// agent-b.
+		{Id: "b-state", AgentId: "agent-b", TaskType: "state", Status: types.TaskStatusCompleted, Result: "package.nginx: installed", CreatedAt: base.Add(time.Minute)},
+		// Orphan: no agents row, so neither backend returns it.
+		{Id: "gone-state", AgentId: "agent-gone", TaskType: "state", Status: types.TaskStatusCompleted, Result: "file.x: created", CreatedAt: base.Add(5 * time.Minute)},
+	}
+	for _, task := range tasks {
+		if err := store.CreateTask(task); err != nil {
+			t.Fatalf("CreateTask %s: %v", task.Id, err)
+		}
+	}
+}
+
+func taskIds(tasks []*types.Task) []string {
+	ids := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		ids = append(ids, task.Id)
+	}
+	return ids
+}
+
+func equalIds(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// TestMemoryRecentStateTasks pins the semantics both backends implement: state
+// tasks only, dry runs skipped, newest first, at most limit per agent, grouped by
+// agent, and nothing for an agent that no longer exists.
+func TestMemoryRecentStateTasks(t *testing.T) {
+
+	store := NewFake()
+	seedConvergeHistory(t, store)
+
+	fleet, err := store.RecentStateTasks("", 2)
+	if err != nil {
+		t.Fatalf("RecentStateTasks: %v", err)
+	}
+	want := []string{"a-state-new", "a-state-mid", "b-state"}
+	if got := taskIds(fleet); !equalIds(got, want) {
+		t.Errorf("fleet window = %v, want %v", got, want)
+	}
+
+	single, err := store.RecentStateTasks("agent-a", 10)
+	if err != nil {
+		t.Fatalf("RecentStateTasks(agent-a): %v", err)
+	}
+	want = []string{"a-state-new", "a-state-mid", "a-state-old"}
+	if got := taskIds(single); !equalIds(got, want) {
+		t.Errorf("agent-a window = %v, want %v", got, want)
+	}
+
+	empty, err := store.RecentStateTasks("", 0)
+	if err != nil {
+		t.Fatalf("RecentStateTasks(limit 0): %v", err)
+	}
+	if len(empty) != 0 {
+		t.Errorf("limit 0 returned %d tasks, want none", len(empty))
+	}
+
+	missing, err := store.RecentStateTasks("agent-gone", 10)
+	if err != nil {
+		t.Fatalf("RecentStateTasks(agent-gone): %v", err)
+	}
+	if len(missing) != 0 {
+		t.Errorf("deleted agent returned %d tasks, want none", len(missing))
+	}
+}
+
+// TestMemoryReadsAreBounded checks the caps memory storage shares with the
+// postgres LIMIT clauses, so a fixture built against memory cannot rely on reads
+// postgres will truncate.
+func TestMemoryReadsAreBounded(t *testing.T) {
+
+	store := NewFake()
+	base := time.Now().Add(-24 * time.Hour)
+
+	for i := 0; i < MaxTasksByAgent+10; i++ {
+		store.CreateTask(&types.Task{
+			Id:        fmt.Sprintf("task-%04d", i),
+			AgentId:   "agent-a",
+			TaskType:  "command",
+			Status:    types.TaskStatusCompleted,
+			CreatedAt: base.Add(time.Duration(i) * time.Second),
+		})
+	}
+	for i := 0; i < MaxJobs+10; i++ {
+		store.CreateJob(&types.Job{Id: fmt.Sprintf("job-%04d", i), Function: "ping", CreatedAt: base.Add(time.Duration(i) * time.Second)})
+	}
+
+	tasks, total, err := store.ListTasksByAgent("agent-a", 0, 0)
+	if err != nil {
+		t.Fatalf("ListTasksByAgent: %v", err)
+	}
+	if len(tasks) != MaxTasksByAgent {
+		t.Errorf("ListTasksByAgent returned %d tasks, want the %d cap", len(tasks), MaxTasksByAgent)
+	}
+	// The page is bounded, but the total says how much is behind it: that is the
+	// difference between paging and truncating.
+	if total != MaxTasksByAgent+10 {
+		t.Errorf("ListTasksByAgent total = %d, want every row counted", total)
+	}
+	// The cap keeps the newest page, not an arbitrary one.
+	if len(tasks) > 0 && tasks[0].Id != fmt.Sprintf("task-%04d", MaxTasksByAgent+9) {
+		t.Errorf("ListTasksByAgent starts at %s, want the newest task", tasks[0].Id)
+	}
+
+	// The second page continues where the first stopped, with no row served twice
+	// and none skipped.
+	second, _, err := store.ListTasksByAgent("agent-a", 5, 5)
+	if err != nil {
+		t.Fatalf("ListTasksByAgent page 2: %v", err)
+	}
+	if len(second) != 5 {
+		t.Fatalf("second page has %d tasks, want 5", len(second))
+	}
+	if second[0].Id != fmt.Sprintf("task-%04d", MaxTasksByAgent+4) {
+		t.Errorf("second page starts at %s, want the row after the first page", second[0].Id)
+	}
+
+	// An offset past the end is an empty page, not an error and not a wrap.
+	past, total, err := store.ListTasksByAgent("agent-a", 10, MaxTasksByAgent+100)
+	if err != nil {
+		t.Fatalf("ListTasksByAgent past the end: %v", err)
+	}
+	if len(past) != 0 || total != MaxTasksByAgent+10 {
+		t.Errorf("past the end: %d rows, total %d; want 0 rows and the real total", len(past), total)
+	}
+
+	jobs, jobTotal, err := store.ListJobs(ListJobsParams{})
+	if err != nil {
+		t.Fatalf("ListJobs: %v", err)
+	}
+	if len(jobs) != MaxJobs {
+		t.Errorf("ListJobs returned %d jobs, want the %d cap", len(jobs), MaxJobs)
+	}
+	if jobTotal != MaxJobs+10 {
+		t.Errorf("ListJobs total = %d, want every row counted", jobTotal)
+	}
+}
+
+// TestPostgresRecentStateTasks runs the same fixture through postgres and
+// asserts it agrees with the in-memory implementation row for row, so the two
+// cannot drift. It also checks that migration 0008's indexes are present, since
+// the lateral join in RecentStateTasks is only bounded if they are. Runs in a
+// throwaway schema so it cannot collide with tests sharing
+// KONFIG_TEST_DATABASE_URL, and is skipped when that is unset.
+func TestPostgresRecentStateTasks(t *testing.T) {
+
+	url := os.Getenv("KONFIG_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("set KONFIG_TEST_DATABASE_URL to run the postgres storage test")
+	}
+
+	db, err := sql.Open("pgx", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Pin to one connection so SET search_path holds for every later query.
+	db.SetMaxOpenConns(1)
+
+	if _, err := db.Exec(`DROP SCHEMA IF EXISTS konfig_storage_test CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE SCHEMA konfig_storage_test`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Exec(`DROP SCHEMA IF EXISTS konfig_storage_test CASCADE`) })
+	if _, err := db.Exec(`SET search_path TO konfig_storage_test, public`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("migrating: %v", err)
+	}
+
+	for _, index := range []string{
+		"tasks_job_id_created_at_idx",
+		"tasks_agent_id_created_at_idx",
+		"tasks_type_agent_id_created_at_idx",
+		"tasks_created_at_idx",
+		"tasks_open_created_at_idx",
+		"jobs_created_at_idx",
+	} {
+		var exists bool
+		err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'konfig_storage_test' AND indexname = $1)`, index).Scan(&exists)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !exists {
+			t.Errorf("index %s is missing: the history reads fall back to sequential scans", index)
+		}
+	}
+
+	postgres := &Postgres{db: db}
+	memory := NewFake()
+	seedConvergeHistory(t, postgres)
+	seedConvergeHistory(t, memory)
+
+	cases := []struct {
+		agentId string
+		limit   int
+	}{
+		{"", 2},
+		{"", 10},
+		{"agent-a", 1},
+		{"agent-a", 10},
+		{"agent-gone", 10},
+		{"", 0},
+	}
+	for _, testCase := range cases {
+		fromPostgres, err := postgres.RecentStateTasks(testCase.agentId, testCase.limit)
+		if err != nil {
+			t.Fatalf("postgres RecentStateTasks(%q, %d): %v", testCase.agentId, testCase.limit, err)
+		}
+		fromMemory, err := memory.RecentStateTasks(testCase.agentId, testCase.limit)
+		if err != nil {
+			t.Fatalf("memory RecentStateTasks(%q, %d): %v", testCase.agentId, testCase.limit, err)
+		}
+		if got, want := taskIds(fromPostgres), taskIds(fromMemory); !equalIds(got, want) {
+			t.Errorf("RecentStateTasks(%q, %d): postgres = %v, memory = %v", testCase.agentId, testCase.limit, got, want)
+		}
+	}
+
+	// LatestStateTasks shares the lateral shape, so it has to agree too.
+	latestPostgres, err := postgres.LatestStateTasks()
+	if err != nil {
+		t.Fatalf("postgres LatestStateTasks: %v", err)
+	}
+	latestMemory, err := memory.LatestStateTasks()
+	if err != nil {
+		t.Fatalf("memory LatestStateTasks: %v", err)
+	}
+	if got, want := taskIds(latestPostgres), taskIds(latestMemory); !equalIds(got, want) {
+		t.Errorf("LatestStateTasks: postgres = %v, memory = %v", got, want)
+	}
+	if got := taskIds(latestPostgres); !equalIds(got, []string{"a-state-new", "b-state"}) {
+		t.Errorf("LatestStateTasks = %v, want the newest state task per live agent", got)
+	}
+
+	// The result text has to survive the round trip: the caller parses it.
+	tasks, err := postgres.RecentStateTasks("agent-b", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 || tasks[0].Result != "package.nginx: installed" {
+		t.Errorf("agent-b task = %+v, want its converge report", tasks)
+	}
+}
+
+// Job history was unsearchable in the two ways that matter: every read was a
+// task query per job, and the questions an operator actually asks - "did this
+// fail anywhere", "what did the nightly schedule do" - could not be asked at
+// all. Both storages answer them the same way, which is what this pins.
+func TestJobFilteringAndSummaries(t *testing.T) {
+
+	// Both implementations, one fixture: the filters live in SQL on one side and
+	// in Go on the other, which is exactly the shape that drifts.
+	stores := []Storage{NewFake()}
+	if url := os.Getenv("KONFIG_TEST_DATABASE_URL"); url != "" {
+		db, err := sql.Open("pgx", url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		db.SetMaxOpenConns(1)
+		schema := "konfig_jobfilter_test"
+		for _, statement := range []string{
+			"DROP SCHEMA IF EXISTS " + schema + " CASCADE",
+			"CREATE SCHEMA " + schema,
+			"SET search_path TO " + schema,
+		} {
+			if _, err := db.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { db.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE") })
+		if err := Migrate(db); err != nil {
+			t.Fatal(err)
+		}
+		stores = append(stores, &Postgres{db: db})
+	}
+
+	for _, store := range stores {
+		mine, theirs := uuid.New(), uuid.New()
+		base := time.Now().Add(-time.Hour)
+
+		jobs := []*types.Job{
+			{Id: "j-ok", OrganisationId: mine, Trigger: "", Function: "ping", Targets: 2, CreatedAt: base},
+			{Id: "j-failed", OrganisationId: mine, Trigger: "schedule nightly", Function: "converge", Targets: 2, CreatedAt: base.Add(time.Minute)},
+			{Id: "j-reactor", OrganisationId: mine, Trigger: "reactor restart_nginx", Function: "converge", Targets: 1, CreatedAt: base.Add(2 * time.Minute)},
+			{Id: "j-theirs", OrganisationId: theirs, Trigger: "schedule nightly", Function: "ping", Targets: 1, CreatedAt: base.Add(3 * time.Minute)},
+		}
+		for _, job := range jobs {
+			if err := store.CreateJob(job); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		tasks := []*types.Task{
+			{Id: "t1", JobId: "j-ok", AgentId: "a", Status: types.TaskStatusCompleted},
+			{Id: "t2", JobId: "j-ok", AgentId: "b", Status: types.TaskStatusCompleted},
+			{Id: "t3", JobId: "j-failed", AgentId: "a", Status: types.TaskStatusFailed},
+			{Id: "t4", JobId: "j-failed", AgentId: "b", Status: types.TaskStatusCompleted},
+			// Still running: it has not returned, so it counts as neither.
+			{Id: "t5", JobId: "j-reactor", AgentId: "a", Status: types.TaskStatusRunning},
+		}
+		for _, task := range tasks {
+			if err := store.CreateTask(task); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Organisation scoping is in the query, so the total describes what the
+		// caller can actually page through.
+		listed, total, err := store.ListJobs(ListJobsParams{OrganisationId: mine})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(listed) != 3 || total != 3 {
+			t.Errorf("listed %d of %d, want this organisation's three", len(listed), total)
+		}
+
+		// "what did the nightly schedule do": a prefix, so "schedule" finds every
+		// schedule's runs and a full trigger finds one.
+		bySchedule, _, err := store.ListJobs(ListJobsParams{OrganisationId: mine, Trigger: "schedule"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bySchedule) != 1 || bySchedule[0].Id != "j-failed" {
+			t.Errorf("trigger filter = %+v, want only the scheduled job", bySchedule)
+		}
+
+		// "did this fail anywhere": one row per job, not per failed agent.
+		failed, failedTotal, err := store.ListJobs(ListJobsParams{OrganisationId: mine, FailedOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(failed) != 1 || failedTotal != 1 || failed[0].Id != "j-failed" {
+			t.Errorf("failed filter = %+v (total %d), want only j-failed", failed, failedTotal)
+		}
+
+		// And the roll-up that replaced a query per job.
+		summaries, err := store.JobSummaries([]string{"j-ok", "j-failed", "j-reactor"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := summaries["j-ok"]; got.Returned != 2 || got.Failed != 0 {
+			t.Errorf("j-ok summary = %+v, want 2 returned and none failed", got)
+		}
+		if got := summaries["j-failed"]; got.Returned != 2 || got.Failed != 1 {
+			t.Errorf("j-failed summary = %+v, want 2 returned and 1 failed", got)
+		}
+		// A task still running has not returned, so it counts as neither.
+		if got := summaries["j-reactor"]; got.Returned != 0 || got.Failed != 0 {
+			t.Errorf("j-reactor summary = %+v, want nothing returned yet", got)
+		}
+	}
+}

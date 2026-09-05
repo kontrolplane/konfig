@@ -1,0 +1,13 @@
+-- The structured converge report.
+--
+-- A converge's entire output was a newline-joined string, so every consumer
+-- re-derived structure from prose: the console sniffed for a "summary:" prefix
+-- and string-matched verdict words, the CLI grepped the first line, and a
+-- per-resource duration or a renderable diff had nowhere to live at all.
+--
+-- JSONB rather than a set of columns because the shape is per-resource and
+-- repeating (a list of {id, verdict, reason, changes, diff, duration}), and
+-- because the same column is where a structured query's data will land without
+-- another migration. Nullable: a task that predates this has no report, and a
+-- shell command never produces one.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS report JSONB;

@@ -1,0 +1,19 @@
+[Unit]
+Description=konfig agent
+After=network-online.target
+Wants=network-online.target
+# Never give up on the unit: with the default limit (5 starts in 10s) a NATS blip
+# at boot turns into a permanently failed agent. Lives in [Unit], not [Service].
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/konfig-agent
+Restart=always
+# Back off between restarts rather than systemd's default 100ms.
+RestartSec=5
+# Forward the container environment (set by compose) into the unit, so the
+# agent's id, token, and facts reach it even though systemd is PID 1.
+PassEnvironment=NATS_URL AGENT_ID AGENT_NAME AGENT_TOKEN AGENT_FACTS
+
+[Install]
+WantedBy=multi-user.target

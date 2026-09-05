@@ -1,0 +1,227 @@
+# Shared config for the demonstration agents: each runs under systemd, as a real
+# host does, so service and sysctl resources drive the live init instead of
+# failing in an initless container. That needs a privileged container with a
+# tmpfs on /run.
+x-agent: &agent
+  build:
+    context: .
+    dockerfile: ./demonstration/distros/agent.debian.Dockerfile
+  privileged: true
+  tmpfs:
+    - /run
+    - /run/lock
+  # konfig installs the fleet's packages at converge, so the agents need working
+  # egress. Pin public resolvers so apt can reach the mirror even when Docker's
+  # embedded DNS is flaky (a real host resolves via its own network).
+  dns:
+    - 1.1.1.1
+    - 8.8.8.8
+  depends_on: [messagebus]
+  networks: [agent, message-bus]
+
+services:
+  controlplane:
+    container_name: controlplane
+    build:
+      context: .
+      dockerfile: ./cmd/controlplane/Dockerfile
+    ports:
+      - ${SERVER_PORT}:${SERVER_PORT}
+    environment:
+      - PORT=${SERVER_PORT}
+      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - DATABASE_URL=postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@database:5432/${DATABASE_NAME}?sslmode=disable
+      # Agents enrol into the organisation that owns this token; the controlplane
+      # binds it to the organisation created on first login (see
+      # bootstrapAgentToken), so a fresh stack needs no console step. Unset means
+      # every organisation keeps its own generated token and the demonstration
+      # agents stay in the seeded example organisation.
+      - AGENT_ENROLMENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-}
+      - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID}
+      - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET}
+      - GITHUB_CALLBACK_URL=http://localhost:${SERVER_PORT}/authentication/github/callback
+      # GitHub App for cloning PRIVATE config repos. Create an app, set its setup
+      # URL to http://localhost:${SERVER_PORT}/git-source/github/setup, install it
+      # on your org, then set these (private key is the PEM contents).
+      - GITHUB_APP_ID=${GITHUB_APP_ID:-}
+      - GITHUB_APP_PRIVATE_KEY=${GITHUB_APP_PRIVATE_KEY:-}
+      # Declarative git source: point the org at its config repo through the
+      # environment instead of `konfig git-source set`. Set on the first boot with
+      # a fresh database; edits in the UI thereafter are preserved.
+      - GIT_SOURCE_URL=${GIT_SOURCE_URL:-}
+      - GIT_SOURCE_BRANCH=${GIT_SOURCE_BRANCH:-main}
+      # For a PRIVATE repo, also set the GitHub App installation id (find it in the
+      # app's install URL, .../settings/installations/<id>) so the private clone
+      # works without connecting the app in the UI.
+      - GIT_SOURCE_INSTALLATION_ID=${GIT_SOURCE_INSTALLATION_ID:-}
+      - FRONTEND_URL=http://localhost:${CLIENT_PORT}
+      - JWT_SIGNING_TOKEN=${JWT_SIGNING_TOKEN}
+      - JWT_TOKEN_EXPIRY=${JWT_TOKEN_EXPIRY}
+      - AGENT_TOKEN=${AGENT_TOKEN}
+      # Enables sealed secrets (encrypts each org's sealing private key at rest).
+      # No default: this key opens every organisation's secrets, so a committed one
+      # would be shared by every deployment that ran the README unchanged. `make stack.up`
+      # generates one into .env; unset, secrets are simply off and a sealed value
+      # fails to open rather than opening with a key everybody has.
+      - KONFIG_MASTER_KEY=${KONFIG_MASTER_KEY:-}
+      # The patch feature: the installed-package inventory a `konfig run query
+      # packages` collects, matched against OSV. One switch for the whole of it -
+      # the console's patch page, the per-host packages tab, the inventory read
+      # and the advisory lookup - because opting in is the same decision as
+      # agreeing to the lookup, and asking sends this fleet's package names and
+      # versions to a third party. Point KONFIG_ADVISORIES_URL at an
+      # OSV-compatible mirror to get the answer without the egress.
+      #
+      # Unset, the pages are simply not there and the reads answer 404. The one
+      # exception is `konfig vulnerabilities` (GET /vulnerabilities), which keeps
+      # answering to say the lookup is not configured - never an empty list,
+      # which would read as a clean fleet. Agents still collect the
+      # pending_updates / security_updates / reboot_required facts either way, so
+      # `--fact security_updates!=0` targets hosts with the feature off.
+      - KONFIG_ADVISORIES_ENABLED=${KONFIG_ADVISORIES_ENABLED:-}
+      - KONFIG_ADVISORIES_URL=${KONFIG_ADVISORIES_URL:-}
+      # Username/password login for the CLI and web client (the seeded owner).
+      # Blank both to offer github sign-in only, which is what `make stack.up.github`
+      # does; the login page renders whichever methods are configured
+      # (GET /authentication/methods).
+      - BASIC_AUTH_USER=${BASIC_AUTH_USER-admin}
+      - BASIC_AUTH_PASSWORD=${BASIC_AUTH_PASSWORD-admin}
+    depends_on:
+      messagebus:
+        condition: service_started
+      database:
+        condition: service_healthy
+    networks:
+      - controlplane
+      - message-bus
+
+  # One-shot: once the controlplane has created the schema, seed the example
+  # organisation and a basic-auth owner (admin / admin). The git source is set
+  # from GIT_SOURCE_URL, and all config comes from it. Exits when done.
+  #
+  # Behind the `example` profile, so it runs with `make stack.up` (which passes
+  # --profile example) but not with `make stack.up.github`. Skipping it leaves the
+  # deployment with no organisation at all: the first github sign-in creates
+  # yours, it claims AGENT_ENROLMENT_TOKEN, and the agents carrying that same
+  # token enrol into it on their next heartbeat. One organisation, yours, with no
+  # seeded example competing for the fleet.
+  seed:
+    profiles: ["example"]
+    image: postgres:17.6
+    environment:
+      - PGPASSWORD=${DATABASE_PASSWORD}
+    volumes:
+      - ./seed.sql:/seed.sql:ro
+    command:
+      - sh
+      - -c
+      - >
+        until psql -h database -U ${DATABASE_USER} -d ${DATABASE_NAME} -c 'SELECT 1 FROM git_sources' >/dev/null 2>&1; do
+        echo 'waiting for the konfig schema...'; sleep 2; done;
+        psql -h database -U ${DATABASE_USER} -d ${DATABASE_NAME} -v ON_ERROR_STOP=1 -v agent_token="${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}" -f /seed.sql
+        && echo 'seeded example organisation'
+    depends_on:
+      database:
+        condition: service_healthy
+      controlplane:
+        condition: service_started
+    networks:
+      - controlplane
+
+  # The fleet konfig-state describes: an application node in front of a
+  # PostgreSQL node. By default they enrol into the seeded example organisation
+  # with its agent token, so the profiles converge onto them.
+  #
+  # To run against your own (e.g. github) organisation instead, set
+  # AGENT_ENROLMENT_TOKEN in .env to a value of your own and start with
+  # `make stack.up.github`: no example organisation is seeded, the organisation your
+  # first sign-in creates claims that token, and these agents, carrying the same
+  # value, enrol into it on their next heartbeat (~10s). Do not reuse
+  # EXAMPLE_AGENT_TOKEN for it: the seed job binds that one to the example
+  # organisation, and a token belongs to exactly one organisation.
+  #
+  # Each agent runs systemd (see the x-agent anchor), so service, sysctl, and
+  # timedatectl resources apply for real. Each node's hostname is both the
+  # agent's ${hostname} fact and how the containers address each other.
+  kontrolplane-application-01:
+    <<: *agent
+    container_name: kontrolplane-application-01
+    hostname: kontrolplane-application-01
+    environment:
+      - AGENT_ID=kontrolplane-application-01
+      - AGENT_NAME=kontrolplane-application-01
+      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
+      - AGENT_FACTS=role=application,environment=production
+
+  kontrolplane-postgresql-01:
+    <<: *agent
+    container_name: kontrolplane-postgresql-01
+    hostname: kontrolplane-postgresql-01
+    environment:
+      - AGENT_ID=kontrolplane-postgresql-01
+      - AGENT_NAME=kontrolplane-postgresql-01
+      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
+      - AGENT_FACTS=role=database,environment=production
+
+  client:
+    container_name: client
+    image: node:26-alpine
+    working_dir: /app
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0 --port ${CLIENT_PORT}"
+    environment:
+      - VITE_API_URL=http://localhost:${SERVER_PORT}
+    volumes:
+      - ./client:/app
+      - /app/node_modules
+    ports:
+      - ${CLIENT_PORT}:${CLIENT_PORT}
+    depends_on:
+      - controlplane
+    networks:
+      - controlplane
+
+  messagebus:
+    container_name: nats
+    image: nats:latest
+    # -js enables JetStream, which backs the events stream (replay/history on the
+    # events page); without it events are live-only.
+    command: ["-js", "--auth", "${NATS_TOKEN}"]
+    ports:
+      - 4222:4222
+      - 8222:8222
+    networks:
+      - message-bus
+
+  database:
+    container_name: postgres
+    image: postgres:17.6
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_PASSWORD=${DATABASE_PASSWORD}
+      - POSTGRES_USER=${DATABASE_USER}
+      - POSTGRES_DB=${DATABASE_NAME}
+    healthcheck:
+      test: [
+        "CMD", "pg_isready",
+        "-q",
+        "-U", "${DATABASE_USER}",
+        "-d", "${DATABASE_NAME}"
+      ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - controlplane
+
+networks:
+  controlplane: {}
+  agent: {}
+  message-bus: {}
+
+volumes:
+  postgres:
+    driver: local

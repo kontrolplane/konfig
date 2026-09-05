@@ -1,0 +1,42 @@
+# Generates the console's domain types from pkg/types, so the Go structs the API
+# actually serialises are the one definition of the wire shape.
+#
+# client/src/lib/api/types.ts used to hand-maintain 671 lines of these, opening
+# with "Mirrors pkg/types (Go). Field names track the Go JSON tags, so keep them
+# in sync when a model changes." Nothing made that true. A renamed json tag was a
+# runtime bug - the console asks for a field the server no longer sends, gets
+# undefined, and renders it - which is the same class of failure the /version
+# skew banner exists to catch, one layer down.
+#
+# What is *not* generated stays in types.ts by hand: the API envelope shapes
+# (Page<T>, the paged list wrappers), which are handler-level rather than domain
+# types, and the console's own view models.
+#
+#   make types        regenerate
+#   make types.check  fail if the checked-in file is stale (CI)
+packages:
+  - path: "github.com/kontrolplane/konfig/pkg/types"
+    output_path: "client/src/lib/api/generated.ts"
+
+    frontmatter: |
+      /* eslint-disable */
+      // Code generated from pkg/types by `make types`. DO NOT EDIT.
+      //
+      // Run `make types` after changing a Go type the API serialises. CI fails
+      // if this file is out of step with pkg/types.
+
+    type_mappings:
+      # Both serialise as JSON strings, and the console treats them as such: a
+      # uuid is only ever compared or put in a URL, and a timestamp is parsed
+      # with new Date() at the point of display.
+      "uuid.UUID": "string"
+      "time.Time": "string"
+      "time.Duration": "number"
+      "json.RawMessage": "unknown"
+
+    exclude_files:
+      # The resource-kind registry is Go plumbing - Kind carries func fields, so
+      # it has no wire shape at all - and legacy.go is a compatibility shim for
+      # decoding older payloads rather than a type the API emits.
+      - "registry.go"
+      - "legacy.go"

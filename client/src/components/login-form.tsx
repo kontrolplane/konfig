@@ -1,0 +1,152 @@
+import { useState, type ComponentProps, type FormEvent } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Logo } from '@/components/Logo'
+import { api } from '@/lib/api'
+
+// Which doors this controlplane actually has. GitHub OAuth needs an app
+// configured; username/password needs BASIC_AUTH_USER/PASSWORD. Until the answer
+// arrives, assume GitHub (the common deployment) so the page does not flicker.
+function useAuthenticationMethods() {
+  const { data } = useQuery({
+    queryKey: ['authentication', 'methods'],
+    queryFn: () => api.authentication.methods(),
+    staleTime: Infinity,
+    retry: false,
+  })
+  return data ?? { enabled: true, github: true, basic: false }
+}
+
+// Username/password sign-in. The server sets the Authorization cookie, so a full
+// page load lands in the app with the session in place; that also resolves the
+// organisation the account belongs to (the fleet lives in one organisation, and
+// the console shows the caller's).
+function PasswordForm() {
+  const [user, setUser] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    setPending(true)
+    setError('')
+    try {
+      await api.authentication.login(user, password)
+      window.location.assign('/')
+    } catch {
+      setError('that username and password did not match')
+      setPending(false)
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-4">
+      <div className="grid gap-2">
+        <Label htmlFor="username">username</Label>
+        <Input
+          id="username"
+          autoComplete="username"
+          autoFocus
+          required
+          value={user}
+          onChange={(event) => setUser(event.target.value)}
+        />
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor="password">password</Label>
+        <Input
+          id="password"
+          type="password"
+          autoComplete="current-password"
+          required
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+        />
+      </div>
+      {error && <p className="text-sm text-destructive">{error}</p>}
+      <Button type="submit" className="w-full" disabled={pending}>
+        {pending ? 'signing in…' : 'sign in'}
+      </Button>
+    </form>
+  )
+}
+
+function GithubButton() {
+  return (
+    <Button asChild variant="outline" className="w-full">
+      <a href={api.authentication.githubLoginUrl}>
+        <svg viewBox="0 0 16 16" aria-hidden="true" className="fill-current">
+          <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8z" />
+        </svg>
+        continue with github
+      </a>
+    </Button>
+  )
+}
+
+export function LoginForm({ className, ...props }: ComponentProps<'div'>) {
+  const methods = useAuthenticationMethods()
+
+  return (
+    <div className={cn('flex flex-col gap-12', className)} {...props}>
+      <div className="flex justify-center pt-2">
+        <Logo className="text-3xl" />
+      </div>
+      <Card>
+        <CardHeader className="gap-4 text-left">
+          <CardTitle className="text-2xl tracking-tight">welcome back</CardTitle>
+          <CardDescription className="text-balance leading-relaxed">
+            one control plane for your fleet of agents. declare desired state, dispatch tasks, and
+            keep an eye on every host, all from a single place.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-5 pt-4">
+          {methods.basic && <PasswordForm />}
+
+          {methods.basic && methods.github && (
+            <div className="flex items-center gap-3 text-xs text-muted-foreground">
+              <span className="h-px flex-1 bg-border" />
+              or
+              <span className="h-px flex-1 bg-border" />
+            </div>
+          )}
+
+          {methods.github && <GithubButton />}
+
+          {/* A controlplane with no database has authentication off: every route
+              is open, so there is nothing to sign in to. */}
+          {!methods.enabled && (
+            <div className="space-y-3 text-sm text-muted-foreground">
+              <p>
+                this controlplane runs without a database, so authentication is off and no sign-in
+                is needed.
+              </p>
+              <Button asChild variant="outline" className="w-full">
+                <a href="/">continue to the console</a>
+              </Button>
+            </div>
+          )}
+
+          {methods.enabled && !methods.basic && !methods.github && (
+            <p className="text-sm text-muted-foreground">
+              no sign-in method is configured on this controlplane. set{' '}
+              <code className="text-xs">GITHUB_CLIENT_ID</code>/
+              <code className="text-xs">GITHUB_CLIENT_SECRET</code> for github, or{' '}
+              <code className="text-xs">BASIC_AUTH_USER</code>/
+              <code className="text-xs">BASIC_AUTH_PASSWORD</code> for username and password.
+            </p>
+          )}
+        </CardContent>
+      </Card>
+      <p className="px-6 text-left text-[13px] leading-relaxed text-muted-foreground [&_a]:underline">
+        by continuing, you agree to our <a href="/legal/terms">terms of service</a> and{' '}
+        <a href="/legal/privacy">privacy policy</a>.
+      </p>
+    </div>
+  )
+}

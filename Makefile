@@ -1,0 +1,194 @@
+.DEFAULT_GOAL := help
+
+.PHONY: help build test fmt check \
+        stack.up stack.up.github stack.down \
+        dev.controlplane dev.agent \
+        bench env
+
+# Stamped into `konfig version` so a bug report can say which binary it came
+# from. Overridable (VERSION=v1.0.0 make build) for a release build; a checkout
+# without tags or git still builds, it just reports less. `go install` and
+# `go run` set none of this and fall back to the embedded build info instead.
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
+DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+
+# One stamp target for all three binaries: they share internal/version rather
+# than each declaring its own main.buildVersion. A -X against a path that does
+# not exist is silently ignored by the linker, so if this path ever drifts from
+# the package, the binaries report "dev" instead of failing the build - which is
+# what internal/version's tests exist to catch.
+VERSION_PKG = github.com/kontrolplane/konfig/internal/version
+
+LDFLAGS = -X $(VERSION_PKG).buildVersion=$(VERSION) \
+          -X $(VERSION_PKG).buildCommit=$(COMMIT) \
+          -X $(VERSION_PKG).buildDate=$(DATE)
+
+# The same stamp for the console, which vite reads in vite.config.ts. The console
+# and the controlplane are deployed separately and can drift apart, and the
+# symptom of that drift is not an error - the console asks for a field the older
+# controlplane does not send, gets undefined, and renders it - so both sides have
+# to be able to name their build for the console to compare them. An unstamped
+# build reports "dev", which the comparison reads as "nothing to compare" rather
+# than warning on every load of a development stack.
+CLIENT_BUILD_ENV = KONFIG_VERSION=$(VERSION) KONFIG_COMMIT=$(COMMIT) KONFIG_DATE=$(DATE)
+
+help:
+	@awk 'BEGIN { FS = ":.*##" } \
+		/^##@/ { printf "\n"; next } \
+		/^[a-zA-Z0-9._-]+:.*##/ { printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 } \
+		END { printf "\n" }' $(MAKEFILE_LIST)
+
+##@ code
+
+build: ## build controlplane, agent and konfig into bin/
+	go build -ldflags "$(LDFLAGS)" -o bin/controlplane ./cmd/controlplane
+	go build -ldflags "$(LDFLAGS)" -o bin/agent ./cmd/agent
+	go build -ldflags "$(LDFLAGS)" -o bin/konfig ./cmd/konfig
+
+test: ## go vet + go test ./...
+	go vet ./...
+	go test ./...
+
+fmt: ## rewrite go and client sources in place
+	gofmt -w pkg cmd internal
+	@$(MAKE) --no-print-directory client.deps
+	npm --prefix client run format
+
+# Everything CI runs, in the order CI runs it, so a green `make check` means a
+# green pipeline. Formatting is verified here rather than rewritten: `make fmt`
+# is the one that edits files.
+check: ## run every check ci runs
+	go build ./...
+	go vet ./...
+	go test ./...
+	@test -z "$$(gofmt -l pkg cmd internal)" || { echo 'gofmt: run `make fmt`'; gofmt -l pkg cmd internal; exit 1; }
+	@$(MAKE) --no-print-directory client.deps
+	@$(MAKE) --no-print-directory types.check
+	npm --prefix client run typecheck
+	npm --prefix client run lint
+	$(CLIENT_BUILD_ENV) npm --prefix client run build
+	npm --prefix client test
+
+.PHONY: client.deps types types.check
+client.deps:
+	@test -d client/node_modules || npm --prefix client ci
+
+# The console's domain types come from pkg/types rather than being kept in step
+# with it by hand. tygo is pinned as a module tool dependency, so this needs no
+# separate install and CI runs the same version.
+#
+# tsfix is not optional polish: tygo renders a Go string enum as `= string` and
+# an embedded struct as a nested property, and both are wrong for the wire shape
+# the API actually sends. See internal/tools/tsfix.
+types: ## regenerate client types from pkg/types
+	go tool tygo generate
+	go run ./internal/tools/tsfix client/src/lib/api/generated.ts
+	@$(MAKE) --no-print-directory client.deps
+	npm --prefix client run format >/dev/null
+
+# Fails when the checked-in file is not what pkg/types currently generates,
+# which is the whole point: a changed Go type that nobody regenerated for is a
+# console reading a field the server stopped sending, and that is a silent
+# failure at runtime rather than a loud one at build time.
+types.check: ## fail if the generated client types are stale
+	@go tool tygo generate
+	@go run ./internal/tools/tsfix client/src/lib/api/generated.ts >/dev/null
+	@npm --prefix client run format >/dev/null 2>&1 || true
+	@git diff --quiet -- client/src/lib/api/generated.ts || { \
+		echo 'client types are stale: run `make types` and commit the result'; \
+		git --no-pager diff -- client/src/lib/api/generated.ts; \
+		exit 1; }
+
+##@ stack
+
+# The batteries-included stack: seeds an example organisation with a
+# username/password owner (admin / admin) and enrols the agents into it.
+stack.up: env ## full stack, seeded example org (admin/admin)
+	docker compose --profile example up --build
+
+# The same stack, signed into with github and nothing else. No example
+# organisation is seeded and username/password login is off, so the organisation
+# your first github sign-in creates is the only one: it claims
+# AGENT_ENROLMENT_TOKEN, and the agents (carrying the same value) enrol into it
+# on their next heartbeat. Needs a github OAuth app (GITHUB_CLIENT_ID /
+# GITHUB_CLIENT_SECRET) and AGENT_ENROLMENT_TOKEN, both in .env.
+stack.up.github: env ## full stack, github sign-in only
+	@grep -qE '^AGENT_ENROLMENT_TOKEN=.+' .env || { \
+		echo 'set AGENT_ENROLMENT_TOKEN=<a value of your own> in .env first:'; \
+		echo '  the organisation your first github sign-in creates claims it, and the agents enrol into that organisation.'; \
+		exit 1; }
+	@grep -qE '^GITHUB_CLIENT_ID=.+' .env || { echo 'set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in .env first'; exit 1; }
+	BASIC_AUTH_USER= BASIC_AUTH_PASSWORD= docker compose up --build -d
+
+# Stops both variants; add `-v` yourself to drop the database volume.
+stack.down: ## stop the stack
+	docker compose --profile example down
+
+##@ develop
+
+dev.controlplane: ## run the controlplane from source
+	go run ./cmd/controlplane
+
+dev.agent: ## run the agent from source
+	go run ./cmd/agent
+
+##@ tools
+
+# Fan-out benchmark (roadmap "quick" pillar): an ephemeral NATS + postgres +
+# controlplane on non-default ports (so a running compose stack is untouched),
+# then cmd/benchmark drives simulated agents against it. Pass thresholds via
+# BENCH_FLAGS="-max-first 4s -max-complete 20s" to make it fail on regression.
+#
+# There used to be a second, faster variant against the in-memory store: the
+# fan-out with nothing else in the way. It measured a configuration nobody
+# deployed, as its own comment conceded, and it is gone with the mode it
+# measured. What is left is the one people actually run: every dispatch writes a
+# task row and every converge reads config through the database, which are
+# exactly the costs the drift-check and paging work is about.
+#
+# The same benchmark against the configuration people actually run: postgres, so
+# every dispatch writes a task row and every converge reads config through the
+# database. Those are exactly the costs the drift-check and paging work is
+# about, so a benchmark that never touches them cannot catch a regression in
+# them - which is why the published numbers should carry both.
+#
+# BENCH_DATABASE_URL points at a throwaway database; the target starts its own
+# postgres when it is unset.
+bench: ## fan-out benchmark against postgres (what people deploy)
+	@bash -ec ' \
+	own_pg=""; \
+	url="$(BENCH_DATABASE_URL)"; \
+	if [ -z "$$url" ]; then \
+	  docker run -d --rm --name konfig-bench-pg -e POSTGRES_PASSWORD=konfig -e POSTGRES_DB=konfig -e POSTGRES_USER=konfig -p 45432:5432 postgres:16-alpine >/dev/null; \
+	  own_pg=konfig-bench-pg; \
+	  url="postgres://konfig:konfig@localhost:45432/konfig?sslmode=disable"; \
+	fi; \
+	docker run -d --rm --name konfig-bench-nats -p 42422:4222 nats:2.11-alpine >/dev/null; \
+	trap "kill %1 2>/dev/null; docker stop konfig-bench-nats >/dev/null 2>&1; [ -n \"$$own_pg\" ] && docker stop $$own_pg >/dev/null 2>&1 || true" EXIT; \
+	for i in $$(seq 1 60); do docker exec konfig-bench-pg pg_isready -q 2>/dev/null && break; sleep 0.5; done; \
+	go build -o bin/controlplane ./cmd/controlplane; \
+	NATS_URL=nats://localhost:42422 PORT=17021 DATABASE_URL="$$url" \
+	  JWT_SIGNING_TOKEN=benchmark-signing-token-not-a-secret \
+	  BASIC_AUTH_USER=bench BASIC_AUTH_PASSWORD=bench \
+	  ./bin/controlplane >/dev/null 2>&1 & \
+	for i in $$(seq 1 60); do curl -sf -o /dev/null http://localhost:17021/health && break; sleep 0.5; done; \
+	token=$$(curl -sf -u bench:bench -X POST http://localhost:17021/authentication/login | tr -d "\n\t " | sed -E "s/.*\"token\":\"([^\"]+)\".*/\1/"); \
+	go run ./cmd/benchmark -nats nats://localhost:42422 -controlplane http://localhost:17021 -token "$$token" $(BENCH_FLAGS)'
+
+# Generates KONFIG_MASTER_KEY into .env when it is not already set. The leading
+# newline is not cosmetic: appending to a file whose last line is unterminated
+# concatenates onto that line instead, which produced a .env with no
+# KONFIG_MASTER_KEY in it at all while this target reported generating one -
+# secrets silently off on a stack that was told to enable them. An extra blank
+# line in a dotenv file costs nothing; that failure cost a green e2e.
+#
+# The key itself wraps every organisation's sealing private key, so a committed
+# default would mean every deployment of the README's on-ramp shares one
+# publicly known key, and anyone with the repo could open anyone's secrets.
+# Generated per deployment, once, and never printed.
+env: ## write a KONFIG_MASTER_KEY into .env
+	@test -f .env || cp .env.example .env
+	@grep -qE '^KONFIG_MASTER_KEY=.+' .env || { \
+		printf '\nKONFIG_MASTER_KEY=%s\n' "$$(head -c 32 /dev/urandom | base64)" >> .env; \
+		echo 'generated KONFIG_MASTER_KEY into .env: it wraps this deployment'"'"'s sealed secrets, so keep it, back it up, and do not commit it'; }

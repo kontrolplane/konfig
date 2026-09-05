@@ -1,0 +1,67 @@
+# Self-contained stack for the self-heal demonstration: NATS, postgres, the
+# controlplane, and one agent running a SysV-managed "traefik" service. No
+# GitHub OAuth and no .env are needed: the org, reactor, desired state, and a
+# basic-auth user are seeded via SQL.
+#
+# Auth is on (postgres mode), but username/password login is enabled so the CLI
+# can authenticate without GitHub, which makes this stack a general-purpose
+# playground, not just the scripted demonstration:
+#
+#   konfig login --endpoint http://localhost:8080 --user admin --password admin
+#   konfig agents
+services:
+  messagebus:
+    image: nats:latest
+    networks: [demonstration]
+
+  database:
+    image: postgres:17.6
+    environment:
+      - POSTGRES_USER=konfig
+      - POSTGRES_PASSWORD=konfig
+      - POSTGRES_DB=konfig
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-U", "konfig", "-d", "konfig"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    networks: [demonstration]
+
+  controlplane:
+    build:
+      context: ..
+      dockerfile: ./cmd/controlplane/Dockerfile
+    environment:
+      - PORT=8080
+      - NATS_URL=nats://messagebus:4222
+      - DATABASE_URL=postgres://konfig:konfig@database:5432/konfig?sslmode=disable
+      - JWT_SIGNING_TOKEN=demonstration-signing-token
+      # Username/password login for the CLI/API (seed provisions this user).
+      - BASIC_AUTH_USER=admin
+      - BASIC_AUTH_PASSWORD=admin
+    ports:
+      - "8080:8080"
+    depends_on:
+      messagebus:
+        condition: service_started
+      database:
+        condition: service_healthy
+    networks: [demonstration]
+
+  demonstration-agent:
+    build:
+      context: ..
+      dockerfile: ./demonstration/Dockerfile
+    environment:
+      - AGENT_ID=demonstration-agent
+      - AGENT_NAME=demonstration-agent
+      - NATS_URL=nats://messagebus:4222
+      # Enrols into the seeded org; beacon events carry this token.
+      - AGENT_TOKEN=demonstration-agent-token
+    depends_on:
+      messagebus:
+        condition: service_started
+    networks: [demonstration]
+
+networks:
+  demonstration: {}
