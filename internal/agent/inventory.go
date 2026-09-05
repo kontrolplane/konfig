@@ -32,6 +32,15 @@ import (
 // ("Debian:12", "Alpine:v3.19"), not against a bare name, and the same name means
 // different code in two of them. It is computed here rather than at the
 // controlplane because the host is the only place that knows what it is.
+//
+// dpkg-query's own format, so nothing has to be guessed from column
+// alignment. `-W` lists every known package, and the Status field is what
+// separates installed from merely-configured-once: dpkg remembers a purged
+// package's name, and counting those as installed would report a fleet as
+// exposed through software it does not have. An empty inventory from a host
+// that has a package manager is a probe that failed quietly, and reporting
+// it as "no packages" would read as a host with nothing to patch. Say so
+// instead.
 func queryPackages() ([]map[string]string, error) {
 
 	manager, err := detectPackageManager()
@@ -46,11 +55,6 @@ func queryPackages() ([]map[string]string, error) {
 
 	switch manager.binary {
 	case "apt-get":
-		// dpkg-query's own format, so nothing has to be guessed from column
-		// alignment. `-W` lists every known package, and the Status field is what
-		// separates installed from merely-configured-once: dpkg remembers a purged
-		// package's name, and counting those as installed would report a fleet as
-		// exposed through software it does not have.
 		output, err = probeOutput("dpkg-query", "-W", "-f", "${Status}\\t${Package}\\t${Version}\\n")
 		parse = parseDpkgInventory
 
@@ -72,9 +76,6 @@ func queryPackages() ([]map[string]string, error) {
 
 	rows := parse(string(output))
 	if len(rows) == 0 {
-		// An empty inventory from a host that has a package manager is a probe that
-		// failed quietly, and reporting it as "no packages" would read as a host
-		// with nothing to patch. Say so instead.
 		return nil, fmt.Errorf("%s reported no installed packages", manager.binary)
 	}
 
@@ -101,6 +102,9 @@ func hostEcosystem() string {
 // ecosystemFor is the mapping itself, separated from reading os-release so the
 // part that is easy to get wrong and impossible to see going wrong is testable
 // without a host of each distribution.
+//
+// Alpine's advisories are keyed on the minor series ("v3.19"), not the
+// patch release the host reports ("3.19.1").
 func ecosystemFor(id, version string) string {
 
 	switch id {
@@ -109,8 +113,6 @@ func ecosystemFor(id, version string) string {
 	case "ubuntu":
 		return joinEcosystem("Ubuntu", version)
 	case "alpine":
-		// Alpine's advisories are keyed on the minor series ("v3.19"), not the
-		// patch release the host reports ("3.19.1").
 		return joinEcosystem("Alpine", "v"+minorSeries(version))
 	case "rhel":
 		return joinEcosystem("Red Hat", majorVersion(version))
@@ -156,6 +158,11 @@ func minorSeries(version string) string {
 // the third means the files are on the host. `deinstall ok config-files` is a
 // purged package dpkg still remembers, and counting it would report a host as
 // running software it removed.
+//
+// dpkg names an architecture-qualified package "libc6:amd64" in some
+// contexts; ${Package} is the bare name, so nothing to strip, but a
+// multi-arch host lists the same name twice with different versions and
+// both are genuinely installed.
 func parseDpkgInventory(output string) []map[string]string {
 
 	rows := []map[string]string{}
@@ -174,10 +181,6 @@ func parseDpkgInventory(output string) []map[string]string {
 		if name == "" || version == "" {
 			continue
 		}
-		// dpkg names an architecture-qualified package "libc6:amd64" in some
-		// contexts; ${Package} is the bare name, so nothing to strip, but a
-		// multi-arch host lists the same name twice with different versions and
-		// both are genuinely installed.
 		rows = append(rows, map[string]string{"package": name, "version": version})
 	}
 
@@ -238,10 +241,12 @@ func parseApkInventory(output string) []map[string]string {
 // version ("68.0.0-r0"). Split out because getting it wrong silently renames
 // every package with a dash in it, and a renamed package matches no advisory at
 // all.
+//
+// The release is the last dash-separated part and always starts with `r`,
+// which is what makes the name unambiguous even though a name may contain
+// dashes.
 func splitApkPackage(entry string) (string, string, bool) {
 
-	// The release is the last dash-separated part and always starts with `r`, which
-	// is what makes the name unambiguous even though a name may contain dashes.
 	release := strings.LastIndex(entry, "-")
 	if release < 0 || !strings.HasPrefix(entry[release+1:], "r") {
 		return "", "", false

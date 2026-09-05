@@ -44,33 +44,46 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
+// main subscribes to the fleet's event stream and hands each event to handle.
+//
+// The subject grammar is the filter. `events.>` is everything; narrowing it is
+// how a consumer subscribes to one organisation, one category, or one event
+// without decoding and discarding the rest:
+//
+//	events.>                      every event, every organisation
+//	events.<org-uuid>.>           one organisation
+//	events.*.beacon.>             every beacon firing
+//	events.*.state.result         every converge result
+//	events.*.config.sync_failed   the one an on-call channel wants
+//
+// A durable consumer survives this process restarting, because JetStream
+// remembers how far it got; without one the subscription is live-only and
+// anything emitted while it was down is gone. It starts at DeliverAll rather
+// than DeliverNew, since a durable consumer starting at "new" silently skips
+// everything already in the stream on its first run, which reads as "nothing is
+// happening" rather than as a cold start.
+//
+// The connection is named, so `nats server report connections` says which
+// consumer this is rather than listing an anonymous client, and reconnects are
+// unlimited with jitter, matching what the agent and the controlplane do: a
+// broker restart must not silently end the subscription and leave a process
+// that looks healthy and receives nothing forever.
+//
+// The EVENTS stream belongs to the controlplane, which creates it at startup. A
+// consumer must not create it, or a typo in -subject would bring a second
+// stream into being with different retention and quietly capture nothing - so
+// the interesting failure is that there is no stream, which nats phrases as
+// something a reader cannot act on.
 func main() {
 
 	url := flag.String("nats", envOr("NATS_URL", nats.DefaultURL), "nats server url")
 	token := flag.String("token", os.Getenv("NATS_TOKEN"), "nats auth token (NATS_TOKEN)")
-	// The subject grammar is the filter. `events.>` is everything; narrowing it is
-	// how a consumer subscribes to one organisation, one category, or one event
-	// without decoding and discarding the rest.
-	//
-	//	events.>                          every event, every organisation
-	//	events.<org-uuid>.>               one organisation
-	//	events.*.beacon.>                 every beacon firing
-	//	events.*.state.result             every converge result
-	//	events.*.config.sync_failed       the one an on-call channel wants
 	subject := flag.String("subject", "events.>", "subject to subscribe to")
-	// A durable consumer survives this process restarting: JetStream remembers
-	// how far it got. Without one the subscription is live-only and anything
-	// emitted while it was down is gone.
 	durable := flag.String("durable", "", "jetstream durable name; empty subscribes live-only")
 	flag.Parse()
 
 	options := []nats.Option{
-		// Named, so `nats server report connections` says which consumer this is
-		// rather than listing an anonymous client.
 		nats.Name("konfig-event-consumer"),
-		// Unlimited reconnects with jitter, matching what the agent and the
-		// controlplane do: a broker restart must not silently end the subscription
-		// and leave a process that looks healthy and receives nothing forever.
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(time.Second),
 		nats.ReconnectJitter(time.Second, 5*time.Second),
@@ -99,15 +112,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("jetstream unavailable, so a durable consumer is not possible: %v", err)
 		}
-		// DeliverAll rather than DeliverNew: a durable consumer that starts at
-		// "new" silently skips everything already in the stream on its first run,
-		// which reads as "nothing is happening" rather than as a cold start.
 		if _, err := js.Subscribe(*subject, handle, nats.Durable(*durable), nats.DeliverAll(), nats.ManualAck()); err != nil {
-			// The EVENTS stream belongs to the controlplane, which creates it at
-			// startup - a consumer must not create it, or a typo in -subject would
-			// bring a second stream into being with different retention and quietly
-			// capture nothing. So the interesting failure is "there is no stream",
-			// and nats phrases that as something a reader cannot act on.
 			if strings.Contains(err.Error(), "no stream") {
 				log.Fatalf("no jetstream stream covers %s.\n"+
 					"  the controlplane creates the EVENTS stream at startup, and only when its nats has\n"+
@@ -129,31 +134,33 @@ func main() {
 }
 
 // handle is the part you replace. Everything above is connection management.
+// The ack comes after the work, not before: an ack is the promise that this
+// event has been dealt with, so acking first turns a crash mid-write into a
+// silently lost event, and ManualAck is set for exactly this reason. A
+// malformed message is dropped rather than fatal, since one bad payload must
+// not end a subscription that is otherwise working.
+//
+// Whatever you do with an event goes here - index it, forward it, page on it.
+// This prints the shape so the fields are visible while you are deciding, and
+// treats a converge result as a worked "returner", everything a converge
+// reported being the closest equivalent to what salt's returners are usually
+// wired up for.
 func handle(message *nats.Msg) {
 
-	// Acked after the work, not before: an ack is the promise that this event has
-	// been dealt with, so acking first turns a crash mid-write into a silently
-	// lost event. ManualAck is set for exactly this reason.
 	defer func() { _ = message.Ack() }()
 
 	var event types.Event
 	if err := json.Unmarshal(message.Data, &event); err != nil {
-		// A malformed message is dropped rather than fatal: one bad payload must
-		// not end a subscription that is otherwise working.
 		log.Printf("undecodable event on %s: %v", message.Subject, err)
 		return
 	}
 
-	// Whatever you do with it goes here: index it, forward it, page on it. This
-	// prints the shape so the fields are visible while you are deciding.
 	fmt.Printf("%s  %-14s %-24s %s\n",
 		event.Timestamp.Format(time.RFC3339),
 		event.Category+"."+event.Name,
 		orDash(event.AgentId),
 		compact(event.Data))
 
-	// A worked "returner": everything a converge reported, which is the closest
-	// equivalent to what salt's returners are usually wired up for.
 	if event.Category == "state" && event.Name == "result" {
 		if status, ok := event.Data["status"].(string); ok && status == "failed" {
 			log.Printf("converge failed on %s: %v", event.AgentId, event.Data["error"])

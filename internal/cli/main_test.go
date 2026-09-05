@@ -6,6 +6,10 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
+// TestParseFacts checks a bare key is an existence test rather than an error:
+// `--fact datacenter` targets every agent reporting the fact at all. What must
+// still be refused is a mistyped operator, which would otherwise read as a bare
+// key and silently widen the run (see TestParseFactRejectsNonsense).
 func TestParseFacts(t *testing.T) {
 
 	empty, err := parseFacts(nil)
@@ -27,10 +31,6 @@ func TestParseFacts(t *testing.T) {
 		t.Errorf("glob value should use matches, got %s", sel.Requirements[1].Operator)
 	}
 
-	// A bare key is an existence test now, not an error: `--fact datacenter`
-	// targets every agent that reports the fact at all. What must still be
-	// refused is a mistyped operator, which would otherwise be read as a bare key
-	// and silently widen the run (see TestParseFactRejectsNonsense).
 	bare, err := parseFacts(factList{"datacenter"})
 	if err != nil {
 		t.Fatalf("bare key: %v", err)

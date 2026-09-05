@@ -40,6 +40,12 @@ var sysctlKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 //
 // The default stays runtime-only: a document that already declares a `sysctl`
 // means what it meant before this existed.
+//
+// The drop-in first: a converge interrupted between the two halves should
+// leave the host correct after a reboot rather than correct only until one.
+// The drop-in may already have been written, so the change is not disowned
+// by the failure: the report says what moved, and the error says what did
+// not.
 func applySysctlResource(sysctl types.Sysctl, test bool, record changeRecorder) (bool, string, error) {
 
 	if sysctl.Value == "" {
@@ -48,8 +54,6 @@ func applySysctlResource(sysctl types.Sysctl, test bool, record changeRecorder) 
 
 	persisted := false
 
-	// The drop-in first: a converge interrupted between the two halves should
-	// leave the host correct after a reboot rather than correct only until one.
 	if sysctl.Persist {
 		changed, err := convergeSysctlDropIn(sysctl, test)
 		if err != nil {
@@ -72,9 +76,6 @@ func applySysctlResource(sysctl types.Sysctl, test bool, record changeRecorder) 
 		record("value", current, sysctl.Value)
 		if !test {
 			if err := runCommand("sysctl", "-w", sysctl.Name+"="+sysctl.Value); err != nil {
-				// The drop-in may already have been written, so the change is not
-				// disowned by the failure: the report says what moved, and the error
-				// says what did not.
 				return persisted, "", err
 			}
 		}

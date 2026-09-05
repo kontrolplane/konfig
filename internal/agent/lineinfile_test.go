@@ -8,6 +8,27 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
+// TestReconcileLine covers every way a managed line can go wrong.
+//
+// The literal path is what every document written before regexp existed relies
+// on; if it drifts, those documents start rewriting files. Regexp exists
+// because appending PermitRootLogin no below an existing yes leaves sshd
+// honouring the yes, so the host permits root login while konfig reports the
+// declaration as applied - and a config already carrying the directive twice
+// has to end up with one occurrence, since leaving a second lets whichever end
+// the reader honours win.
+//
+// A converged file must report unchanged, or every drift check rewrites
+// sshd_config and any watch requisite restarts sshd on every tick. A pattern
+// that does not match its own line would otherwise append a fresh copy on
+// every converge and grow the file without bound, and a file whose last line
+// has no newline must not read as changed forever just because konfig
+// normalises the ending.
+//
+// Anchoring matters for files read section by section: a directive placed after
+// the wrong header belongs to the wrong Host or Match block and does nothing,
+// or applies to the wrong hosts. A file that has not grown its section header
+// yet must still get the line rather than the resource quietly doing nothing.
 func TestReconcileLine(t *testing.T) {
 
 	cases := []struct {
@@ -18,8 +39,6 @@ func TestReconcileLine(t *testing.T) {
 		changed bool
 	}{
 		{
-			// The literal path is what every document written before regexp existed
-			// relies on; if it drifts, those documents start rewriting files.
 			name:    "literal append to empty file",
 			line:    types.LineInFile{Line: "10.0.0.1 db", Ensure: "present"},
 			want:    "10.0.0.1 db\n",
@@ -52,9 +71,6 @@ func TestReconcileLine(t *testing.T) {
 			want:    "foo\n",
 		},
 		{
-			// The reason this field exists: appending PermitRootLogin no below an
-			// existing yes leaves sshd honouring the yes, so the host permits root
-			// login while konfig reports the declaration as applied.
 			name:    "regexp replaces the directive in place",
 			current: "Port 22\nPermitRootLogin yes\nX11Forwarding no\n",
 			line:    types.LineInFile{Line: "PermitRootLogin no", Regexp: `^\s*#?\s*PermitRootLogin\b`, Ensure: "present"},
@@ -62,8 +78,6 @@ func TestReconcileLine(t *testing.T) {
 			changed: true,
 		},
 		{
-			// A config that already carries the directive twice must end up with one
-			// occurrence: leaving a second lets whichever end the reader honours win.
 			name:    "regexp collapses duplicate directives",
 			current: "PermitRootLogin yes\nPort 22\nPermitRootLogin without-password\n",
 			line:    types.LineInFile{Line: "PermitRootLogin no", Regexp: `^PermitRootLogin\b`, Ensure: "present"},
@@ -71,8 +85,6 @@ func TestReconcileLine(t *testing.T) {
 			changed: true,
 		},
 		{
-			// A converged file must report unchanged, or every drift check rewrites
-			// sshd_config and any watch requisite restarts sshd on every tick.
 			name:    "regexp is idempotent once converged",
 			current: "Port 22\nPermitRootLogin no\n",
 			line:    types.LineInFile{Line: "PermitRootLogin no", Regexp: `^PermitRootLogin\b`, Ensure: "present"},
@@ -86,8 +98,6 @@ func TestReconcileLine(t *testing.T) {
 			changed: true,
 		},
 		{
-			// A pattern that does not match its own line would otherwise append a
-			// fresh copy on every converge and grow the file without bound.
 			name:    "regexp that cannot match its own line still converges",
 			current: "PermitRootLogin no\n",
 			line:    types.LineInFile{Line: "PermitRootLogin no", Regexp: `^NeverMatches$`, Ensure: "present"},
@@ -101,9 +111,6 @@ func TestReconcileLine(t *testing.T) {
 			changed: true,
 		},
 		{
-			// Anchoring matters for files read section by section: a directive placed
-			// after the wrong header belongs to the wrong Host/Match block and does
-			// nothing (or applies to the wrong hosts).
 			name:    "after anchors the insert below the header",
 			current: "[unit]\nDescription=x\n[service]\nExecStart=/bin/x\n",
 			line:    types.LineInFile{Line: "Restart=always", After: `^\[service\]$`, Ensure: "present"},
@@ -118,8 +125,6 @@ func TestReconcileLine(t *testing.T) {
 			changed: true,
 		},
 		{
-			// A file that has not grown its section header yet must still get the
-			// line, rather than the resource quietly doing nothing.
 			name:    "unmatched anchor falls back to appending",
 			current: "[unit]\n",
 			line:    types.LineInFile{Line: "Restart=always", After: `^\[service\]$`, Ensure: "present"},
@@ -127,8 +132,6 @@ func TestReconcileLine(t *testing.T) {
 			changed: true,
 		},
 		{
-			// A file whose last line has no newline must not be reported changed
-			// forever just because konfig normalises the ending.
 			name:    "missing trailing newline is not a change",
 			current: "PermitRootLogin no",
 			line:    types.LineInFile{Line: "PermitRootLogin no", Regexp: `^PermitRootLogin\b`, Ensure: "present"},

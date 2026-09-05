@@ -11,6 +11,9 @@ import (
 // The bound is the point of the whole exec pass, so it is asserted: a command that
 // never returns used to hold the agent's single task goroutine for the life of the
 // process, with the agent still heartbeating as though it were idle.
+//
+// The message has to say why, and how to change it: exec on its own reports
+// "signal: killed", which reads like the command crashed.
 func TestRunCommandTimesOut(t *testing.T) {
 
 	t.Setenv(commandTimeoutEnv, "1")
@@ -25,8 +28,6 @@ func TestRunCommandTimesOut(t *testing.T) {
 	if elapsed > 10*time.Second {
 		t.Errorf("took %s, want the command killed at its deadline", elapsed)
 	}
-	// The message has to say why, and how to change it: exec on its own reports
-	// "signal: killed", which reads like the command crashed.
 	if !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), commandTimeoutEnv) {
 		t.Errorf("error = %q, want a timeout naming %s", err, commandTimeoutEnv)
 	}
@@ -102,6 +103,12 @@ func TestCommandTimeoutFromEnvironment(t *testing.T) {
 //
 // The `exec sleep` guard forces the fork on every platform, so this fails
 // everywhere if the process group handling is lost rather than only on linux.
+// The shell spawns a background writer and then blocks, so it outlives its own
+// kill only if the child is in the same group: if the group is killed, the
+// writer dies before it ever creates the marker. Returning at the deadline
+// rather than at the WaitDelay is the observable half, since a surviving
+// grandchild holds stdout open and stalls the wait; the marker's absence is the
+// substantive half, that the work actually stopped.
 func TestATimedOutCommandKillsWhatItStarted(t *testing.T) {
 
 	t.Setenv(commandTimeoutEnv, "1")
@@ -109,9 +116,6 @@ func TestATimedOutCommandKillsWhatItStarted(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "still-running")
 
 	start := time.Now()
-	// The shell outlives its own kill only if the child is in the same group:
-	// it spawns a background writer, then blocks. If the group is killed, the
-	// writer dies before it ever creates the marker.
 	err := runCommand("sh", "-c", "(sleep 2; touch "+marker+") & sleep 30")
 	elapsed := time.Since(start)
 
@@ -119,13 +123,10 @@ func TestATimedOutCommandKillsWhatItStarted(t *testing.T) {
 		t.Fatal("a command that outlives its deadline should fail")
 	}
 
-	// Returning at the deadline rather than at the WaitDelay is the observable
-	// half: a surviving grandchild holds stdout open and stalls the wait.
 	if elapsed > 5*time.Second {
 		t.Errorf("took %s: the wait blocked past the deadline, so something the command started survived it", elapsed)
 	}
 
-	// And the substantive half: the work actually stopped.
 	time.Sleep(3 * time.Second)
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("a child of the timed-out command kept running and completed its work")

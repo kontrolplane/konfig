@@ -25,7 +25,6 @@ group('parseReport', () => {
     expect(outcomes).toHaveLength(2)
     expect(outcomes[0].resource).toBe('file.motd')
     expect(outcomes[0].diff).toContain('+new')
-    // The next resource does not inherit the diff above it.
     expect(outcomes[1].resource).toBe('package.nginx')
     expect(outcomes[1].diff).toBeUndefined()
   })
@@ -35,10 +34,14 @@ group('parseReport', () => {
   })
 })
 
+// summarise answers the question a fleet dry run is opened for: a PR is open, 43
+// hosts match, and does this change 43 motd files or restart 43 nginxes. Two
+// rows, not 86 - one per distinct outcome, the larger group first so the
+// exception stands out beneath it. An agent counts as returned only once it
+// has, so the progress reads honestly while a fleet-wide run is still
+// landing.
 group('summarise', () => {
   it('collapses identical outcomes across the fleet', () => {
-    // The scenario the item describes: a PR is open, 43 hosts match, and the
-    // question is whether this changes 43 motd files or restarts 43 nginxes.
     const reports = Array.from({ length: 43 }, (_, i) => ({
       agentId: `web-${i}`,
       task: task(CHANGED),
@@ -47,7 +50,6 @@ group('summarise', () => {
     const summary = summarise(reports)
 
     expect(summary.returned).toBe(43)
-    // Two rows, not 86: one per distinct outcome.
     expect(summary.outcomes).toHaveLength(2)
     expect(summary.outcomes[0].resource).toBe('file.motd')
     expect(summary.outcomes[0].agents).toHaveLength(43)
@@ -69,7 +71,6 @@ file.motd: would change
 
     const motd = summary.outcomes.filter((outcome) => outcome.resource === 'file.motd')
     expect(motd).toHaveLength(2)
-    // The larger group first, so the exception stands out beneath it.
     expect(motd[0].agents).toEqual(['web-01', 'web-02'])
     expect(motd[1].agents).toEqual(['web-03'])
   })
@@ -95,8 +96,6 @@ file.motd: would change
       { agentId: 'web-02', task: { ...task(''), status: 'running' } },
       { agentId: 'web-03' },
     ])
-    // Counted as returned only when it has actually returned, so the progress
-    // reads honestly while a fleet-wide run is still landing.
     expect(summary.returned).toBe(1)
   })
 })

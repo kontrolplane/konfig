@@ -514,6 +514,17 @@ function FactSummary({ rows }: { rows: { key: string; count: number }[] }) {
   )
 }
 
+// View is the dashboard. Fleet convergence is keyed off each agent's latest
+// converge (state) task.
+// Patch posture is read from the facts these agents already carry rather than
+// from a request of its own, and through the patch feature's own functions, so
+// "security updates" means the same thing here as it does there. Every tile and
+// banner below links to /patch, so they follow the feature's switch: a
+// deployment that never turned it on has no page for them to lead to.
+//
+// A dead controlplane returns no agents, which is indistinguishable from an
+// empty fleet, and "no agents yet" would send the operator off to check
+// enrolment instead of the controlplane.
 export function View() {
   const { data: agents, isLoading, isError } = useQuery(agentsQuery())
   const { data: stateTasks } = useQuery(latestStateTasksQuery())
@@ -527,9 +538,6 @@ export function View() {
 
   const healthPct = total ? Math.round((online / total) * 100) : 0
 
-  // Fleet convergence, keyed off each agent's latest converge (state) task.
-  // note: a completed dry-run that reported drift still counts as
-  // "converged" here: the signal is converge success/failure, not clean/dirty.
   const stateByAgent = new Map((stateTasks ?? []).map((task) => [task.agent_id, task.status]))
   const converged = list.filter((agent) => stateByAgent.get(agent.id) === 'completed').length
   const convergeFailed = list.filter((agent) => stateByAgent.get(agent.id) === 'failed').length
@@ -539,11 +547,6 @@ export function View() {
   }).length
   const neverConverged = total - converged - convergeFailed - converging
 
-  // Patch posture, read from the facts these agents already carry rather than
-  // from a request of its own, and through the patch feature's own functions so
-  // "security updates" means the same thing here as it does there.
-  // Every tile and banner below links to /patch, so they follow the feature's
-  // switch: a deployment that never turned it on has no page for them to lead to.
   const patchRows = list.map(toPatchRow)
   const patch = patchTotals(patchRows)
   const fleetReportsPatch = patchEnabled && anyReported(patchRows)
@@ -570,9 +573,6 @@ export function View() {
     )
   }
 
-  // A dead controlplane returns no agents, which is indistinguishable from an
-  // empty fleet, and "no agents yet" would send the operator off to check
-  // enrolment instead of the control plane.
   if (isError) {
     return (
       <Page>

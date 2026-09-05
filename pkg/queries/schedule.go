@@ -114,14 +114,17 @@ func UpdateSchedule(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args Upd
 }
 
 // TouchScheduleLastRun records that a schedule fired at the given time.
+//
+// Conditional, and the condition is the dedup: the sweep reads the
+// schedule, decides it is due, and writes the fire time, which is a
+// read-then-write that two sweeps (a rolling restart's overlap, or two
+// controlplanes) can both pass before either writes. Making the write
+// itself the claim means exactly one of them updates a row, and only that
+// one fires. The window matches the sweep's own dedup: a row touched within
+// it is already claimed for this minute. A driver that cannot count rows
+// must not silently suppress the firing.
 func TouchScheduleLastRun(db *sql.DB, id uuid.UUID, when time.Time) (bool, error) {
 
-	// Conditional, and the condition is the dedup: the sweep reads the schedule,
-	// decides it is due, and writes the fire time, which is a read-then-write that
-	// two sweeps (a rolling restart's overlap, or two controlplanes) can both pass
-	// before either writes. Making the write itself the claim means exactly one of
-	// them updates a row, and only that one fires. The window matches the sweep's
-	// own dedup: a row touched within it is already claimed for this minute.
 	result, err := db.Exec(`
 		UPDATE schedules
 		SET last_run_at = $2
@@ -134,7 +137,6 @@ func TouchScheduleLastRun(db *sql.DB, id uuid.UUID, when time.Time) (bool, error
 
 	rows, err := result.RowsAffected()
 	if err != nil {
-		// A driver that cannot count rows must not silently suppress the firing.
 		return true, nil
 	}
 

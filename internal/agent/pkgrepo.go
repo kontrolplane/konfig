@@ -26,6 +26,13 @@ const managedByKonfig = "# managed by konfig - edit the config repository, not t
 // It composes the file resource rather than writing bytes itself, which is not
 // only less code: it inherits the atomic write, so a half-written sources file
 // can never be read by an `apt-get update` running beside the converge.
+//
+// The key is written before the definition that references it, so a refresh
+// triggered by the definition never runs against a Signed-By path that does
+// not exist yet. Only after a real change, and only when asked: the refresh
+// is the expensive part of this resource, and running it on an unchanged
+// converge would put an `apt-get update` on every host on every drift
+// check.
 func applyPkgRepoResource(repo types.PkgRepo, test bool) (bool, string, error) {
 
 	if repo.Name == "" {
@@ -50,9 +57,6 @@ func applyPkgRepoResource(repo types.PkgRepo, test bool) (bool, string, error) {
 		return false, "", err
 	}
 
-	// The key is written before the definition that references it, so a refresh
-	// triggered by the definition never runs against a Signed-By path that does
-	// not exist yet.
 	keyChanged, err := layout.convergeKey(repo, ensure, test)
 	if err != nil {
 		return false, "", err
@@ -75,9 +79,6 @@ func applyPkgRepoResource(repo types.PkgRepo, test bool) (bool, string, error) {
 		return true, "would configure repository", nil
 	}
 
-	// Only after a real change, and only when asked: the refresh is the expensive
-	// part of this resource, and running it on an unchanged converge would put an
-	// `apt-get update` on every host on every drift check.
 	if repo.Refreshes() {
 		if err := manager.refreshIndex(); err != nil {
 			return true, "", fmt.Errorf("repository written but the index refresh failed: %w", err)
@@ -111,16 +112,19 @@ type repoFiles struct {
 }
 
 // repoLayout picks the layout for the host's package manager.
+//
+// .asc rather than the dearmoured .gpg: an armoured key is what a
+// repository publishes and what a document can hold as text, and apt has
+// read armoured keyrings from Signed-By since Debian 11. Dearmouring would
+// mean shelling out to gpg on every host to produce a file konfig could not
+// then compare without repeating the work. apk verifies against every key
+// in the directory and identifies them by filename, so the name is the
+// whole convention.
 func repoLayout(manager packageManager, repo types.PkgRepo) (repoFiles, error) {
 
 	switch manager.binary {
 	case "apt-get":
 		return repoFiles{
-			// .asc rather than the dearmoured .gpg: an armoured key is what a
-			// repository publishes and what a document can hold as text, and apt has
-			// read armoured keyrings from Signed-By since Debian 11. Dearmouring
-			// would mean shelling out to gpg on every host to produce a file konfig
-			// could not then compare without repeating the work.
 			keyPath:        "/etc/apt/keyrings/" + repo.Name + ".asc",
 			definitionPath: "/etc/apt/sources.list.d/" + repo.Name + ".sources",
 			content:        debianSources,
@@ -135,8 +139,6 @@ func repoLayout(manager packageManager, repo types.PkgRepo) (repoFiles, error) {
 
 	case "apk":
 		return repoFiles{
-			// apk verifies against every key in the directory and identifies them by
-			// filename, so the name is the whole convention.
 			keyPath:        "/etc/apk/keys/" + repo.Name + ".rsa.pub",
 			definitionPath: "/etc/apk/repositories",
 			line:           func(r types.PkgRepo) string { return r.URI },
@@ -148,6 +150,14 @@ func repoLayout(manager packageManager, repo types.PkgRepo) (repoFiles, error) {
 }
 
 // convergeKey writes (or removes) the repository's signing key.
+//
+// In test mode the fetch is skipped: a dry run must not reach out to a
+// third party, and what it would report - "the key would be written" - does
+// not depend on the bytes. It does mean a dry run cannot tell a key that
+// changed upstream from one that did not, which is the argument for
+// inlining it. 0644, because apt and dnf both read the keyring as the
+// unprivileged user their update runs as; a key is public by definition, so
+// there is nothing here to protect.
 func (f repoFiles) convergeKey(repo types.PkgRepo, ensure string, test bool) (bool, error) {
 
 	if f.keyPath == "" {
@@ -162,10 +172,6 @@ func (f repoFiles) convergeKey(repo types.PkgRepo, ensure string, test bool) (bo
 
 	key := repo.Key
 	if key == "" && repo.KeyURL != "" {
-		// In test mode the fetch is skipped: a dry run must not reach out to a third
-		// party, and what it would report - "the key would be written" - does not
-		// depend on the bytes. It does mean a dry run cannot tell a key that changed
-		// upstream from one that did not, which is the argument for inlining it.
 		if test {
 			return true, nil
 		}
@@ -182,19 +188,18 @@ func (f repoFiles) convergeKey(repo types.PkgRepo, ensure string, test bool) (bo
 		key += "\n"
 	}
 
-	// 0644, because apt and dnf both read the keyring as the unprivileged user
-	// their update runs as; a key is public by definition, so there is nothing
-	// here to protect.
 	changed, _, err := applyFileResource(
 		types.File{Name: repo.Name + "_key", Path: f.keyPath, Content: key, Mode: "0644"}, test, noChange)
 	return changed, err
 }
 
 // convergeDefinition writes (or removes) the repository definition itself.
+//
+// apk keeps every repository in one file, so this resource owns a line in
+// it rather than the file: writing the file would delete the host's own
+// mirrors.
 func (f repoFiles) convergeDefinition(repo types.PkgRepo, ensure string, test bool) (bool, error) {
 
-	// apk keeps every repository in one file, so this resource owns a line in it
-	// rather than the file: writing the file would delete the host's own mirrors.
 	if f.line != nil {
 		return applyRepoLine(f, repo, ensure, test)
 	}
@@ -220,11 +225,14 @@ func (f repoFiles) convergeDefinition(repo types.PkgRepo, ensure string, test bo
 }
 
 // applyRepoLine converges the repository's line in a shared repositories file.
+//
+// A repository that is configured but disabled is a comment on apk, which
+// has no enabled flag of its own: the url stays in the file so the intent
+// survives review, and apk does not fetch from it. Anchored on the url so
+// enabling a repository rewrites its commented line rather than appending a
+// second copy of it.
 func applyRepoLine(f repoFiles, repo types.PkgRepo, ensure string, test bool) (bool, error) {
 
-	// A repository that is configured but disabled is a comment on apk, which has
-	// no enabled flag of its own: the url stays in the file so the intent survives
-	// review, and apk does not fetch from it.
 	line := f.line(repo)
 	if ensure == "present" && !repo.Active() {
 		line = "#" + line
@@ -235,19 +243,21 @@ func applyRepoLine(f repoFiles, repo types.PkgRepo, ensure string, test bool) (b
 		Path:   f.definitionPath,
 		Line:   line,
 		Ensure: ensure,
-		// Anchored on the url so enabling a repository rewrites its commented line
-		// rather than appending a second copy of it.
 		Regexp: "^#?" + regexp.QuoteMeta(f.line(repo)) + "$",
 	}, test)
 	return changed, err
 }
 
 // debianSources renders an apt deb822 stanza.
+//
+// A repository with no suite is a flat one, whose whole tree sits at the
+// url. apt spells that "/", and omitting Suites entirely is a parse error
+// rather than a default, so it is filled in here instead of failing on the
+// host. apt has no per-repository gpgcheck; trusted=yes is how it spells
+// "install from here without verifying", and it prints a warning on every
+// update, which is the right amount of noise for what it means.
 func debianSources(repo types.PkgRepo, keyPath string) string {
 
-	// A repository with no suite is a flat one, whose whole tree sits at the url.
-	// apt spells that "/", and omitting Suites entirely is a parse error rather
-	// than a default, so it is filled in here instead of failing on the host.
 	suites := repo.Suites
 	if len(suites) == 0 {
 		suites = []string{"/"}
@@ -270,9 +280,6 @@ func debianSources(repo types.PkgRepo, keyPath string) string {
 	}
 	lines = append(lines, "Enabled: "+yesNo(repo.Active()))
 	if !repo.Checked() {
-		// apt has no per-repository gpgcheck; trusted=yes is how it spells "install
-		// from here without verifying", and it prints a warning on every update,
-		// which is the right amount of noise for what it means.
 		lines = append(lines, "Trusted: yes")
 	}
 

@@ -43,6 +43,8 @@ func gitSourceRepository(t *testing.T) string {
 	return source
 }
 
+// TestApplyGit clones and checks out, then converges again with nothing new
+// upstream, which must be a no-op.
 func TestApplyGit(t *testing.T) {
 
 	if !commandExists("git") {
@@ -62,7 +64,6 @@ func TestApplyGit(t *testing.T) {
 		t.Errorf("cloned tree missing README: %v", err)
 	}
 
-	// Nothing new upstream, so a second converge is a no-op.
 	changed, _, err = applyGitResource(resource, false)
 	if err != nil || changed {
 		t.Errorf("second converge: changed=%v err=%v, want no-op", changed, err)
@@ -74,6 +75,10 @@ func TestApplyGit(t *testing.T) {
 // on failed and the host stopped tracking the declared revision. force_reset is
 // the opt-in that recovers; with it off the behaviour must stay exactly as it was,
 // because discarding an operator's work without being asked is worse.
+//
+// A second commit on a branch, so the checkout has a revision to move onto
+// and the dirty tree has something to conflict with. An operator edits a
+// tracked file on the host.
 func TestApplyGitForceReset(t *testing.T) {
 
 	if !commandExists("git") {
@@ -81,8 +86,6 @@ func TestApplyGitForceReset(t *testing.T) {
 	}
 
 	source := gitSourceRepository(t)
-	// A second commit on a branch, so the checkout has a revision to move onto and
-	// the dirty tree has something to conflict with.
 	gitCommand(t, source, "checkout", "-q", "-b", "release")
 	if err := os.WriteFile(filepath.Join(source, "README"), []byte("release\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -109,7 +112,6 @@ func TestApplyGitForceReset(t *testing.T) {
 				t.Fatalf("clone: %v", err)
 			}
 
-			// An operator edits a tracked file on the host.
 			if err := os.WriteFile(filepath.Join(dest, "README"), []byte("hotfix\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -144,6 +146,8 @@ func TestApplyGitForceReset(t *testing.T) {
 // A dirty tree reported as "unchanged" would be a lie in the other direction: the
 // converge is about to throw the operator's edit away, and the dry run is where
 // they get to see that before it happens.
+//
+// Clean tree: nothing to report.
 func TestApplyGitForceResetDryRun(t *testing.T) {
 
 	if !commandExists("git") {
@@ -158,7 +162,6 @@ func TestApplyGitForceResetDryRun(t *testing.T) {
 		t.Fatalf("clone: %v", err)
 	}
 
-	// Clean tree: nothing to report.
 	if changed, _, err := applyGitResource(resource, true); err != nil || changed {
 		t.Errorf("dry run on a clean tree: changed=%v err=%v, want no-op", changed, err)
 	}

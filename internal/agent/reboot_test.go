@@ -13,19 +13,20 @@ import (
 
 // The refusal that matters most: konfig will not take a host down because it
 // could not tell whether it needed to.
+//
+// A host konfig cannot read is simulated by pointing the marker paths at
+// nothing and hiding the rpm-family tool; on a host with a package manager
+// konfig knows, the answer is knowable and this case does not arise. On a
+// Debian-family host the absence of the marker *is* the answer, so the
+// refusal cannot be exercised here. Skip rather than assert the opposite.
 func TestRebootRequiredRefusesWhenItCannotTell(t *testing.T) {
 
-	// A host konfig cannot read is simulated by pointing the marker paths at
-	// nothing and hiding the rpm-family tool; on a host with a package manager
-	// konfig knows, the answer is knowable and this case does not arise.
 	previous := rebootRequiredPaths
 	rebootRequiredPaths = []string{"/nonexistent/konfig-reboot-required"}
 	t.Cleanup(func() { rebootRequiredPaths = previous })
 
 	_, known := rebootRequired()
 	if known {
-		// On a Debian-family host the absence of the marker *is* the answer, so the
-		// refusal cannot be exercised here. Skip rather than assert the opposite.
 		t.Skip("this host can determine whether a reboot is needed, so the refusal does not apply")
 	}
 
@@ -80,6 +81,10 @@ func TestADeferredActionIsWaitedForRatherThanLost(t *testing.T) {
 
 // A deferred failure has to reach the caller: it is the one thing the result
 // could no longer carry, because the result was sent before the action ran.
+//
+// And the failures are not reported twice: a second wait on a drained
+// holder is clean, so a long-lived agent does not accumulate one host's
+// history.
 func TestADeferredFailureIsReported(t *testing.T) {
 
 	holder := &deferred{}
@@ -90,8 +95,6 @@ func TestADeferredFailureIsReported(t *testing.T) {
 		t.Errorf("wait reported %v, want the failure", failed)
 	}
 
-	// And the failures are not reported twice: a second wait on a drained holder
-	// is clean, so a long-lived agent does not accumulate one host's history.
 	if again := holder.wait(); len(again) != 0 {
 		t.Errorf("a drained holder reported %v", again)
 	}
@@ -99,12 +102,13 @@ func TestADeferredFailureIsReported(t *testing.T) {
 
 // The command is picked from what the host has, so a container without systemd
 // still reboots and a host with nothing says so rather than reporting success.
+//
+// A host with none of the three is legitimate (a scratch container), and
+// the refusal is the right answer there.
 func TestRebootPicksACommandTheHostHas(t *testing.T) {
 
 	command, _, err := rebootCommand()
 	if err != nil {
-		// A host with none of the three is legitimate (a scratch container), and the
-		// refusal is the right answer there.
 		if !errors.Is(err, errNoWayToReboot) {
 			t.Errorf("err = %v, want the no-way-to-reboot refusal", err)
 		}

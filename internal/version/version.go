@@ -49,6 +49,9 @@ type Info struct {
 // and whatever they left empty comes from the module's embedded build info, so a
 // plain `go build`, a `go run` or a `go install module@version` still reports a
 // real commit and date rather than "unknown".
+//
+// "(devel)" for a build from a working tree, the module version for a `go
+// install module@version`.
 func Current() Info {
 
 	info := Info{
@@ -61,8 +64,6 @@ func Current() Info {
 
 	if build, ok := debug.ReadBuildInfo(); ok {
 
-		// "(devel)" for a build from a working tree, the module version for a
-		// `go install module@version`.
 		if info.Version == "" && build.Main.Version != "" {
 			info.Version = build.Main.Version
 		}

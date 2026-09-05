@@ -42,6 +42,8 @@ func TestScheduleEventData(t *testing.T) {
 
 // A schedule that is due but cannot run is otherwise silent, so the failure
 // payload has to carry the reason.
+//
+// Publishing must never be able to break the sweep that triggered it.
 func TestEmitScheduleFailedIsSafeWithoutABus(t *testing.T) {
 
 	schedule := types.Schedule{Id: uuid.New(), Name: "nightly_converge", Cron: "0 3 * * *", Kind: types.ScheduleKindOrchestration}
@@ -52,7 +54,6 @@ func TestEmitScheduleFailedIsSafeWithoutABus(t *testing.T) {
 		t.Errorf("data = %+v, want the failure reason", data)
 	}
 
-	// Publishing must never be able to break the sweep that triggered it.
 	cp := &Controlplane{}
 	cp.emitScheduleFailed(schedule, errors.New("orchestration not found"))
 }

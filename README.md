@@ -18,6 +18,7 @@ Here is a config that installs Traefik, writes its config file, and keeps the se
 
 ```hcl
 package "traefik" { 
+  name    = "traefik"
   version = "v3.7.13" 
   ensure  = "present" 
 }

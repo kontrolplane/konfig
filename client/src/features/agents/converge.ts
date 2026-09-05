@@ -53,20 +53,22 @@ export function parseConvergeSummary(body: string): ConvergeSummaryCounts | unde
 // verdict (an error string, a failed status) that outranks whatever the text
 // says: a run that died before it could report has no summary at all, and must
 // never read as quiet.
+//
+// Nothing to classify. An empty report is not evidence of a quiet run, so it
+// stays visible rather than being hidden on a guess.
+//
+// No summary line, so the only quiet shapes left are the fast-path no-op and a
+// beacons-only report. Anything else is a command's output, or a shape this
+// does not know yet. Either way, not something to hide.
 export function isNoopConverge(body: string, failed = false): boolean {
   if (failed) return false
 
   const trimmed = body.trim()
-  // Nothing to classify. An empty report is not evidence of a quiet run, so it
-  // stays visible rather than being hidden on a guess.
   if (trimmed === '') return false
 
   const summary = parseConvergeSummary(trimmed)
   if (summary) return summary.changed === 0 && summary.failed === 0
 
-  // No summary line, so the only quiet shapes left are the fast-path no-op and a
-  // beacons-only report. Anything else is a command's output, or a shape this
-  // does not know yet. Either way, not something to hide.
   return /^no-op\b/i.test(trimmed) || /^beacons:\s*\d+\s+configured$/i.test(trimmed)
 }
 
@@ -90,26 +92,28 @@ export interface TaskOutcome {
 // The split itself, for the surfaces that hold a converge's two halves without
 // holding a Task: a job's per-agent result, an event's data. Both carry the
 // same `result`/`error` pair copied off the task.
+//
+// Only one of them, so there is nothing to split and nothing to headline.
+//
+// A command's stdout is not a report, and its error is still the thing to lead
+// with: splitting it would headline the output with the exit status and hand it
+// to a renderer that has no per-resource lines to find. The summary is what
+// makes a body a report, and every report opens with one
+// (internal/agent/state.go renderReport).
 export function convergeOutcome(result: string, error: string): TaskOutcome {
-  // Only one of them, so there is nothing to split and nothing to headline.
   if (result === '' || error === '') return { body: result || error, headline: '' }
 
-  // A command's stdout is not a report, and its error is still the thing to
-  // lead with: splitting it would headline the output with the exit status and
-  // hand it to a renderer that has no per-resource lines to find. The summary
-  // is what makes a body a report, and every report opens with one
-  // (internal/agent/state.go renderReport).
   if (parseConvergeSummary(result) === undefined) return { body: error, headline: '' }
 
   return { body: result, headline: error }
 }
 
+// Only a converge splits the two, and a task says outright whether it is one -
+// so it is asked rather than guessed from the body.
 export function taskOutcome(task: Task): TaskOutcome {
   const result = task.result ?? ''
   const error = task.error ?? ''
 
-  // Only a converge splits the two, and a task says outright whether it is one -
-  // so it is asked rather than guessed from the body.
   if (task.task_type !== 'state') return { body: error || result, headline: '' }
 
   return convergeOutcome(result, error)

@@ -65,10 +65,10 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
   )
 }
 
+// A deliberate extension for "tables": the canonical header style - px-4 py-3,
+// 12px semibold uppercase muted - is baked into the primitive so every table
+// shares one style without each call site repeating the classes.
 function TableHead({ className, ...props }: React.ComponentProps<"th">) {
-  // A deliberate extension for "tables": the canonical header
-  // style - px-4 py-3, 12px semibold uppercase muted - is baked into the primitive
-  // so every table shares one style without each call site repeating the classes.
   return (
     <th
       scope="col"

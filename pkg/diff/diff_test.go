@@ -7,6 +7,10 @@ import (
 
 // The cases the agent's dry-run differ carried before the two were merged: what
 // `konfig test` prints under a file that would change.
+// The unchanged surrounding lines appear as context rather than as +/- lines,
+// and a large identical prefix must not flood the diff with context. No
+// filename appears: a dry-run diff is shown beside the resource that owns it,
+// so naming the file would be naming it twice.
 func TestUnified(t *testing.T) {
 
 	t.Run("identical is empty", func(t *testing.T) {
@@ -20,7 +24,6 @@ func TestUnified(t *testing.T) {
 		if !strings.Contains(got, "-line2") || !strings.Contains(got, "+CHANGED") {
 			t.Errorf("diff missing the change:\n%s", got)
 		}
-		// The unchanged surrounding lines appear as context, not as +/- lines.
 		if strings.Contains(got, "-line1") || strings.Contains(got, "+line1") {
 			t.Errorf("common lines should be context, not changes:\n%s", got)
 		}
@@ -37,7 +40,6 @@ func TestUnified(t *testing.T) {
 	})
 
 	t.Run("context is bounded", func(t *testing.T) {
-		// A large identical prefix must not flood the diff with context.
 		same := strings.Repeat("same\n", 50)
 		got := Unified(same+"old\n", same+"new\n")
 		if strings.Count(got, "same") > Context {
@@ -46,8 +48,6 @@ func TestUnified(t *testing.T) {
 	})
 
 	t.Run("no file header", func(t *testing.T) {
-		// A dry-run diff is shown beside the resource that owns it, so naming a
-		// file in it would be naming it twice.
 		if got := Unified("a\n", "b\n"); strings.Contains(got, "--- a/") {
 			t.Errorf("Unified should not carry a file header:\n%s", got)
 		}

@@ -131,6 +131,9 @@ func TestAgentByIdRoutesAllowTheOwningOrganisation(t *testing.T) {
 // An agent that enrolled with the global token belongs to no organisation. It
 // must not fall through to everybody: uuid.Nil == uuid.Nil is exactly the
 // comparison a naive filter gets wrong.
+//
+// And a caller with no organisation claim sees nothing either, rather than
+// matching every unassigned agent by the same nil-equals-nil accident.
 func TestUnassignedAgentsAreVisibleToNoOrganisation(t *testing.T) {
 
 	cp := scopedControlplane(t, agentIn("unassigned", uuid.Nil))
@@ -146,8 +149,6 @@ func TestUnassignedAgentsAreVisibleToNoOrganisation(t *testing.T) {
 		t.Fatalf("an unassigned agent was visible to an organisation: %+v", got)
 	}
 
-	// And a caller with no organisation claim sees nothing either, rather than
-	// matching every unassigned agent by the same nil-equals-nil accident.
 	recorder = httptest.NewRecorder()
 	cp.listAgents(recorder, asOrg(http.MethodGet, "/agents", uuid.Nil))
 
@@ -218,6 +219,11 @@ func TestConvergeSummaryCoversOnlyTheCallersAgents(t *testing.T) {
 // task filter written as "look the agent up" turns every SSH result into a 404
 // for its own organisation, which is a scoping fix breaking a feature rather
 // than closing a leak.
+//
+// authDB here points at a database that is not reachable, so the ssh_host
+// lookup fails: the point is that it is *attempted* rather than
+// short-circuited into "no such agent". A 404 would mean the agent path
+// swallowed it. Memory mode keeps them readable, as before.
 func TestSSHTasksAreNotMistakenForMissingAgents(t *testing.T) {
 
 	mine := uuid.New()
@@ -225,9 +231,6 @@ func TestSSHTasksAreNotMistakenForMissingAgents(t *testing.T) {
 	task := &types.Task{Id: "t1", AgentId: "ssh:legacy-db-01", TaskType: "shell"}
 
 	recorder := httptest.NewRecorder()
-	// authDB here points at a database that is not reachable, so the ssh_host
-	// lookup fails: the point is that it is *attempted* rather than short-circuited
-	// into "no such agent". A 404 would mean the agent path swallowed it.
 	if cp.taskInCallerOrg(recorder, asOrg(http.MethodGet, "/tasks/t1", mine), task) {
 		t.Error("an unverifiable ssh host was admitted")
 	}
@@ -235,7 +238,6 @@ func TestSSHTasksAreNotMistakenForMissingAgents(t *testing.T) {
 		t.Errorf("status = 404: the ssh task was resolved as a missing agent rather than through its host")
 	}
 
-	// Memory mode keeps them readable, as before.
 	open := NewControlplane(storage.NewFake(), nil)
 	if !open.taskInCallerOrg(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/tasks/t1", nil), task) {
 		t.Error("memory mode hid an ssh task")
@@ -244,6 +246,8 @@ func TestSSHTasksAreNotMistakenForMissingAgents(t *testing.T) {
 
 // Jobs record the organisation they were dispatched for so /jobs can filter at
 // all; one recorded before the column existed belongs to nobody.
+//
+// Memory mode: no organisations, so every job stays visible.
 func TestJobScoping(t *testing.T) {
 
 	mine, theirs := uuid.New(), uuid.New()
@@ -265,7 +269,6 @@ func TestJobScoping(t *testing.T) {
 		}
 	}
 
-	// Memory mode: no organisations, so every job stays visible.
 	open := NewControlplane(storage.NewFake(), nil)
 	if !open.jobInCallerOrg(httptest.NewRequest(http.MethodGet, "/jobs", nil), &types.Job{Id: "a"}) {
 		t.Error("memory mode hid a job")
@@ -275,6 +278,10 @@ func TestJobScoping(t *testing.T) {
 // An explicit agent list narrows the selector rather than replacing it: the
 // selector language matches facts, so "these three hosts" had no spelling, and a
 // list that widened the match would be worse than no list at all.
+//
+// agentIn gives every agent role=web; make one a database. The
+// intersection: db-01 is named but is not role=web, web-02 is role=web but
+// was not named.
 func TestPrepareJobIntersectsNamedAgentsWithTheSelector(t *testing.T) {
 
 	org := uuid.New()
@@ -282,7 +289,6 @@ func TestPrepareJobIntersectsNamedAgentsWithTheSelector(t *testing.T) {
 		agentIn("web-01", org),
 		agentIn("web-02", org),
 	)
-	// agentIn gives every agent role=web; make one a database.
 	db := agentIn("db-01", org)
 	db.Facts = map[string]string{"role": "db"}
 	if err := cp.storage.CreateAgent(db); err != nil {
@@ -301,8 +307,6 @@ func TestPrepareJobIntersectsNamedAgentsWithTheSelector(t *testing.T) {
 	}{
 		{"selector only", webOnly, nil, []string{"web-01", "web-02"}},
 		{"ids only", types.Selector{}, []string{"web-01", "db-01"}, []string{"web-01", "db-01"}},
-		// The intersection: db-01 is named but is not role=web, web-02 is
-		// role=web but was not named.
 		{"both", webOnly, []string{"web-01", "db-01"}, []string{"web-01"}},
 		{"an id that matches nothing", webOnly, []string{"absent"}, nil},
 	}
@@ -328,6 +332,10 @@ func TestPrepareJobIntersectsNamedAgentsWithTheSelector(t *testing.T) {
 // An automated fleet action was absent from /jobs entirely: fireReactor
 // dispatched with an empty job id, so a reactor that converged forty hosts left
 // forty loose task rows and no record that one rule caused them.
+//
+// The trigger reads the way the audit log's actor label does, so an entry
+// in one can be found in the other. And it is visible through the same
+// scoping every other job uses.
 func TestAutomatedWorkGetsAJobNamingItsTrigger(t *testing.T) {
 
 	org := uuid.New()
@@ -342,8 +350,6 @@ func TestAutomatedWorkGetsAJobNamingItsTrigger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The trigger reads the way the audit log's actor label does, so an entry in
-	// one can be found in the other.
 	if job.Trigger != "reactor restart_nginx" {
 		t.Errorf("trigger = %q, want the rule that caused it", job.Trigger)
 	}
@@ -354,7 +360,6 @@ func TestAutomatedWorkGetsAJobNamingItsTrigger(t *testing.T) {
 		t.Errorf("organisation = %v, want the reactor's", job.OrganisationId)
 	}
 
-	// And it is visible through the same scoping every other job uses.
 	if !cp.jobInCallerOrg(asOrg(http.MethodGet, "/jobs", org), job) {
 		t.Error("an automated job is invisible to its own organisation")
 	}
@@ -381,14 +386,18 @@ func TestOperatorRunsCarryNoTrigger(t *testing.T) {
 // waves 2 through 10 of a wrong command landed regardless - and rolling out in
 // batches is precisely what an operator does when they expect to be able to
 // stop.
+//
+// Ten agents, two at a time. The dispatcher records what it was asked to
+// send and cancels partway through, which is the real sequence: an operator
+// watching the first wave land badly. The first wave has gone out; stop the
+// rest. The wave in flight completes - konfig cannot recall work already
+// sent - but nothing after it is dispatched. And the cancellation does not
+// leak into the next run of the same id.
 func TestCancelStopsTheNextWave(t *testing.T) {
 
 	org := uuid.New()
 	cp := scopedControlplane(t)
 
-	// Ten agents, two at a time. The dispatcher records what it was asked to
-	// send and cancels partway through, which is the real sequence: an operator
-	// watching the first wave land badly.
 	agents := make([]*types.Agent, 0, 10)
 	for i := 0; i < 10; i++ {
 		agents = append(agents, agentIn(fmt.Sprintf("web-%02d", i), org))
@@ -398,7 +407,6 @@ func TestCancelStopsTheNextWave(t *testing.T) {
 	var dispatched int32
 	dispatch := func(agent *types.Agent) (string, error) {
 		if atomic.AddInt32(&dispatched, 1) == 2 {
-			// The first wave has gone out; stop the rest.
 			cp.cancelJob(jobId)
 		}
 		return "", errors.New("no bus in this test")
@@ -406,13 +414,10 @@ func TestCancelStopsTheNextWave(t *testing.T) {
 
 	cp.runBatched(jobId, agents, 2, dispatch, nil)
 
-	// The wave in flight completes - konfig cannot recall work already sent -
-	// but nothing after it is dispatched.
 	if got := atomic.LoadInt32(&dispatched); got != 2 {
 		t.Errorf("dispatched %d agents, want only the wave already in flight (2)", got)
 	}
 
-	// And the cancellation does not leak into the next run of the same id.
 	if cp.jobCancelled(jobId) {
 		t.Error("the cancellation outlived the run")
 	}

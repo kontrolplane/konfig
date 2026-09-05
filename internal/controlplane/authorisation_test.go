@@ -15,9 +15,10 @@ import (
 // could not upload a file-store artifact could still run a root command on every
 // host in the organisation. These are the gates; the memory-mode case is the one
 // that must stay open, since authentication is off there by design.
+//
+// No authDB: memory mode, no users, no roles, every route open.
 func TestRequireManagerOpenWithoutAuthentication(t *testing.T) {
 
-	// No authDB: memory mode, no users, no roles, every route open.
 	cp := NewControlplane(nil, nil)
 
 	recorder := httptest.NewRecorder()
@@ -34,11 +35,12 @@ func TestRequireManagerOpenWithoutAuthentication(t *testing.T) {
 // With authentication on and no resolvable user, the request is refused rather
 // than admitted: a lookup that fails must not read as "not a manager, but carry
 // on", and must not read as authorised either.
+//
+// A handle to a database that is not there: GetUser cannot succeed, which
+// is the shape of a caller whose claim does not resolve to a user.
 func TestRequireManagerRefusesAnUnknownCaller(t *testing.T) {
 
 	cp := NewControlplane(nil, nil)
-	// A handle to a database that is not there: GetUser cannot succeed, which is
-	// the shape of a caller whose claim does not resolve to a user.
 	database, err := sql.Open("pgx", "postgres://konfig:konfig@127.0.0.1:1/konfig?connect_timeout=1")
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +67,7 @@ func TestRoleModel(t *testing.T) {
 		types.RoleAdmin:  true,
 		types.RoleMember: false,
 		"":               false,
-		"operator":       false, // an unknown role is not a manager
+		"operator":       false,
 	}
 
 	for role, want := range cases {
@@ -79,11 +81,12 @@ func TestRoleModel(t *testing.T) {
 // configuration to every online agent a profile matches, so it is a fleet-wide
 // change - and a `member` could make it while being refused a file-store upload,
 // which is the same inversion the other four routes had.
+//
+// A database handle that cannot connect: the shape of a caller whose role
+// cannot be resolved, which must be refused rather than admitted.
 func TestProfileConvergeIsManagerOnly(t *testing.T) {
 
 	cp := NewControlplane(nil, nil)
-	// A database handle that cannot connect: the shape of a caller whose role
-	// cannot be resolved, which must be refused rather than admitted.
 	database, err := sql.Open("pgx", "postgres://konfig:konfig@127.0.0.1:1/konfig?connect_timeout=1")
 	if err != nil {
 		t.Fatal(err)

@@ -28,6 +28,14 @@ export function useTestTask(taskId: string | undefined) {
 
 // Renders the report body: a spinner while the task runs, the coloured report
 // once it completes, or the error text (also a report) on failure.
+//
+// A dry run that failed sends its report and its failure separately, the same
+// as a real converge, so reading the error on a failure would replace the whole
+// preview with the one line counting it.
+//
+// A task can reach a terminal state carrying neither result nor error (an agent
+// that dropped off mid-run), and a blank dialog reads as the console having
+// lost the report rather than never having been sent one.
 export function TestReport({ task, isLoading }: { task: Task | undefined; isLoading: boolean }) {
   if (isLoading || !task || task.status === 'pending' || task.status === 'running') {
     return (
@@ -42,14 +50,8 @@ export function TestReport({ task, isLoading }: { task: Task | undefined; isLoad
     )
   }
 
-  // A dry run that failed sends its report and its failure separately, the same
-  // as a real converge, so reading the error on a failure would replace the
-  // whole preview with the one line counting it.
   const { body: report, headline } = taskOutcome(task)
   if (!report) {
-    // A task can reach a terminal state carrying neither result nor error (an
-    // agent that dropped off mid-run), and a blank dialog reads as the console
-    // having lost the report rather than never having been sent one.
     return (
       <p role="status" className="py-6 text-sm text-muted-foreground">
         the dry run finished without a report: the agent returned no output, so nothing is known

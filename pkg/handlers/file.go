@@ -31,6 +31,10 @@ const maxFileSize = 10 << 20
 //
 // An organisation with no git source keeps both routes: the store is then the
 // only way artifacts get in, which is how a deployment starts.
+//
+// 409 rather than 403: the caller has the right to do this, and would on an
+// organisation without a git source. What refuses it is the state of this
+// one, which is what a conflict means.
 func gitManaged(db *sql.DB, w http.ResponseWriter, organisationId uuid.UUID) bool {
 
 	source, err := queries.GetGitSource(db, organisationId)
@@ -38,9 +42,6 @@ func gitManaged(db *sql.DB, w http.ResponseWriter, organisationId uuid.UUID) boo
 		return false
 	}
 
-	// 409 rather than 403: the caller has the right to do this, and would on an
-	// organisation without a git source. What refuses it is the state of this
-	// one, which is what a conflict means.
 	http.Error(w, "the file store is managed by its git source: commit to "+source.Repo+" instead", http.StatusConflict)
 	return true
 }

@@ -17,6 +17,9 @@ const dpkgOutput = "install ok installed\tlibc6\t2.36-9+deb12u4\n" +
 	"install ok half-configured\tpostfix\t3.7.6-0\n" +
 	"unknown ok not-installed\tapache2\t\n"
 
+// TestParsingADpkgInventory checks a purged package is not counted: dpkg
+// remembers its name and version, and counting it reports a host as running
+// software it removed.
 func TestParsingADpkgInventory(t *testing.T) {
 
 	rows := parseDpkgInventory(dpkgOutput)
@@ -28,8 +31,6 @@ func TestParsingADpkgInventory(t *testing.T) {
 		t.Errorf("unexpected first row: %v", rows[0])
 	}
 
-	// The one that matters: dpkg remembers a purged package's name and version, and
-	// counting it reports a host as running software it removed.
 	for _, row := range rows {
 		if row["package"] == "nano" {
 			t.Error("a purged package (deinstall ok config-files) was reported as installed")
@@ -40,6 +41,10 @@ func TestParsingADpkgInventory(t *testing.T) {
 	}
 }
 
+// TestParsingAnRpmInventory checks epoch handling. rpm prints the literal
+// "(none)" for a package with no epoch, and an advisory comparison expects the
+// epoch omitted rather than spelled that way, while a real epoch is part of the
+// version and must survive.
 func TestParsingAnRpmInventory(t *testing.T) {
 
 	rows := parseRpmInventory("bash\t(none):5.2.15-5.el9\nkernel\t1:5.14.0-362.el9\n\n")
@@ -47,12 +52,9 @@ func TestParsingAnRpmInventory(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("got %d packages, want 2: %v", len(rows), rows)
 	}
-	// rpm prints the literal "(none)" for a package with no epoch, and an advisory
-	// comparison expects the epoch omitted rather than spelled that way.
 	if rows[0]["version"] != "5.2.15-5.el9" {
 		t.Errorf("an absent epoch was not stripped: %q", rows[0]["version"])
 	}
-	// A real epoch is part of the version and must survive.
 	if rows[1]["version"] != "1:5.14.0-362.el9" {
 		t.Errorf("a real epoch was lost: %q", rows[1]["version"])
 	}
@@ -92,27 +94,27 @@ func TestApkEntriesThatAreNotPackages(t *testing.T) {
 // The ecosystem is what an advisory is published against, and a wrong one is a
 // confidently wrong verdict about whether a host is exposed - a Debian advisory
 // matched against an Ubuntu version number would be worse than no answer.
+// Debian and the rpm family publish per major release, Ubuntu's own version is
+// the release, and Alpine keys on the minor series rather than the patch
+// release the host reports. A distribution konfig has no mapping for reports
+// nothing, so the controlplane treats it as "cannot match" rather than
+// guessing, and a known distribution with no version is equally unmatchable: a
+// half-named ecosystem matches nothing while looking like a mapping that
+// exists.
 func TestTheEcosystemIsSpelledTheWayAdvisoriesAre(t *testing.T) {
 
 	cases := []struct {
 		id, version, want string
 	}{
-		// Debian and the rpm family publish per major release.
 		{"debian", "12.4", "Debian:12"},
 		{"rocky", "9.3", "Rocky Linux:9"},
 		{"almalinux", "9.3", "AlmaLinux:9"},
 		{"rhel", "9.3", "Red Hat:9"},
-		// Ubuntu's own version *is* the release.
 		{"ubuntu", "22.04", "Ubuntu:22.04"},
-		// Alpine keys on the minor series, not the patch release the host reports.
 		{"alpine", "3.19.1", "Alpine:v3.19"},
 		{"alpine", "3.19", "Alpine:v3.19"},
-		// A distribution konfig has no mapping for reports nothing, so the
-		// controlplane treats it as "cannot match" rather than guessing.
 		{"gentoo", "2.14", ""},
 		{"arch", "", ""},
-		// A known distribution with no version is still unmatchable: a half-named
-		// ecosystem matches nothing while looking like a mapping that exists.
 		{"debian", "", ""},
 	}
 

@@ -17,6 +17,9 @@ import (
 // code alongside what it printed. Stdout goes to a file rather than a pipe: a
 // pipe read from this goroutine would deadlock the moment an outcome outgrew the
 // pipe buffer, which is a test that fails for a reason nothing to do with konfig.
+//
+// A decoding failure is left to the caller to assert on through the raw
+// text.
 func runOneShotTaskCapturing(t *testing.T, task map[string]interface{}) (int, oneShotResult, string) {
 
 	t.Helper()
@@ -48,7 +51,6 @@ func runOneShotTaskCapturing(t *testing.T, task map[string]interface{}) (int, on
 	}
 
 	var outcome oneShotResult
-	// A decoding failure is left to the caller to assert on through the raw text.
 	_ = json.Unmarshal(captured, &outcome)
 
 	return code, outcome, string(captured)
@@ -99,12 +101,13 @@ func TestOneShotTaskCarriesItsPayload(t *testing.T) {
 // A structured function's data rides the report field, the same field a converge
 // report uses, so the controlplane records an agentless query exactly as it
 // records an agent's.
+//
+// interfaces rather than uptime or disk: it reads through Go's net package,
+// so the test asserts the seam on any host rather than only on one with a
+// /proc.
 func TestOneShotTaskReportsStructuredData(t *testing.T) {
 
 	code, outcome, raw := runOneShotTaskCapturing(t, map[string]interface{}{
-		// interfaces rather than uptime or disk: it reads through Go's net
-		// package, so the test asserts the seam on any host rather than only on
-		// one with a /proc.
 		"task_type": "query",
 		"payload":   map[string]interface{}{"query": "interfaces"},
 	})

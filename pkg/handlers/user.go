@@ -41,6 +41,9 @@ func requireManager(db *sql.DB, w http.ResponseWriter, r *http.Request) (types.U
 }
 
 // GetUser returns the authenticated user's own record.
+//
+// The token is valid but its user is gone (e.g. the database was reset).
+// Tell the client to re-authenticate rather than loop on 500s.
 func GetUser(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 
@@ -48,8 +51,6 @@ func GetUser(db *sql.DB) http.HandlerFunc {
 
 		user, err := queries.GetUser(db, userId)
 		if err != nil {
-			// The token is valid but its user is gone (e.g. the database was
-			// reset). Tell the client to re-authenticate rather than loop on 500s.
 			if errors.Is(err, sql.ErrNoRows) {
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
@@ -70,6 +71,9 @@ func GetUser(db *sql.DB) http.HandlerFunc {
 
 // UpdateUser updates the authenticated user's own profile and re-mints their
 // session cookie so a changed name shows up immediately.
+//
+// Re-mint the auth cookie so a changed name shows up without re-login (the
+// name lives in the JWT). Avatar is not in the token (too large).
 func UpdateUser(cfg variables.ServerServiceConfiguration, db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 
@@ -89,8 +93,6 @@ func UpdateUser(cfg variables.ServerServiceConfiguration, db *sql.DB) http.Handl
 			return
 		}
 
-		// Re-mint the auth cookie so a changed name shows up without re-login
-		// (the name lives in the JWT). Avatar is not in the token (too large).
 		token, tokenErr := issueToken(cfg, user.Id.String(), user.OrganisationId.String(), user.Email, user.FirstName, user.LastName, user.Role)
 		if tokenErr != nil {
 			slog.Error("token re-mint failed", slog.Any("error", tokenErr))

@@ -67,6 +67,9 @@ func failedErrorf(format string, args ...interface{}) error {
 // the fix. A CLI that says "connection refused" and stops has told the operator
 // what happened and not what to do, and the two most common causes here are a
 // controlplane on the other port and an expired session.
+//
+// The bare binary defaults to :8080 while compose publishes :10720, which
+// is the mismatch a first run hits.
 func unreachable(err error, endpoint string) error {
 
 	hint := ""
@@ -75,8 +78,6 @@ func unreachable(err error, endpoint string) error {
 	if errors.As(err, &urlErr) {
 		var opErr *net.OpError
 		if errors.As(err, &opErr) || strings.Contains(err.Error(), "connection refused") {
-			// The bare binary defaults to :8080 while compose publishes :10720,
-			// which is the mismatch a first run hits.
 			hint = fmt.Sprintf("\n  could not reach a controlplane at %s"+
 				"\n  set --endpoint or KONFIG_ENDPOINT (compose publishes :10720; the default is :8080)", endpoint)
 		}

@@ -42,13 +42,14 @@ func Commit(t *testing.T, dir, message string) {
 }
 
 // git runs one git command in dir, failing the test with its output.
+//
+// An explicit identity: a checkout with no user.name configured, which is
+// what a CI runner has, cannot commit at all.
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
 
 	command := exec.Command("git", args...)
 	command.Dir = dir
-	// An explicit identity: a checkout with no user.name configured, which is
-	// what a CI runner has, cannot commit at all.
 	command.Env = append(os.Environ(),
 		"GIT_AUTHOR_NAME=konfig", "GIT_AUTHOR_EMAIL=konfig@example.com",
 		"GIT_COMMITTER_NAME=konfig", "GIT_COMMITTER_EMAIL=konfig@example.com",

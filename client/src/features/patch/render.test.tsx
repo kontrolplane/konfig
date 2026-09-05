@@ -104,6 +104,12 @@ const withAdvisories = {
 // page's rows are router links and its dates are tooltips, and leaving either out
 // throws inside a boundary that renders nothing - which is a test that passes
 // against a blank page.
+//
+// TanStack renders nothing until the route tree has resolved, so this has to be
+// awaited: without it every assertion below runs against an empty string.
+//
+// A router error boundary turns a thrown render into an empty string, so an
+// assertion on content would pass vacuously against nothing at all.
 async function render(
   agents: Agent[],
   report: VulnerabilityReport,
@@ -125,8 +131,6 @@ async function render(
     history: createMemoryHistory({ initialEntries: ['/'] }),
   })
 
-  // TanStack renders nothing until the route tree has resolved, so this has to
-  // be awaited: without it every assertion below runs against an empty string.
   await router.load()
 
   const markup = renderToStaticMarkup(
@@ -137,8 +141,6 @@ async function render(
     </QueryClientProvider>,
   )
 
-  // A router error boundary turns a thrown render into an empty string, so an
-  // assertion on content would pass vacuously against nothing at all.
   expect(markup.length).toBeGreaterThan(minimum)
   return markup
 }
@@ -155,31 +157,33 @@ function text(markup: string): string {
 }
 
 describe('the patch page', () => {
+  // Worst first: a host with security updates is above one that only needs a
+  // reboot, which is above one nobody can vouch for, which is above a clean
+  // one.
   it('leads with the hosts that need acting on', async () => {
     const markup = await render(fleet, withAdvisories)
 
-    // Worst first: a host with security updates is above one that only needs a
-    // reboot, which is above one nobody can vouch for, which is above a clean one.
     const order = ['web-01', 'db-01', 'legacy-01', 'db-02'].map((host) => markup.indexOf(host))
     expect(order).toEqual([...order].sort((left, right) => left - right))
   })
 
+  // The tile is its own number, not folded into a clean count.
+  //
+  // And the row shows an em dash where a count would be, so nothing on the page
+  // vouches for a host that never answered.
   it('never reports an unknown host as a zero', async () => {
     const body = text(await render(fleet, withAdvisories))
 
-    // The tile is its own number, not folded into a clean count.
     expect(body).toContain('not reported')
-    // And the row shows an em dash where a count would be, so nothing on the page
-    // vouches for a host that never answered.
     expect(body).toContain('—')
   })
 
+  // A deployment that never set KONFIG_ADVISORIES_ENABLED has no patch page,
+  // and the fleet in hand has plenty of posture to show - which is the point:
+  // the switch decides, not the data. What must never happen is the page
+  // rendering its counts with the advisory panel quietly missing, because a
+  // half-page is the one outcome that reads as a broken console.
   it('does not exist at all when the feature is off', async () => {
-    // A deployment that never set KONFIG_ADVISORIES_ENABLED has no patch page,
-    // and the fleet in hand has plenty of posture to show - which is the point:
-    // the switch decides, not the data. What must never happen is the page
-    // rendering its counts with the advisory panel quietly missing, because a
-    // half-page is the one outcome that reads as a broken console.
     const body = text(
       await render(
         fleet,
@@ -200,16 +204,19 @@ describe('the patch page', () => {
     expect(body).not.toContain('known advisories')
   })
 
+  // The gap is stated, not left to be worked out from two numbers.
+  //
+  // And a relayed verdict names where it came from.
   it('says how much of the fleet an advisory answer actually covers', async () => {
     const body = text(await render(fleet, withAdvisories))
 
     expect(body).toContain('1 of 4 host(s) inventoried')
-    // The gap is stated, not left to be worked out from two numbers.
     expect(body).toContain('3 host(s) have no inventory')
-    // And a relayed verdict names where it came from.
     expect(body).toContain('api.osv.dev')
   })
 
+  // "nothing known against the packages the reporting hosts hold" is a much
+  // narrower claim than "you are fine", and the difference is the whole panel.
   it('says nothing is known rather than nothing is wrong', async () => {
     const body = text(
       await render(fleet, {
@@ -221,12 +228,11 @@ describe('the patch page', () => {
       } as VulnerabilityReport),
     )
 
-    // "nothing known against the packages the reporting hosts hold" is a much
-    // narrower claim than "you are fine", and the difference is the whole panel.
     expect(body).toContain('nothing known against the packages')
     expect(body).toContain('is not a scanner')
   })
 
+  // No dangling "0 waiting in total" captions under empty tiles.
   it('tells a fleet with no agents how the page fills in', async () => {
     const body = text(
       await render([], {
@@ -239,20 +245,20 @@ describe('the patch page', () => {
     )
 
     expect(body).toContain('no agents are registered')
-    // No dangling "0 waiting in total" captions under empty tiles.
     expect(body).not.toContain('waiting in total')
   })
 
+  // A CVE number is what an operator has in hand; the DSA is what the database
+  // calls it, and showing only the latter loses the search.
+  //
+  // The affected host is a link to act on, not a count to go and resolve, so
+  // this one asserts against the markup: an href does not survive text().
   it('names the CVE beside the advisory id', async () => {
     const markup = await render(fleet, withAdvisories)
     const body = text(markup)
 
-    // A CVE number is what an operator has in hand; the DSA is what the database
-    // calls it, and showing only the latter loses the search.
     expect(body).toContain('DSA-5610-1')
     expect(body).toContain('CVE-2024-2398')
-    // The affected host is a link to act on, not a count to go and resolve, so
-    // this one asserts against the markup: an href does not survive text().
     expect(markup).toContain('href="/agents/web-01"')
   })
 })

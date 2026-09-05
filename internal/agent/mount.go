@@ -40,6 +40,12 @@ const defaultFstabOptions = "defaults"
 // mounted there). Every other byte of the file is carried through untouched.
 // Rewriting the file from the declared state would be the apk mistake from
 // `pkgrepo`, except the blast radius is a host that does not boot.
+//
+// Required whether or not the filesystem happens to be mounted already: the
+// fstab entry names the device, so "it is mounted, so we need not know what
+// from" stopped being true once the entry had to be written. The fstab
+// entry may already be written, so the change is reported rather than
+// disowned: the report says what moved, the error says what did not.
 func applyMountResource(mount types.Mount, test bool, record changeRecorder) (bool, string, error) {
 
 	if strings.TrimSpace(mount.Name) == "" {
@@ -53,9 +59,6 @@ func applyMountResource(mount types.Mount, test bool, record changeRecorder) (bo
 	if ensure != "mounted" && ensure != "unmounted" {
 		return false, "", fmt.Errorf("mount resource %q has invalid ensure %q", mount.Name, ensure)
 	}
-	// Required whether or not the filesystem happens to be mounted already: the
-	// fstab entry names the device, so "it is mounted, so we need not know what
-	// from" stopped being true once the entry had to be written.
 	if ensure == "mounted" && mount.Device == "" {
 		return false, "", fmt.Errorf("mount resource %q needs a device", mount.Name)
 	}
@@ -92,9 +95,6 @@ func applyMountResource(mount types.Mount, test bool, record changeRecorder) (bo
 			}
 			args = append(args, mount.Device, mount.Name)
 			if err := runCommand("mount", args...); err != nil {
-				// The fstab entry may already be written, so the change is reported
-				// rather than disowned: the report says what moved, the error says what
-				// did not.
 				return persisted, "", err
 			}
 		}
@@ -191,6 +191,11 @@ func convergeFstabEntry(mount types.Mount, ensure string, test bool) (bool, erro
 // somebody's note, not something to rewrite - and a duplicate entry for one
 // mount point is collapsed to the declared one, because two lines for one point
 // resolve by file order rather than by anything a document said.
+//
+// Dropped: either the entry is not wanted at all, or it is a second one for
+// a mount point that can only have one. A line file ends in a newline. The
+// original's own ending is preserved when nothing was appended, so a table
+// that never had one does not report a change for gaining one.
 func reconcileFstab(current string, mount types.Mount, ensure string) (string, bool) {
 
 	trailing := strings.HasSuffix(current, "\n")
@@ -212,8 +217,6 @@ func reconcileFstab(current string, mount types.Mount, ensure string) (string, b
 			continue
 		}
 		if ensure == "unmounted" || found {
-			// Dropped: either the entry is not wanted at all, or it is a second one
-			// for a mount point that can only have one.
 			continue
 		}
 		kept = append(kept, desired)
@@ -227,9 +230,6 @@ func reconcileFstab(current string, mount types.Mount, ensure string) (string, b
 	}
 
 	updated := strings.Join(kept, "\n")
-	// A line file ends in a newline. The original's own ending is preserved when
-	// nothing was appended, so a table that never had one does not report a change
-	// for gaining one.
 	if updated != "" && (trailing || appended) {
 		updated += "\n"
 	}

@@ -33,6 +33,9 @@ func TestConfigCacheIsOffOutsideASweep(t *testing.T) {
 
 // And a config write during a sweep drops it, so a converge that follows a git
 // sync reads what the sync wrote rather than what the sweep read minutes before.
+//
+// Still installed, though: a write mid-sweep invalidates what was read, it
+// does not turn caching off for the rest of the sweep.
 func TestConfigCacheIsInvalidatedByAWrite(t *testing.T) {
 
 	renderer := New(&sql.DB{}, nil, nil)
@@ -51,8 +54,6 @@ func TestConfigCacheIsInvalidatedByAWrite(t *testing.T) {
 	if len(renderer.cache.profiles) != 0 {
 		t.Errorf("the replacement cache is not empty: %+v", renderer.cache.profiles)
 	}
-	// Still installed, though: a write mid-sweep invalidates what was read, it
-	// does not turn caching off for the rest of the sweep.
 	if renderer.cache == nil {
 		t.Error("invalidation removed the cache instead of emptying it")
 	}
@@ -88,17 +89,18 @@ func TestConfigCacheWithoutADatabaseErrorsRatherThanReportingNoConfig(t *testing
 // what the cache hands out cannot be the slice it keeps: one caller appending to
 // its copy would otherwise write into the spare capacity every later caller
 // reads, and give some agents a profile that matched a different host.
+//
+// A non-nil handle that is never dialled: the seeded entry below
+// short-circuits listProfiles before it queries, and a nil one would take
+// the no-database path instead of the one under test. Capacity above length
+// is the case that bites: append writes in place rather than reallocating,
+// so the second caller sees the first caller's element.
 func TestTheCacheDoesNotHandOutItsOwnSlice(t *testing.T) {
 
 	organisationId := uuid.New()
 
-	// A non-nil handle that is never dialled: the seeded entry below short-circuits
-	// listProfiles before it queries, and a nil one would take the no-database
-	// path instead of the one under test.
 	cache := newConfigCache(&sql.DB{})
 
-	// Capacity above length is the case that bites: append writes in place rather
-	// than reallocating, so the second caller sees the first caller's element.
 	stored := make([]types.Profile, 1, 4)
 	stored[0] = types.Profile{Name: "web"}
 	cache.profiles[organisationId] = stored

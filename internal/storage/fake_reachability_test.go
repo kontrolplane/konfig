@@ -22,6 +22,11 @@ import (
 // Go has no test-only package, so the fence is this: no file outside a _test.go
 // may name NewFake. It has to be read from the source - by the time a linker
 // could tell us, the binary already contains it.
+// The sources are parsed rather than grepped, so a mention in a comment or a
+// string does not fail the build - this file's own doc comment names it twice -
+// and a syntax error is the build's to report rather than this test's. The
+// declaration itself is not a use: fake.go has to be able to declare the
+// constructor the rest of the repository may not call.
 func TestFakeIsNotReachableFromProduction(t *testing.T) {
 
 	root := filepath.Join("..", "..")
@@ -43,18 +48,13 @@ func TestFakeIsNotReachableFromProduction(t *testing.T) {
 			return nil
 		}
 
-		// Parsed rather than grepped, so a mention in a comment or a string does
-		// not fail the build: this file's own doc comment names it twice.
 		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 		if err != nil {
-			// A syntax error is the build's to report, not this test's.
 			return nil
 		}
 
 		ast.Inspect(file, func(node ast.Node) bool {
 
-			// The declaration itself is not a use of it. fake.go has to be able
-			// to declare the constructor the rest of the repository may not call.
 			if declaration, ok := node.(*ast.FuncDecl); ok && declaration.Name.Name == "NewFake" {
 				return false
 			}

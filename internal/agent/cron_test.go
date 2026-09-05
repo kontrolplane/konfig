@@ -10,23 +10,24 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
+// TestReconcileCrontab walks one managed entry through its whole life: added to
+// an empty crontab, idempotent on a second pass, updated in place when the
+// schedule changes without duplicating itself, preserving other entries
+// throughout, and removed when declared absent.
 func TestReconcileCrontab(t *testing.T) {
 
 	present := types.Cron{Name: "backup", Schedule: "0 3 * * *", Command: "/opt/backup.sh", Ensure: "present"}
 
-	// Added to an empty crontab.
 	got := reconcileCrontab("", present)
 	want := "# konfig:backup\n0 3 * * * /opt/backup.sh\n"
 	if got != want {
 		t.Fatalf("add:\n got %q\nwant %q", got, want)
 	}
 
-	// Idempotent.
 	if reconcileCrontab(got, present) != got {
 		t.Error("second reconcile changed the crontab, want idempotent")
 	}
 
-	// Updated in place (schedule changed) without duplicating the entry.
 	changed := types.Cron{Name: "backup", Schedule: "0 4 * * *", Command: "/opt/backup.sh", Ensure: "present"}
 	got = reconcileCrontab(got, changed)
 	want = "# konfig:backup\n0 4 * * * /opt/backup.sh\n"
@@ -34,14 +35,12 @@ func TestReconcileCrontab(t *testing.T) {
 		t.Fatalf("update:\n got %q\nwant %q", got, want)
 	}
 
-	// Other entries are preserved.
 	got = reconcileCrontab("# other\n@reboot /opt/other.sh\n", present)
 	want = "# other\n@reboot /opt/other.sh\n# konfig:backup\n0 3 * * * /opt/backup.sh\n"
 	if got != want {
 		t.Fatalf("preserve:\n got %q\nwant %q", got, want)
 	}
 
-	// Removed when absent.
 	absent := types.Cron{Name: "backup", Ensure: "absent"}
 	got = reconcileCrontab("# konfig:backup\n0 3 * * * /opt/backup.sh\n", absent)
 	if got != "" {
@@ -49,6 +48,16 @@ func TestReconcileCrontab(t *testing.T) {
 	}
 }
 
+// TestInterpretCrontabList separates the three ways reading a crontab can end.
+//
+// cron exits non-zero for a user who simply has no crontab yet, and that has to
+// stay a normal empty read or the first cron resource on a fresh host would
+// fail instead of installing its entry. The bug this guards is that a denied
+// spool read used to look identical to "no crontab", and the write that
+// followed replaced the user's whole crontab with konfig's single entry,
+// deleting every unmanaged job on the host. No crontab binary at all, as in a
+// container image without cron, must fail loudly rather than silently converge
+// as unchanged.
 func TestInterpretCrontabList(t *testing.T) {
 
 	cases := []struct {
@@ -65,9 +74,6 @@ func TestInterpretCrontabList(t *testing.T) {
 			want:   "# konfig:backup\n0 3 * * * /opt/backup.sh\n",
 		},
 		{
-			// cron exits non-zero for a user who simply has no crontab yet, and that
-			// has to stay a normal empty read or the first cron resource on a fresh
-			// host would fail instead of installing its entry.
 			name:   "no crontab yet is an empty read, not a failure",
 			stderr: "no crontab for deploy\n",
 			err:    errors.New("exit status 1"),
@@ -80,9 +86,6 @@ func TestInterpretCrontabList(t *testing.T) {
 			want:   "",
 		},
 		{
-			// The bug this guards: a denied spool read used to look identical to "no
-			// crontab", and the write that followed replaced the user's whole crontab
-			// with konfig's single entry, deleting every unmanaged job on the host.
 			name:    "a permission failure is an error",
 			stderr:  "crontab: you (konfig) are not allowed to use this program\n",
 			err:     errors.New("exit status 1"),
@@ -95,8 +98,6 @@ func TestInterpretCrontabList(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			// No crontab binary at all (a container image without cron) must fail
-			// loudly rather than silently converge as "unchanged".
 			name:    "a missing crontab binary is an error",
 			err:     errors.New(`exec: "crontab": executable file not found in $PATH`),
 			wantErr: true,

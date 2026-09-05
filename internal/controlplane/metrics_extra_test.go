@@ -16,6 +16,16 @@ import (
 // observable component in its own stack. These are the numbers that answer "is
 // konfig healthy" - a converge outcome, a duration, a timeout, the bus - and
 // each is here because its absence hides a specific failure.
+//
+// A converge that failed as a whole is counted apart from the resources
+// inside it: one failed resource of nine is not a failed fleet. A task the
+// sweep gave up on has no result to be counted from, so it needs its own
+// counter or it is invisible. The bus: a fleet that looks quiet because the
+// connection keeps dropping is otherwise indistinguishable from a fleet
+// with nothing to say. The histogram is cumulative and its buckets are
+// ordered, which is what makes it a histogram rather than a set of counters
+// that happen to share a name. 0.4s falls in every bucket from 0.5 up; 3s
+// from 5 up.
 func TestMetricsReportWhatMatters(t *testing.T) {
 
 	cp := NewControlplane(storage.NewFake(), nil)
@@ -30,20 +40,13 @@ func TestMetricsReportWhatMatters(t *testing.T) {
 	body := recorder.Body.String()
 
 	for _, want := range []string{
-		// Outcomes, summed across converges.
 		`konfig_converge_resources_total{outcome="changed"} 2`,
 		`konfig_converge_resources_total{outcome="unchanged"} 13`,
 		`konfig_converge_resources_total{outcome="failed"} 1`,
 		`konfig_converge_resources_total{outcome="skipped"} 1`,
-		// A converge that failed as a whole is counted apart from the resources
-		// inside it: one failed resource of nine is not a failed fleet.
 		`konfig_converges_total{result="completed"} 1`,
 		`konfig_converges_total{result="failed"} 1`,
-		// A task the sweep gave up on has no result to be counted from, so it
-		// needs its own counter or it is invisible.
 		"konfig_task_timeouts_total 2",
-		// The bus: a fleet that looks quiet because the connection keeps dropping
-		// is otherwise indistinguishable from a fleet with nothing to say.
 		"konfig_nats_connected 0",
 		"konfig_nats_reconnects_total 0",
 		"konfig_build_info{version=",
@@ -54,9 +57,6 @@ func TestMetricsReportWhatMatters(t *testing.T) {
 		}
 	}
 
-	// The histogram is cumulative and its buckets are ordered, which is what
-	// makes it a histogram rather than a set of counters that happen to share a
-	// name. 0.4s falls in every bucket from 0.5 up; 3s from 5 up.
 	for _, want := range []string{
 		`konfig_converge_duration_seconds_bucket{le="0.1"} 0`,
 		`konfig_converge_duration_seconds_bucket{le="0.5"} 1`,
@@ -73,6 +73,8 @@ func TestMetricsReportWhatMatters(t *testing.T) {
 // The endpoint is public, so it must never carry per-organisation data: an
 // agent id, a repo url or an organisation label here is readable by anyone who
 // can reach the port.
+//
+// Counted, though: the number of agents is not tenant data.
 func TestMetricsCarryNoTenantData(t *testing.T) {
 
 	cp := NewControlplane(storage.NewFake(), nil)
@@ -88,7 +90,6 @@ func TestMetricsCarryNoTenantData(t *testing.T) {
 	if strings.Contains(recorder.Body.String(), "secret-hostname-01") {
 		t.Error("an agent id reached the public metrics endpoint")
 	}
-	// Counted, though: the number of agents is not tenant data.
 	if !strings.Contains(recorder.Body.String(), `konfig_agents{status="online"} 1`) {
 		t.Errorf("the agent was not counted:\n%s", recorder.Body.String())
 	}

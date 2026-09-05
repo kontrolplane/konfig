@@ -321,12 +321,13 @@ func (m *Fake) GetJob(id string) (*types.Job, error) {
 
 // ListJobs returns the newest jobs first, at most MaxJobs of them (the same
 // bound postgres applies).
+//
+// The same filtering the SQL does, in the same order, so the parity test
+// can run one fixture through both and compare.
 func (m *Fake) ListJobs(args ListJobsParams) ([]*types.Job, int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	// The same filtering the SQL does, in the same order, so the parity test can
-	// run one fixture through both and compare.
 	failedJobs := map[string]bool{}
 	if args.FailedOnly {
 		for _, task := range m.tasks {

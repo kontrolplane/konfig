@@ -11,6 +11,11 @@ import (
 // A query answers a question rather than taking an action, and its answer has to
 // be **data**: all six fleet functions were actions, so "how full is /var across
 // the fleet" meant `command 'df -h'` and a thousand lines to eyeball.
+//
+// The flat text stays readable on its own, for anything still reading
+// prose, and its columns are ordered so two agents' output lines up - which
+// is what makes grouping by the whole line meaningful. And it marshals,
+// since the whole point is that it rides the task's structured field.
 func TestQueryReturnsStructuredRows(t *testing.T) {
 
 	text, result, err := runQuery(map[string]interface{}{"query": "disk", "path": "/"})
@@ -30,9 +35,6 @@ func TestQueryReturnsStructuredRows(t *testing.T) {
 		t.Errorf("used_percent = %q, want a percentage", row["used_percent"])
 	}
 
-	// The flat text stays readable on its own, for anything still reading prose,
-	// and its columns are ordered so two agents' output lines up - which is what
-	// makes grouping by the whole line meaningful.
 	if !strings.Contains(text, "mount_point=/") {
 		t.Errorf("text = %q, want key=value pairs", text)
 	}
@@ -40,21 +42,20 @@ func TestQueryReturnsStructuredRows(t *testing.T) {
 		t.Errorf("columns are not in a stable order: %q", text)
 	}
 
-	// And it marshals, since the whole point is that it rides the task's
-	// structured field.
 	if _, err := json.Marshal(result); err != nil {
 		t.Fatal(err)
 	}
 }
 
+// TestQueryRefusesWhatItCannotAnswer checks an unknown kind names what is
+// available rather than failing blankly: this is the error an operator hits
+// while learning the verb.
 func TestQueryRefusesWhatItCannotAnswer(t *testing.T) {
 
 	if _, _, err := runQuery(map[string]interface{}{}); err == nil {
 		t.Error("a query with no kind was accepted")
 	}
 
-	// An unknown kind names what is available rather than failing blankly: this
-	// is the error an operator hits while learning the verb.
 	_, _, err := runQuery(map[string]interface{}{"query": "cpu"})
 	if err == nil {
 		t.Fatal("an unknown query kind was accepted")
@@ -67,10 +68,11 @@ func TestQueryRefusesWhatItCannotAnswer(t *testing.T) {
 // The /proc-backed queries are unavailable on macOS, where a development agent
 // runs. They must say so rather than reporting a zero an operator would read as
 // a real measurement.
+//
+// On Linux they are expected to work, which is the case that matters.
 func TestQueriesExplainAnUnreadableHost(t *testing.T) {
 
 	if runtime.GOOS == "linux" {
-		// On Linux they are expected to work, which is the case that matters.
 		for _, kind := range []string{"memory", "load", "uptime"} {
 			if _, result, err := runQuery(map[string]interface{}{"query": kind}); err != nil {
 				t.Errorf("%s failed on linux: %v", kind, err)

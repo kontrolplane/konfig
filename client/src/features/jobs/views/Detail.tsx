@@ -38,6 +38,12 @@ function statusVariant(status: JobAgentResult['status']) {
   }
 }
 
+// View is one job's per-agent results.
+//
+// A converge that failed sends its report and the one-line count separately, so
+// reading the error first would replace this host's whole report with the line
+// counting it - on the one page whose job is to say which of a hundred hosts
+// broke, and on what.
 export function View() {
   const { jobId } = useParams({ strict: false })
   const { data: job, isPending, isError } = useQuery(jobQuery(jobId ?? ''))
@@ -106,11 +112,6 @@ export function View() {
           ) : (
             <div className="space-y-3">
               {(job.agents ?? []).map((agent) => {
-                // A converge that failed sends its report and the one-line count
-                // separately, so reading the error first would replace this
-                // host's whole report with the line counting it - on the one
-                // page whose job is to say which of a hundred hosts broke, and
-                // on what.
                 const { body, headline } = convergeOutcome(agent.result ?? '', agent.error ?? '')
                 return (
                   <DetailCard key={agent.task_id}>

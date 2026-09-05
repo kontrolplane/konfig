@@ -131,12 +131,17 @@ func readReport(t *testing.T, cp *Controlplane, org uuid.UUID, query string) typ
 }
 
 // The whole path, in the order it happens on a real fleet.
+//
+// Before any inventory: enabled, no coverage, and it says so rather than
+// looking like a clean fleet. The agent runs `query packages`, and its
+// result becomes the inventory. The hosts are the answer, not a count: a
+// row an operator cannot act on is a row that should not be there. The
+// question an operator actually arrives with is a CVE number, which is
+// rarely the advisory's own id.
 func TestAQueryResultBecomesAnExposureAnswer(t *testing.T) {
 
 	cp, org, server := inventoryFixture(t, oneAdvisory(t))
 
-	// Before any inventory: enabled, no coverage, and it says so rather than
-	// looking like a clean fleet.
 	empty := readReport(t, cp, org, "")
 	if !empty.Enabled {
 		t.Fatal("lookup is off with the switch set")
@@ -151,7 +156,6 @@ func TestAQueryResultBecomesAnExposureAnswer(t *testing.T) {
 		t.Errorf("advisories with no inventory: %+v", empty.Vulnerabilities)
 	}
 
-	// The agent runs `query packages`, and its result becomes the inventory.
 	cp.recordInventory(&types.Task{
 		AgentId: "web-01", TaskType: "query",
 		Report: packagesReport(debianRow("openssl", "3.0.11-1"), debianRow("curl", "7.88.1-10")),
@@ -181,8 +185,6 @@ func TestAQueryResultBecomesAnExposureAnswer(t *testing.T) {
 	if advisory.Id != "DSA-5555-1" || advisory.Package != "openssl" || advisory.Version != "3.0.11-1" {
 		t.Errorf("the row does not say what matched: %+v", advisory)
 	}
-	// The hosts are the answer, not a count: a row an operator cannot act on is a
-	// row that should not be there.
 	if len(advisory.Agents) != 1 || advisory.Agents[0] != "web-01" {
 		t.Errorf("affected hosts = %v, want web-01", advisory.Agents)
 	}
@@ -190,8 +192,6 @@ func TestAQueryResultBecomesAnExposureAnswer(t *testing.T) {
 		t.Errorf("the advisory carries no detail: %+v", advisory)
 	}
 
-	// The question an operator actually arrives with is a CVE number, which is
-	// rarely the advisory's own id.
 	byCVE := readReport(t, cp, org, "?id=CVE-2024-1234")
 	if len(byCVE.Vulnerabilities) != 1 {
 		t.Errorf("a search by CVE alias found %d rows, want 1", len(byCVE.Vulnerabilities))
@@ -210,6 +210,11 @@ func TestAQueryResultBecomesAnExposureAnswer(t *testing.T) {
 // let an empty or unreadable report replace a real one - a host with two
 // thousand packages turning into a host with nothing to patch is the quiet
 // version of this feature being wrong.
+//
+// A converge report, which is a StateReport rather than a query at all. A
+// packages query that came back with nothing, which the agent refuses to
+// send: an empty list here is a truncated report, not a host with no
+// software.
 func TestOnlyAPackagesQueryBecomesAnInventory(t *testing.T) {
 
 	cp, org, _ := inventoryFixture(t, oneAdvisory(t))
@@ -220,17 +225,10 @@ func TestOnlyAPackagesQueryBecomesAnInventory(t *testing.T) {
 	}, org)
 
 	notInventories := []*types.Task{
-		// A different query kind.
 		{AgentId: "web-01", TaskType: "query", Report: json.RawMessage(`{"query":"disk","rows":[{"mount_point":"/"}]}`)},
-		// A converge report, which is a StateReport rather than a query at all.
 		{AgentId: "web-01", TaskType: "state", Report: json.RawMessage(`{"results":[],"changed":0}`)},
-		// A packages query that came back with nothing, which the agent refuses to
-		// send: an empty list here is a truncated report, not a host with no
-		// software.
 		{AgentId: "web-01", TaskType: "query", Report: packagesReport()},
-		// An unreadable report.
 		{AgentId: "web-01", TaskType: "query", Report: json.RawMessage(`{not json`)},
-		// No report at all.
 		{AgentId: "web-01", TaskType: "query"},
 	}
 
@@ -306,6 +304,10 @@ func TestWithLookupOffTheReportSaysSoRatherThanNothing(t *testing.T) {
 // switch: the patch page, the per-host packages tab and `konfig inventory` are
 // one feature asked from three places, and a deployment that never opted in
 // should not find two of the three answering anyway.
+//
+// On, which is what the fixture sets: the read answers. Off: not found, and
+// it names the switch. A bare 404 on a route the documentation describes is
+// indistinguishable from a broken deployment.
 func TestWithLookupOffTheInventoryReadIsNotThere(t *testing.T) {
 
 	read := func(cp *Controlplane, org uuid.UUID) *httptest.ResponseRecorder {
@@ -317,14 +319,11 @@ func TestWithLookupOffTheInventoryReadIsNotThere(t *testing.T) {
 		return recorder
 	}
 
-	// On, which is what the fixture sets: the read answers.
 	cp, org, _ := inventoryFixture(t, oneAdvisory(t))
 	if recorder := read(cp, org); recorder.Code != http.StatusOK {
 		t.Fatalf("with the feature on, the inventory read = %d: %s", recorder.Code, recorder.Body.String())
 	}
 
-	// Off: not found, and it names the switch. A bare 404 on a route the
-	// documentation describes is indistinguishable from a broken deployment.
 	t.Setenv("KONFIG_ADVISORIES_ENABLED", "")
 	cp.advisories = advisories.New()
 

@@ -36,6 +36,9 @@ func TestAnUnknownAgentReportsNoBaselineRatherThanAnEmptyOne(t *testing.T) {
 // against this, so a baseline that answered for the wrong agent would send one
 // host the delta between it and another - resources it never had, and none of
 // the ones it did.
+//
+// And a second dispatch replaces the baseline rather than accumulating, or
+// a resource the config stopped declaring would stay in the diff forever.
 func TestTheBaselineIsPerAgent(t *testing.T) {
 
 	tracker := newDispatchTracker()
@@ -52,8 +55,6 @@ func TestTheBaselineIsPerAgent(t *testing.T) {
 		t.Errorf("db-01's baseline is %+v", db.Packages)
 	}
 
-	// And a second dispatch replaces the baseline rather than accumulating, or a
-	// resource the config stopped declaring would stay in the diff forever.
 	tracker.set("web-01", types.DesiredState{Packages: []types.Package{{Name: "caddy", Ensure: "present"}}})
 	if web, _ := tracker.get("web-01"); len(web.Packages) != 1 || web.Packages[0].Name != "caddy" {
 		t.Errorf("the new dispatch did not replace the baseline: %+v", web.Packages)
@@ -64,6 +65,9 @@ func TestTheBaselineIsPerAgent(t *testing.T) {
 // the same id is sent everything rather than the delta against what it held
 // before it left - which, on a rebuilt machine, is the delta against a state
 // that is no longer on disk.
+//
+// Forgetting an agent that was never tracked is a no-op, not a panic: an
+// agent can be deregistered before it ever converged.
 func TestForgettingAnAgentSendsItEverythingNextTime(t *testing.T) {
 
 	tracker := newDispatchTracker()
@@ -74,8 +78,6 @@ func TestForgettingAnAgentSendsItEverythingNextTime(t *testing.T) {
 	if _, known := tracker.get("web-01"); known {
 		t.Error("a deregistered agent kept its baseline, so its next converge would be a partial one")
 	}
-	// Forgetting an agent that was never tracked is a no-op, not a panic: an
-	// agent can be deregistered before it ever converged.
 	tracker.forget("never-seen")
 }
 
@@ -98,6 +100,9 @@ func TestTheTrackerRunsWithoutADatabase(t *testing.T) {
 // design: the baseline is read and written from every agent's dispatch at once,
 // and the drift sweep reads it while they do. Under -race this is what proves
 // the lock covers every path rather than most of them.
+//
+// Every worker also reads a neighbour's baseline, the way the drift sweep
+// reads across agents while their dispatches are writing.
 func TestConcurrentDispatchesAreRaceFree(t *testing.T) {
 
 	tracker := newDispatchTracker()
@@ -113,8 +118,6 @@ func TestConcurrentDispatchesAreRaceFree(t *testing.T) {
 					Packages: []types.Package{{Name: fmt.Sprintf("pkg-%d", round)}},
 				})
 				tracker.get(agentId)
-				// Every worker also reads a neighbour's baseline, the way the drift
-				// sweep reads across agents while their dispatches are writing.
 				tracker.get(fmt.Sprintf("agent-%d", (worker+1)%8))
 				if round%10 == 0 {
 					tracker.forget(agentId)

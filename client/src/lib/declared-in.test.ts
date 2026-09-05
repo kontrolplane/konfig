@@ -9,7 +9,6 @@ describe('permalink', () => {
     expect(permalink('https://github.com/acme/config.git', 'a1b2c3d', 'profiles/web.hcl')).toBe(
       'https://github.com/acme/config/blob/a1b2c3d/profiles/web.hcl',
     )
-    // A .git suffix is part of a clone url and not part of a browse url.
     expect(permalink('https://gitlab.com/acme/config', 'sha', 'modules/nginx.hcl')).toBe(
       'https://gitlab.com/acme/config/blob/sha/modules/nginx.hcl',
     )
@@ -21,12 +20,12 @@ describe('permalink', () => {
     )
   })
 
+  // The cases with no link are a forge whose browse url shape is unknown, a local
+  // path as the e2e and a development stack use, and nothing synced yet, where no
+  // sha means no commit to pin to.
   it('gives no link rather than a wrong one', () => {
-    // A forge whose browse url shape is unknown.
     expect(permalink('https://git.internal/acme/config', 'sha', 'x.hcl')).toBeUndefined()
-    // A local path, which is what the e2e and a development stack use.
     expect(permalink('/srv/config', 'sha', 'x.hcl')).toBeUndefined()
-    // Nothing synced yet: no sha means no commit to pin to.
     expect(permalink('https://github.com/acme/config', '', 'x.hcl')).toBeUndefined()
     expect(permalink('https://github.com/acme/config', 'sha', '')).toBeUndefined()
   })

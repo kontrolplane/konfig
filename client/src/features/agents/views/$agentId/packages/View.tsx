@@ -30,6 +30,10 @@ import {
 
 const COLUMNS = 3
 
+// Below every hook, not beside the others: an early return above a useMemo is a
+// conditional hook. The tab is hidden when the feature is off, so this is for
+// the bookmark and the typed URL - /agents/{id}/inventory 404s without it, and
+// "not found" is a truer answer than an empty package list.
 export function View() {
   const agentId = useAgentId()
   const { data, isLoading, isError } = useQuery(agentInventoryQuery(agentId))
@@ -46,10 +50,6 @@ export function View() {
       )
     : packages
 
-  // Below every hook, not beside the others: an early return above a useMemo is
-  // a conditional hook. The tab is hidden when the feature is off, so this is for
-  // the bookmark and the typed URL - /agents/{id}/inventory 404s without it, and
-  // "not found" is a truer answer than an empty package list.
   if (!patch.resolved) return null
   if (!patch.enabled) return <NotFound />
 

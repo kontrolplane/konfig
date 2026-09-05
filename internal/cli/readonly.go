@@ -44,6 +44,8 @@ type listing struct {
 	filters func(fs *flag.FlagSet) func() (url.Values, error)
 }
 
+// run executes one read-only listing. A command taking a subject, as `tasks
+// <agent>` does, puts it in the path.
 func (l listing) run(name string, args []string) error {
 
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
@@ -55,7 +57,6 @@ func (l listing) run(name string, args []string) error {
 	fs.Parse(args)
 
 	path := l.path
-	// A command taking a subject (tasks <agent>) puts it in the path.
 	if strings.Contains(path, "%s") {
 		if fs.NArg() < 1 {
 			return usageErrorf("usage: konfig %s <agent>", name)
@@ -126,6 +127,9 @@ func cmdValues(args []string) error {
 	}.run("values", args)
 }
 
+// cmdModules lists an organisation's modules. A required parameter reads
+// differently from one with a default, which is the difference an author
+// needs.
 func cmdModules(args []string) error {
 	return listing{
 		path:    "/modules",
@@ -138,8 +142,6 @@ func cmdModules(args []string) error {
 			for _, module := range modules {
 				parameters := make([]string, 0, len(module.Parameters))
 				for _, parameter := range module.Parameters {
-					// A required parameter reads differently from one with a
-					// default, which is the difference an author needs.
 					if parameter.Required() {
 						parameters = append(parameters, parameter.Name+" (required)")
 						continue
@@ -155,13 +157,16 @@ func cmdModules(args []string) error {
 
 // cmdTasks is an agent's task history: what konfig has run on this host and how
 // it went, which the walkthrough previously reached for curl to answer.
+//
+// Paged: the newest page of an append-only history, with the total behind
+// it (see storage.MaxTasksByAgent). The error when there is one, otherwise
+// the first line of the result: a converge report is many lines and a task
+// list is a list, so the rest belongs to `konfig jobs` and the console.
 func cmdTasks(args []string) error {
 	return listing{
 		path:    "/agents/%s/tasks",
 		headers: "CREATED\tTYPE\tSTATUS\tID\tDETAIL",
 		rows: func(data []byte, writer *tabwriter.Writer) error {
-			// Paged: the newest page of an append-only history, with the total
-			// behind it (see storage.MaxTasksByAgent).
 			var listing struct {
 				Items []types.Task `json:"items"`
 				Total int          `json:"total"`
@@ -171,9 +176,6 @@ func cmdTasks(args []string) error {
 			}
 			tasks := listing.Items
 			for _, task := range tasks {
-				// The error when there is one, otherwise the first line of the
-				// result: a converge report is many lines and a task list is a
-				// list, so the rest belongs to `konfig jobs` and the console.
 				detail := task.Error
 				if detail == "" {
 					detail = firstLine(task.Result)
@@ -208,6 +210,8 @@ func cmdAgentProfiles(args []string) error {
 // cmdAgentToken prints the organisation's enrolment token, which an agent needs
 // to join. Read-only here on purpose: regenerating it detaches the fleet, so it
 // stays a deliberate act in the console.
+//
+// The bare token, so it pipes into an AGENT_TOKEN= without editing.
 func cmdAgentToken(args []string) error {
 
 	fs := flag.NewFlagSet("agent-token", flag.ExitOnError)
@@ -229,7 +233,6 @@ func cmdAgentToken(args []string) error {
 	if err := json.Unmarshal(data, &body); err != nil {
 		return err
 	}
-	// The bare token, so it pipes into an AGENT_TOKEN= without editing.
 	fmt.Println(body.AgentToken)
 	return nil
 }
@@ -278,6 +281,11 @@ func cmdAgent(args []string) error {
 // runs in prepareJob, not a reimplementation of it - over the agents /agents
 // returns, which is already scoped to the caller's organisation. So a preview
 // cannot disagree with the dispatch it precedes.
+//
+// The two numbers that decide whether to go ahead: how many match, and how
+// many of those would actually receive the work now. Naming an id that
+// matched nothing is the likeliest mistake here, and a silent omission
+// would read as "that host does not qualify".
 func (o *opts) printTargets(facts factList, agentIds factList) error {
 
 	selector, err := parseFacts(facts)
@@ -332,11 +340,7 @@ func (o *opts) printTargets(facts factList, agentIds factList) error {
 		return err
 	}
 
-	// The two numbers that decide whether to go ahead: how many match, and how
-	// many of those would actually receive the work now.
 	fmt.Printf("\n%d agent(s) matched, %d online\n", len(matched), online)
-	// Naming an id that matched nothing is the likeliest mistake here, and a
-	// silent omission would read as "that host does not qualify".
 	for _, id := range sortedStrings(agentIds) {
 		found := false
 		for _, agent := range matched {
@@ -416,6 +420,9 @@ func cmdEnrolments(args []string) error {
 	}
 }
 
+// enrolmentsList shows which agents have enrolled and which are waiting. It
+// prints a key fingerprint rather than the key: enough to compare two hosts by
+// eye, without a column nobody can read.
 func enrolmentsList(action string, args []string) error {
 
 	fs := flag.NewFlagSet("enrolments "+action, flag.ExitOnError)
@@ -459,8 +466,6 @@ AGENT_ACCEPTANCE=manual; otherwise enrolment is automatic.`},
 	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(writer, "AGENT\tSTATUS\tENROLLED\tKEY")
 	for _, identity := range identities {
-		// A key fingerprint rather than the key: enough to compare two hosts by
-		// eye, without a column nobody can read.
 		key := identity.PublicKey
 		if len(key) > 16 {
 			key = key[:16] + "…"
@@ -477,6 +482,9 @@ AGENT_ACCEPTANCE=manual; otherwise enrolment is automatic.`},
 	return nil
 }
 
+// enrolmentsWrite approves or revokes an agent identity. The credential is
+// returned once and never again - only its hash is stored - so an operator who
+// needs to hand it to a host has this one chance.
 func enrolmentsWrite(method string, args []string, verb string) error {
 
 	fs := flag.NewFlagSet("enrolments", flag.ExitOnError)
@@ -497,8 +505,6 @@ func enrolmentsWrite(method string, args []string, verb string) error {
 		return nil
 	}
 
-	// The credential is returned once and never again: only its hash is stored,
-	// so an operator who needs to hand it to a host has this one chance.
 	var reply struct {
 		Credential string `json:"credential"`
 	}
@@ -519,6 +525,13 @@ func enrolmentsWrite(method string, args []string, verb string) error {
 // (a range it can compare), and "what happened in the last day" is the question
 // an operator actually types, so the conversion happens here rather than asking
 // them to produce a timestamp in a shell.
+//
+// Paged, like every other history here: the envelope carries the total so a
+// page cannot read as the whole log. The key is "entries" rather than the
+// "items" the other paged routes use - this is what /audit sends, and
+// reading it as "items" would print an empty table for a log that is not
+// empty. Flushed before the note so the note lands under the table rather
+// than above it; run() flushes again and that is harmless.
 func cmdAudit(args []string) error {
 	return listing{
 		path:    "/audit",
@@ -562,11 +575,6 @@ a user. reading the log requires a manager role.`},
 			}
 		},
 		rows: func(data []byte, writer *tabwriter.Writer) error {
-			// Paged, like every other history here: the envelope carries the
-			// total so a page cannot read as the whole log. The key is
-			// "entries" rather than the "items" the other paged routes use -
-			// this is what /audit sends, and reading it as "items" would print
-			// an empty table for a log that is not empty.
 			var page struct {
 				Items []types.AuditEntry `json:"entries"`
 				Total int                `json:"total"`
@@ -579,8 +587,6 @@ a user. reading the log requires a manager role.`},
 					entry.CreatedAt.Format(time.RFC3339), auditActor(entry),
 					entry.Action, entry.Target, entry.Outcome)
 			}
-			// Flushed before the note so the note lands under the table
-			// rather than above it; run() flushes again and that is harmless.
 			if page.Total > len(page.Items) {
 				if err := writer.Flush(); err != nil {
 					return err

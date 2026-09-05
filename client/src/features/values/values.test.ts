@@ -21,14 +21,15 @@ const agent = (name: string, facts: Record<string, string>): Agent => ({
 })
 
 describe('valueKind', () => {
+  // Mirrors isSecretMarker in cmd/controlplane/main.go: the console must not
+  // render a sealed box as though it were the value.
+  //
+  // Not a marker unless it is closed: half a marker is data.
   it('names what the controlplane will resolve at dispatch', () => {
-    // Mirrors isSecretMarker in cmd/controlplane/main.go: the console must not
-    // render a sealed box as though it were the value.
     expect(valueKind('ENC[abc]')).toBe('sealed')
     expect(valueKind('env://APP_TOKEN')).toBe('env')
     expect(valueKind('file:///run/secrets/token')).toBe('file')
     expect(valueKind('plain')).toBe('literal')
-    // Not a marker unless it is closed: half a marker is data.
     expect(valueKind('ENC[abc')).toBe('literal')
     expect(isMarker('plain')).toBe(false)
     expect(isMarker('ENC[abc]')).toBe(true)
@@ -52,27 +53,28 @@ describe('clashesFor', () => {
     selector: { requirements: [{ fact: 'role', operator: 'equals', value: 'db' }] },
   })
 
+  // Both other sets declare the key, and both beat the fleet-wide one, each on
+  // its own host.
+  //
+  // Order is not incidental: the console names list[0] as the set that
+  // overrides this one, so the strongest override has to sort first.
   it('reports which set wins on the agents both actually match', () => {
     const clashes = clashesFor(fleetWide, [fleetWide, web, dbOnly], fleet)
     const list = clashes.get('log_level')
 
     expect(list).toBeDefined()
-    // Both other sets declare the key, and both beat the fleet-wide one, each on
-    // its own host.
     expect(list!.every((clash) => clash.wins)).toBe(true)
     expect(list!.flatMap((clash) => clash.agents.map((a) => a.name)).sort()).toEqual([
       'db-01',
       'web-01',
     ])
 
-    // Order is not incidental: the console names list[0] as the set that
-    // overrides this one, so the strongest override has to sort first.
     expect(list![0].other.name).toBe('db')
   })
 
+  // web and db share the key but never share a host: neither overrides the
+  // other anywhere, which is the case the console words differently.
   it('does not call an overlap an override when no agent sees both', () => {
-    // web and db share the key but never share a host: neither overrides the
-    // other anywhere, which is the case the console words differently.
     const clashes = clashesFor(web, [web, dbOnly], fleet)
     const list = clashes.get('log_level')!
 
@@ -90,6 +92,8 @@ describe('clashesFor', () => {
 })
 
 describe('overriddenKeys', () => {
+  // `a` is overridden on web-01; `b` is only overridden on a host this set
+  // never reaches, so it is not dead config.
   it('lists only the keys another set actually beats on a shared agent', () => {
     const fleet = [agent('web-01', { role: 'web' })]
     const base = value({ name: 'base', data: { a: '1', b: '2' }, priority: 0 })
@@ -101,8 +105,6 @@ describe('overriddenKeys', () => {
       selector: { requirements: [{ fact: 'role', operator: 'equals', value: 'db' }] },
     })
 
-    // `a` is overridden on web-01; `b` is only overridden on a host this set
-    // never reaches, so it is not dead config.
     expect(overriddenKeys(base, [base, higher, elsewhere], fleet)).toEqual(['a'])
   })
 })

@@ -13,6 +13,9 @@ import (
 // has none, encrypting the private key at rest with the master key. It is a
 // no-op when the key already exists, so it is safe to call before any sealing
 // or opening. Returns the organisation's public key.
+//
+// ON CONFLICT DO NOTHING handles a race where two requests create the key
+// at once; the loser reads the winner's key below.
 func EnsureOrgKeypair(db *sql.DB, organisationId uuid.UUID, masterKey []byte) ([]byte, error) {
 
 	if len(masterKey) == 0 {
@@ -34,8 +37,6 @@ func EnsureOrgKeypair(db *sql.DB, organisationId uuid.UUID, masterKey []byte) ([
 		return nil, err
 	}
 
-	// ON CONFLICT DO NOTHING handles a race where two requests create the key at
-	// once; the loser reads the winner's key below.
 	_, err = db.Exec(
 		`INSERT INTO org_keys (organisation_id, public_key, encrypted_private_key) VALUES ($1, $2, $3) ON CONFLICT (organisation_id) DO NOTHING;`,
 		organisationId, public, encrypted,

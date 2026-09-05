@@ -16,10 +16,13 @@ import (
 // The setup callback used to be a bare GET acting on the caller's organisation:
 // no nonce, no role check. A link was enough to rebind somebody else's
 // installation, or clear it, which silently stops a private repo syncing.
+//
+// authDB nil keeps the manager gate open (memory mode), so what is under
+// test here is the nonce on its own. However it ends, the nonce is spent:
+// the cookie is cleared so it cannot be replayed against a second
+// installation id.
 func TestGithubAppSetupRequiresItsOwnState(t *testing.T) {
 
-	// authDB nil keeps the manager gate open (memory mode), so what is under test
-	// here is the nonce on its own.
 	sy, _ := testSyncer(nil)
 
 	cases := []struct {
@@ -49,8 +52,6 @@ func TestGithubAppSetupRequiresItsOwnState(t *testing.T) {
 			if rejected == testCase.accepts {
 				t.Errorf("redirect = %q, want the request %s", location, map[bool]string{true: "accepted", false: "rejected"}[testCase.accepts])
 			}
-			// However it ends, the nonce is spent: the cookie is cleared so it
-			// cannot be replayed against a second installation id.
 			cleared := false
 			for _, cookie := range recorder.Result().Cookies() {
 				if cookie.Name == installStateCookie && cookie.MaxAge < 0 {

@@ -10,12 +10,15 @@ import (
 // TestUseraddArgs covers the primary-group handling: an explicit gid wins, and
 // when a group with the user's name already exists it becomes -g <name> so
 // useradd does not fail recreating it.
+//
+// the value after -g, or "" for no -g The user name is always the final
+// argument.
 func TestUseraddArgs(t *testing.T) {
 	cases := []struct {
 		name            string
 		account         types.UserAccount
 		sameNameGroup   bool
-		wantGroupOption string // the value after -g, or "" for no -g
+		wantGroupOption string
 	}{
 		{
 			name:            "explicit gid wins",
@@ -45,7 +48,6 @@ func TestUseraddArgs(t *testing.T) {
 			if got != tc.wantGroupOption {
 				t.Errorf("primary group option = %q, want %q (args: %v)", got, tc.wantGroupOption, args)
 			}
-			// The user name is always the final argument.
 			if args[len(args)-1] != tc.account.Name {
 				t.Errorf("last arg = %q, want the user name %q", args[len(args)-1], tc.account.Name)
 			}

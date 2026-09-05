@@ -156,6 +156,9 @@ func TestCheckManifestBoundsSize(t *testing.T) {
 
 // The depth scan skips strings and comments, so the constructs a real manifest is
 // full of - interpolations, commented-out blocks - must not read as structure.
+//
+// value + data is two levels; the interpolations inside the string are
+// skipped entirely rather than counted and cancelled out.
 func TestMaxBlockDepthIgnoresStringsAndComments(t *testing.T) {
 
 	cases := map[string]struct {
@@ -169,8 +172,6 @@ func TestMaxBlockDepthIgnoresStringsAndComments(t *testing.T) {
     }
   }
 }`, 3},
-		// value + data is two levels; the interpolations inside the string are
-		// skipped entirely rather than counted and cancelled out.
 		"interpolation is balanced": {`value "v" {
   data = {
     host = "${hostname}-${value.env}"

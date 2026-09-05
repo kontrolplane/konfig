@@ -26,6 +26,10 @@ func TestApplyCommandRuns(t *testing.T) {
 	}
 }
 
+// TestApplyCommandCreatesGuard points creates at an existing path, so the
+// desired state already holds: an unchanged no-op rather than a skip, since
+// skip is reserved for a failed requisite. The classifiers key on the
+// "unchanged" prefix, so it is asserted exactly.
 func TestApplyCommandCreatesGuard(t *testing.T) {
 
 	existing := filepath.Join(t.TempDir(), "done")
@@ -33,9 +37,6 @@ func TestApplyCommandCreatesGuard(t *testing.T) {
 		t.Fatalf("fixture failed: %v", err)
 	}
 
-	// creates points at an existing path, so the desired state already holds:
-	// an unchanged no-op, not a skip (skip is reserved for a failed requisite).
-	// The classifiers key on this "unchanged" prefix, so assert it exactly.
 	command := types.Command{Name: "guarded", Run: "exit 1", Creates: existing}
 
 	changed, message, err := applyCommandResource(command, false)
@@ -50,9 +51,10 @@ func TestApplyCommandCreatesGuard(t *testing.T) {
 	}
 }
 
+// TestApplyCommandGuards checks a satisfied guard is an unchanged no-op,
+// whether because unless succeeded or because onlyif failed.
 func TestApplyCommandGuards(t *testing.T) {
 
-	// A satisfied guard is an unchanged no-op: unless succeeds, or onlyif fails.
 	unlessHolds := types.Command{Name: "u", Run: "exit 1", Unless: "true"}
 	if changed, message, err := applyCommandResource(unlessHolds, false); err != nil || changed || !strings.HasPrefix(message, "unchanged") {
 		t.Errorf("unless: changed=%v message=%q err=%v, want false \"unchanged...\" nil", changed, message, err)

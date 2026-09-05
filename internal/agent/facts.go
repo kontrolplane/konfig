@@ -81,13 +81,18 @@ func factsTTL() time.Duration {
 // collectFacts gathers the facts this agent reports: operator-defined custom
 // facts (from the AGENT_FACTS env, a facts file, and executables in facts.d)
 // overlaid with the probed built-ins, which always win so they cannot be spoofed.
+//
+// Operator-supplied, lowest precedence and never cached, in increasing
+// order of specificity: the file is the host's, the directory is generated,
+// the environment is the unit's. The patch posture, on its own cache and
+// refreshed off this goroutine: these probes fork a package manager, and a
+// heartbeat that waited for one on a host with a locked dpkg database would
+// take longer than the controlplane's own offline threshold. See
+// patchFactsCache.
 func collectFacts() map[string]string {
 
 	facts := map[string]string{}
 
-	// Operator-supplied, lowest precedence and never cached, in increasing order
-	// of specificity: the file is the host's, the directory is generated, the
-	// environment is the unit's.
 	for key, value := range parseFacts(readFactsFile()) {
 		facts[key] = value
 	}
@@ -102,10 +107,6 @@ func collectFacts() map[string]string {
 		facts[key] = value
 	}
 
-	// The patch posture, on its own cache and refreshed off this goroutine: these
-	// probes fork a package manager, and a heartbeat that waited for one on a host
-	// with a locked dpkg database would take longer than the controlplane's own
-	// offline threshold. See patchFactsCache.
 	for key, value := range patchFacts.get() {
 		facts[key] = value
 	}
@@ -140,6 +141,22 @@ func (c *factsCache) invalidate() {
 // returns empty rather than an error when it cannot read the host: a missing fact
 // is a selector that does not match, which is recoverable, while a fact reported
 // as a wrong value is a selector that matches the wrong hosts.
+// The hostname fact is the fully qualified name, which is what a certificate, a
+// monitoring label and most inventories key on, and what `hostname` is not on
+// any host whose short name is set the usual way. Addresses are reported twice:
+// `ip` is the one the host would route from and stays the fact a document
+// interpolates, while `ips` is the full set, because a host with a management
+// interface, a service interface and a tunnel has three and "which hosts are on
+// the storage network" was unanswerable with only the first.
+//
+// Distro identity lets config target agents by Linux flavour. Virtualization
+// says what the host runs on, for the common case of a state that applies only
+// on metal or only in a container - installing a hypervisor guest agent,
+// skipping a sysctl a container cannot set - which previously needed a
+// `command` guard per resource. The detected package manager and init system
+// let config branch on how this host installs packages and manages services,
+// apt against apk and systemd against SysV, which are the natural axes for
+// cross-distro state.
 func probeFacts() map[string]string {
 
 	facts := map[string]string{}
@@ -150,9 +167,6 @@ func probeFacts() map[string]string {
 	facts["arch"] = runtime.GOARCH
 	facts["cpus"] = strconv.Itoa(runtime.NumCPU())
 
-	// The fully qualified name, which is what a certificate, a monitoring label
-	// and most inventories key on - and which `hostname` is not, on any host whose
-	// short name is set the usual way.
 	if fqdn := hostFQDN(hostname); fqdn != "" {
 		facts["fqdn"] = fqdn
 	}
@@ -161,11 +175,6 @@ func probeFacts() map[string]string {
 		facts["memory"] = memory
 	}
 
-	// Both the primary address and every address. `ip` is the one the host would
-	// route from and stays the fact a document interpolates; `ips` is the full set,
-	// because a host with a management interface, a service interface and a tunnel
-	// has three, and "which hosts are on the storage network" was unanswerable with
-	// only the first of them.
 	if ip := primaryIP(); ip != "" {
 		facts["ip"] = ip
 	}
@@ -173,8 +182,6 @@ func probeFacts() map[string]string {
 		facts["ips"] = addresses
 	}
 
-	// Distro identity, so config can target agents by their Linux flavour
-	// (`selector { fact = "distro" operator = "equals" value = "debian" }`).
 	if id, version := osRelease(); id != "" {
 		facts["distro"] = id
 		if version != "" {
@@ -185,17 +192,10 @@ func probeFacts() map[string]string {
 		facts["kernel"] = release
 	}
 
-	// What this host runs on. The common use is a state that applies only on metal
-	// or only in a container - installing a hypervisor guest agent, skipping a
-	// sysctl a container cannot set - which previously needed a `command` guard per
-	// resource.
 	if virtualization := virtualizationType(); virtualization != "" {
 		facts["virtual"] = virtualization
 	}
 
-	// The detected package manager and init system, so config can branch on how
-	// this host installs packages and manages services (apt vs apk, systemd vs
-	// SysV): the natural axes for cross-distro state.
 	if manager, err := detectPackageManager(); err == nil {
 		facts["package_manager"] = manager.binary
 	}
@@ -228,6 +228,13 @@ func readFactsFile() string {
 // every heartbeat - an unbounded one would wedge the fact collection and take the
 // heartbeat with it, and an agent that stops heartbeating is an agent that reads
 // as offline while its process is fine.
+//
+// Sorted, so two scripts setting the same key resolve the same way on every
+// host rather than by directory order. Regular and executable only. A
+// symlink is skipped rather than followed for the same reason the
+// git-source walk skips one: this directory can be written by something
+// less trusted than the agent, and konfig running as root must not execute
+// a link to whatever it points at today.
 func factsFromDirectory() map[string]string {
 
 	facts := map[string]string{}
@@ -237,8 +244,6 @@ func factsFromDirectory() map[string]string {
 		return facts
 	}
 
-	// Sorted, so two scripts setting the same key resolve the same way on every
-	// host rather than by directory order.
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		names = append(names, entry.Name())
@@ -249,10 +254,6 @@ func factsFromDirectory() map[string]string {
 		path := filepath.Join(factsDirPath, name)
 
 		info, err := os.Lstat(path)
-		// Regular and executable only. A symlink is skipped rather than followed for
-		// the same reason the git-source walk skips one: this directory can be
-		// written by something less trusted than the agent, and konfig running as
-		// root must not execute a link to whatever it points at today.
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 			continue
 		}
@@ -272,13 +273,16 @@ func factsFromDirectory() map[string]string {
 // hostFQDN resolves the host's fully qualified name. Empty when resolution says
 // nothing more than the short name already did, so a host with no domain reports
 // no fqdn rather than one that merely repeats `hostname`.
+//
+// A short name with no dot is what this is trying to complete; one that
+// already has a domain is its own fqdn. CNAME resolution is the other half:
+// a host whose reverse lookup says nothing often still resolves forward
+// through /etc/hosts.
 func hostFQDN(hostname string) string {
 
 	if hostname == "" {
 		return ""
 	}
-	// A short name with no dot is what this is trying to complete; one that
-	// already has a domain is its own fqdn.
 	if strings.Contains(hostname, ".") {
 		return hostname
 	}
@@ -292,8 +296,6 @@ func hostFQDN(hostname string) string {
 		}
 	}
 
-	// CNAME resolution is the other half: a host whose reverse lookup says nothing
-	// often still resolves forward through /etc/hosts.
 	if canonical, err := net.LookupCNAME(hostname); err == nil {
 		if candidate := strings.TrimSuffix(canonical, "."); strings.Contains(candidate, ".") {
 			return candidate
@@ -321,6 +323,9 @@ func primaryIP() string {
 // allAddresses returns every non-loopback address the host holds, comma
 // separated and sorted so the fact is stable across collections and a selector
 // comparing it does not flap.
+//
+// A down interface's address is not one this host is reachable on, and
+// reporting it would have a selector match a host that cannot answer.
 func allAddresses() string {
 
 	interfaces, err := net.Interfaces()
@@ -330,8 +335,6 @@ func allAddresses() string {
 
 	addresses := []string{}
 	for _, iface := range interfaces {
-		// A down interface's address is not one this host is reachable on, and
-		// reporting it would have a selector match a host that cannot answer.
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
@@ -359,15 +362,18 @@ func allAddresses() string {
 // any host that has it, and the DMI and cgroup fallbacks cover the containers and
 // minimal images that do not. Empty on a host konfig cannot read at all, which is
 // every non-Linux one.
+// Exit 1 from the detector means "none", which is an answer rather than a
+// failure, so the output is read either way, and anything else falls through to
+// the fallbacks rather than reporting nothing. Container runtimes are checked
+// first, leaving their marks in the filesystem rather than in DMI: a container
+// on a VM should report as the container, which is the boundary a state
+// actually cares about. DMI names the hypervisor on a full VM.
 func virtualizationType() string {
 
 	if commandExists("systemd-detect-virt") {
-		// Exit 1 means "none", which is an answer rather than a failure, so the
-		// output is read either way.
 		output, _ := probeCombined("systemd-detect-virt")
 		switch word := strings.TrimSpace(string(output)); word {
 		case "":
-			// Fall through to the fallbacks rather than reporting nothing.
 		case "none":
 			return "physical"
 		default:
@@ -375,9 +381,6 @@ func virtualizationType() string {
 		}
 	}
 
-	// Container runtimes leave their marks in the filesystem rather than in DMI,
-	// and are checked first: a container on a VM should report as the container,
-	// which is the boundary a state actually cares about.
 	if _, err := os.Stat("/.dockerenv"); err == nil {
 		return "docker"
 	}
@@ -392,7 +395,6 @@ func virtualizationType() string {
 		}
 	}
 
-	// DMI names the hypervisor on a full VM.
 	vendor := strings.TrimSpace(readFirstLine("/sys/class/dmi/id/sys_vendor"))
 	product := strings.TrimSpace(readFirstLine("/sys/class/dmi/id/product_name"))
 	for _, candidate := range []struct{ match, name string }{
@@ -440,7 +442,6 @@ func memoryTotal() string {
 		return ""
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		// e.g. "MemTotal:       16333764 kB"
 		if !strings.HasPrefix(line, "MemTotal:") {
 			continue
 		}

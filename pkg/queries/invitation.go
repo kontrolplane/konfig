@@ -191,6 +191,9 @@ const deleteOrganisationQuery = `DELETE FROM organisations WHERE id = $1`
 // note: konfig has no clusters table, so the emptiness checks the
 // kontrolplane version ran against clusters are dropped here; an org is disposed
 // once its last member leaves.
+//
+// Single-org rule: a last owner can't abandon a non-empty org. Dispose of
+// the previous org if it is now empty.
 func AcceptInvitation(db *sql.DB, token string, userId uuid.UUID) (types.Invitation, error) {
 
 	tx, err := db.Begin()
@@ -239,7 +242,6 @@ func AcceptInvitation(db *sql.DB, token string, userId uuid.UUID) (types.Invitat
 		return types.Invitation{}, fmt.Errorf("you are already a member of this organisation")
 	}
 
-	// Single-org rule: a last owner can't abandon a non-empty org.
 	if role == types.RoleOwner {
 		var otherOwners int
 		tx.QueryRow(countOtherOrganisationOwnersQuery, oldOrganisationId, userId).Scan(&otherOwners)
@@ -274,7 +276,6 @@ func AcceptInvitation(db *sql.DB, token string, userId uuid.UUID) (types.Invitat
 		return types.Invitation{}, err
 	}
 
-	// Dispose of the previous org if it is now empty.
 	var remaining int
 	tx.QueryRow(countOrganisationUsersQuery, oldOrganisationId).Scan(&remaining)
 	if remaining == 0 {

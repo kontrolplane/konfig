@@ -36,6 +36,12 @@ type queryResult struct {
 // runQuery answers one structured query. Values are strings throughout: they are
 // grouped, filtered and printed, never arithmetic'd, and a uniform type is what
 // lets one grouping implementation serve every kind.
+//
+// The one query whose rows are per-*package* rather than per-host, which is
+// what makes "which hosts have openssl 3.0.2" and advisory matching
+// answerable at all. See inventory.go for why it is a query and not a fact.
+// The flat text stays readable on its own, for `konfig jobs` and anything
+// still reading prose; the structure is what the aggregation uses.
 func runQuery(payload map[string]interface{}) (string, *queryResult, error) {
 
 	kind, _ := payload["query"].(string)
@@ -58,9 +64,6 @@ func runQuery(payload map[string]interface{}) (string, *queryResult, error) {
 	case "interfaces":
 		rows, err = queryInterfaces()
 	case "packages":
-		// The one query whose rows are per-*package* rather than per-host, which is
-		// what makes "which hosts have openssl 3.0.2" and advisory matching
-		// answerable at all. See inventory.go for why it is a query and not a fact.
 		rows, err = queryPackages()
 	default:
 		return "", nil, fmt.Errorf("unknown query %q (disk, memory, load, uptime, interfaces, packages)", kind)
@@ -71,8 +74,6 @@ func runQuery(payload map[string]interface{}) (string, *queryResult, error) {
 
 	result := &queryResult{Query: kind, Rows: rows}
 
-	// The flat text stays readable on its own, for `konfig jobs` and anything
-	// still reading prose; the structure is what the aggregation uses.
 	lines := make([]string, 0, len(rows))
 	for _, row := range rows {
 		parts := make([]string, 0, len(row))
@@ -85,12 +86,13 @@ func runQuery(payload map[string]interface{}) (string, *queryResult, error) {
 }
 
 // sortedRowKeys orders a row's columns so two agents' output lines up.
+//
+// Small maps; insertion sort keeps this dependency-free and obvious.
 func sortedRowKeys(row map[string]string) []string {
 	keys := make([]string, 0, len(row))
 	for key := range row {
 		keys = append(keys, key)
 	}
-	// Small maps; insertion sort keeps this dependency-free and obvious.
 	for i := 1; i < len(keys); i++ {
 		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
 			keys[j], keys[j-1] = keys[j-1], keys[j]

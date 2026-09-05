@@ -92,10 +92,13 @@ func fix(source string) (string, int, int) {
 
 // narrowEnums rewrites every `type X = string` that has members into a union of
 // them.
+//
+// Collect each alias's members in declaration order, deduplicated: two Go
+// consts can legitimately share a value, and `"a" | "a"` is noise. A named
+// string type with no consts is a free-form string (a resource id, a
+// document path), not an enum. Leaving it as `string` is correct.
 func narrowEnums(source string) (string, int) {
 
-	// Collect each alias's members in declaration order, deduplicated: two Go
-	// consts can legitimately share a value, and `"a" | "a"` is noise.
 	members := map[string][]string{}
 	seen := map[string]map[string]bool{}
 
@@ -116,8 +119,6 @@ func narrowEnums(source string) (string, int) {
 
 		name := aliasPattern.FindStringSubmatch(line)[1]
 
-		// A named string type with no consts is a free-form string (a resource
-		// id, a document path), not an enum. Leaving it as `string` is correct.
 		values := members[name]
 		if len(values) == 0 {
 			return line
@@ -132,11 +133,14 @@ func narrowEnums(source string) (string, int) {
 
 // flattenEmbedded turns each embedded-struct property into interface extension
 // on the declaration that contains it.
+// The walk runs backwards, so a removal cannot shift an index still to be
+// visited, and each property is traced up to the declaration it sits in -
+// leaving the interface without finding a head means there is nothing to
+// extend. A second embedded struct in the same type extends both.
 func flattenEmbedded(source string) (string, int) {
 
 	lines := strings.Split(source, "\n")
 
-	// Walk backwards so a removal cannot shift an index still to be visited.
 	flattened := 0
 	for i := len(lines) - 1; i >= 0; i-- {
 
@@ -146,11 +150,10 @@ func flattenEmbedded(source string) (string, int) {
 		}
 		embedded := match[1]
 
-		// Find the declaration this property sits in.
 		declaration := -1
 		for j := i - 1; j >= 0; j-- {
 			if strings.HasPrefix(lines[j], "}") {
-				break // left the interface without finding its head
+				break
 			}
 			if declPattern.MatchString(lines[j]) {
 				declaration = j
@@ -167,7 +170,6 @@ func flattenEmbedded(source string) (string, int) {
 		if existing == "" {
 			lines[declaration] = fmt.Sprintf("export interface %s extends %s {", name, embedded)
 		} else {
-			// A second embedded struct in the same type: extend both.
 			lines[declaration] = fmt.Sprintf("export interface %s%s, %s {", name, existing, embedded)
 		}
 

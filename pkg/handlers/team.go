@@ -102,6 +102,8 @@ func RenameTeam(db *sql.DB) http.HandlerFunc {
 }
 
 // DeleteTeam removes a team from the caller's organisation. Manager-only.
+//
+// Returned as 409: the common cause is a team still referenced elsewhere.
 func DeleteTeam(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 
@@ -119,7 +121,6 @@ func DeleteTeam(db *sql.DB) http.HandlerFunc {
 
 		err = queries.DeleteTeam(db, teamId, actor.OrganisationId)
 		if err != nil {
-			// Returned as 409: the common cause is a team still referenced elsewhere.
 			slog.Error("deleting team failed", slog.Any("error", err))
 			http.Error(w, "could not delete team", http.StatusConflict)
 			return

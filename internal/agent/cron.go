@@ -13,15 +13,16 @@ import (
 // applyCronResource converges a single managed crontab entry. konfig owns the
 // entry by tagging it with a marker comment, so it can be added, updated, or
 // removed without disturbing the rest of the crontab.
+//
+// A read that failed must never be treated as "no crontab": reconciling
+// from "" and writing the result replaces the user's whole crontab with
+// konfig's single entry, silently deleting every unmanaged one.
 func applyCronResource(cron types.Cron, test bool) (bool, string, error) {
 
 	if cron.Name == "" {
 		return false, "", fmt.Errorf("cron resource is missing a name")
 	}
 
-	// A read that failed must never be treated as "no crontab": reconciling from
-	// "" and writing the result replaces the user's whole crontab with konfig's
-	// single entry, silently deleting every unmanaged one.
 	current, err := readCrontab(cron.User)
 	if err != nil {
 		return false, "", fmt.Errorf("cron resource %q: %w", cron.Name, err)
@@ -126,10 +127,11 @@ func interpretCrontabList(stdout, stderr string, err error) (string, error) {
 
 // writeCrontab installs the given content as the user's crontab, removing it
 // entirely when the content is empty.
+//
+// crontab -r fails when there is no crontab; that is already the goal.
 func writeCrontab(username, content string) error {
 
 	if content == "" {
-		// crontab -r fails when there is no crontab; that is already the goal.
 		ctx, cancel := probeContext()
 		defer cancel()
 		_ = exec.CommandContext(ctx, "crontab", crontabArgs(username, "-r")...).Run()

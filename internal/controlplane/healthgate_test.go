@@ -56,20 +56,21 @@ func recordStateTask(t *testing.T, cp *Controlplane, agentId string, at time.Tim
 // online for a moment afterwards, and a gate reading liveness alone would pass on
 // the heartbeat it sent just before going down - dispatching the next wave into
 // a service that is about to lose this one.
+//
+// Heard from a second *before* the wave finished: exactly the stale
+// heartbeat a rebooting host leaves behind. And once it is back and
+// heartbeating again, it does.
 func TestAHostAboutToRebootDoesNotSatisfyTheGate(t *testing.T) {
 
 	cp := gatedControlplane(t)
 	waveFinished := time.Now()
 
-	// Heard from a second *before* the wave finished: exactly the stale heartbeat
-	// a rebooting host leaves behind.
 	onlineAgent(t, cp, "web-01", waveFinished.Add(-time.Second))
 
 	if cp.agentHealthy("web-01", types.Wait{For: types.WaitForOnline}, waveFinished) {
 		t.Error("a host last heard from before the wave finished satisfied the gate")
 	}
 
-	// And once it is back and heartbeating again, it does.
 	agent, _ := cp.storage.GetAgent("web-01")
 	agent.LastSeen = waveFinished.Add(30 * time.Second)
 	cp.storage.UpdateAgentStatus("web-01", types.AgentStatusOnline)
@@ -108,6 +109,12 @@ func TestAMissingHostDoesNotSatisfyTheGate(t *testing.T) {
 
 // `converged` is the stronger gate, and it is what a patched host has to reach:
 // back *and* running what it is supposed to run.
+//
+// The converge that matters is one *after* the wave. An old green converge
+// says nothing about the host that just rebooted. The one a task status
+// alone gets wrong: a converge where nine resources changed and one failed
+// is stored as completed with a report that says otherwise, and that host
+// is exactly the one the next wave must not be dispatched behind.
 func TestConvergedNeedsAGreenConvergeAfterTheWave(t *testing.T) {
 
 	waveFinished := time.Now()
@@ -124,8 +131,6 @@ func TestConvergedNeedsAGreenConvergeAfterTheWave(t *testing.T) {
 			want:    false,
 		},
 		{
-			// The converge that matters is one *after* the wave. An old green
-			// converge says nothing about the host that just rebooted.
 			name: "only a converge from before the wave",
 			arrange: func(cp *Controlplane) {
 				recordStateTask(t, cp, "web-01", waveFinished.Add(-time.Hour), types.TaskStatusCompleted, 0)
@@ -147,10 +152,6 @@ func TestConvergedNeedsAGreenConvergeAfterTheWave(t *testing.T) {
 			want: false,
 		},
 		{
-			// The one a task status alone gets wrong: a converge where nine
-			// resources changed and one failed is stored as completed with a
-			// report that says otherwise, and that host is exactly the one the
-			// next wave must not be dispatched behind.
 			name: "completed with a failed resource in the report",
 			arrange: func(cp *Controlplane) {
 				recordStateTask(t, cp, "web-01", waveFinished.Add(time.Minute), types.TaskStatusCompleted, 1)
@@ -217,12 +218,14 @@ func TestTheGateReturnsWhenTheWaveIsBack(t *testing.T) {
 	}
 }
 
+// TestTheGateTimesOutNamingTheHostsThatDidNotComeBack uses two stale hosts,
+// neither of which can satisfy the gate however long it waits. Which hosts is
+// the next question after "the gate failed", so the message has to answer it.
 func TestTheGateTimesOutNamingTheHostsThatDidNotComeBack(t *testing.T) {
 
 	cp := gatedControlplane(t)
 	waveFinished := time.Now()
 
-	// Both stale, so neither can satisfy the gate however long it waits.
 	wave := []*types.Agent{
 		onlineAgent(t, cp, "web-01", waveFinished.Add(-time.Minute)),
 		onlineAgent(t, cp, "web-02", waveFinished.Add(-time.Minute)),
@@ -232,8 +235,6 @@ func TestTheGateTimesOutNamingTheHostsThatDidNotComeBack(t *testing.T) {
 	if err == nil {
 		t.Fatal("a wave that never came back passed its gate")
 	}
-	// Which hosts is the next question after "the gate failed", so the message has
-	// to answer it.
 	if !strings.Contains(err.Error(), "web-01") {
 		t.Errorf("the failure does not name the hosts: %v", err)
 	}
@@ -258,6 +259,10 @@ func TestCancellingAJobEndsTheWait(t *testing.T) {
 	}
 }
 
+// TestTheGateTimeoutFallsBackRatherThanFailing checks an unreadable or
+// non-positive bound falls back to the default. The manifest parser refuses one
+// at author time, so reaching here means a record written by something else,
+// and a patch run is the wrong place to discover it.
 func TestTheGateTimeoutFallsBackRatherThanFailing(t *testing.T) {
 
 	if got := gateTimeout(types.Wait{}); got != defaultGateTimeout {
@@ -266,9 +271,6 @@ func TestTheGateTimeoutFallsBackRatherThanFailing(t *testing.T) {
 	if got := gateTimeout(types.Wait{Timeout: "90s"}); got != 90*time.Second {
 		t.Errorf("declared timeout = %s", got)
 	}
-	// An unreadable or non-positive bound falls back: the manifest parser refuses
-	// one at author time, so reaching here means a record written by something
-	// else, and a patch run is the wrong place to discover it.
 	for _, bad := range []string{"soon", "-5m", "0s"} {
 		if got := gateTimeout(types.Wait{Timeout: bad}); got != defaultGateTimeout {
 			t.Errorf("timeout %q = %s, want the default", bad, got)
@@ -277,13 +279,14 @@ func TestTheGateTimeoutFallsBackRatherThanFailing(t *testing.T) {
 }
 
 // A step with no gate must behave exactly as it did before gates existed.
+//
+// An empty `for` is not a gate either: it would be a wait with no
+// definition of healthy, which can only pass or hang.
 func TestAStepWithoutAGateIsUngated(t *testing.T) {
 
 	if _, gated := (types.Step{Name: "restart"}).Gate(); gated {
 		t.Error("a step with no wait block reports a gate")
 	}
-	// An empty `for` is not a gate either: it would be a wait with no definition
-	// of healthy, which can only pass or hang.
 	if _, gated := (types.Step{Name: "restart", Wait: &types.Wait{}}).Gate(); gated {
 		t.Error("a wait block with no `for` reports a gate")
 	}

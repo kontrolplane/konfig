@@ -69,6 +69,9 @@ function reportLine(body: string): string {
 // Without this the detail column is empty for lifecycle events and reads
 // "status=completed" for a converge, which is the whole of what an event was
 // showing before.
+//
+// An event type this page does not know yet: show its payload keys rather than
+// an empty cell.
 function describe(event: FleetEvent): string {
   const data = event.data ?? {}
   const body = text(data.error) || text(data.result)
@@ -133,8 +136,6 @@ function describe(event: FleetEvent): string {
     case 'reactor.fired':
       return `${text(data.reactor)} ran ${text(data.action)} on ${text(data.trigger_category)}.${text(data.trigger_event)}`
     default: {
-      // An event type this page does not know yet: show its payload keys rather
-      // than an empty cell.
       const parts = Object.entries(data)
         .filter(([, value]) => value !== '' && value !== undefined && value !== null)
         .slice(0, 4)
@@ -162,15 +163,16 @@ function outcome(event: FleetEvent): { label: string; variant: OutcomeVariant } 
 
 type OutcomeVariant = 'destructive' | 'info' | 'secondary' | 'success'
 
+// The same two halves a task carries, copied onto the event: the report in
+// `result`, the one-line failure in `error` (internal/controlplane/main.go).
+// The row above stays led by the failure, which is what a scan of the column is
+// looking for; the dialog is where the report has to survive.
+//
+// A converge report is per-resource text; render it structured, like a task's.
 function EventDetail({ event }: { event: FleetEvent }) {
   const data = event.data ?? {}
-  // The same two halves a task carries, copied onto the event: the report in
-  // `result`, the one-line failure in `error` (internal/controlplane/main.go).
-  // The row above stays led by the failure, which is what a scan of the column
-  // is looking for; the dialog is where the report has to survive.
   const { body, headline } = convergeOutcome(text(data.result), text(data.error))
   const failed = text(data.error) !== '' || text(data.status) === 'failed'
-  // A converge report is per-resource text; render it structured, like a task's.
   const isReport = event.category === 'state' || event.category === 'job'
 
   return (
@@ -232,33 +234,40 @@ function EventDetail({ event }: { event: FleetEvent }) {
   )
 }
 
+// View tails the fleet's event stream.
+//
+// history=N replays recent events before the live tail, so the page opens with
+// context instead of waiting for the next thing to happen. Category counts are
+// taken over the visible set rather than the raw tail, since a badge reading 40
+// next to a table showing 3 rows is worse than no count at all. When the filter
+// empties the table the page says so, rather than claiming nothing has happened
+// while events are arriving and being hidden.
+// Converges that changed nothing are dropped, so a steady fleet's tail is not
+// wall to wall "0 changed, 0 failed" and the events that mean something stay on
+// screen. While paused the tail keeps arriving into a buffer rather than the
+// list, so resuming loses nothing and reading a report is not yanked out from
+// under you.
+//
+// Every event on this stream is emitted by an agent, and the stream is scoped to
+// the caller's organisation, so with no agents enrolled the page is permanently
+// empty - worth saying outright rather than leaving the operator watching a
+// live-but-silent tail.
 export function View() {
   const [events, setEvents] = useState<FleetEvent[]>([])
   const [connected, setConnected] = useState(false)
   const [category, setCategory] = useState<string>('all')
-  // Drop converges that changed nothing, so a steady fleet's tail is not wall to
-  // wall "0 changed, 0 failed" and the events that mean something stay on screen.
   const [hideUnchanged, setHideUnchanged] = useState(true)
   const [paused, setPaused] = useState(false)
   const [selected, setSelected] = useState<FleetEvent | null>(null)
-  // While paused the tail keeps arriving into a buffer instead of the list, so
-  // resuming loses nothing and reading a report is not yanked out from under you.
   const buffered = useRef<FleetEvent[]>([])
   const [bufferedCount, setBufferedCount] = useState(0)
   const pausedRef = useRef(paused)
   pausedRef.current = paused
 
-  // Every event on this stream is emitted by an agent, and the stream is scoped
-  // to the caller's organisation. With no agents enrolled here the page is
-  // permanently empty, which is worth saying outright rather than leaving the
-  // operator watching a live-but-silent tail.
   const { data: agents } = useQuery(agentsQuery())
   const noAgents = agents !== undefined && agents.length === 0
 
   useEffect(() => {
-    // withCredentials sends the Authorization cookie so the stream is org-scoped.
-    // history=N replays recent events before the live tail, so the page opens
-    // with context instead of waiting for the next thing to happen.
     const source = new EventSource(api.events.historyUrl(MAX_EVENTS), { withCredentials: true })
 
     source.onopen = () => setConnected(true)
@@ -293,8 +302,6 @@ export function View() {
     [events, hideUnchanged],
   )
 
-  // Counted over the visible set, not the raw tail: a category badge reading 40
-  // next to a table showing 3 rows is worse than no count at all.
   const counts = useMemo(() => {
     const byCategory: Record<string, number> = {}
     for (const event of visible) byCategory[event.category] = (byCategory[event.category] ?? 0) + 1
@@ -303,8 +310,6 @@ export function View() {
 
   const shown = category === 'all' ? visible : visible.filter((e) => e.category === category)
 
-  // The tail is not empty, the filter emptied it: say so, rather than claiming
-  // nothing has happened while events are arriving and being hidden.
   const allHidden = hideUnchanged && events.length > 0 && visible.length === 0
 
   // The event cell holds the real control, the same split RowLink makes in

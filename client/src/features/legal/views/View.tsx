@@ -10,11 +10,11 @@ import { termsDoc, privacyDoc } from './content'
 // own via PublicLegalPage; this combined view is what the sidebar links to.
 const docs: LegalDoc[] = [termsDoc, privacyDoc]
 
+// Highlight the section nearest the top of the viewport in the contents.
 export function View() {
   const allIds = docs.flatMap((d) => d.sections.map((s) => s.id))
   const [activeId, setActiveId] = useState(allIds[0])
 
-  // Highlight the section nearest the top of the viewport in the contents.
   useEffect(() => {
     const observer = new IntersectionObserver(
       (entries) => {

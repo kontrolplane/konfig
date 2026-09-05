@@ -11,13 +11,14 @@ import (
 )
 
 // applyLineInFileResource ensures a single line is present or absent in a file.
+//
+// A pattern-only removal ("drop any PermitRootLogin directive") is the one
+// form that does not declare a line of its own.
 func applyLineInFileResource(line types.LineInFile, test bool) (bool, string, error) {
 
 	if line.Path == "" {
 		return false, "", fmt.Errorf("line_in_file resource %q needs a path", line.Name)
 	}
-	// A pattern-only removal ("drop any PermitRootLogin directive") is the one
-	// form that does not declare a line of its own.
 	if line.Line == "" && !(line.Ensure == "absent" && line.Regexp != "") {
 		return false, "", fmt.Errorf("line_in_file resource %q needs a line", line.Name)
 	}
@@ -60,6 +61,10 @@ func applyLineInFileResource(line types.LineInFile, test bool) (bool, string, er
 // `PermitRootLogin no` actually take effect - appending it below an existing
 // `PermitRootLogin yes` leaves sshd honouring the first line, so the host ends up
 // the opposite of what was declared while the report reads "changed".
+//
+// A duplicate directive: the first occurrence already carries the declared
+// value, and leaving the rest would let a later one win in the readers that
+// take the last occurrence.
 func reconcileLine(current string, line types.LineInFile) (string, bool, error) {
 
 	matches, err := lineMatcher(line)
@@ -91,9 +96,6 @@ func reconcileLine(current string, line types.LineInFile) (string, bool, error) 
 			continue
 		}
 		if replaced {
-			// A duplicate directive: the first occurrence already carries the
-			// declared value, and leaving the rest would let a later one win in
-			// the readers that take the last occurrence.
 			continue
 		}
 		replaced = true
@@ -142,10 +144,12 @@ func lineMatcher(line types.LineInFile) (func(string) bool, error) {
 // first line matching After, or before the first line matching Before. An anchor
 // that matches nothing falls back to appending, so a file that has not grown its
 // section header yet still gets the directive.
+//
+// Before wins when both are set; `konfig validate` rejects that
+// combination, so this only decides for a state that reached the agent by
+// another route.
 func insertLine(existing []string, line types.LineInFile) ([]string, error) {
 
-	// Before wins when both are set; `konfig validate` rejects that combination,
-	// so this only decides for a state that reached the agent by another route.
 	anchors := []struct {
 		field   string
 		pattern string

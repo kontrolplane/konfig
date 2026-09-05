@@ -77,6 +77,8 @@ func resolveFileSource(file *types.File) error {
 }
 
 // content returns the artifact bytes for a hash, from cache or the controlplane.
+//
+// Cache best-effort; a failed write just means the next converge refetches.
 func (f *fileSource) content(hash string) ([]byte, error) {
 
 	cachePath := filepath.Join(f.cacheDir, hash)
@@ -98,7 +100,6 @@ func (f *fileSource) content(hash string) ([]byte, error) {
 		return nil, fmt.Errorf("artifact %q failed hash verification", hash)
 	}
 
-	// Cache best-effort; a failed write just means the next converge refetches.
 	if err := os.MkdirAll(f.cacheDir, 0o755); err == nil {
 		os.WriteFile(cachePath, content, 0o600)
 	}

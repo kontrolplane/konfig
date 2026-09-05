@@ -202,6 +202,11 @@ function ModuleDetail({
   )
 }
 
+// A failed sync list must not be reported as a deleted module: the operator
+// would go looking in the git repo for something that is still declared there.
+//
+// Every agent this module lands on, through the profiles that include it: a
+// module is only as live as the profiles carrying it.
 export function View() {
   const { moduleId } = useParams({ strict: false })
   const { data: modules, isPending, isError } = useQuery(modulesQuery())
@@ -214,8 +219,6 @@ export function View() {
   const module = modules?.find((m) => m.id === moduleId)
 
   if (isPending) return <DetailSkeleton />
-  // A failed sync list must not be reported as a deleted module: the operator
-  // would go looking in the git repo for something that is still declared there.
   if (isError)
     return (
       <Card className="flex flex-col items-center gap-2 py-16 text-center">
@@ -240,8 +243,6 @@ export function View() {
   const usedBy = (profiles ?? []).filter((p) =>
     (p.includes ?? []).some((inc) => inc.module === module.name),
   )
-  // Every agent this module lands on, through the profiles that include it: a
-  // module is only as live as the profiles carrying it.
   const reached = new Set(
     usedBy.flatMap((p) => agentsMatching(p.selector, agents ?? []).map((a) => a.id)),
   )

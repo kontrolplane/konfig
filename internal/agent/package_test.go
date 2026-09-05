@@ -25,15 +25,18 @@ func TestPackageManagerRefresh(t *testing.T) {
 	}
 }
 
+// TestDpkgStatusInstalled covers the dpkg status lines that do and do not mean
+// installed: the "un" state and an interrupted install both exit 0 without the
+// package being present, and a package dpkg has never heard of reports nothing.
 func TestDpkgStatusInstalled(t *testing.T) {
 	cases := map[string]bool{
 		"install ok installed":       true,
-		"install ok installed\n":     true,  // dpkg-query output has no newline, but be defensive
-		"unknown ok not-installed":   false, // the "un" state that exits 0 but is not installed
+		"install ok installed\n":     true,
+		"unknown ok not-installed":   false,
 		"deinstall ok config-files":  false,
-		"install ok unpacked":        false, // interrupted install
+		"install ok unpacked":        false,
 		"install ok half-configured": false,
-		"":                           false, // package unknown to dpkg
+		"":                           false,
 	}
 	for status, want := range cases {
 		if got := dpkgStatusInstalled(status); got != want {
@@ -46,6 +49,10 @@ func TestDpkgStatusInstalled(t *testing.T) {
 // suffix and the dpkg epoch belong to the packager, not the declaration, so a
 // pin that ignores them still has to converge as satisfied: getting this wrong
 // reinstalls the package on every converge forever.
+// The cases cover a Debian and an rpm release suffix, a dpkg epoch the
+// declaration did carry and one it did not, a longer version that is not a
+// release suffix, whitespace on both sides, nothing installed against a pin,
+// and no pin at all - where being installed is enough.
 func TestVersionSatisfied(t *testing.T) {
 	cases := []struct {
 		installed string
@@ -53,18 +60,18 @@ func TestVersionSatisfied(t *testing.T) {
 		want      bool
 	}{
 		{"1.24.0", "1.24.0", true},
-		{"1.24.0-1~deb12u1", "1.24.0", true}, // debian release suffix
-		{"1.24.0-1.el9", "1.24.0", true},     // rpm release suffix
-		{"1:2.4.1-3", "2.4.1", true},         // dpkg epoch the declaration did not carry
-		{"1:2.4.1-3", "1:2.4.1", true},       // ... and one that did
+		{"1.24.0-1~deb12u1", "1.24.0", true},
+		{"1.24.0-1.el9", "1.24.0", true},
+		{"1:2.4.1-3", "2.4.1", true},
+		{"1:2.4.1-3", "1:2.4.1", true},
 		{"1.24.0-1~deb12u1", "1.24.0-1~deb12u1", true},
-		{"1.24.05", "1.24.0", false}, // a longer version, not a release suffix
+		{"1.24.05", "1.24.0", false},
 		{"1.24.0", "1.24.1", false},
 		{"2.1.0", "1.24.0", false},
-		{" 1.24.0 ", "1.24.0", true}, // trimmed on both sides
+		{" 1.24.0 ", "1.24.0", true},
 		{"1.24.0", " 1.24.0 ", true},
-		{"", "1.24.0", false}, // nothing installed satisfies a pin
-		{"1.24.0", "", true},  // no pin: installed at all is enough
+		{"", "1.24.0", false},
+		{"1.24.0", "", true},
 		{"", "", false},
 	}
 
@@ -77,6 +84,8 @@ func TestVersionSatisfied(t *testing.T) {
 
 // TestPackageTarget covers how each manager spells a pin, which is the argument
 // an install is actually run with.
+//
+// No version declared: the bare name, never a dangling separator.
 func TestPackageTarget(t *testing.T) {
 	want := map[string]string{
 		"apk":     "nginx=1.24.0",
@@ -94,7 +103,6 @@ func TestPackageTarget(t *testing.T) {
 		if got := manager.target("nginx", "1.24.0"); got != expected {
 			t.Errorf("%s target = %q, want %q", manager.binary, got, expected)
 		}
-		// No version declared: the bare name, never a dangling separator.
 		if got := manager.target("nginx", ""); got != "nginx" {
 			t.Errorf("%s unpinned target = %q, want %q", manager.binary, got, "nginx")
 		}

@@ -12,6 +12,8 @@ import (
 // testDB brings up a throwaway schema on KONFIG_TEST_DATABASE_URL, migrated to
 // the current version, so query tests run against the real schema without
 // touching anything else sharing the database. Skipped when unset.
+//
+// Pin to one connection so SET search_path holds for every later query.
 func testDB(t *testing.T, schema string) *sql.DB {
 	t.Helper()
 
@@ -25,7 +27,6 @@ func testDB(t *testing.T, schema string) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	// Pin to one connection so SET search_path holds for every later query.
 	db.SetMaxOpenConns(1)
 
 	if _, err := db.Exec(`DROP SCHEMA IF EXISTS ` + schema + ` CASCADE`); err != nil {
@@ -58,6 +59,10 @@ func agentToken(t *testing.T, db *sql.DB, organisation string) string {
 // operator generating one, and a configured AGENT_ENROLMENT_TOKEN goes to the
 // first organisation that asks, so the agents in a compose stack, carrying that
 // same value, land in the organisation created on first login.
+//
+// The token identifies exactly one organisation, so the next one gets its
+// own. Logging in again is a lookup, not a re-provision: the token stays
+// put.
 func TestFindOrCreateOAuthUserIssuesAgentTokens(t *testing.T) {
 
 	db := testDB(t, "konfig_queries_token_test")
@@ -69,7 +74,6 @@ func TestFindOrCreateOAuthUserIssuesAgentTokens(t *testing.T) {
 		t.Errorf("first organisation should claim the configured token, got %q", got)
 	}
 
-	// The token identifies exactly one organisation, so the next one gets its own.
 	if _, _, err := FindOrCreateOAuthUser(db, "github", "2", "second@example.com", "second", "", "configured-token"); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +85,6 @@ func TestFindOrCreateOAuthUserIssuesAgentTokens(t *testing.T) {
 		t.Error("every organisation should be issued an agent token")
 	}
 
-	// Logging in again is a lookup, not a re-provision: the token stays put.
 	if _, _, err := FindOrCreateOAuthUser(db, "github", "1", "first@example.com", "first", "", "configured-token"); err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +96,10 @@ func TestFindOrCreateOAuthUserIssuesAgentTokens(t *testing.T) {
 // ClaimAgentEnrolmentToken is what picks up a deployment that predates
 // auto-issued tokens: the token-less organisation takes the configured token,
 // and once some organisation holds it the claim is a no-op.
+//
+// Idempotent: called again on every startup and poll, it must not move the
+// token or hand it to a second organisation. An unset token is never
+// claimed.
 func TestClaimAgentEnrolmentToken(t *testing.T) {
 
 	db := testDB(t, "konfig_queries_claim_test")
@@ -118,8 +125,6 @@ func TestClaimAgentEnrolmentToken(t *testing.T) {
 		t.Errorf("an organisation with its own token must be left alone, got %q", got)
 	}
 
-	// Idempotent: called again on every startup and poll, it must not move the
-	// token or hand it to a second organisation.
 	if _, err := db.Exec(`INSERT INTO organisations (name) VALUES ('another')`); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +138,6 @@ func TestClaimAgentEnrolmentToken(t *testing.T) {
 		t.Errorf("a second organisation took the token: %q", got)
 	}
 
-	// An unset token is never claimed.
 	if _, claimed, err = ClaimAgentEnrolmentToken(db, ""); err != nil || claimed {
 		t.Errorf("empty token: claimed=%v err=%v", claimed, err)
 	}

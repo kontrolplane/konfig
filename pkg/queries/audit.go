@@ -99,6 +99,11 @@ LIMIT $5 OFFSET $6;
 // ListAudit returns an organisation's audit entries, newest first. Always
 // org-scoped in SQL rather than filtered afterwards, so a caller cannot read
 // another organisation's history by omitting a check.
+//
+// A malformed detail blob must not hide the entry: the actor and action are
+// the parts that matter, so decode best-effort. A read that ends early on a
+// connection reset would otherwise return a short log with no error, which
+// is the one thing an audit trail must not do.
 func ListAudit(db *sql.DB, args ListAuditParams) ([]types.AuditEntry, error) {
 
 	limit := args.Limit
@@ -135,14 +140,10 @@ func ListAudit(db *sql.DB, args ListAuditParams) ([]types.AuditEntry, error) {
 		entry.ActorKind = types.ActorKind(kind)
 		entry.Outcome = types.AuditOutcome(out)
 		if len(detail) > 0 {
-			// A malformed detail blob must not hide the entry: the actor and action
-			// are the parts that matter, so decode best-effort.
 			_ = json.Unmarshal(detail, &entry.Detail)
 		}
 		entries = append(entries, entry)
 	}
-	// A read that ends early on a connection reset would otherwise return a short
-	// log with no error, which is the one thing an audit trail must not do.
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading audit entries: %w", err)
 	}

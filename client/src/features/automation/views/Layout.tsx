@@ -127,23 +127,24 @@ const sections: Section[] = [
   },
 ]
 
+// A per-section count mirrors the agent detail nav, giving each one's volume at
+// a glance without opening it. Keyed to the labels so a renamed section cannot
+// silently fall back to a count of zero.
+//
+// Which section is open decides which mechanism is explained below the nav.
+// Reactors are the index route, so they are the fallback rather than a match.
 export function Layout() {
   const { pathname } = useLocation()
   const { data: reactors } = useQuery(reactorsQuery())
   const { data: orchestrations } = useQuery(orchestrationsQuery())
   const { data: schedules } = useQuery(schedulesQuery())
 
-  // A per-section count mirrors the agent detail nav, giving each one's volume
-  // at a glance without opening it. Keyed to the labels so a renamed section
-  // cannot silently fall back to a count of zero.
   const counts: Record<Section['label'], number> = {
     reactors: reactors?.length ?? 0,
     orchestrations: orchestrations?.length ?? 0,
     schedules: schedules?.length ?? 0,
   }
 
-  // Which section is open decides which mechanism is explained below the nav.
-  // Reactors are the index route, so they are the fallback rather than a match.
   const active =
     sections.find((s) => !s.exact && pathname.startsWith(s.to)) ??
     sections.find((s) => s.exact) ??

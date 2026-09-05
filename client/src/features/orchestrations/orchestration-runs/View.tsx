@@ -54,13 +54,13 @@ function progress(run: OrchestrationRun): string {
   return `${done}/${run.steps.length}`
 }
 
+// Runs accumulate, and the one being looked for is usually a failure or a named
+// orchestration: the same filter pair the agents list uses.
 export function View() {
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<OrchestrationRunStatus | 'all'>('all')
   const { data: runs, isLoading, isError } = useQuery(orchestrationRunsQuery())
 
-  // Runs accumulate, and the one being looked for is usually a failure or a
-  // named orchestration: the same filter pair the agents list uses.
   const all = runs ?? []
   const query = search.trim().toLowerCase()
   const shown = all.filter(

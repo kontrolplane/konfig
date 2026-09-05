@@ -44,20 +44,20 @@ import { useAgentTasks } from '../agent'
 // unchanged" spends three numbers, two of them zero, to say one word. It reads as
 // that word instead, so a scan down the column lands on the runs that did
 // something. The counts are still a hover away, and still in the report.
+// The cell shows the failure when there is one, since that is what a scan down
+// the column is looking for, and the report otherwise. The hover carries the
+// report rather than the headline the row already shows, because repeating one
+// line in a tooltip is worse than no tooltip, and it previews only the first
+// several lines: a state report can be dozens of resources long, and the full
+// text lives in the task detail dialog.
 function Outcome({ task }: { task: Task }) {
   const { body, headline } = taskOutcome(task)
-  // The failure when there is one, since that is what a scan down the column is
-  // looking for; the report otherwise.
   const text = headline || body
   if (!text) return <span className="text-muted-foreground">-</span>
   const display = isNoopTask(task)
     ? 'unchanged'
     : (text.split('\n').find((l) => l.trim() !== '') ?? text).replace(/^summary:\s*/i, '')
-  // The hover carries the report rather than the headline, which the row is
-  // already showing: repeating one line in a tooltip is worse than no tooltip.
   const lines = body.split('\n').filter((l) => l.trim() !== '')
-  // Preview only the first several lines: a state report can be dozens of
-  // resources long, and the full text lives in the task detail dialog.
   const preview = lines.slice(0, 10)
   const more = lines.length - preview.length
   return (
@@ -160,14 +160,15 @@ type ConvergePoint = { time: string; unchanged: number; changed: number; failed:
 // ("summary: N changed, M failed, K unchanged", emitted by cmd/agent/state.go).
 // Oldest-first and capped so the chart stays legible; command tasks carry no
 // summary and are skipped.
+//
+// A skipped resource is a consequence of a failure, and the failure is already
+// a line on this chart, so the three outcomes stay three lines.
 function buildConverges(tasks: Task[]): ConvergePoint[] {
   const points: ConvergePoint[] = []
   for (const t of tasks) {
     if (t.task_type !== 'state') continue
     const summary = parseConvergeSummary(t.result || t.error || '')
     if (!summary) continue
-    // A skipped resource is a consequence of a failure, and the failure is already
-    // a line on this chart, so the three outcomes stay three lines.
     points.push({
       time: t.created_at,
       unchanged: summary.unchanged,
@@ -239,25 +240,34 @@ function ConvergeChart({ points }: { points: ConvergePoint[] }) {
 
 const PAGE_SIZE = 15
 
+// View is one agent's task history.
+//
+// A converging agent writes one task per interval whether or not anything needed
+// doing, so the history is mostly unchanged runs. Hiding them leaves the runs
+// that changed or broke something, which is what the history is read for, so
+// that is the default and the toggle says how many it is holding back - and
+// when the filter empties the list, the page says so rather than claiming the
+// history is empty. Changing the filter resets the page index, which means
+// something different against a shorter list.
+//
+// The task list is memoised so the derived lists keep a stable identity; `tasks
+// ?? []` would hand them a fresh array on every render while the query is
+// pending. The endpoint serves the newest page of an append-only history, and a
+// host converging for a month has far more behind it, so a view showing 500 rows
+// as though they were all of them would be lying by omission. The chart
+// deliberately stays over every task, because the unchanged line is the healthy
+// baseline and dropping it would make a quiet fleet look idle. The poll keeps
+// the last good history on screen through a blip, so only a failure with nothing
+// cached is reported as one: otherwise a stale-but-real history would be
+// replaced by an error the operator can do nothing with.
 export function View() {
   const { data: tasks, isLoading, isError } = useAgentTasks()
   const [selected, setSelected] = useState<Task | null>(null)
   const [page, setPage] = useState(0)
-  // A converging agent writes one task per interval whether or not anything
-  // needed doing, so the history is mostly unchanged runs. Hiding them leaves the
-  // runs that changed or broke something, which is what the history is read for
-  // — so that is the default, and the toggle says how many it is holding back.
   const [hideUnchanged, setHideUnchanged] = useState(true)
 
-  // Memoised so the derived lists below keep a stable identity: `tasks ?? []`
-  // would hand them a fresh array on every render while the query is pending.
   const history = useMemo(() => tasks?.items ?? [], [tasks])
-  // The endpoint serves the newest page of an append-only history; a host that
-  // has been converging for a month has far more behind it, and a view that
-  // showed 500 rows as though they were all of them would be lying by omission.
   const truncated = (tasks?.total ?? 0) > history.length
-  // The chart deliberately stays over every task: the unchanged line is the
-  // healthy baseline, and dropping it would make a quiet fleet look idle.
   const converges = useMemo(() => buildConverges(history), [history])
 
   const unchangedCount = useMemo(() => history.filter(isNoopTask).length, [history])
@@ -271,11 +281,7 @@ export function View() {
   const start = safePage * PAGE_SIZE
   const pageTasks = all.slice(start, start + PAGE_SIZE)
 
-  // The history is not empty, the filter emptied it.
   const allHidden = hideUnchanged && history.length > 0 && all.length === 0
-  // The poll keeps the last good history on screen through a blip, so only a
-  // failure with nothing cached is reported as one: otherwise a stale-but-real
-  // history would be replaced by an error the operator can do nothing with.
   const loadFailed = isError && history.length === 0
 
   // The type cell holds the real control, the same split RowLink makes in
@@ -306,7 +312,6 @@ export function View() {
             aria-pressed={hideUnchanged}
             onClick={() => {
               setHideUnchanged((on) => !on)
-              // The page index means something different against a shorter list.
               setPage(0)
             }}
             title={

@@ -52,6 +52,13 @@ func applyPackage(payload map[string]interface{}) (string, error) {
 // applyPackageResource converges a package to its desired ensure state (present
 // or absent) using whichever package manager the host provides. It checks the
 // current state first, and in test mode reports without changing anything.
+// An unpinned package is satisfied by being installed at all; a pinned one has
+// to be the declared version, so an out-of-band upgrade is drift like any other
+// and a downgrade is converged back. The version already on the host is read
+// only for a pinned package that is installed, since an unpinned converge
+// should cost no extra process and there is nothing to compare against before a
+// first install. A pin is checked after the fact rather than assumed: see
+// confirmVersion.
 func applyPackageResource(pkg types.Package, test bool) (bool, string, error) {
 
 	if pkg.Name == "" {
@@ -75,16 +82,10 @@ func applyPackageResource(pkg types.Package, test bool) (bool, string, error) {
 
 	switch ensure {
 	case "present":
-		// An unpinned package is satisfied by being installed at all; a pinned one
-		// has to be the declared version, so an out-of-band upgrade is drift like
-		// any other and a downgrade is converged back.
 		if installed && pkg.Version == "" {
 			return false, "", nil
 		}
 
-		// The version on the host before this converge, read only for a pinned
-		// package that is already installed: an unpinned converge costs no extra
-		// process, and there is nothing to compare against before a first install.
 		current := ""
 		if installed {
 			version, known := manager.installedVersion(pkg.Name)
@@ -109,7 +110,6 @@ func applyPackageResource(pkg types.Package, test bool) (bool, string, error) {
 		if pkg.Version == "" {
 			return true, "", nil
 		}
-		// A pin is checked after the fact, not assumed: see confirmVersion.
 		message, err := manager.confirmVersion(pkg, current)
 		if err != nil {
 			return false, "", err
@@ -144,12 +144,13 @@ func applyPackageResource(pkg types.Package, test bool) (bool, string, error) {
 // installed at a version that never satisfies the pin, so every converge from
 // then on reinstalls it and reports "changed" forever. Failing the resource once,
 // with both strings in the message, is what makes that fixable.
+//
+// The install succeeded and this host's manager will not tell us what it
+// landed on. Report the change rather than inventing a version.
 func (m packageManager) confirmVersion(pkg types.Package, previous string) (string, error) {
 
 	current, known := m.installedVersion(pkg.Name)
 	if !known {
-		// The install succeeded and this host's manager will not tell us what it
-		// landed on. Report the change rather than inventing a version.
 		return "installed " + pkg.Version, nil
 	}
 	if !versionSatisfied(current, pkg.Version) {
@@ -193,6 +194,9 @@ func versionSatisfied(installed, declared string) bool {
 
 // target is the package argument for an install: bare when no version is
 // declared, and pinned the way this manager spells a pin.
+//
+// apt and apk both take name=version. dnf/yum take an NEVRA-ish
+// name-version; `dnf install nginx-1.24.0` resolves to that build.
 func (m packageManager) target(name, version string) string {
 
 	version = strings.TrimSpace(version)
@@ -201,11 +205,8 @@ func (m packageManager) target(name, version string) string {
 	}
 
 	switch m.binary {
-	// apt and apk both take name=version.
 	case "apt-get", "apk":
 		return name + "=" + version
-	// dnf/yum take an NEVRA-ish name-version; `dnf install nginx-1.24.0` resolves
-	// to that build.
 	default:
 		return name + "-" + version
 	}
@@ -214,12 +215,16 @@ func (m packageManager) target(name, version string) string {
 // installedVersion reports the version of an installed package, and whether the
 // host's manager could be read at all. It is only called for a pinned package,
 // so an unpinned converge costs no extra process.
+// Each manager is asked in its own spelling. `apk info -v -e` prints
+// "<name>-<version>-r<rev>", and the name is the part konfig already knows, so
+// what remains after it is the version. One dpkg-query call carries the status
+// and the version together, so a package in a config-files state cannot report
+// the version it used to have. rpm prints the version and release, which is
+// what a declared version is compared against (see versionSatisfied).
 func (m packageManager) installedVersion(name string) (string, bool) {
 
 	switch m.binary {
 	case "apk":
-		// `apk info -v -e <pkg>` prints "<name>-<version>-r<rev>"; the name is the
-		// part konfig already knows, so what remains after it is the version.
 		output, err := probeOutput(m.binary, "info", "-v", "-e", name)
 		if err != nil {
 			return "", false
@@ -231,8 +236,6 @@ func (m packageManager) installedVersion(name string) (string, bool) {
 		return strings.TrimPrefix(line, name+"-"), true
 
 	case "apt-get":
-		// One dpkg-query call carries the status and the version, so a package in a
-		// config-files state cannot report the version it used to have.
 		output, err := probeOutput("dpkg-query", "-W", "-f", "${Status}\t${Version}", name)
 		if err != nil {
 			return "", false
@@ -244,8 +247,6 @@ func (m packageManager) installedVersion(name string) (string, bool) {
 		return strings.TrimSpace(version), true
 
 	default:
-		// rpm prints the version and release, which is what a declared version is
-		// compared against (see versionSatisfied).
 		output, err := probeOutput("rpm", "-q", "--queryformat", "%{VERSION}-%{RELEASE}", name)
 		if err != nil {
 			return "", false
@@ -282,25 +283,24 @@ func dpkgStatusInstalled(status string) bool {
 }
 
 // packageInstalled reports whether the named package is currently installed.
+// `apk info -e` prints the name and exits 0 when installed, and `rpm -q` exits
+// 0 when installed. dpkg is the exception: dpkg-query exits 0 for any package
+// it merely knows about, and a package left in an "un" or config-files state
+// after a removed or interrupted install still has a status entry, so the exit
+// code alone would report it installed and konfig would never reinstall it. The
+// actual status is checked instead.
 func (m packageManager) packageInstalled(name string) (bool, error) {
 
 	switch m.binary {
 	case "apk":
-		// `apk info -e <pkg>` prints the name and exits 0 when installed.
 		output, _ := probeOutput(m.binary, "info", "-e", name)
 		return strings.TrimSpace(string(output)) != "", nil
 
 	case "apt-get":
-		// dpkg-query exits 0 for any package it merely knows about (a package
-		// left in the "un"/config-files state after a removed or interrupted
-		// install still has a status entry), so the exit code alone reports such
-		// packages as installed and konfig never (re)installs them. Check the
-		// actual status instead.
 		output, _ := probeOutput("dpkg-query", "-W", "-f", "${Status}", name)
 		return dpkgStatusInstalled(string(output)), nil
 
 	default:
-		// rpm-based hosts: `rpm -q <pkg>` exits 0 when installed.
 		return probeSucceeds("rpm", "-q", name), nil
 	}
 }

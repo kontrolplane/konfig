@@ -12,12 +12,12 @@ const entry = (over: Partial<AuditEntry> = {}): AuditEntry => ({
   ...over,
 })
 
+// The one that is easy to get backwards. A denial is somebody attempting what
+// they are not allowed to, and it appears nowhere else in the console; a
+// failure is something that ran and broke, which the job list already reports.
+// Ranking denial below failure would bury exactly the entry a review is
+// scanning for.
 describe('outcomeVariant', () => {
-  // The one that is easy to get backwards. A denial is somebody attempting what
-  // they are not allowed to, and it appears nowhere else in the console; a
-  // failure is something that ran and broke, which the job list already reports.
-  // Ranking denial below failure would bury exactly the entry a review is
-  // scanning for.
   it('gives a denial its own colour rather than folding it into failure', () => {
     expect(outcomeVariant('denied')).toBe('warning')
     expect(outcomeVariant('failure')).toBe('error')
@@ -29,6 +29,13 @@ describe('outcomeVariant', () => {
   })
 })
 
+// actorLabel names who or what did something. The label is stored beside the id
+// precisely so an entry survives a rename or a departure, and a user row with no
+// label is still a user rather than a blank. "What converged this host at 03:00"
+// is answered by a rule, so a rule's kind and name are both shown rather than
+// the kind alone. A forge push has nobody signed in, and calling it "system"
+// would hide that an outside caller holding the capability url started it -
+// which is why the controlplane records it as `webhook`.
 describe('actorLabel', () => {
   it('names a person by the label captured at the time', () => {
     expect(actorLabel(entry({ actor_kind: 'user', actor_label: 'levi@example.test' }))).toBe(
@@ -36,14 +43,10 @@ describe('actorLabel', () => {
     )
   })
 
-  // The label is stored beside the id precisely so an entry survives a rename or
-  // a departure. A user row with no label is still a user, not a blank.
   it('does not render an empty cell for a user whose label is missing', () => {
     expect(actorLabel(entry({ actor_kind: 'user', actor_label: '' }))).toBe('a user')
   })
 
-  // "what converged this host at 03:00" is answered by a rule, so the rule's kind
-  // and name are both shown rather than the kind alone.
   it('names the rule for a machine actor', () => {
     expect(actorLabel(entry({ actor_kind: 'schedule', actor_label: 'nightly_converge' }))).toBe(
       'schedule nightly_converge',
@@ -53,15 +56,17 @@ describe('actorLabel', () => {
     )
   })
 
-  // A forge push has nobody signed in, and calling it "system" would hide that an
-  // outside caller holding the capability url started it — which is exactly why
-  // the controlplane records it as `webhook`.
   it('keeps a webhook distinguishable from konfig itself', () => {
     expect(actorLabel(entry({ actor_kind: 'webhook' }))).toBe('webhook')
     expect(actorLabel(entry({ actor_kind: 'system' }))).toBe('konfig itself')
   })
 })
 
+// A row is one line. A nested object stringifies to [object Object] or to a
+// wall of JSON, neither of which is readable there.
+//
+// Truncation is about legibility, not safety: the controlplane already refuses
+// to store arguments. A long value must not push the timestamp off the screen.
 describe('detailChips', () => {
   it('renders scalars as key=value, in a stable order', () => {
     expect(detailChips({ targets: 12, selector: 'role=web', batch: '25%' })).toEqual([
@@ -77,14 +82,10 @@ describe('detailChips', () => {
     ])
   })
 
-  // A row is one line. A nested object stringifies to [object Object] or to a
-  // wall of JSON, neither of which is readable there.
   it('skips nested structures instead of stringifying them', () => {
     expect(detailChips({ ok: 1, nested: { a: 1 }, list: [1, 2] })).toEqual(['ok=1'])
   })
 
-  // Truncation is about legibility, not safety: the controlplane already refuses
-  // to store arguments. A long value must not push the timestamp off the screen.
   it('truncates a long value and marks that it did', () => {
     const [chip] = detailChips({ repo: 'x'.repeat(500) })
     expect(chip.length).toBeLessThan(100)
@@ -96,11 +97,11 @@ describe('detailChips', () => {
   })
 })
 
+// "all time" is the absence of a filter, not a very old timestamp: sending one
+// would make the controlplane's `IS NULL` fast path never apply.
 describe('windowSince', () => {
   const now = new Date('2026-08-16T12:00:00Z')
 
-  // "all time" is the absence of a filter, not a very old timestamp: sending one
-  // would make the controlplane's `IS NULL` fast path never apply.
   it('expresses all time as no filter', () => {
     expect(windowSince('all', now)).toBeUndefined()
   })

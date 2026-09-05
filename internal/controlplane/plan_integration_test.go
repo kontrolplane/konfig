@@ -87,6 +87,16 @@ file "banner" {
 }
 `
 
+// TestPlanEndpointAgainstARealRepository drives a plan against a real clone.
+//
+// The baseline is built the ordinary way - sync the source, then dispatch - so
+// the comparison a plan makes is against something the real path produced.
+// Planning the same commit the fleet is on changes nothing, which is the check
+// a CI job runs on every pull request and has to be quiet or it is noise.
+// Planning the branch, committed but never synced, is where the controlplane's
+// own configuration still describes the first commit. The plan writes nothing:
+// the org's configuration still describes main afterwards, so a plan cannot be
+// used to sneak an unmerged branch onto the fleet.
 func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 
 	db := openTestDB(t)
@@ -114,9 +124,6 @@ func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Converge an agent to the first commit, the ordinary way: sync the source,
-	// then dispatch. That is the baseline a plan compares against, and building
-	// it through the real path is what makes the comparison meaningful.
 	if _, _, err := cp.gitsync.Sync(source); err != nil {
 		t.Fatalf("the initial sync failed: %v", err)
 	}
@@ -134,16 +141,12 @@ func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 	cp.dispatched.set(agent.Id, render.Merge(cp.render.MatchedProfileStates(agent, true)))
 	t.Cleanup(func() { db.Exec(`DELETE FROM dispatched_state WHERE agent_id = $1`, agent.Id) })
 
-	// The same commit the fleet is on changes nothing. This is the check a CI job
-	// runs on every pull request, and it has to be quiet or it is noise.
 	if report := plan(t, cp, org, "main"); report.Changed != 0 {
 		t.Errorf("planning the converged commit reported changes: %+v", report.Agents)
 	} else if report.Matched != 1 {
 		t.Errorf("matched %d agent(s), want 1", report.Matched)
 	}
 
-	// Now the branch: committed but never synced, so the controlplane's own
-	// configuration still describes the first commit.
 	branch(t, repo, "feature")
 	testrepo.Write(t, repo, map[string]string{
 		"konfig.hcl":       planManifestV2,
@@ -174,8 +177,6 @@ func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 		}
 	}
 
-	// And the plan wrote nothing: the org's configuration still describes main,
-	// so a plan cannot be used to sneak an unmerged branch onto the fleet.
 	values, err := queries.ListValues(db, org)
 	if err != nil {
 		t.Fatal(err)

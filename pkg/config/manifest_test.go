@@ -9,6 +9,8 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
+// TestParseManifest checks the document path is resolved to the referenced
+// file's body.
 func TestParseManifest(t *testing.T) {
 
 	dir := t.TempDir()
@@ -61,7 +63,6 @@ module "traefik" {
 	if p.Name != "web" || p.Priority != 10 {
 		t.Errorf("unexpected profile: %+v", p)
 	}
-	// The document path is resolved to the referenced file's body.
 	if p.Document != `file "motd" { path = "/etc/motd" content = "hi\n" }` {
 		t.Errorf("unexpected document: %q", p.Document)
 	}
@@ -83,6 +84,13 @@ module "traefik" {
 	}
 }
 
+// TestParseManifestRuntimeObjects covers the runtime objects a manifest
+// declares.
+//
+// A step with no wait block must have no gate at all rather than an empty one,
+// because an empty gate is a wait with no definition of healthy: it can only
+// pass instantly or hang. For an ssh host, defaults fill in when address is the
+// only field.
 func TestParseManifestRuntimeObjects(t *testing.T) {
 
 	dir := t.TempDir()
@@ -165,9 +173,6 @@ ssh_host "appliance" {
 		t.Errorf("unexpected step selector: %+v", steps[0].Selector)
 	}
 
-	// The health gate. A step with no wait block must have no gate at all rather
-	// than an empty one, because an empty gate is a wait with no definition of
-	// healthy: it can only pass instantly or hang.
 	if _, gated := steps[0].Gate(); gated {
 		t.Errorf("a step with no wait block came back gated: %+v", steps[0].Wait)
 	}
@@ -198,7 +203,6 @@ ssh_host "appliance" {
 	if legacy.Facts["role"] != "database" || legacy.Facts["environment"] != "production" {
 		t.Errorf("unexpected ssh host facts: %+v", legacy.Facts)
 	}
-	// Defaults fill in when address is the only field.
 	appliance := manifest.SSHHosts[1]
 	if appliance.User != "root" || appliance.Port != 22 {
 		t.Errorf("ssh host defaults not applied: %+v", appliance)
@@ -339,6 +343,9 @@ func TestParseManifestBadDocumentPath(t *testing.T) {
 // declares no default at all is required. The two render the same, so the
 // difference only survives if it is carried all the way to the console and to
 // konfig validate, which is where an operator is told about it.
+//
+// The console reads these over the wire, so the distinction has to survive
+// encoding: omitempty must drop only an absent default, never an empty one.
 func TestParseManifestParameterDefaults(t *testing.T) {
 
 	dir := t.TempDir()
@@ -372,8 +379,6 @@ module "firewall" {
 		t.Errorf("zone declares no default, so an include must supply it: required=%v", p.Required())
 	}
 
-	// The console reads these over the wire, so the distinction has to survive
-	// encoding: omitempty must drop only an absent default, never an empty one.
 	wire, err := json.Marshal(manifest.Modules[0].Parameters)
 	if err != nil {
 		t.Fatal(err)

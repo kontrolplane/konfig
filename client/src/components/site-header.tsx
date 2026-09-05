@@ -43,11 +43,14 @@ const SEGMENT_ROUTES: Record<string, LinkProps['to']> = {
   legal: '/legal',
 }
 
+// The tab and history entry track the route too, not just the page's heading.
+// A segment pointing at the route already open is the current page rather than
+// somewhere to go, so only the ones that lead elsewhere become links - which on
+// a detail route includes the last segment.
 export function SiteHeader() {
   const { pathname } = useLocation()
   const segments = pageTrail(pathname)
 
-  // The tab and history entry track the route too, not just the page's heading.
   useEffect(() => {
     document.title = pageTitle(pathname)
   }, [pathname])
@@ -62,9 +65,6 @@ export function SiteHeader() {
             {segments.map((segment, i) => {
               const isLast = i === segments.length - 1
               const to = SEGMENT_ROUTES[segment]
-              // A segment pointing at the route we are already on is the current
-              // page, not somewhere to go, so only the ones that lead elsewhere
-              // become links, which on a detail route includes the last segment.
               const isCurrent = to !== undefined && to === pathname
               return (
                 <Fragment key={segment}>

@@ -94,6 +94,9 @@ func (c *Client) Run(command string) (string, error) {
 // run is Run with optional stdin, under the session deadline. x/crypto/ssh takes
 // no context, so the wait is what gets bounded: closing the session on timeout is
 // what unblocks CombinedOutput, and the goroutine ends with it.
+//
+// Buffered, so the goroutine is never left blocked on a send after a
+// timeout.
 func (c *Client) run(command string, stdin io.Reader) (string, error) {
 
 	session, err := c.client.NewSession()
@@ -110,7 +113,6 @@ func (c *Client) run(command string, stdin io.Reader) (string, error) {
 		output []byte
 		err    error
 	}
-	// Buffered, so the goroutine is never left blocked on a send after a timeout.
 	done := make(chan outcome, 1)
 	go func() {
 		output, err := session.CombinedOutput(command)

@@ -30,6 +30,8 @@ const tabs = [
   { label: 'settings', to: '/agents/$agentId/settings', exact: false },
 ] as const
 
+// Resources not in their desired state on this agent's last converge; shown as
+// a red count on the state tab so drift or failures are visible from the nav.
 export function Layout() {
   const agentId = useAgentId()
   const { data: agent, isLoading } = useAgent()
@@ -39,8 +41,6 @@ export function Layout() {
   const { enabled: patchEnabled } = usePatchFeature()
   const visibleTabs = patchEnabled ? tabs : tabs.filter((t) => t.label !== 'packages')
 
-  // Resources not in their desired state on this agent's last converge; shown as
-  // a red count on the state tab so drift or failures are visible from the nav.
   const notApplied = summaries?.[agentId]?.not_applied ?? 0
 
   return (

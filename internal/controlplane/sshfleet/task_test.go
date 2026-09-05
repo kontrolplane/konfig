@@ -79,13 +79,14 @@ func host(name string) types.SSHHost {
 // which means a task under the job id, moved from running to a terminal status,
 // and a job.returned event. Skip any part of that and a job containing ssh hosts
 // never completes - it waits on a task that was never closed.
+//
+// SSH is deliberately unconfigured, so the run fails at the dial without
+// touching the network. What is under test is the bookkeeping around it,
+// which is identical either way.
 func TestARunRecordsATaskAndReturnsToTheJob(t *testing.T) {
 
 	tasks := &recordingTasks{}
 	fleet := &recordingFleet{}
-	// SSH is deliberately unconfigured, so the run fails at the dial without
-	// touching the network. What is under test is the bookkeeping around it,
-	// which is identical either way.
 	runner := New(nil, fleet, tasks, sshexec.Config{}, "")
 
 	organisationId := uuid.New()
@@ -144,11 +145,12 @@ func TestPingAndCommandRecordDifferentTaskTypes(t *testing.T) {
 // plaintext straight into the task record, the database and the event stream,
 // while the converge path beside it had been scrubbing all along. Every function
 // on both transports goes through the scrubber now.
+//
+// A key path carrying the secret, so the dial's error text contains it.
 func TestAFailedRunScrubsWhatItStores(t *testing.T) {
 
 	fleet := &recordingFleet{secret: "hunter2"}
 	tasks := &recordingTasks{}
-	// A key path carrying the secret, so the dial's error text contains it.
 	runner := New(nil, fleet, tasks, sshexec.Config{
 		PrivateKeyPath: "/nonexistent/hunter2.pem",
 		KnownHostsPath: "/nonexistent/known_hosts",
@@ -195,12 +197,13 @@ func TestAnApplierTaskThatCannotDialFails(t *testing.T) {
 // the applier's output and, just as importantly, the error text - goes through
 // the scrubber before it is stored. A task is readable in the console and over
 // the API; a secret that reached one is a secret that leaked.
+//
+// A key path carrying the secret, so the dial's error text contains it: the
+// point is that the failure path scrubs, not only the success path.
 func TestAFailedConvergeScrubsWhatItStores(t *testing.T) {
 
 	fleet := &recordingFleet{secret: "hunter2"}
 	tasks := &recordingTasks{}
-	// A key path carrying the secret, so the dial's error text contains it: the
-	// point is that the failure path scrubs, not only the success path.
 	runner := New(nil, fleet, tasks, sshexec.Config{
 		PrivateKeyPath: "/nonexistent/hunter2.pem",
 		KnownHostsPath: "/nonexistent/known_hosts",
@@ -226,9 +229,11 @@ func TestAFailedConvergeScrubsWhatItStores(t *testing.T) {
 // SSH hosts sit out what they cannot serve rather than reporting failures.
 // Matching a host to a function no transport runs would record a task per host
 // that nothing ever answers.
+//
+// A handle that is never dialled: every case below returns before the
+// query.
 func TestFunctionsSSHCannotServeMatchNoHosts(t *testing.T) {
 
-	// A handle that is never dialled: every case below returns before the query.
 	runner := New(&sql.DB{}, nil, nil, sshexec.Config{
 		PrivateKeyPath: "/tmp/key", KnownHostsPath: "/tmp/known_hosts",
 	}, "/opt/konfig/konfig-agent")

@@ -318,6 +318,26 @@ func Parse(data []byte, vars map[string]any) (types.DesiredState, error) {
 	return state, nil
 }
 
+// validate rejects the documents that would converge as something other than
+// what they say.
+//
+// A version on a package being removed reads as "remove this version", which is
+// not what happens - the package goes, whatever it was - so the manifest fails
+// the sync instead. A line_in_file removal can be expressed by pattern alone
+// ("delete any PermitRootLogin directive"); everything else needs the line it
+// declares, and the patterns are compiled here so a typo is caught by `konfig
+// validate` at author time rather than on every agent at converge time.
+//
+// A pkgrepo name becomes a filename on every distro konfig supports
+// (sources.list.d/<name>.sources, yum.repos.d/<name>.repo), so a name with a
+// separator would write outside the directory it belongs in. A repository whose
+// signatures are checked against a key nothing supplies breaks `apt-get update`
+// on the whole fleet at once, and failing here rather than on every host is the
+// point: the fix is one line in the document rather than a converge report per
+// agent. A systemd unit konfig is asked to remove, but whose path it would have
+// to guess from a name it does not write, is the one case where the default path
+// is not safe to act on, so removal needs the content konfig wrote or an
+// explicit path.
 func validate(state types.DesiredState) error {
 
 	for _, file := range state.Files {
@@ -342,10 +362,6 @@ func validate(state types.DesiredState) error {
 		if pkg.Ensure != "present" && pkg.Ensure != "absent" {
 			return fmt.Errorf("package resource %q has invalid ensure %q (want present or absent)", pkg.Name, pkg.Ensure)
 		}
-		// A version on a package being removed reads as "remove this version",
-		// which is not what happens: the package goes, whatever it was. Caught here
-		// so the manifest fails the sync rather than converging as something other
-		// than it says.
 		if pkg.Version != "" && pkg.Ensure == "absent" {
 			return fmt.Errorf("package resource %q sets both version %q and ensure absent: a removal takes no version", pkg.Name, pkg.Version)
 		}
@@ -424,13 +440,9 @@ func validate(state types.DesiredState) error {
 		if line.Path == "" {
 			return fmt.Errorf("line_in_file resource %q needs a path", line.Name)
 		}
-		// A removal can be expressed by pattern alone ("delete any PermitRootLogin
-		// directive"); everything else needs the line it is declaring.
 		if line.Line == "" && !(line.Ensure == "absent" && line.Regexp != "") {
 			return fmt.Errorf("line_in_file resource %q needs a line", line.Name)
 		}
-		// Compile the patterns here so a typo is caught by `konfig validate` at
-		// author time rather than on every agent in the fleet at converge time.
 		for field, pattern := range map[string]string{"regexp": line.Regexp, "after": line.After, "before": line.Before} {
 			if pattern == "" {
 				continue
@@ -457,9 +469,6 @@ func validate(state types.DesiredState) error {
 		if err := ensurePresentAbsent("pkgrepo", repo.Name, repo.Ensure); err != nil {
 			return err
 		}
-		// The name becomes a filename on every distro konfig supports
-		// (sources.list.d/<name>.sources, yum.repos.d/<name>.repo), so a name with a
-		// separator in it would write outside the directory it belongs in.
 		if strings.ContainsAny(repo.Name, "/\\") || repo.Name == "." || repo.Name == ".." {
 			return fmt.Errorf("pkgrepo resource %q has a name that is not a valid filename: it becomes sources.list.d/<name>.sources on apt and yum.repos.d/<name>.repo on rpm hosts", repo.Name)
 		}
@@ -472,10 +481,6 @@ func validate(state types.DesiredState) error {
 		if repo.Key != "" && repo.KeyURL != "" {
 			return fmt.Errorf("pkgrepo resource %q sets both key and key_url (pick one source for the signing key)", repo.Name)
 		}
-		// Failing here rather than on every host is the point: a repository whose
-		// signatures are checked against a key nothing supplies breaks `apt-get
-		// update` on the whole fleet at once, and the fix is one line in the
-		// document rather than a converge report per agent.
 		if repo.Checked() && repo.Key == "" && repo.KeyURL == "" {
 			return fmt.Errorf("pkgrepo resource %q verifies signatures but declares no key or key_url: supply one, or set gpg_check = false to opt out deliberately", repo.Name)
 		}
@@ -488,10 +493,6 @@ func validate(state types.DesiredState) error {
 		if unit.State != "" && unit.State != "started" && unit.State != "stopped" {
 			return fmt.Errorf("systemd_unit resource %q has invalid state %q (want started or stopped)", unit.Name, unit.State)
 		}
-		// A unit konfig is asked to remove but whose path it would have to guess
-		// from a name it does not write is the one case where the default path is
-		// not safe to act on, so removal needs the content konfig wrote or an
-		// explicit path.
 		if unit.Ensure == "present" && unit.Content == "" && unit.Enabled == nil && unit.State == "" {
 			return fmt.Errorf("systemd_unit resource %q declares nothing to converge: give it content, enabled, or state", unit.Name)
 		}
@@ -530,10 +531,19 @@ func ensurePresentAbsent(kind, name, ensure string) error {
 	return nil
 }
 
+// parseHCL decodes one document into a desired state.
+//
+// Facts, value and params are exposed as HCL variables, so the document
+// interpolates them natively (`content = "host ${hostname}"`).
+//
+// Guards need care about which layer evaluates them. A `command`'s stay on the
+// resource rather than moving to Requisites, since it has evaluated its own
+// since before they were hoisted and setting both would run each guard command
+// twice per converge. An `archive`'s own `creates` guards extraction
+// specifically, the stamp it writes, so it stays with the applier, while
+// unless and only_if are the hoisted pair the runner evaluates.
 func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 
-	// Facts, value, and params are exposed as HCL variables, so the document
-	// interpolates them natively (`content = "host ${hostname}"`).
 	var root hclRoot
 	err := hclsimple.Decode("config.hcl", data, evalContext(vars, documentReferences(data)), &root)
 	if err != nil {
@@ -582,14 +592,11 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 
 	for _, block := range root.Commands {
 		command := types.Command{
-			Name:    block.Name,
-			Run:     block.Run,
-			Creates: block.Creates,
-			Unless:  block.Unless,
-			OnlyIf:  block.OnlyIf,
-			// The guards stay on the resource rather than moving to Requisites:
-			// `command` has evaluated its own since before they were hoisted, and
-			// setting both would run each guard command twice per converge.
+			Name:       block.Name,
+			Run:        block.Run,
+			Creates:    block.Creates,
+			Unless:     block.Unless,
+			OnlyIf:     block.OnlyIf,
 			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, "", "", ""),
 		}
 		state.Commands = append(state.Commands, command)
@@ -641,13 +648,10 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 
 	for _, block := range root.Archives {
 		state.Archives = append(state.Archives, types.Archive{
-			Name:   block.Name,
-			Source: block.Source,
-			Path:   block.Path,
-			Sha256: block.Sha256,
-			// archive's own `creates` guards extraction specifically (the stamp it
-			// writes), so it stays with the applier; unless/only_if are the hoisted
-			// pair and are evaluated by the runner.
+			Name:       block.Name,
+			Source:     block.Source,
+			Path:       block.Path,
+			Sha256:     block.Sha256,
 			Creates:    block.Creates,
 			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, "", block.Unless, block.OnlyIf),
 		})
@@ -755,16 +759,17 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 // evalContext turns the variable map into an HCL evaluation context so a
 // document can reference facts, values, and params by name (`hostname`,
 // `value.env`, `params.port`).
+//
+// References win over a same-named variable: the resource kinds are a
+// fixed, known set, and a fact called "package" would otherwise make every
+// reference in the document resolve to the wrong thing. The quoted form
+// still works for anyone who has such a fact.
 func evalContext(vars map[string]any, references map[string]cty.Value) *hcl.EvalContext {
 
 	variables := make(map[string]cty.Value, len(vars)+len(references))
 	for key, value := range vars {
 		variables[key] = ctyValue(value)
 	}
-	// References win over a same-named variable: the resource kinds are a fixed,
-	// known set, and a fact called "package" would otherwise make every reference
-	// in the document resolve to the wrong thing. The quoted form still works for
-	// anyone who has such a fact.
 	for kind, value := range references {
 		variables[kind] = value
 	}

@@ -116,6 +116,9 @@ func TestADuplicateEntryIsCollapsed(t *testing.T) {
 
 // `ensure = "unmounted"` with persistence means the filesystem stays gone across
 // a reboot too, which is the mirror of the same bug.
+//
+// And again: an entry that is already gone is not a change, and no file is
+// created for a mount that was never in the table.
 func TestUnmountedRemovesTheEntry(t *testing.T) {
 
 	before := "UUID=1111 / ext4 defaults 0 1\n/dev/sdb1 /srv/data ext4 defaults 0 0\n"
@@ -130,8 +133,6 @@ func TestUnmountedRemovesTheEntry(t *testing.T) {
 		t.Errorf("unexpected table:\n%q", updated)
 	}
 
-	// And again: an entry that is already gone is not a change, and no file is
-	// created for a mount that was never in the table.
 	if _, changed := reconcileFstab(updated, mount, "unmounted"); changed {
 		t.Error("an already-absent entry reported a change")
 	}
@@ -173,6 +174,9 @@ func TestATrailingSlashIsTheSameMountPoint(t *testing.T) {
 
 // A table with no trailing newline must not report a change purely for gaining
 // one, and an appended entry must still land on its own line.
+//
+// Nothing to do, and nothing reported: the missing newline is not this
+// resource's business.
 func TestATableWithNoTrailingNewline(t *testing.T) {
 
 	mount := types.Mount{Name: "/srv/data", Device: "/dev/sdb1", FsType: "ext4", Persist: true}
@@ -185,8 +189,6 @@ func TestATableWithNoTrailingNewline(t *testing.T) {
 		t.Errorf("unexpected table:\n%q", updated)
 	}
 
-	// Nothing to do, and nothing reported: the missing newline is not this
-	// resource's business.
 	present := "/dev/sdb1 /srv/data ext4 defaults 0 0"
 	if _, changed := reconcileFstab(present, mount, "mounted"); changed {
 		t.Error("a table with no trailing newline reported a change for its own entry")
@@ -266,13 +268,14 @@ func TestFstabDryRunWritesNothing(t *testing.T) {
 
 // A mount that does not ask to persist must not touch the table: the default is
 // what every existing document means.
+//
+// test mode, so nothing runs `mount` on the machine running the tests.
 func TestWithoutPersistFstabIsUntouched(t *testing.T) {
 
 	dir := t.TempDir()
 	fstabPath = dir + "/fstab"
 	t.Cleanup(func() { fstabPath = "/etc/fstab" })
 
-	// test mode, so nothing runs `mount` on the machine running the tests.
 	if _, _, err := applyMountResource(
 		types.Mount{Name: "/srv/data", Device: "/dev/sdb1", FsType: "ext4"},
 		true, func(string, string, string) {},

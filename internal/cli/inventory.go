@@ -25,6 +25,10 @@ import (
 // It reports what was collected, not what is installed right now: an inventory
 // arrives when a `query packages` runs, so a host that has never run one has no
 // inventory, which the empty case says out loud rather than printing nothing.
+//
+// Stated rather than blank: an empty ecosystem is why this package can
+// never appear in an advisory answer, and a blank column looks like a
+// rendering bug instead of a fact about the host.
 func cmdInventory(args []string) error {
 
 	fs := flag.NewFlagSet("inventory", flag.ExitOnError)
@@ -60,9 +64,6 @@ func cmdInventory(args []string) error {
 	for _, installed := range packages {
 		ecosystem := installed.Ecosystem
 		if ecosystem == "" {
-			// Stated rather than blank: an empty ecosystem is why this package can
-			// never appear in an advisory answer, and a blank column looks like a
-			// rendering bug instead of a fact about the host.
 			ecosystem = "(unmapped)"
 		}
 		fmt.Fprintf(writer, "%s\t%s\t%s\n", installed.Package, installed.Version, ecosystem)
@@ -80,6 +81,13 @@ func cmdInventory(args []string) error {
 // collected, or a fleet with nothing known against it - and only the last is good
 // news. A command that printed nothing for all three would be worse than one that
 // refused to run.
+// Coverage comes before findings: an answer over nine of a thousand hosts is
+// not a statement about the fleet, and the reader has to see that first. The
+// source is named, so a relayed verdict is never read as konfig's own. Each row
+// carries the CVE beside the database's own id, because a CVE number is what an
+// operator has in hand and a DSA is what the database calls it. With one
+// advisory asked about, the hosts are the answer, so they are printed rather
+// than counted.
 func cmdVulnerabilities(args []string) error {
 
 	fs := flag.NewFlagSet("vulnerabilities", flag.ExitOnError)
@@ -113,15 +121,12 @@ func cmdVulnerabilities(args []string) error {
 		return nil
 	}
 
-	// Coverage before findings. An answer over nine of a thousand hosts is not a
-	// statement about the fleet, and the reader has to see that first.
 	fmt.Printf("inventory: %d of %d host(s) have reported one", report.InventoriedHosts, report.TotalHosts)
 	if report.OldestCollected != "" {
 		fmt.Printf(", oldest collected %s", report.OldestCollected)
 	}
 	fmt.Println()
 	if report.Source != "" {
-		// Named, so a relayed verdict is never read as konfig's own.
 		fmt.Printf("advisories from: %s\n", report.Source)
 	}
 	if report.InventoriedHosts < report.TotalHosts {
@@ -146,8 +151,6 @@ func cmdVulnerabilities(args []string) error {
 	for _, advisory := range report.Vulnerabilities {
 		identifier := advisory.Id
 		if cve := firstCVE(advisory.Aliases); cve != "" && cve != advisory.Id {
-			// The CVE beside the database's own id, because a CVE number is what an
-			// operator has in hand and a DSA is what the database calls it.
 			identifier += " (" + cve + ")"
 		}
 		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%d\t%s\n",
@@ -156,8 +159,6 @@ func cmdVulnerabilities(args []string) error {
 	}
 	writer.Flush()
 
-	// With one advisory asked about, the hosts are the answer, so they are printed
-	// rather than counted.
 	if *id != "" {
 		fmt.Println()
 		for _, advisory := range report.Vulnerabilities {

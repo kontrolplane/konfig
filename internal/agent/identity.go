@@ -116,6 +116,9 @@ func loadIdentity() *identity {
 }
 
 // generate makes a new keypair and writes the private half 0600.
+//
+// 0600: the key is this host's identity, and a readable one is an identity
+// any local user can take.
 func (i *identity) generate(path string) {
 
 	_, private, err := ed25519.GenerateKey(rand.Reader)
@@ -126,8 +129,6 @@ func (i *identity) generate(path string) {
 	i.privateKey = private
 
 	encoded := base64.StdEncoding.EncodeToString(private)
-	// 0600: the key is this host's identity, and a readable one is an identity
-	// any local user can take.
 	if err := os.WriteFile(path, []byte(encoded+"\n"), 0o600); err != nil {
 		slog.Warn("cannot persist the agent key; it will change on restart",
 			slog.String("path", path), slog.Any("error", err))
@@ -151,6 +152,10 @@ func (i *identity) saveCredential(credential string) {
 // token it was configured with, which is what it did before identity existed: a
 // fleet that stops converging because enrolment did not answer would be a far
 // worse failure than the one this closes.
+//
+// Worth a warning rather than a debug line: the interesting case is an id
+// already enrolled to a different key, which means either a duplicate
+// hostname or something claiming this agent's identity.
 func (i *identity) enrol(bus *messagebus.MessageBus, agentId, name, token string) {
 
 	if i.credential != "" || i.publicKey == "" || token == "" {
@@ -171,9 +176,6 @@ func (i *identity) enrol(bus *messagebus.MessageBus, agentId, name, token string
 
 	switch {
 	case reply.Error != "":
-		// Worth a warning rather than a debug line: the interesting case is an id
-		// already enrolled to a different key, which means either a duplicate
-		// hostname or something claiming this agent's identity.
 		slog.Warn("enrolment refused; continuing with the configured token",
 			slog.String("reason", reply.Error))
 	case reply.Status == types.EnrolmentPending:

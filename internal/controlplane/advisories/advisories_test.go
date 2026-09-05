@@ -133,6 +133,7 @@ func TestEachPackageGetsItsOwnAdvisories(t *testing.T) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"results": []map[string]any{
 			{"vulns": []map[string]string{{"id": "DSA-1"}}},
+			{},
 		}})
 	}))
 

@@ -10,15 +10,16 @@ import (
 // applyCommandResource runs a command resource, honouring its guards for
 // idempotency. It reports changed=true only when the command actually ran. In
 // test mode it reports what would happen without running anything.
+//
+// Guards decide whether the command needs to run at all. A satisfied guard
+// means the desired state already holds, so this is an unchanged no-op (not
+// a skip, which is reserved for a resource blocked by a failed requisite).
 func applyCommandResource(command types.Command, test bool) (bool, string, error) {
 
 	if command.Run == "" {
 		return false, "", fmt.Errorf("cmd resource %q is missing a run command", command.Name)
 	}
 
-	// Guards decide whether the command needs to run at all. A satisfied guard
-	// means the desired state already holds, so this is an unchanged no-op (not a
-	// skip, which is reserved for a resource blocked by a failed requisite).
 	if command.Creates != "" {
 		if _, err := os.Stat(command.Creates); err == nil {
 			return false, "unchanged (creates exists)", nil

@@ -70,13 +70,13 @@ func TestParseBatch(t *testing.T) {
 	}
 }
 
+// TestBuildJobReport covers a job mid-flight: three agents targeted, only two
+// tasks dispatched so far, one of which is still running.
 func TestBuildJobReport(t *testing.T) {
 
 	store := storage.NewFake()
 	cp := NewControlplane(store, nil)
 
-	// Three agents targeted; only two tasks dispatched so far (e.g. mid-batch),
-	// one of which is still running.
 	job := &types.Job{Id: "job1", Function: "ping", Targets: 3, CreatedAt: time.Now()}
 	store.CreateJob(job)
 

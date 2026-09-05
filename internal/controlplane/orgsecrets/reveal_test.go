@@ -11,11 +11,15 @@ import (
 // TestRevealExternalSecrets resolves env:// and file:// markers, leaves a missing
 // one as its literal (fail closed), and checks the resolved plaintext is then
 // scrubbed from a task report.
+//
+// Both schemes are closed until a deployment opens them, so the test opens
+// them the way an operator would. The zero value: secrets disabled, which
+// is all these cases need - both are about the env:// and file:// schemes,
+// neither of which touches a keypair or a database. The resolved plaintexts
+// are redacted from that agent's task output.
 func TestRevealExternalSecrets(t *testing.T) {
 
 	t.Setenv("KONFIG_TEST_SECRET", "env-secret")
-	// Both schemes are closed until a deployment opens them, so the test opens
-	// them the way an operator would.
 	root := t.TempDir()
 	t.Setenv(secretEnvAllowEnv, "KONFIG_TEST_*")
 	t.Setenv(secretFileRootEnv, root)
@@ -25,9 +29,6 @@ func TestRevealExternalSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The zero value: secrets disabled, which is all these cases need - both
-	// are about the env:// and file:// schemes, neither of which touches a
-	// keypair or a database.
 	var resolver Resolver
 	agent := &types.Agent{Id: "a1"}
 	merged := map[string]string{
@@ -52,7 +53,6 @@ func TestRevealExternalSecrets(t *testing.T) {
 		t.Errorf("a plain value should be untouched: %q", merged["plain"])
 	}
 
-	// The resolved plaintexts are redacted from that agent's task output.
 	scrubbed := resolver.Scrub("a1", "log: env-secret and file-secret leaked")
 	if scrubbed != "log: [redacted] and [redacted] leaked" {
 		t.Errorf("secrets not scrubbed from report: %q", scrubbed)
@@ -63,6 +63,11 @@ func TestRevealExternalSecrets(t *testing.T) {
 // untrusted input: a `value` block naming one of konfig's own variables, or a path
 // outside the configured root, must be left as its literal rather than resolved
 // into an agent's state.
+//
+// The zero value: secrets disabled, which is all these cases need - both
+// are about the env:// and file:// schemes, neither of which touches a
+// keypair or a database. And nothing refused may reach the scrubber, which
+// would otherwise redact the literal marker and hide that it was refused.
 func TestRevealRefusesUnlistedSources(t *testing.T) {
 
 	t.Setenv("KONFIG_MASTER_KEY", "the-key-that-wraps-every-org-secret")
@@ -76,9 +81,6 @@ func TestRevealRefusesUnlistedSources(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The zero value: secrets disabled, which is all these cases need - both
-	// are about the env:// and file:// schemes, neither of which touches a
-	// keypair or a database.
 	var resolver Resolver
 	merged := map[string]string{
 		"listed":     "env://APP_TOKEN",
@@ -102,8 +104,6 @@ func TestRevealRefusesUnlistedSources(t *testing.T) {
 		t.Errorf("a path outside the root was resolved: %q", merged["escape"])
 	}
 
-	// And nothing refused may reach the scrubber, which would otherwise redact the
-	// literal marker and hide that it was refused.
 	if scrubbed := resolver.Scrub("a1", "the-key-that-wraps-every-org-secret"); scrubbed != "the-key-that-wraps-every-org-secret" {
 		t.Error("a refused value was recorded as a resolved plaintext")
 	}

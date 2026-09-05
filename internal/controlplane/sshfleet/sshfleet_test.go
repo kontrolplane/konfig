@@ -13,13 +13,14 @@ import (
 // ping, command and converge, which made a part-agentless fleet render as half a
 // fleet: the same selector that reached every host for `command` reached only
 // some of them for `package`.
+//
+// Not a function konfig has, and the empty string is what an unset one
+// arrives as: neither may quietly match hosts.
 func TestRunnable(t *testing.T) {
 
 	runnable := map[string]bool{
 		"ping": true, "command": true, "converge": true,
 		"package": true, "service": true, "file": true, "query": true, "reboot": true,
-		// Not a function konfig has, and the empty string is what an unset one
-		// arrives as: neither may quietly match hosts.
 		"restart-the-world": false, "": false,
 	}
 
@@ -50,10 +51,10 @@ func TestMatchingWhatNeedsTheApplier(t *testing.T) {
 	}
 }
 
+// TestMatchingWithoutADatabase checks that no database means no ssh inventory,
+// so a run never matches ssh hosts regardless of function.
 func TestMatchingWithoutADatabase(t *testing.T) {
 
-	// No database means no ssh inventory, so a run never matches ssh hosts
-	// regardless of function.
 	runner := New(nil, nil, nil, sshexec.Config{}, "/opt/konfig/konfig-agent")
 
 	if hosts := runner.Matching(uuid.New(), types.Selector{}, "command"); hosts != nil {
@@ -61,10 +62,12 @@ func TestMatchingWithoutADatabase(t *testing.T) {
 	}
 }
 
+// TestMergeFacts checks that reported host facts overlay declared ones: os and
+// arch win from the host while role and environment remain from the
+// declaration, and malformed reported JSON leaves the declared facts
+// untouched.
 func TestMergeFacts(t *testing.T) {
 
-	// Reported host facts overlay declared facts: os/arch win from the host,
-	// role/environment remain from the declaration.
 	declared := map[string]string{"role": "database", "environment": "production", "arch": "wrong"}
 
 	merged := MergeFacts(declared, `{"os":"linux","arch":"arm64"}`)
@@ -75,7 +78,6 @@ func TestMergeFacts(t *testing.T) {
 		t.Errorf("reported facts should win: %v", merged)
 	}
 
-	// Malformed reported JSON leaves the declared facts untouched.
 	if got := MergeFacts(declared, "not json"); got["arch"] != "wrong" {
 		t.Errorf("bad reported json should not clobber declared facts: %v", got)
 	}

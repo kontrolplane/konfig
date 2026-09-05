@@ -21,12 +21,16 @@ import (
 // Prometheus drop the **whole scrape**, so one bad metric takes the others with
 // it and the failure looks like "monitoring is down" rather than "this line is
 // wrong".
+//
+// Exercise every accumulator, so the assertions below run over real output
+// rather than over a page of zeroes. A sample is `name[{labels}] value`,
+// and the value has to be a number: an unformatted struct or an empty
+// string here breaks the scrape. Histogram series carry suffixes the TYPE
+// line does not.
 func TestExpositionIsWellFormed(t *testing.T) {
 
 	cp := controlplaneWithMetrics(t)
 
-	// Exercise every accumulator, so the assertions below run over real output
-	// rather than over a page of zeroes.
 	cp.metrics.observeRequest("GET", "/agents/{id}", 200, 12*time.Millisecond)
 	cp.metrics.observeRequest("POST", "/run", 403, 3*time.Millisecond)
 	cp.metrics.observeAgentAuth(true)
@@ -74,8 +78,6 @@ func TestExpositionIsWellFormed(t *testing.T) {
 			continue
 		}
 
-		// A sample is `name[{labels}] value`, and the value has to be a number:
-		// an unformatted struct or an empty string here breaks the scrape.
 		name, value, ok := strings.Cut(line, " ")
 		if !ok {
 			t.Errorf("sample with no value: %q", line)
@@ -92,7 +94,6 @@ func TestExpositionIsWellFormed(t *testing.T) {
 		if i := strings.Index(base, "{"); i >= 0 {
 			base = base[:i]
 		}
-		// Histogram series carry suffixes the TYPE line does not.
 		for _, suffix := range []string{"_bucket", "_sum", "_count"} {
 			if strings.HasSuffix(base, suffix) && types[strings.TrimSuffix(base, suffix)] == "histogram" {
 				base = strings.TrimSuffix(base, suffix)
@@ -150,6 +151,12 @@ func TestHistogramBucketsAreCumulative(t *testing.T) {
 // mint a series per agent id, so a fleet of a thousand hosts would grow the
 // scrape by a thousand lines and keep growing - and an unmatched path would let
 // anyone who can reach the port do the same on purpose.
+//
+// A method the route does not serve collapses to "unmatched" too. mux
+// reports the mismatch without handing back the route, and the important
+// property - that the label set stays bounded - holds either way. Pinned so
+// the behaviour is a decision rather than a surprise to whoever reads a 405
+// on a dashboard and goes looking for its route.
 func TestRouteLabelIsBoundedByTheTemplate(t *testing.T) {
 
 	router := mux.NewRouter()
@@ -172,11 +179,6 @@ func TestRouteLabelIsBoundedByTheTemplate(t *testing.T) {
 		}
 	}
 
-	// A method the route does not serve collapses to "unmatched" too. mux reports
-	// the mismatch without handing back the route, and the important property -
-	// that the label set stays bounded - holds either way. Pinned so the
-	// behaviour is a decision rather than a surprise to whoever reads a 405 on a
-	// dashboard and goes looking for its route.
 	post := httptest.NewRequest("POST", "/health", nil)
 	if got := routeTemplate(router, post); got != "unmatched" {
 		t.Errorf("routeTemplate for a method mismatch = %q, want unmatched", got)
@@ -275,6 +277,10 @@ func scrape(t *testing.T, cp *Controlplane) string {
 // event stream. Adding the metrics middleware without forwarding Flush took
 // server-sent events out entirely, and no unit test noticed - the fan-out
 // benchmark did, one layer further out.
+//
+// Exactly what streamJob and streamEvents do. And the wrapper hands the
+// real writer back to anything using the modern controller API rather than
+// a direct assertion.
 func TestInstrumentDoesNotBreakStreaming(t *testing.T) {
 
 	cp := controlplaneWithMetrics(t)
@@ -283,7 +289,6 @@ func TestInstrumentDoesNotBreakStreaming(t *testing.T) {
 	router.HandleFunc("/stream", func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)
 		if !ok {
-			// Exactly what streamJob and streamEvents do.
 			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 			return
 		}
@@ -301,8 +306,6 @@ func TestInstrumentDoesNotBreakStreaming(t *testing.T) {
 		t.Errorf("the stream body did not survive the middleware: %q", recorder.Body.String())
 	}
 
-	// And the wrapper hands the real writer back to anything using the modern
-	// controller API rather than a direct assertion.
 	if _, ok := any(&statusRecorder{ResponseWriter: recorder}).(interface {
 		Unwrap() http.ResponseWriter
 	}); !ok {

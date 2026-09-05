@@ -47,41 +47,42 @@ const eventStreamName = "EVENTS"
 // systemd unit and its heartbeat loop, so it is green everywhere an operator would
 // look, and receives nothing forever. Every one of these options exists to make
 // the outage either survivable or loud.
+// The connection is named, so `nats server report connections` can tell an
+// agent from the controlplane instead of listing anonymous clients. Reconnects
+// are unlimited rather than the default 60 attempts, because a broker down for
+// an hour is an outage to ride out and not a reason to stop being a fleet -
+// which is also why the wait carries jitter, or every agent retries on the same
+// tick and the broker comes back to a thundering herd. The pending queue is big
+// enough to hold a converge's worth of publishes across a short reconnect, so
+// results are not dropped for a blip, and the reconnect handler is the line
+// that says the fleet is whole again, since subscriptions are re-established by
+// the library.
+//
+// The closed handler is reachable two ways that mean opposite things. An
+// unexpected close cannot be recovered from in-process, and a process that
+// stays up in that state is the failure this whole set exists to prevent: it
+// exits and lets the supervisor restart something that reconnects from scratch.
+// A close this process asked for is not that - exiting on it turned every
+// deliberate shutdown into a failure, so Close() during a graceful stop exited
+// 1 and in tests killed the test binary outright, which is why
+// internal/controlplane reported FAIL with no test name attached. Slow
+// consumers land in their own handler: the callback is not keeping up and
+// messages are being dropped, which otherwise looks like a fleet that went
+// quiet.
 func connectOptions(name string, closing *atomic.Bool) []nats.Option {
 	return []nats.Option{
-		// Named so `nats server report connections` can tell an agent from the
-		// controlplane instead of listing anonymous clients.
 		nats.Name(name),
-		// Forever, rather than the default 60 attempts: a broker that is down for
-		// an hour is an outage to ride out, not a reason to stop being a fleet.
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(2 * time.Second),
-		// With unlimited retries the wait needs jitter, or every agent in the fleet
-		// retries on the same tick and the broker comes back to a thundering herd.
 		nats.ReconnectJitter(500*time.Millisecond, 2*time.Second),
-		// A queue big enough to hold a converge's worth of publishes across a short
-		// reconnect, so results are not dropped for a blip.
 		nats.ReconnectBufSize(8 * 1024 * 1024),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
 			slog.Warn("message bus disconnected, reconnecting", slog.Any("error", err))
 		}),
 		nats.ReconnectHandler(func(conn *nats.Conn) {
-			// Subscriptions are re-established by the library, so this is the line
-			// that says the fleet is whole again.
 			slog.Info("message bus reconnected", slog.String("url", conn.ConnectedUrl()))
 		}),
 		nats.ClosedHandler(func(conn *nats.Conn) {
-			// Reachable two ways, and they mean opposite things. An **unexpected**
-			// close cannot be recovered from in-process, and a process that stays
-			// up in that state is the failure this whole set exists to prevent:
-			// exit, and let the supervisor restart something that reconnects from
-			// scratch.
-			//
-			// A close **this process asked for** is not that. Exiting on it turned
-			// every deliberate shutdown into a failure - `Close()` during a
-			// graceful stop exited 1, and in tests it killed the test binary
-			// outright, which is why `internal/controlplane` reported FAIL with no test
-			// name attached to it.
 			if closing != nil && closing.Load() {
 				slog.Info("message bus connection closed")
 				return
@@ -94,8 +95,6 @@ func connectOptions(name string, closing *atomic.Bool) []nats.Option {
 			if subscription != nil {
 				subject = subscription.Subject
 			}
-			// Slow consumers land here: the callback is not keeping up and messages
-			// are being dropped, which otherwise looks like a fleet that went quiet.
 			slog.Error("message bus error", slog.String("subject", subject), slog.Any("error", err))
 		}),
 	}
@@ -111,10 +110,11 @@ func NewMessageBus(url string) (*MessageBus, error) {
 
 // NewNamedMessageBus connects with a client name, so the broker's own reporting
 // can tell the controlplane and the agents apart.
+//
+// The bus exists before the connection so its handlers can read the
+// shutdown flag: whether a close was asked for is the difference between a
+// clean stop and a fatal one.
 func NewNamedMessageBus(url, name string) (*MessageBus, error) {
-	// The bus exists before the connection so its handlers can read the
-	// shutdown flag: whether a close was asked for is the difference between a
-	// clean stop and a fatal one.
 	mb := &MessageBus{}
 
 	conn, err := nats.Connect(url, connectOptions(name, &mb.closing)...)
@@ -323,6 +323,8 @@ func (mb *MessageBus) PublishEvent(event *types.Event) error {
 // ReplayEvents returns up to limit of the most recent stored events matching the
 // subject pattern, oldest first, so a new subscriber can load history before
 // tailing live. It returns nothing when JetStream is unavailable or limit <= 0.
+//
+// a timeout means the history is drained
 func (mb *MessageBus) ReplayEvents(pattern string, limit int) ([]*types.Event, error) {
 	if mb.js == nil || limit <= 0 {
 		return nil, nil
@@ -338,7 +340,7 @@ func (mb *MessageBus) ReplayEvents(pattern string, limit int) ([]*types.Event, e
 	for {
 		msgs, err := sub.Fetch(256, nats.MaxWait(500*time.Millisecond))
 		if err != nil {
-			break // a timeout means the history is drained
+			break
 		}
 		for _, msg := range msgs {
 			var event types.Event

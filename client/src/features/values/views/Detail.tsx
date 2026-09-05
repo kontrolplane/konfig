@@ -70,6 +70,9 @@ const MARKER: Record<
 // The one line under a key that says who decides it. With the fleet's facts in
 // hand this is a fact, not a caveat: a clash only matters on agents both sets
 // match, so a set that shares no agent is called out as harmless.
+//
+// Nothing beats this set here. Say so only when something else declares the
+// key, so the row stays quiet when there is nothing to know.
 function clashNote(clashes: KeyClash[], known: boolean): ReactNode {
   const beaten = clashes.filter((clash) => clash.wins && (clash.agents.length > 0 || !known))
   const winner = beaten[0]
@@ -90,8 +93,6 @@ function clashNote(clashes: KeyClash[], known: boolean): ReactNode {
     )
   }
 
-  // Nothing beats this set here. Say so only when something else declares the
-  // key, so the row stays quiet when there is nothing to know.
   const overlapping = clashes.filter((clash) => clash.agents.length > 0)
   if (overlapping.length > 0) {
     return (
@@ -347,17 +348,18 @@ function ValueDetail({
   )
 }
 
+// The fleet's facts turn "these two sets share a key" into "this key is
+// overridden on this agent"; until they load, the wording stays conditional.
+//
+// A failed fetch is not a deleted value set: "not found" would send the
+// operator hunting through the git source for a change nobody made.
 export function View() {
   const { valueId } = useParams({ strict: false })
   const { data: values, isPending, isError } = useQuery(valuesQuery())
-  // The fleet's facts turn "these two sets share a key" into "this key is
-  // overridden on this agent"; until they load, the wording stays conditional.
   const { data: agents, isSuccess: fleetKnown, isError: fleetFailed } = useQuery(agentsQuery())
   const value = values?.find((v) => v.id === valueId)
 
   if (isPending) return <DetailSkeleton />
-  // A failed fetch is not a deleted value set: "not found" would send the
-  // operator hunting through the git source for a change nobody made.
   if (isError)
     return (
       <Card className="flex flex-col items-center gap-2 py-16 text-center">

@@ -31,6 +31,10 @@ import { Card } from '@/components/ui/card'
 // One module a profile includes, with the args it passes and anything wrong with
 // them. It links through to the module, so a profile reads top-down:
 // profile -> module -> document.
+//
+// A divided row on the same 4/2.5 grid as every other card row on the page,
+// tinted rather than ringed when something is wrong with the args: a ring would
+// draw a box inside a card that is already one.
 function IncludeRow({
   include,
   module,
@@ -90,9 +94,6 @@ function IncludeRow({
     </>
   )
 
-  // A divided row on the same 4/2.5 grid as every other card row on the page,
-  // tinted rather than ringed when something is wrong with the args: a ring
-  // would draw a box inside a card that is already one.
   const className = cn('block px-4 py-2.5', issues.length > 0 && 'bg-destructive/5')
 
   return (
@@ -150,6 +151,10 @@ function IncludesCard({
 // profile that shares an agent with it, in the order the controlplane applies
 // them. Later layers overwrite a resource an earlier one declares, so the
 // position is what decides who wins.
+// A layer covering only some of this profile's agents is not part of one shared
+// stack, so the row names where it actually applies. That "on <agents>" note
+// goes on its own line: in a column this narrow it would otherwise squeeze the
+// profile's name out of the row entirely.
 function MergeOrder({
   profile,
   all,
@@ -177,11 +182,7 @@ function MergeOrder({
     <DetailCard>
       {overlapping.map(({ other, shared }, i) => {
         const current = other.id === profile.id
-        // A layer covering only some of this profile's agents is not part of one
-        // shared stack, so name where it actually applies.
         const partial = !current && shared.length < mine.length
-        // The "on <agents>" note goes on its own line: in a column this narrow it
-        // would otherwise squeeze the profile's name out of the row entirely.
         const row = (
           <>
             <div className="flex items-center gap-3">
@@ -390,18 +391,19 @@ function ProfileDetail({
   )
 }
 
+// The fleet's facts make "applies to" and the layer order concrete rather than
+// theoretical; the matcher mirrors pkg/targeting (see lib/selector.ts).
+//
+// An unreachable controlplane is not a deleted profile: the not-found card
+// would blame the git source for a fetch that never landed.
 export function View() {
   const { profileId } = useParams({ strict: false })
   const { data: profiles, isPending, isError } = useQuery(profilesQuery())
   const { data: modules, isError: modulesFailed } = useQuery(modulesQuery())
-  // The fleet's facts make "applies to" and the layer order concrete rather than
-  // theoretical; the matcher mirrors pkg/targeting (see lib/selector.ts).
   const { data: agents, isSuccess: fleetKnown, isError: fleetFailed } = useQuery(agentsQuery())
   const profile = profiles?.find((p) => p.id === profileId)
 
   if (isPending) return <DetailSkeleton />
-  // An unreachable controlplane is not a deleted profile: the not-found card
-  // would blame the git source for a fetch that never landed.
   if (isError)
     return (
       <DetailPage backTo="/profiles" backLabel="profiles" title="profile unavailable">

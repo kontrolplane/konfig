@@ -9,6 +9,9 @@ import (
 
 // The config repo is untrusted input, so what an `env://` value may read is an
 // allow-list, and konfig's own secrets are never on it.
+//
+// The whole point: an operator opening their own namespace must not thereby
+// hand over konfig's, and a wildcard must not reach it either.
 func TestEnvValueAllowed(t *testing.T) {
 
 	cases := []struct {
@@ -26,8 +29,6 @@ func TestEnvValueAllowed(t *testing.T) {
 		{"blank entries ignored", "APP_TOKEN", " , ,APP_TOKEN, ", true},
 		{"empty name", "", "APP_*", false},
 
-		// The whole point: an operator opening their own namespace must not thereby
-		// hand over konfig's, and a wildcard must not reach it either.
 		{"master key is never readable", "KONFIG_MASTER_KEY", "KONFIG_MASTER_KEY", false},
 		{"master key under a wildcard", "KONFIG_MASTER_KEY", "*", false},
 		{"signing token", "JWT_SIGNING_TOKEN", "JWT_*", false},
@@ -53,6 +54,9 @@ func TestEnvValueAllowed(t *testing.T) {
 // A file:// value may only read inside the configured root, and a symlink cannot
 // be used to step out of it: the link is resolved before the containment check,
 // which is the same rule readDocument applies to the config repo.
+//
+// The refusal has to name the setting, since a deployment upgrading into
+// this sees its values stop resolving and needs to know what to set.
 func TestFileValuePath(t *testing.T) {
 
 	root := t.TempDir()
@@ -91,8 +95,6 @@ func TestFileValuePath(t *testing.T) {
 	if _, err := fileValuePath(inside, ""); err == nil {
 		t.Error("with no root configured, nothing should be readable")
 	}
-	// The refusal has to name the setting, since a deployment upgrading into this
-	// sees its values stop resolving and needs to know what to set.
 	_, err = fileValuePath(inside, "")
 	if err != nil && !strings.Contains(err.Error(), secretFileRootEnv) {
 		t.Errorf("error = %q, want it to name %s", err, secretFileRootEnv)

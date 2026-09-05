@@ -92,20 +92,20 @@ function AgentCard({
 // loaded for the cards: one proportion bar of applied vs not-applied resources
 // across the whole fleet, plus how many agents are fully converged. A snapshot,
 // not history: it reflects each agent's last converge.
+//
+// Coverage, not activity: a resource the last converge changed and one it found
+// already correct are both in the desired state now, which is the question this
+// bar answers. Coerced, because a controlplane older than the changed/managed
+// split sends neither field: the sum was NaN, which cleared the total's zero
+// check and put a "NaN applied" legend under an unfillable bar. Missing counts
+// leave the total at zero, and the card hides itself as it does before any
+// converge.
 function FleetConvergence({ summaries }: { summaries: Record<string, ConvergeSummary> }) {
   const list = Object.values(summaries)
   let applied = 0
   let notApplied = 0
   let converged = 0
   for (const s of list) {
-    // Coverage, not activity: a resource the last converge changed and one it
-    // found already correct are both in the desired state now, which is the
-    // question this bar answers.
-    //
-    // Coerced, because a controlplane older than the changed/managed split sends
-    // neither field: the sum was NaN, which cleared the total's zero check and
-    // put a "NaN applied" legend under an unfillable bar. Missing counts leave
-    // the total at zero, and the card hides itself as it does before any converge.
     applied += (s.changed ?? 0) + (s.managed ?? 0)
     notApplied += s.not_applied ?? 0
     if ((s.not_applied ?? 0) === 0) converged += 1
@@ -145,10 +145,15 @@ function FleetConvergence({ summaries }: { summaries: Record<string, ConvergeSum
   )
 }
 
+// View is the fleet list.
+//
+// The filter is the URL. Every change navigates, so the back button walks the
+// filters an operator tried and a link carries what they were looking at -
+// which is what turns "12 of 1000 failed to converge" into a destination. The
+// debounced search text is pushed to the URL rather than held beside it, so
+// there is one source of truth for what is being filtered. The server has no
+// pagination or filters; the whole fleet is small enough to filter here.
 export function View() {
-  // The filter is the URL. Every change navigates, so the back button walks the
-  // filters an operator tried and a link carries what they were looking at -
-  // which is what turns "12 of 1000 failed to converge" into a destination.
   const search = agentsRoute.useSearch()
   const navigate = useNavigate({ from: '/agents' })
   const filter = fromSearchParams(search)
@@ -156,8 +161,6 @@ export function View() {
   const [searchInput, setSearchInput] = useState(filter.query)
   const query = useDebouncedValue(searchInput.trim(), 300)
 
-  // The debounced text is pushed to the URL rather than held beside it, so there
-  // is one source of truth for what is being filtered.
   useEffect(() => {
     if (query === filter.query) return
     navigate({ search: (previous) => ({ ...previous, q: query || undefined }), replace: true })
@@ -172,8 +175,6 @@ export function View() {
   const { data: summaries } = useQuery(convergeSummaryQuery())
   const { enabled: patchEnabled } = usePatchFeature()
 
-  // The server has no pagination or filters; the whole fleet is small enough
-  // to filter here.
   const all = data ?? []
   const agents = all.filter((agent) => matches(agent, filter))
   const status = filter.status

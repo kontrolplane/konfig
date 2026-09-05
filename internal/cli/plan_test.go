@@ -140,6 +140,9 @@ func runPlan(t *testing.T, endpoint string, args ...string) error {
 // A plan of a large fleet is read in a terminal, so the rendering is checked
 // rather than assumed: the headline carries the counts, and each agent's
 // changes carry their marker.
+//
+// The sha is abbreviated: a full one pushes the counts off a narrow
+// terminal and nobody reads forty characters of hex.
 func TestPlanRendering(t *testing.T) {
 
 	output := capture(t, func() {
@@ -168,8 +171,6 @@ func TestPlanRendering(t *testing.T) {
 		}
 	}
 
-	// The sha is abbreviated: a full one pushes the counts off a narrow terminal
-	// and nobody reads forty characters of hex.
 	if strings.Contains(output, "abc1234def5678") {
 		t.Errorf("the sha was not abbreviated:\n%s", output)
 	}

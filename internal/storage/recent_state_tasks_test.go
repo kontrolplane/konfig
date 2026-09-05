@@ -18,6 +18,9 @@ import (
 // against: two agents with interleaved state and command tasks, one dry run, and
 // one task belonging to an agent that does not exist. Timestamps are distinct so
 // the newest-first ordering is unambiguous.
+// The fixture seeds agent-a oldest to newest, then agent-b, plus a dry run,
+// which must never be returned since it reports only what would change, and an
+// orphan with no agents row, which neither backend returns.
 func seedConvergeHistory(t *testing.T, store Storage) {
 	t.Helper()
 
@@ -34,16 +37,12 @@ func seedConvergeHistory(t *testing.T, store Storage) {
 	}
 
 	tasks := []*types.Task{
-		// agent-a, oldest to newest.
 		{Id: "a-state-old", AgentId: "agent-a", TaskType: "state", Status: types.TaskStatusCompleted, Result: "file.motd: unchanged", CreatedAt: base},
 		{Id: "a-command", AgentId: "agent-a", TaskType: "command", Status: types.TaskStatusCompleted, Result: "ok", CreatedAt: base.Add(time.Minute)},
 		{Id: "a-state-mid", AgentId: "agent-a", TaskType: "state", Status: types.TaskStatusCompleted, Result: "file.motd: created", CreatedAt: base.Add(2 * time.Minute)},
-		// A dry run must never be returned: it reports what would change.
 		{Id: "a-state-test", AgentId: "agent-a", TaskType: "state", Status: types.TaskStatusCompleted, Payload: map[string]interface{}{"test": true}, Result: "file.motd: would change", CreatedAt: base.Add(3 * time.Minute)},
 		{Id: "a-state-new", AgentId: "agent-a", TaskType: "state", Status: types.TaskStatusCompleted, Payload: map[string]interface{}{"test": false}, Result: "no-op: desired state unchanged since last converge (fast path)", CreatedAt: base.Add(4 * time.Minute)},
-		// agent-b.
 		{Id: "b-state", AgentId: "agent-b", TaskType: "state", Status: types.TaskStatusCompleted, Result: "package.nginx: installed", CreatedAt: base.Add(time.Minute)},
-		// Orphan: no agents row, so neither backend returns it.
 		{Id: "gone-state", AgentId: "agent-gone", TaskType: "state", Status: types.TaskStatusCompleted, Result: "file.x: created", CreatedAt: base.Add(5 * time.Minute)},
 	}
 	for _, task := range tasks {
@@ -119,6 +118,11 @@ func TestMemoryRecentStateTasks(t *testing.T) {
 // TestMemoryReadsAreBounded checks the caps memory storage shares with the
 // postgres LIMIT clauses, so a fixture built against memory cannot rely on reads
 // postgres will truncate.
+// The page is bounded but the total says how much is behind it, which is the
+// difference between paging and truncating. The cap keeps the newest page
+// rather than an arbitrary one, the second page continues where the first
+// stopped with no row served twice and none skipped, and an offset past the end
+// is an empty page rather than an error or a wrap.
 func TestMemoryReadsAreBounded(t *testing.T) {
 
 	store := NewFake()
@@ -144,18 +148,13 @@ func TestMemoryReadsAreBounded(t *testing.T) {
 	if len(tasks) != MaxTasksByAgent {
 		t.Errorf("ListTasksByAgent returned %d tasks, want the %d cap", len(tasks), MaxTasksByAgent)
 	}
-	// The page is bounded, but the total says how much is behind it: that is the
-	// difference between paging and truncating.
 	if total != MaxTasksByAgent+10 {
 		t.Errorf("ListTasksByAgent total = %d, want every row counted", total)
 	}
-	// The cap keeps the newest page, not an arbitrary one.
 	if len(tasks) > 0 && tasks[0].Id != fmt.Sprintf("task-%04d", MaxTasksByAgent+9) {
 		t.Errorf("ListTasksByAgent starts at %s, want the newest task", tasks[0].Id)
 	}
 
-	// The second page continues where the first stopped, with no row served twice
-	// and none skipped.
 	second, _, err := store.ListTasksByAgent("agent-a", 5, 5)
 	if err != nil {
 		t.Fatalf("ListTasksByAgent page 2: %v", err)
@@ -167,7 +166,6 @@ func TestMemoryReadsAreBounded(t *testing.T) {
 		t.Errorf("second page starts at %s, want the row after the first page", second[0].Id)
 	}
 
-	// An offset past the end is an empty page, not an error and not a wrap.
 	past, total, err := store.ListTasksByAgent("agent-a", 10, MaxTasksByAgent+100)
 	if err != nil {
 		t.Fatalf("ListTasksByAgent past the end: %v", err)
@@ -194,6 +192,9 @@ func TestMemoryReadsAreBounded(t *testing.T) {
 // the lateral join in RecentStateTasks is only bounded if they are. Runs in a
 // throwaway schema so it cannot collide with tests sharing
 // KONFIG_TEST_DATABASE_URL, and is skipped when that is unset.
+// It pins to one connection so SET search_path holds for every later query.
+// LatestStateTasks shares the lateral shape, so it has to agree too, and the
+// result text has to survive the round trip because the caller parses it.
 func TestPostgresRecentStateTasks(t *testing.T) {
 
 	url := os.Getenv("KONFIG_TEST_DATABASE_URL")
@@ -206,7 +207,6 @@ func TestPostgresRecentStateTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	// Pin to one connection so SET search_path holds for every later query.
 	db.SetMaxOpenConns(1)
 
 	if _, err := db.Exec(`DROP SCHEMA IF EXISTS konfig_storage_test CASCADE`); err != nil {
@@ -272,7 +272,6 @@ func TestPostgresRecentStateTasks(t *testing.T) {
 		}
 	}
 
-	// LatestStateTasks shares the lateral shape, so it has to agree too.
 	latestPostgres, err := postgres.LatestStateTasks()
 	if err != nil {
 		t.Fatalf("postgres LatestStateTasks: %v", err)
@@ -288,7 +287,6 @@ func TestPostgresRecentStateTasks(t *testing.T) {
 		t.Errorf("LatestStateTasks = %v, want the newest state task per live agent", got)
 	}
 
-	// The result text has to survive the round trip: the caller parses it.
 	tasks, err := postgres.RecentStateTasks("agent-b", 1)
 	if err != nil {
 		t.Fatal(err)
@@ -302,10 +300,17 @@ func TestPostgresRecentStateTasks(t *testing.T) {
 // task query per job, and the questions an operator actually asks - "did this
 // fail anywhere", "what did the nightly schedule do" - could not be asked at
 // all. Both storages answer them the same way, which is what this pins.
+// One fixture drives both implementations, because the filters live in SQL on
+// one side and in Go on the other, which is exactly the shape that drifts. A
+// task still running has not returned, so it counts as neither succeeded nor
+// failed. Organisation scoping is in the query, so the total describes what the
+// caller can actually page through. Trigger filtering is a prefix, so
+// "schedule" finds every schedule's runs and a full trigger finds one, which is
+// how "what did the nightly schedule do" is answered; the failed filter gives
+// one row per job rather than per failed agent, answering "did this fail
+// anywhere"; and the summaries are the roll-up that replaced a query per job.
 func TestJobFilteringAndSummaries(t *testing.T) {
 
-	// Both implementations, one fixture: the filters live in SQL on one side and
-	// in Go on the other, which is exactly the shape that drifts.
 	stores := []Storage{NewFake()}
 	if url := os.Getenv("KONFIG_TEST_DATABASE_URL"); url != "" {
 		db, err := sql.Open("pgx", url)
@@ -352,7 +357,6 @@ func TestJobFilteringAndSummaries(t *testing.T) {
 			{Id: "t2", JobId: "j-ok", AgentId: "b", Status: types.TaskStatusCompleted},
 			{Id: "t3", JobId: "j-failed", AgentId: "a", Status: types.TaskStatusFailed},
 			{Id: "t4", JobId: "j-failed", AgentId: "b", Status: types.TaskStatusCompleted},
-			// Still running: it has not returned, so it counts as neither.
 			{Id: "t5", JobId: "j-reactor", AgentId: "a", Status: types.TaskStatusRunning},
 		}
 		for _, task := range tasks {
@@ -361,8 +365,6 @@ func TestJobFilteringAndSummaries(t *testing.T) {
 			}
 		}
 
-		// Organisation scoping is in the query, so the total describes what the
-		// caller can actually page through.
 		listed, total, err := store.ListJobs(ListJobsParams{OrganisationId: mine})
 		if err != nil {
 			t.Fatal(err)
@@ -371,8 +373,6 @@ func TestJobFilteringAndSummaries(t *testing.T) {
 			t.Errorf("listed %d of %d, want this organisation's three", len(listed), total)
 		}
 
-		// "what did the nightly schedule do": a prefix, so "schedule" finds every
-		// schedule's runs and a full trigger finds one.
 		bySchedule, _, err := store.ListJobs(ListJobsParams{OrganisationId: mine, Trigger: "schedule"})
 		if err != nil {
 			t.Fatal(err)
@@ -381,7 +381,6 @@ func TestJobFilteringAndSummaries(t *testing.T) {
 			t.Errorf("trigger filter = %+v, want only the scheduled job", bySchedule)
 		}
 
-		// "did this fail anywhere": one row per job, not per failed agent.
 		failed, failedTotal, err := store.ListJobs(ListJobsParams{OrganisationId: mine, FailedOnly: true})
 		if err != nil {
 			t.Fatal(err)
@@ -390,7 +389,6 @@ func TestJobFilteringAndSummaries(t *testing.T) {
 			t.Errorf("failed filter = %+v (total %d), want only j-failed", failed, failedTotal)
 		}
 
-		// And the roll-up that replaced a query per job.
 		summaries, err := store.JobSummaries([]string{"j-ok", "j-failed", "j-reactor"})
 		if err != nil {
 			t.Fatal(err)
@@ -401,7 +399,6 @@ func TestJobFilteringAndSummaries(t *testing.T) {
 		if got := summaries["j-failed"]; got.Returned != 2 || got.Failed != 1 {
 			t.Errorf("j-failed summary = %+v, want 2 returned and 1 failed", got)
 		}
-		// A task still running has not returned, so it counts as neither.
 		if got := summaries["j-reactor"]; got.Returned != 0 || got.Failed != 0 {
 			t.Errorf("j-reactor summary = %+v, want nothing returned yet", got)
 		}

@@ -10,6 +10,11 @@ import (
 // resource limit rather than a convenience: a caller asking for a million rows
 // must get a page, and a caller asking for none must get the default rather than
 // an empty answer that reads as "there is nothing here".
+//
+// Above the maximum is the maximum, not an error: a client asking for
+// everything gets the largest page the server will serve. Nonsense falls
+// back rather than failing: a malformed page is a typo in a URL, and 400
+// for it would be a worse answer than the first page.
 func TestParsePaginationClamps(t *testing.T) {
 
 	cases := []struct {
@@ -22,11 +27,7 @@ func TestParsePaginationClamps(t *testing.T) {
 		{"?page=3", 3, 20, 40},
 		{"?limit=5", 1, 5, 0},
 		{"?page=2&limit=5", 2, 5, 5},
-		// Above the maximum is the maximum, not an error: a client asking for
-		// everything gets the largest page the server will serve.
 		{"?limit=100000", 1, 100, 0},
-		// Nonsense falls back rather than failing: a malformed page is a typo in a
-		// URL, and 400 for it would be a worse answer than the first page.
 		{"?page=0", 1, 20, 0},
 		{"?page=-4", 1, 20, 0},
 		{"?page=abc", 1, 20, 0},

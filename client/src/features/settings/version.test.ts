@@ -13,6 +13,16 @@ const build = (version: string, over: Partial<BuildInfo> = {}): BuildInfo => ({
   ...over,
 })
 
+// compareBuilds exists for one case: a console built against an api the
+// controlplane does not serve yet renders undefined fields rather than failing,
+// so the skew has to be stated. What it must not warn about is a development
+// stack, which is legitimately mixed because the console rebuilds on every save
+// and the controlplane does not - a warning there would fire on every page load,
+// and one that fires constantly is one people stop reading, at which point it
+// does not work on the day it matters. Nor two builds of the same release from
+// different commits, which is what a patched deployment looks like: warning
+// about that would fire on exactly the deployments being maintained most
+// carefully.
 describe('compareBuilds', () => {
   it('reports agreement when both name the same version', () => {
     expect(compareBuilds(build('v1.4.0'), build('v1.4.0'))).toEqual({
@@ -21,9 +31,6 @@ describe('compareBuilds', () => {
     })
   })
 
-  // The case the whole thing exists for: a console built against an api the
-  // controlplane does not serve yet renders undefined fields rather than failing,
-  // so the skew has to be stated.
   it('reports skew when both name a version and they differ', () => {
     expect(compareBuilds(build('v1.5.0'), build('v1.4.0'))).toEqual({
       kind: 'skewed',
@@ -32,10 +39,6 @@ describe('compareBuilds', () => {
     })
   })
 
-  // A development stack is legitimately mixed: the console rebuilds on every
-  // save and the controlplane does not. Warning there would fire on every page
-  // load, and a warning that fires constantly is one people stop reading — at
-  // which point it does not work on the day it matters.
   it('says nothing when either side cannot identify itself', () => {
     expect(compareBuilds(build('dev'), build('v1.4.0')).kind).toBe('unknown')
     expect(compareBuilds(build('v1.4.0'), build('dev')).kind).toBe('unknown')
@@ -45,9 +48,6 @@ describe('compareBuilds', () => {
     expect(compareBuilds(build('v1.4.0'), undefined).kind).toBe('unknown')
   })
 
-  // Two builds of the same release from different commits is what a patched
-  // deployment looks like. Warning about it would fire on exactly the
-  // deployments being maintained most carefully.
   it('does not compare commits', () => {
     const left = build('v1.4.0', { commit: 'aaaaaaaa' })
     const right = build('v1.4.0', { commit: 'bbbbbbbb' })
@@ -60,13 +60,13 @@ describe('compareBuilds', () => {
   })
 })
 
+// A build with uncommitted changes cannot be found in the repository, which is
+// the difference worth marking.
 describe('shortCommit', () => {
   it('shortens a commit', () => {
     expect(shortCommit(build('v1', { commit: 'abcdef1234567890' }))).toBe('abcdef12')
   })
 
-  // A build with uncommitted changes cannot be found in the repository, which is
-  // the difference worth marking.
   it('marks a build made from a dirty tree', () => {
     expect(shortCommit(build('v1', { commit: 'abcdef1234567890', modified: true }))).toBe(
       'abcdef12 (modified)',

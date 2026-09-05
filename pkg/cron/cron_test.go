@@ -5,18 +5,21 @@ import (
 	"time"
 )
 
+// TestParseErrors covers the spellings Parse must refuse: an empty expression,
+// four and six fields, a minute, hour, day-of-month or month out of range, a
+// zero step, a reversed range, and a field that is not a number.
 func TestParseErrors(t *testing.T) {
 	invalid := []string{
-		"",            // empty
-		"* * * *",     // 4 fields
-		"* * * * * *", // 6 fields
-		"60 * * * *",  // minute out of range
-		"* 24 * * *",  // hour out of range
-		"* * 0 * *",   // dom below range
-		"* * * 13 *",  // month out of range
-		"*/0 * * * *", // zero step
-		"5-1 * * * *", // reversed range
-		"abc * * * *", // not a number
+		"",
+		"* * * *",
+		"* * * * * *",
+		"60 * * * *",
+		"* 24 * * *",
+		"* * 0 * *",
+		"* * * 13 *",
+		"*/0 * * * *",
+		"5-1 * * * *",
+		"abc * * * *",
 	}
 	for _, spec := range invalid {
 		if _, err := Parse(spec); err == nil {
@@ -34,20 +37,23 @@ func at(t *testing.T, value string) time.Time {
 	return parsed
 }
 
+// TestMatch covers the ordinary expressions - every minute, a fixed hour, a
+// quarter-hour step, the first of the month - and the times just outside each
+// of them.
 func TestMatch(t *testing.T) {
 	cases := []struct {
 		spec string
 		when string
 		want bool
 	}{
-		{"* * * * *", "2026-07-11 13:37", true},     // every minute
-		{"0 3 * * *", "2026-07-11 03:00", true},     // 3am
-		{"0 3 * * *", "2026-07-11 03:01", false},    // not 3:01
-		{"0 3 * * *", "2026-07-11 04:00", false},    // not 4am
-		{"*/15 * * * *", "2026-07-11 10:30", true},  // quarter hour
-		{"*/15 * * * *", "2026-07-11 10:31", false}, // not a quarter
+		{"* * * * *", "2026-07-11 13:37", true},
+		{"0 3 * * *", "2026-07-11 03:00", true},
+		{"0 3 * * *", "2026-07-11 03:01", false},
+		{"0 3 * * *", "2026-07-11 04:00", false},
+		{"*/15 * * * *", "2026-07-11 10:30", true},
+		{"*/15 * * * *", "2026-07-11 10:31", false},
 		{"30 2 * * *", "2026-07-11 02:30", true},
-		{"0 0 1 * *", "2026-07-01 00:00", true}, // first of month
+		{"0 0 1 * *", "2026-07-01 00:00", true},
 		{"0 0 1 * *", "2026-07-02 00:00", false},
 	}
 	for _, c := range cases {
@@ -61,9 +67,11 @@ func TestMatch(t *testing.T) {
 	}
 }
 
+// TestMatchDayOfWeek checks weekday matching against known dates: 2026-07-11
+// is a Saturday, 2026-07-12 a Sunday and 2026-07-13 a Monday. Sunday is
+// equivalent as 0 and as 7.
 func TestMatchDayOfWeek(t *testing.T) {
-	// 2026-07-11 is a Saturday (weekday 6); 2026-07-13 is a Monday (1).
-	schedule, err := Parse("0 9 * * 1") // 9am on Mondays
+	schedule, err := Parse("0 9 * * 1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +82,6 @@ func TestMatchDayOfWeek(t *testing.T) {
 		t.Error("Monday schedule did not match a Monday")
 	}
 
-	// Sunday as 0 and as 7 are equivalent. 2026-07-12 is a Sunday.
 	for _, spec := range []string{"0 0 * * 0", "0 0 * * 7"} {
 		s, err := Parse(spec)
 		if err != nil {
@@ -87,18 +94,20 @@ func TestMatchDayOfWeek(t *testing.T) {
 }
 
 // When both dom and dow are restricted, either matching fires (Vixie rule).
+// The cases are Monday the 13th, where both match; a Monday that is not the
+// 13th; and a Tuesday the 7th, where neither does.
 func TestMatchDomDowOr(t *testing.T) {
-	schedule, err := Parse("0 0 13 * 1") // the 13th OR any Monday
+	schedule, err := Parse("0 0 13 * 1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !schedule.Match(at(t, "2026-07-13 00:00")) { // Monday the 13th, both
+	if !schedule.Match(at(t, "2026-07-13 00:00")) {
 		t.Error("did not match the 13th")
 	}
-	if !schedule.Match(at(t, "2026-07-06 00:00")) { // a Monday, not the 13th
+	if !schedule.Match(at(t, "2026-07-06 00:00")) {
 		t.Error("did not match a Monday via the OR rule")
 	}
-	if schedule.Match(at(t, "2026-07-07 00:00")) { // Tuesday the 7th, neither
+	if schedule.Match(at(t, "2026-07-07 00:00")) {
 		t.Error("matched a day that is neither the 13th nor a Monday")
 	}
 }

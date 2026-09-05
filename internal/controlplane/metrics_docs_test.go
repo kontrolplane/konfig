@@ -36,6 +36,11 @@ var (
 	documentedMetric = regexp.MustCompile(`>(konfig_[a-z_]+)<`)
 )
 
+// TestDocumentationListsEveryMetric gates the metrics page against the endpoint
+// in both directions. Everything a real scrape emits must be in the documented
+// set, or the regex has stopped describing how a metric gets written and the
+// gate is measuring nothing; and a series the page describes that the endpoint
+// does not serve sends an operator off to write an alert on nothing.
 func TestDocumentationListsEveryMetric(t *testing.T) {
 
 	source, err := os.ReadFile("metrics.go")
@@ -47,9 +52,6 @@ func TestDocumentationListsEveryMetric(t *testing.T) {
 		t.Fatal("no metric() calls found in metrics.go; this gate is reading the wrong thing")
 	}
 
-	// Everything a real scrape emits must be in that set, or the regex above has
-	// stopped describing how a metric gets written and the gate is measuring
-	// nothing.
 	cp := controlplaneWithMetrics(t)
 	for exposed := range names(helpLine.FindAllStringSubmatch(scrape(t, cp), -1)) {
 		if !declared[exposed] {
@@ -67,8 +69,6 @@ func TestDocumentationListsEveryMetric(t *testing.T) {
 		t.Errorf("metrics served by /metrics and absent from the documentation page: %s\n"+
 			"add them to the deployment section's metric list", strings.Join(missing, ", "))
 	}
-	// The other direction: a series the page describes and the endpoint does not
-	// serve sends an operator off to write an alert on nothing.
 	if invented := absent(documented, declared); len(invented) > 0 {
 		t.Errorf("metrics the documentation page names that /metrics does not serve: %s",
 			strings.Join(invented, ", "))
@@ -83,6 +83,9 @@ func TestDocumentationListsEveryMetric(t *testing.T) {
 // Only this direction is gated. Requiring every series to be on the dashboard
 // would be requiring a panel per series, and the dashboard is deliberately a
 // starting point rather than an exhaustive one.
+//
+// A histogram is queried through the series the exposition derives from it,
+// which are not themselves declared through metric().
 func TestShippedDashboardQueriesRealMetrics(t *testing.T) {
 
 	source, err := os.ReadFile("metrics.go")
@@ -100,8 +103,6 @@ func TestShippedDashboardQueriesRealMetrics(t *testing.T) {
 
 		referenced := map[string]bool{}
 		for _, match := range regexp.MustCompile(`konfig_[a-z_]+`).FindAllString(string(content), -1) {
-			// A histogram is queried through the series the exposition derives
-			// from it, which are not themselves declared through metric().
 			name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(match, "_bucket"), "_sum"), "_count")
 			referenced[name] = true
 		}

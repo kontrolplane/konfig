@@ -12,15 +12,15 @@ const reactor = (over: Partial<Reactor> = {}): Reactor =>
     ...over,
   }) as Reactor
 
+// The wildcards, which must mirror the Go matcher: an empty category matches
+// every event, an empty event matches every event in its category. Getting
+// these wrong would flag every wildcard reactor as dead.
 describe('knownEvent', () => {
   it('accepts an event konfig emits', () => {
     expect(knownEvent('beacon', 'service_down')).toBe(true)
     expect(knownEvent('config', 'sync_failed')).toBe(true)
   })
 
-  // The wildcards, which must mirror the Go matcher: an empty category matches
-  // every event, an empty event matches every event in its category. Getting
-  // these wrong would flag every wildcard reactor as dead.
   it('treats an empty field as a wildcard', () => {
     expect(knownEvent('', '')).toBe(true)
     expect(knownEvent('beacon', '')).toBe(true)
@@ -34,22 +34,23 @@ describe('knownEvent', () => {
   })
 })
 
+// The exact bug the example config repo shipped: the beacon emits `disk_high`,
+// and two reactors watched `disk_low`. They parsed, synced, and never fired.
+//
+// The usual cause is the right event under the wrong category, so the message
+// names where it actually lives rather than only saying "no".
 describe('deadPatternReason', () => {
   it('says nothing about a reactor that can fire', () => {
     expect(deadPatternReason(reactor())).toBeNull()
     expect(deadPatternReason(reactor({ category: 'beacon', event: '' }))).toBeNull()
   })
 
-  // The exact bug the example config repo shipped: the beacon emits `disk_high`,
-  // and two reactors watched `disk_low`. They parsed, synced, and never fired.
   it('catches the disk_low bug the example repo carried', () => {
     const reason = deadPatternReason(reactor({ category: 'beacon', event: 'disk_low' }))
     expect(reason).toContain('disk_low')
     expect(reason).toContain('disk_high')
   })
 
-  // The usual cause is the right event under the wrong category, so the message
-  // names where it actually lives rather than only saying "no".
   it('points at the category the event really lives under', () => {
     const reason = deadPatternReason(reactor({ category: 'agent', event: 'sync_failed' }))
     expect(reason).toContain('config')

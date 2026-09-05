@@ -37,6 +37,14 @@ function formatBytes(size: number): string {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`
 }
 
+// A git source owns files/ once it is set: the sync prunes any artifact the
+// repo does not carry, so the controlplane refuses a delete here (409) rather
+// than accepting one the next sync silently undoes. Offering the button and
+// reporting the refusal would be a worse way to say the same thing, so the
+// column goes, exactly as the profile pages dropped theirs.
+//
+// Which config actually pulls each artifact: a `file` resource references one
+// as konfig://<name>, so the documents name their own dependencies.
 export function View() {
   const { account } = useAuth()
   const manager = isManager(account?.role)
@@ -44,15 +52,8 @@ export function View() {
   const [search, setSearch] = useState('')
 
   const { data: files, isLoading, isError } = useQuery(filesQuery())
-  // A git source owns files/ once it is set: the sync prunes any artifact the
-  // repo does not carry, so the controlplane refuses a delete here (409) rather
-  // than accepting one the next sync silently undoes. Offering the button and
-  // reporting the refusal would be a worse way to say the same thing, so the
-  // column goes, exactly as the profile pages dropped theirs.
   const { data: gitSource } = useQuery(gitSourceQuery())
   const gitManaged = !!gitSource?.repo
-  // Which config actually pulls each artifact: a `file` resource references one
-  // as konfig://<name>, so the documents name their own dependencies.
   const { data: profiles, isSuccess: profilesKnown } = useQuery(profilesQuery())
   const { data: modules, isSuccess: modulesKnown } = useQuery(modulesQuery())
   const usesKnown = profilesKnown && modulesKnown

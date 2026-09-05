@@ -151,6 +151,18 @@ type hclManifestSchedule struct {
 // org's profiles/values/modules are left untouched rather than wiped. Each
 // profile/module document is a path (relative to dir) whose file body becomes
 // the document, stored verbatim and rendered per agent at converge time.
+// The input is bounded first. The manifest comes from a repository anyone who
+// can open a pull request contributes to, and HCL's parser recurses per nested
+// block, so a deeply nested document overflows the stack - a fatal runtime
+// error rather than a panic, which no recover can contain: the process dies
+// and, because parsing happens in the sync loop, comes back up and dies again.
+// Bounding the input is the only defence, and both bounds are far above any
+// real manifest.
+//
+// An object can be named directly (orchestration.rolling-deploy) as well as
+// quoted; see references.go. Reactor args round-trip through storage as {}, so
+// absent stays an empty map here, which keeps reconcile's no-op detection
+// exact.
 func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 
 	path := filepath.Join(dir, ManifestFile)
@@ -163,18 +175,10 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 		return Manifest{}, true, err
 	}
 
-	// The manifest comes from a repository anyone who can open a pull request
-	// contributes to, and HCL's parser recurses per nested block, so a deeply
-	// nested document overflows the stack. That is a fatal runtime error, not a
-	// panic, so no recover can contain it: the process dies and, because parsing
-	// happens in the sync loop, comes back up and dies again. Bounding the input is
-	// the only defence, and both bounds are far above any real manifest.
 	if err := checkManifestBounds(data); err != nil {
 		return Manifest{}, true, err
 	}
 
-	// An object can be named directly (orchestration.rolling-deploy) as well as
-	// quoted; see references.go.
 	var root hclManifest
 	context := &hcl.EvalContext{Variables: manifestReferences(data)}
 	if err := hclsimple.Decode(ManifestFile, data, context, &root); err != nil {
@@ -235,13 +239,11 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 			return Manifest{}, true, fmt.Errorf("reactor %q: a webhook action needs webhook_url", r.Name)
 		}
 		manifest.Reactors = append(manifest.Reactors, types.Reactor{
-			Name:     r.Name,
-			Category: r.Category,
-			Event:    r.Event,
-			Action:   r.Action,
-			Function: r.Function,
-			// Reactor args round-trip through storage as {}, so absent stays
-			// an empty map here (keeps reconcile no-op detection exact).
+			Name:       r.Name,
+			Category:   r.Category,
+			Event:      r.Event,
+			Action:     r.Action,
+			Function:   r.Function,
 			Args:       toArgs(r.Args, true),
 			WebhookURL: r.WebhookURL,
 		})
@@ -478,6 +480,14 @@ func maxBlockDepth(src []byte) int {
 // and reading it would follow the link and turn any file the controlplane can
 // read into a profile document rendered onto matching agents. So the entry has to
 // be a regular file, and the path is re-checked after symlinks are resolved.
+//
+// Lstat, not Stat: the point is to see the link itself rather than its
+// target. A parent directory can be the link instead of the file, so
+// resolve the whole path and check containment again. EvalSymlinks also
+// resolves the repo dir itself, which matters when the checkout lives under
+// a symlinked temp dir (/var -> /private/var on macOS), where comparing an
+// unresolved dir against a resolved path would reject a legitimate
+// document.
 func readDocument(dir, rel string) (string, error) {
 
 	clean := filepath.Join(dir, filepath.FromSlash(rel))
@@ -485,7 +495,6 @@ func readDocument(dir, rel string) (string, error) {
 		return "", fmt.Errorf("document %q escapes the repository", rel)
 	}
 
-	// Lstat, not Stat: the point is to see the link itself rather than its target.
 	info, err := os.Lstat(clean)
 	if err != nil {
 		return "", fmt.Errorf("reading document %q: %w", rel, err)
@@ -494,11 +503,6 @@ func readDocument(dir, rel string) (string, error) {
 		return "", fmt.Errorf("document %q is not a regular file (%s)", rel, info.Mode().Type())
 	}
 
-	// A parent directory can be the link instead of the file, so resolve the whole
-	// path and check containment again. EvalSymlinks also resolves the repo dir
-	// itself, which matters when the checkout lives under a symlinked temp dir
-	// (/var -> /private/var on macOS), where comparing an unresolved dir against a
-	// resolved path would reject a legitimate document.
 	resolved, err := filepath.EvalSymlinks(clean)
 	if err != nil {
 		return "", fmt.Errorf("reading document %q: %w", rel, err)

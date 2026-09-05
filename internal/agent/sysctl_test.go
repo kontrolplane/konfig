@@ -12,6 +12,9 @@ import (
 // The drop-in is what survives the reboot, so what it holds is the whole point
 // of `persist` and is tested directly rather than through a kernel.
 
+// TestSysctlDropInRendersTheDeclaredParameter checks the rendered drop-in,
+// including the marker that tells an operator who finds the file that editing
+// it is pointless - the same contract pkgrepo's files carry.
 func TestSysctlDropInRendersTheDeclaredParameter(t *testing.T) {
 
 	got := sysctlDropIn(types.Sysctl{Name: "net.ipv4.ip_forward", Value: "1", Persist: true})
@@ -19,8 +22,6 @@ func TestSysctlDropInRendersTheDeclaredParameter(t *testing.T) {
 	if !strings.Contains(got, "net.ipv4.ip_forward = 1\n") {
 		t.Errorf("drop-in does not set the parameter:\n%s", got)
 	}
-	// The marker is what tells an operator who finds the file that editing it is
-	// pointless, which is the same contract pkgrepo's files carry.
 	if !strings.HasPrefix(got, managedByKonfig) {
 		t.Errorf("drop-in is not marked as managed:\n%s", got)
 	}
@@ -67,6 +68,9 @@ func TestAKeyThatIsNotAParameterNameIsRefused(t *testing.T) {
 // the half the drift check cannot see: it reads the same runtime value the
 // resource wrote. Reading the parameter is stubbed out so the test asserts the
 // file half on any host, including one where the parameter does not exist.
+//
+// Converged: the file holds what the resource declares. Somebody edited it:
+// that is drift, and it is corrected.
 func TestAHandEditedDropInIsDrift(t *testing.T) {
 
 	dir := t.TempDir()
@@ -76,7 +80,6 @@ func TestAHandEditedDropInIsDrift(t *testing.T) {
 	sysctl := types.Sysctl{Name: "vm.swappiness", Value: "10", Persist: true}
 	path := sysctlDropInPath(sysctl.Name)
 
-	// Converged: the file holds what the resource declares.
 	if err := os.WriteFile(path, []byte(sysctlDropIn(sysctl)), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +91,6 @@ func TestAHandEditedDropInIsDrift(t *testing.T) {
 		t.Error("a drop-in that already matches reported a change")
 	}
 
-	// Somebody edited it: that is drift, and it is corrected.
 	if err := os.WriteFile(path, []byte("vm.swappiness = 60\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -131,13 +133,14 @@ func TestPersistDryRunWritesNothing(t *testing.T) {
 
 // A resource that does not ask to persist must not gain a file: the default is
 // what every existing document means.
+//
+// test mode, so nothing runs `sysctl -w` on the machine running the tests.
 func TestWithoutPersistNoFileIsWritten(t *testing.T) {
 
 	dir := t.TempDir()
 	sysctlDropInDir = dir
 	t.Cleanup(func() { sysctlDropInDir = "/etc/sysctl.d" })
 
-	// test mode, so nothing runs `sysctl -w` on the machine running the tests.
 	if _, _, err := applySysctlResource(types.Sysctl{Name: "vm.swappiness", Value: "10"}, true, func(string, string, string) {}); err != nil {
 		t.Fatal(err)
 	}

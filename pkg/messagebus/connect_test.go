@@ -12,6 +12,10 @@ import (
 // and going deaf forever, so they are asserted rather than trusted: the library's
 // defaults (60 attempts, no handlers) are what left an agent alive, heartbeating,
 // and receiving nothing after a two-minute NATS outage.
+//
+// Unlimited retries without jitter is a synchronised fleet-wide retry,
+// which is how a broker comes back up and immediately falls over again.
+// Every handler that turns silence into a log line.
 func TestConnectOptionsSurviveAnOutage(t *testing.T) {
 
 	var closing atomic.Bool
@@ -31,8 +35,6 @@ func TestConnectOptionsSurviveAnOutage(t *testing.T) {
 	if options.ReconnectWait <= 0 {
 		t.Errorf("ReconnectWait = %v, want a wait between attempts", options.ReconnectWait)
 	}
-	// Unlimited retries without jitter is a synchronised fleet-wide retry, which
-	// is how a broker comes back up and immediately falls over again.
 	if options.CustomReconnectDelayCB == nil && options.ReconnectJitter <= 0 {
 		t.Error("no reconnect jitter: every agent would retry on the same tick")
 	}
@@ -40,7 +42,6 @@ func TestConnectOptionsSurviveAnOutage(t *testing.T) {
 		t.Error("ReconnectBufSize = 0, want publishes buffered across a short reconnect")
 	}
 
-	// Every handler that turns silence into a log line.
 	if options.DisconnectedErrCB == nil {
 		t.Error("no disconnect handler: an outage would start silently")
 	}
@@ -88,6 +89,8 @@ func TestClosedHandlerExits(t *testing.T) {
 // deliberate shutdown exit 1: `Close()` during a graceful stop reported failure,
 // and in tests it killed the test binary outright - which is how `internal/controlplane`
 // spent eleven days reporting FAIL with no test name attached to explain it.
+//
+// What Close() does before it closes the connection.
 func TestClosedHandlerDoesNotExitOnADeliberateClose(t *testing.T) {
 
 	var closing atomic.Bool
@@ -103,7 +106,6 @@ func TestClosedHandlerDoesNotExitOnADeliberateClose(t *testing.T) {
 	exitClosed = func() { close(exited) }
 	t.Cleanup(func() { exitClosed = original })
 
-	// What Close() does before it closes the connection.
 	closing.Store(true)
 	options.ClosedCB(nil)
 

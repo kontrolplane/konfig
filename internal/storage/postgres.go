@@ -695,6 +695,8 @@ SELECT resources FROM desired_state WHERE agent_id = $1`
 
 // GetDesiredState returns the desired resources for the given agent; an agent
 // without desired state yields an empty state.
+//
+// Rows written before the JSON tags were renamed still carry the old keys.
 func (p *Postgres) GetDesiredState(agentId string) (types.DesiredState, error) {
 
 	var resources []byte
@@ -709,7 +711,6 @@ func (p *Postgres) GetDesiredState(agentId string) (types.DesiredState, error) {
 	}
 
 	var state types.DesiredState
-	// Rows written before the JSON tags were renamed still carry the old keys.
 	err = types.UnmarshalStoredState(resources, &state)
 	if err != nil {
 		return types.DesiredState{}, err

@@ -11,6 +11,8 @@ import (
 // intact, so reading it would publish whatever the controlplane can reach (its own
 // environment, the master key, the GitHub App private key) into the org's file
 // store, where GET /files/{name} serves it and a converge ships it to agents.
+//
+// An absolute link out of the repo entirely, the /proc/self/environ shape.
 func TestGatherFilesSkipsSymlinks(t *testing.T) {
 
 	repo := t.TempDir()
@@ -29,7 +31,6 @@ func TestGatherFilesSkipsSymlinks(t *testing.T) {
 	if err := os.Symlink(secret, filepath.Join(files, "leak")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	// An absolute link out of the repo entirely, the /proc/self/environ shape.
 	if err := os.Symlink("/etc/hosts", filepath.Join(files, "hosts")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
@@ -127,6 +128,9 @@ func TestGatherFilesAllowsFileAtLimit(t *testing.T) {
 }
 
 // Ordinary content still syncs: the hardening must not change the happy path.
+//
+// Names are repo-relative and slash-separated, so a nested file keeps its
+// path.
 func TestGatherFilesReadsRegularFiles(t *testing.T) {
 
 	files := filepath.Join(t.TempDir(), "files")
@@ -147,7 +151,6 @@ func TestGatherFilesReadsRegularFiles(t *testing.T) {
 	if len(uploads) != 2 {
 		t.Fatalf("expected 2 uploads, got %d", len(uploads))
 	}
-	// Names are repo-relative and slash-separated, so a nested file keeps its path.
 	found := map[string]bool{}
 	for _, u := range uploads {
 		found[u.Name] = true

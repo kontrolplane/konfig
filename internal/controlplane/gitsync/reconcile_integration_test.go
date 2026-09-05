@@ -18,6 +18,10 @@ import (
 // a real postgres: create, then delete-on-removal, then wipe. It is skipped
 // unless KONFIG_TEST_DATABASE_URL points at a throwaway database, so the normal
 // `go test ./...` stays DB-free.
+//
+// 2. Reconciling the identical manifest is a no-op and reports unchanged.
+// 3. Re-declare only the profile: the value and module are deleted. The
+// surviving profile is the same one, updated in place (not duplicated).
 func TestReconcileManifestRoundTrip(t *testing.T) {
 
 	db := testdb.Open(t)
@@ -41,7 +45,6 @@ func TestReconcileManifestRoundTrip(t *testing.T) {
 		Modules:  []types.Module{{Name: "motd", Document: `file "d" { path = "/d" content = "y" }`, Parameters: []types.ModuleParameter{}}},
 	}
 
-	// 1. Create everything.
 	changed, err := sy.ReconcileManifest(org, full)
 	if err != nil {
 		t.Fatalf("reconcile (create): %v", err)
@@ -51,7 +54,6 @@ func TestReconcileManifestRoundTrip(t *testing.T) {
 	}
 	assertCounts(t, db, org, 1, 1, 1)
 
-	// 2. Reconciling the identical manifest is a no-op and reports unchanged.
 	changed, err = sy.ReconcileManifest(org, full)
 	if err != nil {
 		t.Fatalf("reconcile (no-op): %v", err)
@@ -60,7 +62,6 @@ func TestReconcileManifestRoundTrip(t *testing.T) {
 		t.Fatal("identical reconcile should report unchanged")
 	}
 
-	// 3. Re-declare only the profile: the value and module are deleted.
 	changed, err = sy.ReconcileManifest(org, config.Manifest{Profiles: full.Profiles})
 	if err != nil {
 		t.Fatalf("reconcile (partial): %v", err)
@@ -70,13 +71,11 @@ func TestReconcileManifestRoundTrip(t *testing.T) {
 	}
 	assertCounts(t, db, org, 1, 0, 0)
 
-	// The surviving profile is the same one, updated in place (not duplicated).
 	profiles, _ := queries.ListProfiles(db, org)
 	if len(profiles) != 1 || profiles[0].Name != "web" {
 		t.Fatalf("expected the web profile to survive, got %+v", profiles)
 	}
 
-	// 4. Empty manifest: everything is wiped.
 	changed, err = sy.ReconcileManifest(org, config.Manifest{})
 	if err != nil {
 		t.Fatalf("reconcile (wipe): %v", err)
@@ -100,6 +99,9 @@ func assertCounts(t *testing.T, db *sql.DB, org uuid.UUID, profiles, values, mod
 // TestReconcileFullManifest reconciles every git-managed object type (reactors,
 // orchestrations, schedules that reference an orchestration by name, and ssh
 // hosts) against a real database, then wipes them.
+//
+// The weekly schedule's orchestration name resolved to the live id.
+// Reconciling the identical manifest changes nothing.
 func TestReconcileFullManifest(t *testing.T) {
 
 	db := testdb.Open(t)
@@ -142,7 +144,6 @@ func TestReconcileFullManifest(t *testing.T) {
 		t.Fatalf("counts: %d reactors, %d orchestrations, %d schedules, %d ssh hosts", len(reactors), len(orchestrations), len(schedules), len(sshHosts))
 	}
 
-	// The weekly schedule's orchestration name resolved to the live id.
 	var orchestrationSchedule types.Schedule
 	for _, schedule := range schedules {
 		if schedule.Name == "weekly" {
@@ -153,12 +154,10 @@ func TestReconcileFullManifest(t *testing.T) {
 		t.Errorf("weekly schedule did not resolve the orchestration id: %q vs %q", orchestrationSchedule.Target.OrchestrationId, orchestrations[0].Id)
 	}
 
-	// Reconciling the identical manifest changes nothing.
 	if changed, err := sy.ReconcileManifest(org, manifest); err != nil || changed {
 		t.Fatalf("identical reconcile: changed=%v err=%v", changed, err)
 	}
 
-	// Empty manifest wipes them all.
 	if changed, err := sy.ReconcileManifest(org, config.Manifest{}); err != nil || !changed {
 		t.Fatalf("wipe reconcile: changed=%v err=%v", changed, err)
 	}

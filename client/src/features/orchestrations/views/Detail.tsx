@@ -306,6 +306,8 @@ function OrchestrationDetail({
   )
 }
 
+// A failed fetch must not read as a deleted orchestration: the operator would
+// go looking in konfig.hcl for a workflow that is still declared there.
 export function View() {
   const { orchestrationId } = useParams({ strict: false })
   const { data: orchestrations, isPending, isError } = useQuery(orchestrationsQuery())
@@ -315,8 +317,6 @@ export function View() {
   const orchestration = orchestrations?.find((o) => o.id === orchestrationId)
 
   if (isPending) return <DetailSkeleton />
-  // A failed fetch must not read as a deleted orchestration: the operator would
-  // go looking in konfig.hcl for a workflow that is still declared there.
   if (isError)
     return (
       <Card className="flex flex-col items-center gap-2 py-16 text-center">

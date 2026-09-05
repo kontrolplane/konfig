@@ -10,8 +10,9 @@ import (
 // TestSelectServiceManager covers the systemd-booted gate: systemctl is used
 // only when systemd is the running init, otherwise the SysV service fallback
 // wins even though systemctl is on PATH.
+//
+// A Debian host/container ships systemctl and the SysV service command.
 func TestSelectServiceManager(t *testing.T) {
-	// A Debian host/container ships systemctl and the SysV service command.
 	debian := func(m serviceManager) bool {
 		return m == serviceManagerSystemd || m == serviceManagerSysV
 	}
@@ -75,6 +76,9 @@ func TestBootPersistentDefault(t *testing.T) {
 // static unit reads as satisfied (enabling it fails, and reporting it as drift
 // would churn the resource on every converge), and an unknown word stays unknown
 // rather than being guessed onto one side.
+//
+// Anything konfig cannot act on has to explain itself: the reason is what
+// an operator reads when a declaration cannot be honoured.
 func TestClassifySystemdEnablement(t *testing.T) {
 	cases := []struct {
 		word           string
@@ -103,8 +107,6 @@ func TestClassifySystemdEnablement(t *testing.T) {
 				t.Errorf("classify(%q) = %+v, want enabled=%v changeable=%v known=%v",
 					tc.word, got, tc.wantEnabled, tc.wantChangeable, tc.wantKnown)
 			}
-			// Anything konfig cannot act on has to explain itself: the reason is
-			// what an operator reads when a declaration cannot be honoured.
 			if (!got.changeable || !got.known) && got.reason == "" {
 				t.Errorf("classify(%q) gives no reason for a state it cannot change", tc.word)
 			}
@@ -158,6 +160,11 @@ func TestPastTense(t *testing.T) {
 // and is available whenever something pulls it in - so `enabled = true` against
 // one was reported as satisfied and said nothing, and an operator read
 // "unchanged" as "konfig is enforcing this". Nothing on the host is.
+// The cases are: a declaration satisfied by something other than konfig, which
+// has to say so; a masked unit, which is not enabled and makes `enabled =
+// false` satisfied by something konfig did not do - the same shape; and nothing
+// declared at all, where an implication of `ensure` must neither fail nor
+// narrate. A note that does not name the reason is no better than silence.
 func TestEnablementDecision(t *testing.T) {
 
 	cases := []struct {
@@ -182,13 +189,10 @@ func TestEnablementDecision(t *testing.T) {
 			state: classifySystemdEnablement("enabled"),
 		},
 		{
-			// The item's case: satisfied, but not by konfig, and it has to say so.
 			name: "a static unit asked to be enabled is noted", want: true, declared: true,
 			state: classifySystemdEnablement("static"), wantNote: true,
 		},
 		{
-			// A masked unit is not enabled, and `enabled = false` is satisfied by
-			// something konfig did not do, which is the same shape.
 			name: "a masked unit asked to be disabled is noted", want: false, declared: true,
 			state: classifySystemdEnablement("masked"), wantNote: true,
 		},
@@ -201,8 +205,6 @@ func TestEnablementDecision(t *testing.T) {
 			state: classifySystemdEnablement("masked"), wantError: true,
 		},
 		{
-			// Nothing was declared, so there is nothing to enforce and nothing to
-			// report: an implication of `ensure` must not fail or narrate.
 			name: "an undeclared enablement on a static unit is silent", want: true, declared: false,
 			state: classifySystemdEnablement("static"),
 		},
@@ -228,7 +230,6 @@ func TestEnablementDecision(t *testing.T) {
 			if (note != "") != tc.wantNote {
 				t.Errorf("note = %q, wantNote = %v", note, tc.wantNote)
 			}
-			// A note that does not name the reason is no better than silence.
 			if tc.wantNote && !strings.Contains(note, tc.state.reason) {
 				t.Errorf("note %q does not carry the reason %q", note, tc.state.reason)
 			}

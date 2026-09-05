@@ -64,6 +64,8 @@ type stateHashCache struct {
 // a previous process left there. Called once at start-up, with the directory the
 // identity already resolved, so the hash lands beside the key rather than
 // resolving a second opinion about where the agent's state lives.
+//
+// Absent on first boot, which is not worth a line in the log.
 func (c *stateHashCache) persistIn(dir string) {
 
 	c.mu.Lock()
@@ -73,7 +75,6 @@ func (c *stateHashCache) persistIn(dir string) {
 
 	blob, err := os.ReadFile(filepath.Join(dir, convergedStateFile))
 	if err != nil {
-		// Absent on first boot, which is not worth a line in the log.
 		if !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("cannot read the converged-state marker; the next converge will full-pass",
 				slog.Any("error", err))
@@ -103,14 +104,17 @@ func (c *stateHashCache) matches(hash string) bool {
 	return c.hash != "" && c.hash == hash
 }
 
+// set records the state this agent last converged clean. An unchanged hash is
+// not rewritten: a converge of an unchanged state is the common case, and
+// rewriting the same bytes every time would put a pointless write on the
+// drift-check path. A write failure is never fatal, exactly as it is not for
+// the identity key: the agent keeps converging and merely full-passes after a
+// restart, which is what it did before this existed.
 func (c *stateHashCache) set(hash string) {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Already what we hold: no write. A converge of an unchanged state is the
-	// common case, and rewriting the same bytes on every one of them would put a
-	// pointless write on the drift-check path.
 	if c.hash == hash {
 		return
 	}
@@ -124,9 +128,6 @@ func (c *stateHashCache) set(hash string) {
 	if err != nil {
 		return
 	}
-	// Failure is never fatal, exactly as it is not for the identity key: an agent
-	// that cannot write here keeps converging, it just full-passes after a
-	// restart, which is what it did before this existed.
 	if err := os.WriteFile(filepath.Join(c.dir, convergedStateFile), append(blob, '\n'), 0o600); err != nil {
 		slog.Warn("cannot persist the converged-state marker; the next restart will full-pass",
 			slog.Any("error", err))
@@ -188,12 +189,28 @@ func (n *stateNode) recordChange(field, from, to string) {
 // payload, orders the resources by their requisites, applies them, and returns
 // a structured per-resource report. A truthy "test" flag makes it report what
 // would change without writing anything.
+// fast marks a redundant re-dispatch, an agent reconnect or heartbeat, where
+// skipping is safe: a re-dispatch of the exact state last converged clean skips
+// the check pass entirely, and the five-minute drift check (never fast) and the
+// beacons remain the backstop, so skipping only defers correction to that
+// window. Only a successful converge caches the hash, since a failure or a dry
+// run proves nothing about what the host now matches.
+//
+// Beacons are configured before the fast path rather than after it. They are
+// the backstop the fast path leans on, and once the clean-state hash survives a
+// restart the first dispatch a restarted agent receives can itself be a fast
+// no-op - which used to mean an agent came back with no watchers at all and
+// stayed that way until the desired state next changed. configure() is a map
+// rebuild preserving each surviving beacon's observed state, so running it on a
+// no-op costs nothing and re-baselines nothing. A dry run still leaves the live
+// watchers alone: it reports what would change, and reconfiguring what the host
+// actually watches is a change. The beacon note is appended after the resource
+// report so a task's first line stays the converge summary rather than always
+// reading "beacons: N configured".
 func applyState(payload map[string]interface{}) (types.StateReport, error) {
 
 	test, _ := payload["test"].(bool)
 
-	// fast marks a redundant re-dispatch (an agent reconnect / heartbeat) where
-	// skipping is safe: the drift check and beacons still catch out-of-band drift.
 	fast, _ := payload["fast"].(bool)
 
 	raw, ok := payload["state"]
@@ -215,40 +232,20 @@ func applyState(payload map[string]interface{}) (types.StateReport, error) {
 	digest := sha256.Sum256(blob)
 	stateHash := hex.EncodeToString(digest[:])
 
-	// Beacons before the fast path, not after it. They are the backstop the fast
-	// path leans on ("skipping here only defers correction to the drift check and
-	// the beacons"), and once the clean-state hash survives a restart, the first
-	// dispatch a restarted agent receives can *be* a fast no-op - which used to
-	// mean an agent came back with no watchers at all and stayed that way until
-	// the desired state next changed. configure() is a map rebuild that preserves
-	// each surviving beacon's observed state, so running it on a no-op costs
-	// nothing and re-baselines nothing.
-	//
-	// A dry run still does not touch the live watchers: it reports what would
-	// change, and reconfiguring what the host actually watches is a change.
 	if !test && activeBeacons != nil {
 		activeBeacons.configure(desired.Beacons)
 	}
 
-	// Fast path: a reconnect/heartbeat re-dispatch of the exact state we last
-	// converged clean is a no-op: skip the check pass entirely. The 5-minute
-	// drift check (never fast) and beacons remain the backstop for out-of-band
-	// drift, so skipping here only defers correction to that window.
 	if fast && !test && cleanStateHash.matches(stateHash) {
 		return types.StateReport{Text: "no-op: desired state unchanged since last converge (fast path)"}, nil
 	}
 
 	report, err := runState(desired, test)
 
-	// A successful converge means the system now matches this desired state, so
-	// an identical fast re-dispatch can skip. A failure or dry run must not cache.
 	if err == nil && !test {
 		cleanStateHash.set(stateHash)
 	}
 
-	// Append the beacon note after the resource report (not before), so the
-	// report leads with the converge summary and a task's first line stays
-	// meaningful rather than always reading "beacons: N configured".
 	if err == nil && len(desired.Beacons) > 0 {
 		line := fmt.Sprintf("beacons: %d configured", len(desired.Beacons))
 		if report.Text == "" {
@@ -266,6 +263,34 @@ func applyState(payload map[string]interface{}) (types.StateReport, error) {
 // text is derived from the structure rather than the other way round: a consumer
 // that wants "which resources changed and what moved" reads Results, and one
 // that wants a paragraph reads Text, and neither has to parse the other.
+// Skipped is its own outcome. It used to be filed into failed, so a report whose
+// lines read one failure and one skip summarised itself as "2 failed" and the
+// console led with a number its own detail contradicted. A skip still blocks
+// whatever requires it, since blockedRequisite reads both maps; it simply is
+// not counted, or reported, as a failure of its own.
+//
+// The requisites are evaluated in a fixed order. on_fail comes first: it is the
+// mirror of on_changes against the failed set, so this resource runs because
+// something failed and a failed requisite is its trigger rather than its
+// blocker - which is what lets a converge roll back or raise an alarm itself
+// instead of leaving an operator to notice, and it has to be considered before
+// the skip check would drop it. A handler that itself fails is a failure, but
+// must not be counted as the failure it was answering. Then a requisite that
+// failed, or was itself skipped, skips this resource. Then the guards, carried
+// by every kind rather than only by `command`: a satisfied guard is an
+// unchanged no-op and never a skip, because skipped is reserved for a resource
+// blocked by a failed requisite and conflating the two would make the four-way
+// count lie about why a resource did nothing. Last come on_changes, which
+// applies only when a watched-for-change dependency changed, and watch, which
+// refreshes a service when a watched dependency changed.
+//
+// An applier reports a diff by appending it to its message after a newline, as
+// a `file` whose body differs does. Splitting it out here turns it from prose
+// the console has to sniff for into a field it can render, on a real converge
+// as much as on a dry run. The report travels back beside the error rather than
+// inside it: a converge where nine resources changed and one failed used to put
+// the whole thing in the task's error field and leave result empty, so the
+// console had a failure with no detail and the detail with no home.
 func runState(desired types.DesiredState, test bool) (types.StateReport, error) {
 
 	nodes := buildNodes(desired)
@@ -277,11 +302,6 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 
 	changed := map[string]bool{}
 	failed := map[string]bool{}
-	// Skipped is its own outcome. It used to be filed into `failed`, so a report
-	// whose lines read one failure and one skip summarised itself as "2 failed",
-	// and the console led with a number its own detail contradicted. A skip still
-	// blocks whatever requires it (blockedRequisite reads both maps), it just is
-	// not counted, or reported, as a failure of its own.
 	skipped := map[string]bool{}
 
 	report := types.StateReport{Results: make([]types.ResourceResult, 0, len(ordered))}
@@ -295,11 +315,6 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 		started := time.Now()
 		since := func() int64 { return time.Since(started).Milliseconds() }
 
-		// on_fail is the mirror of on_changes against the failed set: this resource
-		// runs *because* something failed, so a failed requisite is its trigger
-		// rather than its blocker, and it must be considered before the skip check
-		// below would drop it. It is what lets a converge roll back or raise an
-		// alarm itself instead of leaving an operator to notice.
 		if len(node.onFail) > 0 {
 			if !anyChanged(node.onFail, failed) {
 				record(types.ResourceResult{
@@ -312,8 +327,6 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 			}
 			didChange, message, err := node.apply(test)
 			if err != nil {
-				// A handler that itself fails is a failure, but it must not be
-				// counted as the failure it was answering.
 				failed[node.id] = true
 				record(types.ResourceResult{
 					Id: node.id, Verdict: types.VerdictFailed, Reason: err.Error(), DurationMs: since(),
@@ -335,7 +348,6 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 			continue
 		}
 
-		// A requisite that failed, or was itself skipped, skips this resource.
 		blockedBy, why := blockedRequisite(node, failed, skipped)
 		if blockedBy != "" {
 			skipped[node.id] = true
@@ -348,10 +360,6 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 			continue
 		}
 
-		// Guards, on every kind rather than only on `command`. A satisfied guard is
-		// an unchanged no-op, never a skip: skipped is reserved for a resource
-		// blocked by a failed requisite, and conflating the two would make the
-		// four-way count lie about why a resource did nothing.
 		if reason := guardSkips(node.guards); reason != "" {
 			record(types.ResourceResult{
 				Id:         node.id,
@@ -362,7 +370,6 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 			continue
 		}
 
-		// onChanges: only apply when a watched-for-change dependency changed.
 		if len(node.onChanges) > 0 && !anyChanged(node.onChanges, changed) {
 			record(types.ResourceResult{
 				Id:         node.id,
@@ -385,7 +392,6 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 			continue
 		}
 
-		// watch: refresh a service when a watched dependency changed.
 		if node.isService && anyChanged(node.watch, changed) {
 			refreshed, refreshMessage, err := restartService(node.service, test)
 			if err != nil {
@@ -408,10 +414,6 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 			changed[node.id] = true
 		}
 
-		// An applier reports a diff by appending it to its message after a
-		// newline (a `file` whose body differs). Splitting it out here is what
-		// turns it from prose the console has to sniff for into a field it can
-		// render, on a real converge as much as on a dry run.
 		reason, diff := splitDiff(message)
 		verdict := types.VerdictUnchanged
 		if didChange {
@@ -434,10 +436,6 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 	report.Text = renderReport(report)
 
 	if report.AnyFailed() {
-		// The report goes back with the error rather than inside it. A converge
-		// where nine resources changed and one failed used to put the whole thing
-		// in the task's error field and leave result empty, so the console had a
-		// failure with no detail and the detail with no home.
 		return report, fmt.Errorf("%d of %d resource(s) failed", report.Failed, report.Total())
 	}
 
@@ -479,6 +477,10 @@ func splitDiff(message string) (string, string) {
 // followed by a line per resource, byte-identical to what the agent reported
 // before results were structured, so a console or CLI reading prose keeps
 // working while it moves to the fields.
+//
+// All four outcomes are printed, and they add up to the resources in the
+// run: a reader can check the header against the lines below it, which is
+// the point of a header.
 func renderReport(report types.StateReport) string {
 
 	if len(report.Results) == 0 {
@@ -486,9 +488,6 @@ func renderReport(report types.StateReport) string {
 	}
 
 	lines := make([]string, 0, len(report.Results)+1)
-	// All four outcomes are printed, and they add up to the resources in the
-	// run: a reader can check the header against the lines below it, which is the
-	// point of a header.
 	lines = append(lines, fmt.Sprintf("summary: %d changed, %d failed, %d skipped, %d unchanged",
 		report.Changed, report.Failed, report.Skipped, report.Unchanged))
 
@@ -558,6 +557,13 @@ func appendNode[T types.Resource](nodes []*stateNode, resources []T, build func(
 // "a group, then a same-named user in it" pattern) would otherwise be applied
 // first, useradd would create a group of its own, and the declared gid would not
 // be the one the user ended up in.
+//
+// Repositories before packages, for the same reason groups come before
+// users below: node order is the tiebreak when nothing orders two resources
+// explicitly, and a package from a third-party repository declared beside
+// it would otherwise be attempted before the repository it comes from
+// exists. Marked as a service on the node so a `watch` pointing at it
+// restarts it rather than only re-running its check.
 func buildNodes(desired types.DesiredState) []*stateNode {
 
 	nodes := []*stateNode{}
@@ -565,10 +571,6 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 	nodes = appendNode(nodes, desired.Files, func(r types.File, node *stateNode) applyFunc {
 		return func(test bool) (bool, string, error) { return applyFileResource(r, test, node.recordChange) }
 	})
-	// Repositories before packages, for the same reason groups come before users
-	// below: node order is the tiebreak when nothing orders two resources
-	// explicitly, and a package from a third-party repository declared beside it
-	// would otherwise be attempted before the repository it comes from exists.
 	nodes = appendNode(nodes, desired.PkgRepos, func(r types.PkgRepo, _ *stateNode) applyFunc {
 		return func(test bool) (bool, string, error) { return applyPkgRepoResource(r, test) }
 	})
@@ -576,8 +578,6 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 		return func(test bool) (bool, string, error) { return applyPackageResource(r, test) }
 	})
 	nodes = appendNode(nodes, desired.Services, func(r types.Service, node *stateNode) applyFunc {
-		// Marked as a service on the node so a `watch` pointing at it restarts it
-		// rather than only re-running its check.
 		node.isService, node.service = true, r
 		return func(test bool) (bool, string, error) { return applyServiceResource(r, test) }
 	})
@@ -624,6 +624,9 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 // orderNodes returns the nodes in an order that respects every requisite (a
 // referenced resource is applied before the one that references it). It errors
 // on an unknown requisite reference or a dependency cycle.
+//
+// Walk nodes in declaration order and emit any whose dependencies are
+// already satisfied, so independent resources keep a stable order.
 func orderNodes(nodes []*stateNode) ([]*stateNode, error) {
 
 	byId := map[string]*stateNode{}
@@ -661,8 +664,6 @@ func orderNodes(nodes []*stateNode) ([]*stateNode, error) {
 
 		progressed := false
 
-		// Walk nodes in declaration order and emit any whose dependencies are
-		// already satisfied, so independent resources keep a stable order.
 		for _, node := range nodes {
 			if !remaining[node.id] {
 				continue

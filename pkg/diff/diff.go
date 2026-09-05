@@ -53,13 +53,15 @@ func Lines(content string) []string {
 }
 
 // render builds the hunks. path, when non-empty, adds the file header.
+//
+// Running line numbers: before[i]/after[i] is the 1-based line op i
+// occupies in the from/to file (for a line the side does not have, the
+// number of the next line on that side). Grow the hunk while the next
+// change is close enough that the context around both would overlap.
 func render(path string, from, to []string) string {
 
 	ops := Ops(from, to)
 
-	// Running line numbers: before[i]/after[i] is the 1-based line op i occupies
-	// in the from/to file (for a line the side does not have, the number of the
-	// next line on that side).
 	before := make([]int, len(ops)+1)
 	after := make([]int, len(ops)+1)
 	oldLine, newLine := 1, 1
@@ -93,8 +95,6 @@ func render(path string, from, to []string) string {
 			continue
 		}
 
-		// Grow the hunk while the next change is close enough that the context
-		// around both would overlap.
 		last := start
 		for next := start + 1; next < len(ops); next++ {
 			if ops[next].Kind != ' ' {

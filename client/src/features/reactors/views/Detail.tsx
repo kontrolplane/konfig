@@ -233,14 +233,14 @@ function ReactorDetail({ reactor }: { reactor: Reactor }) {
   )
 }
 
+// A failed sync list must not be reported as a deleted reactor: the operator
+// would go looking in the git repo for something that is still declared there.
 export function View() {
   const { reactorId } = useParams({ strict: false })
   const { data: reactors, isPending, isError } = useQuery(reactorsQuery())
   const reactor = reactors?.find((r) => r.id === reactorId)
 
   if (isPending) return <DetailSkeleton />
-  // A failed sync list must not be reported as a deleted reactor: the operator
-  // would go looking in the git repo for something that is still declared there.
   if (isError)
     return (
       <Card className="flex flex-col items-center gap-2 py-16 text-center">

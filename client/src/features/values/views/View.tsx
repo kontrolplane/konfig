@@ -35,11 +35,11 @@ const COLUMNS = 8
 // set, few enough that the selector column keeps the room to stay readable.
 const KEY_PREVIEW = 2
 
+// The fleet's facts turn "agents" and "overridden" from potential into actual:
+// both columns then answer what happens today, not what could happen.
 export function View() {
   const [search, setSearch] = useState('')
   const { data: values, isLoading, isError } = useQuery(valuesQuery())
-  // The fleet's facts turn "agents" and "overridden" from potential into actual:
-  // both columns then answer what happens today, not what could happen.
   const { data: agents, isSuccess: fleetKnown } = useQuery(agentsQuery())
   const fleet = agents ?? []
 

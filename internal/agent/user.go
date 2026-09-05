@@ -41,15 +41,16 @@ func applyUserResource(account types.UserAccount, test bool) (bool, string, erro
 	}
 }
 
+// applyUserPresent creates the account or reconciles drift on an existing one.
+// If a group with the user's name already exists - the common pattern of
+// declaring a group and then a same-named user in it - useradd would fail
+// trying to recreate it, so it is made the primary group explicitly.
 func applyUserPresent(account types.UserAccount, existing *user.User, exists, test bool) (bool, string, error) {
 
 	if !exists {
 		if test {
 			return true, "would create", nil
 		}
-		// If a group with the user's name already exists (the common "declare a
-		// group, then a same-named user in it" pattern), useradd would fail
-		// trying to recreate it, so make it the primary group explicitly.
 		_, sameNameGroupErr := user.LookupGroup(account.Name)
 		args := useraddArgs(account, sameNameGroupErr == nil)
 		if err := runCommand("useradd", args...); err != nil {
@@ -61,7 +62,6 @@ func applyUserPresent(account types.UserAccount, existing *user.User, exists, te
 		return true, "created", nil
 	}
 
-	// Reconcile drift on an existing account.
 	changed := false
 	modArgs := []string{}
 	if account.UID != "" && account.UID != existing.Uid {
@@ -137,6 +137,8 @@ func currentShell(name string) string {
 
 // applyAuthorizedKeys writes the account's authorized_keys file when it differs
 // from the desired set. No keys means the file is left untouched.
+//
+// Best-effort: hand the .ssh tree to the account so ssh accepts it.
 func applyAuthorizedKeys(account types.UserAccount, test bool) (bool, error) {
 
 	if len(account.AuthorizedKeys) == 0 {
@@ -172,7 +174,6 @@ func applyAuthorizedKeys(account types.UserAccount, test bool) (bool, error) {
 		return false, err
 	}
 
-	// Best-effort: hand the .ssh tree to the account so ssh accepts it.
 	if u, err := user.Lookup(account.Name); err == nil {
 		uid, _ := strconv.Atoi(u.Uid)
 		gid, _ := strconv.Atoi(u.Gid)

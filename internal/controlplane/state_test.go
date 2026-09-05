@@ -23,7 +23,7 @@ func TestStateProvenance(t *testing.T) {
 			Packages: []types.Package{{Name: "nginx", Ensure: "present"}},
 		}},
 		{Origin: types.ResourceSource{Origin: "profile", ProfileName: "web"}, State: types.DesiredState{
-			Packages: []types.Package{{Name: "nginx", Ensure: "present"}}, // overrides the module
+			Packages: []types.Package{{Name: "nginx", Ensure: "present"}},
 			Files:    []types.File{{Name: "conf", Path: "/etc/nginx.conf"}},
 		}},
 		{Origin: types.ResourceSource{Origin: "manual"}, State: types.DesiredState{
@@ -34,7 +34,7 @@ func TestStateProvenance(t *testing.T) {
 	got := render.Provenance(sources)
 
 	want := map[string]string{
-		"package.nginx":  "profile", // last layer with nginx wins
+		"package.nginx":  "profile",
 		"file.conf":      "profile",
 		"command.reload": "manual",
 	}

@@ -36,6 +36,12 @@ func applyService(payload map[string]interface{}) (string, error) {
 // Running and enabled are two separate facts about a host, converged separately:
 // a service can be running now and gone after a reboot, which is exactly the
 // state an operator who ran `systemctl disable` by hand leaves behind.
+// Both halves are decided before either is applied, so the report names
+// everything this converge is about to do rather than one action at a time. A
+// declaration this host cannot enforce is reported as the no-op it is, with the
+// reason. The message is the past tense of what was done - "started", "started
+// and enabled", or "disabled" on its own when the service was already in the
+// right run state.
 func applyServiceResource(service types.Service, test bool) (bool, string, error) {
 
 	if service.Name == "" {
@@ -55,8 +61,6 @@ func applyServiceResource(service types.Service, test bool) (bool, string, error
 		return false, "", err
 	}
 
-	// Both halves are decided before either is applied, so the report names
-	// everything this converge is about to do rather than one action at a time.
 	var actions []string
 
 	running := manager.serviceRunning(service.Name)
@@ -76,8 +80,6 @@ func applyServiceResource(service types.Service, test bool) (bool, string, error
 	}
 
 	if len(actions) == 0 {
-		// Nothing to do, but possibly something to say: a declaration this host
-		// cannot enforce is reported as the no-op it is, with the reason.
 		return false, note, nil
 	}
 	if test {
@@ -100,8 +102,6 @@ func applyServiceResource(service types.Service, test bool) (bool, string, error
 		}
 	}
 
-	// The past tense of what was done: "started", "started and enabled", or
-	// "disabled" on its own when the service was already in the right run state.
 	return true, withNote(pastTense(actions), note), nil
 }
 
@@ -184,6 +184,9 @@ var serviceManagers = []serviceManager{serviceManagerSystemd, serviceManagerOpen
 // detectServiceManager returns the supported service manager to drive on this
 // host: the first one on PATH, skipping systemd when it is installed but not the
 // running init.
+//
+// Name what was looked for: the usual cause is a container or macOS host
+// with no init system, where `service` resources cannot converge.
 func detectServiceManager() (serviceManager, error) {
 
 	onPath := func(m serviceManager) bool {
@@ -198,8 +201,6 @@ func detectServiceManager() (serviceManager, error) {
 	for i, manager := range serviceManagers {
 		names[i] = string(manager)
 	}
-	// Name what was looked for: the usual cause is a container or macOS host with
-	// no init system, where `service` resources cannot converge.
 	return "", fmt.Errorf("no usable init system (looked for %s)", strings.Join(names, ", "))
 }
 
@@ -255,6 +256,8 @@ func (m serviceManager) start(name string) error {
 }
 
 // setEnabled turns boot persistence on or off.
+//
+// OpenRC enables per runlevel; `default` is the one a host boots into.
 func (m serviceManager) setEnabled(name string, on bool) error {
 
 	switch m {
@@ -265,7 +268,6 @@ func (m serviceManager) setEnabled(name string, on bool) error {
 		}
 		return runCommand(string(m), verb, name)
 	case serviceManagerOpenRC:
-		// OpenRC enables per runlevel; `default` is the one a host boots into.
 		verb := "del"
 		if on {
 			verb = "add"
@@ -290,12 +292,17 @@ type serviceEnablement struct {
 }
 
 // enablement reads the service's current boot persistence.
+//
+// is-enabled exits non-zero for anything that is not enabled and prints the
+// state either way, so the word is what matters, not the exit code. SysV
+// hosts express enablement through chkconfig or update-rc.d, which disagree
+// on everything including whether they exist. konfig does not guess: a
+// declaration says so (enablementAction), and an undeclared one leaves the
+// host alone.
 func (m serviceManager) enablement(name string) serviceEnablement {
 
 	switch m {
 	case serviceManagerSystemd:
-		// is-enabled exits non-zero for anything that is not enabled and prints the
-		// state either way, so the word is what matters, not the exit code.
 		output, _ := probeCombined(string(m), "is-enabled", name)
 		return classifySystemdEnablement(strings.TrimSpace(string(output)))
 
@@ -307,10 +314,6 @@ func (m serviceManager) enablement(name string) serviceEnablement {
 		return serviceEnablement{enabled: openrcEnabled(string(output), name), changeable: true, known: true}
 
 	default:
-		// SysV hosts express enablement through chkconfig or update-rc.d, which
-		// disagree on everything including whether they exist. konfig does not
-		// guess: a declaration says so (enablementAction), and an undeclared one
-		// leaves the host alone.
 		return serviceEnablement{reason: "no boot-persistence command konfig knows"}
 	}
 }
@@ -322,6 +325,10 @@ func (m serviceManager) enablement(name string) serviceEnablement {
 // [Install] section, so enabling them fails, and reporting them as drift would
 // churn a resource on every converge forever. They count as satisfied, since such
 // a unit is available whenever something pulls it in.
+//
+// A newer systemd can print a word this agent has never heard of. Guessing
+// which side of enabled it falls on is how a fleet gets told it is fine on
+// the strength of a word nobody read, so it stays unknown.
 func classifySystemdEnablement(word string) serviceEnablement {
 
 	switch word {
@@ -336,9 +343,6 @@ func classifySystemdEnablement(word string) serviceEnablement {
 	case "":
 		return serviceEnablement{reason: "systemctl reported no enablement state"}
 	default:
-		// A newer systemd can print a word this agent has never heard of. Guessing
-		// which side of enabled it falls on is how a fleet gets told it is fine on
-		// the strength of a word nobody read, so it stays unknown.
 		return serviceEnablement{reason: "systemctl reported an unknown state " + strconv.Quote(word)}
 	}
 }
@@ -390,6 +394,8 @@ func (m serviceManager) enablementAction(service types.Service) (string, string,
 // types.Service.BootPersistent), so the same host is left alone rather than
 // failing a resource over something the declaration never asked for - and it gets
 // no note either, since nothing was asked.
+//
+// Asked for what the host already is, by something other than konfig.
 func enablementDecision(kind, name string, want, declared bool, state serviceEnablement) (string, string, error) {
 
 	switch {
@@ -406,7 +412,6 @@ func enablementDecision(kind, name string, want, declared bool, state serviceEna
 		if state.enabled != want {
 			return "", "", fmt.Errorf("%s resource %q cannot be %s: %s", kind, name, enabledWord(want), state.reason)
 		}
-		// Asked for what the host already is, by something other than konfig.
 		return "", fmt.Sprintf("enabled = %v is not enforced here: %s", want, state.reason), nil
 
 	case state.enabled == want:
@@ -434,9 +439,10 @@ func (m serviceManager) stop(name string) error {
 
 // control runs a start/stop action against the service manager, whose argument
 // order differs between systemd (verb first) and OpenRC/SysV (service first).
+//
+// systemd takes the verb first, OpenRC and SysV take the service first.
 func (m serviceManager) control(action, name string) error {
 
-	// systemd takes the verb first, OpenRC and SysV take the service first.
 	if m == serviceManagerSystemd {
 		return runCommand(string(m), action, name)
 	}

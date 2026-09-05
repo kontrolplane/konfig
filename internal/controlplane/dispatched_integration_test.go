@@ -27,6 +27,11 @@ func clearDispatchedState(t *testing.T, tracker *dispatchTracker) {
 // controlplane restart leaves every agent's baseline unknown, and the first
 // config change after a deploy sends the full state to the whole fleet at once -
 // exactly when a fleet can least afford it.
+//
+// The restart: a tracker that has never seen a dispatch, reading what the
+// last process wrote. A resource that round-trips to something *different*
+// is worse than one that is lost: it reads as a change on every converge,
+// so the agent is sent it forever and the partial diff never settles.
 func TestTheBaselineSurvivesARestart(t *testing.T) {
 
 	db := testdb.Open(t)
@@ -42,8 +47,6 @@ func TestTheBaselineSurvivesARestart(t *testing.T) {
 	}
 	before.set("web-01", dispatched)
 
-	// The restart: a tracker that has never seen a dispatch, reading what the
-	// last process wrote.
 	after := newDispatchTracker()
 	after.restore(db)
 
@@ -58,9 +61,6 @@ func TestTheBaselineSurvivesARestart(t *testing.T) {
 		t.Errorf("the file's content did not round-trip: %+v", state.Files)
 	}
 
-	// A resource that round-trips to something *different* is worse than one that
-	// is lost: it reads as a change on every converge, so the agent is sent it
-	// forever and the partial diff never settles.
 	if len(diffChanges(t, dispatched, state)) != 0 {
 		t.Errorf("the restored baseline differs from what was dispatched: %v", diffChanges(t, dispatched, state))
 	}
@@ -94,6 +94,9 @@ func TestForgettingAnAgentSurvivesARestart(t *testing.T) {
 // would look changed on the first converge after the upgrade - which is the
 // fleet-wide dispatch the persistence exists to prevent, arriving through the
 // mechanism meant to prevent it.
+//
+// Written the way an older controlplane wrote it: `rev` rather than
+// `revision`.
 func TestABaselineWrittenBeforeTheRenameStillReadsBack(t *testing.T) {
 
 	db := testdb.Open(t)
@@ -103,7 +106,6 @@ func TestABaselineWrittenBeforeTheRenameStillReadsBack(t *testing.T) {
 	clearDispatchedState(t, tracker)
 	t.Cleanup(func() { clearDispatchedState(t, tracker) })
 
-	// Written the way an older controlplane wrote it: `rev` rather than `revision`.
 	if _, err := db.Exec(
 		`INSERT INTO dispatched_state (agent_id, state) VALUES ($1, $2)`,
 		"web-01", `{"gits":[{"name":"app","repository":"https://example.com/app.git","path":"/srv/app","rev":"v1.2.3"}]}`,

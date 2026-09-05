@@ -100,6 +100,9 @@ func TestAProfileOverridesTheModulesItIncludes(t *testing.T) {
 // pulled it in. Either half alone leaves the console unable to answer "where do
 // I change this": the module says what to edit, the profile says why this host
 // has it.
+//
+// And the profile's own resource carries no module, or the console would
+// link a directly declared file to a module that never mentioned it.
 func TestModuleResourcesNameBothTheModuleAndTheProfile(t *testing.T) {
 
 	module := types.Module{Id: uuid.New(), Name: "base", Document: `package "curl" { ensure = "present" }`}
@@ -121,8 +124,6 @@ func TestModuleResourcesNameBothTheModuleAndTheProfile(t *testing.T) {
 		t.Errorf("module resource does not name the profile that included it: %+v", fromModule)
 	}
 
-	// And the profile's own resource carries no module, or the console would link
-	// a directly declared file to a module that never mentioned it.
 	fromProfile := provenance["file.motd"]
 	if fromProfile.Origin != "profile" || fromProfile.ModuleName != "" {
 		t.Errorf("the profile's own resource is attributed to a module: %+v", fromProfile)
@@ -290,14 +291,15 @@ func TestAFailedManualLoadContributesNoLayer(t *testing.T) {
 // Without a database there is no organisation configuration to read, so a
 // renderer built that way (a plan, an in-memory controlplane) renders the manual
 // layer alone rather than dereferencing a nil handle.
+//
+// An organisation is set, so it is the missing database and nothing else
+// that keeps the profile layers out.
 func TestWithoutADatabaseOnlyTheManualLayerRenders(t *testing.T) {
 
 	renderer := New(nil, manual{state: types.DesiredState{
 		Files: []types.File{{Name: "motd", Path: "/etc/motd", Content: "hi"}},
 	}}, nil)
 
-	// An organisation is set, so it is the missing database and nothing else that
-	// keeps the profile layers out.
 	agent := webAgent()
 	agent.OrganisationId = uuid.New()
 
@@ -314,6 +316,9 @@ func TestWithoutADatabaseOnlyTheManualLayerRenders(t *testing.T) {
 // `name` are set before the facts are merged, so a fact of either name wins -
 // the host reports what it is called, and a document that says `${name}` gets
 // that rather than the record's copy.
+//
+// `value` is always present, so a document referencing value.x fails on the
+// missing key rather than on a nil map.
 func TestVarsCarryFactsAndIdentity(t *testing.T) {
 
 	renderer := New(nil, manual{}, nil)
@@ -332,8 +337,6 @@ func TestVarsCarryFactsAndIdentity(t *testing.T) {
 	if vars["name"] != "reported-name" {
 		t.Errorf("name = %v, want the reported fact to win", vars["name"])
 	}
-	// `value` is always present, so a document referencing value.x fails on the
-	// missing key rather than on a nil map.
 	if _, ok := vars["value"].(map[string]string); !ok {
 		t.Errorf("value is %T, want a map even when there is nothing in it", vars["value"])
 	}

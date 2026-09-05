@@ -87,14 +87,17 @@ export function isPerson(kind: ActorKind): boolean {
 // truncation is about legibility.
 const DETAIL_MAX = 72
 
+// Objects and arrays are skipped rather than stringified: a row is one line,
+// and a nested structure is not readable as one.
+//
+// Stable order, so two entries of the same action line up column-wise when read
+// down the page rather than shuffling with object key order.
 export function detailChips(detail: AuditEntry['detail']): string[] {
   if (!detail) return []
 
   const chips: string[] = []
   for (const [key, value] of Object.entries(detail)) {
     if (value === null || value === undefined || value === '') continue
-    // Objects and arrays are skipped rather than stringified: a row is one line,
-    // and a nested structure is not readable as one.
     if (typeof value === 'object') continue
 
     const rendered = String(value)
@@ -102,8 +105,6 @@ export function detailChips(detail: AuditEntry['detail']): string[] {
       `${key}=${rendered.length > DETAIL_MAX ? `${rendered.slice(0, DETAIL_MAX)}…` : rendered}`,
     )
   }
-  // Stable order, so two entries of the same action line up column-wise when
-  // read down the page rather than shuffling with object key order.
   return chips.sort()
 }
 

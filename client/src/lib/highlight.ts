@@ -22,11 +22,11 @@ const RULES: [type: string, re: RegExp][] = [
   ['plain', /^(?:[A-Za-z_][\w-]*|\s+|[\s\S])/],
 ]
 
+// Whether nothing but whitespace has been emitted since the last newline, so
+// the `//` rule can tell an indented comment from a url.
 export function highlightCode(code: string): string {
   let out = ''
   let rest = code
-  // Whether nothing but whitespace has been emitted since the last newline, so
-  // the `//` rule can tell an indented comment from a url.
   let lineStart = true
 
   while (rest.length > 0) {

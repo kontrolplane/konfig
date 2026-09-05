@@ -19,6 +19,9 @@ import { Button } from '@/components/ui/button'
 //
 // It sits beside the dry run so the sequence an operator actually wants,
 // preview then apply, is one place rather than two.
+//
+// Manager-only on the server; hiding it for a member is the honest UI for that
+// rather than showing a button that answers 403.
 
 export function ConvergeNowButton({
   agentId,
@@ -37,10 +40,10 @@ export function ConvergeNowButton({
   const converge = useMutation<Task | { converged: number }>({
     mutationFn: () =>
       agentId ? api.agents.converge(agentId) : api.profiles.converge(profileId ?? ''),
+    // A profile converge answers with how many agents it reached, which is the
+    // number worth repeating back: "converged" alone leaves an operator
+    // wondering whether the selector matched anything at all.
     onSuccess: (result) => {
-      // A profile converge answers with how many agents it reached, which is the
-      // number worth repeating back: "converged" alone leaves an operator
-      // wondering whether the selector matched anything at all.
       const reached =
         result && typeof result === 'object' && 'converged' in result
           ? (result as { converged: number }).converged
@@ -56,8 +59,6 @@ export function ConvergeNowButton({
       toast.error(error instanceof Error ? error.message : 'could not start the converge'),
   })
 
-  // Manager-only on the server; hiding it for a member is the honest UI for
-  // that rather than showing a button that answers 403.
   if (!isManager(account?.role)) return null
 
   return (

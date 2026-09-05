@@ -111,6 +111,12 @@ func TestAuthenticationMiddleware(t *testing.T) {
 // could be forged or outlive its welcome, and each is the kind of hole that is
 // invisible until somebody goes looking - which is why they are pinned here
 // rather than trusted to the happy path above.
+// alg=none is the classic JWT forgery, and the parser is pinned to HMAC, so an
+// unsigned token must not parse however well-formed its claims are. An empty
+// signing key is refused at startup by checkAuthConfig, but a token signed with
+// one must not validate here either. A claim of the wrong type must be refused
+// rather than coerced: a numeric organisation_id that read as "0" would be a
+// tenant boundary decided by a type assertion.
 func TestAuthenticationRefusesTheBoundaryCases(t *testing.T) {
 
 	cfg := variables.ServerServiceConfiguration{JwtSigningToken: testSigningToken}
@@ -142,8 +148,6 @@ func TestAuthenticationRefusesTheBoundaryCases(t *testing.T) {
 		return signed
 	}
 
-	// alg=none: the classic JWT forgery. The parser is pinned to HMAC, so an
-	// unsigned token must not parse however well-formed its claims are.
 	unsigned, err := jwt.NewWithClaims(jwt.SigningMethodNone, claims(nil)).
 		SignedString(jwt.UnsafeAllowNoneSignatureType)
 	if err != nil {
@@ -151,18 +155,13 @@ func TestAuthenticationRefusesTheBoundaryCases(t *testing.T) {
 	}
 
 	cases := map[string]string{
-		"expired":                    signHS256(t, claims(map[string]any{"exp": time.Now().Add(-time.Minute).Unix()}), testSigningToken),
-		"signed with another secret": signHS256(t, claims(nil), "not-the-signing-token"),
-		// An empty signing key is refused at startup (checkAuthConfig), but a token
-		// signed with one must not validate here either.
-		"signed with an empty key": signHS256(t, claims(nil), ""),
-		"alg none":                 unsigned,
-		"missing user_id":          signHS256(t, claims(map[string]any{"user_id": nil}), testSigningToken),
-		"missing organisation_id":  signHS256(t, claims(map[string]any{"organisation_id": nil}), testSigningToken),
-		"missing email":            signHS256(t, claims(map[string]any{"email": nil}), testSigningToken),
-		// A claim of the wrong type must be refused rather than coerced: a
-		// numeric organisation_id that read as "0" would be a tenant boundary
-		// decided by a type assertion.
+		"expired":                         signHS256(t, claims(map[string]any{"exp": time.Now().Add(-time.Minute).Unix()}), testSigningToken),
+		"signed with another secret":      signHS256(t, claims(nil), "not-the-signing-token"),
+		"signed with an empty key":        signHS256(t, claims(nil), ""),
+		"alg none":                        unsigned,
+		"missing user_id":                 signHS256(t, claims(map[string]any{"user_id": nil}), testSigningToken),
+		"missing organisation_id":         signHS256(t, claims(map[string]any{"organisation_id": nil}), testSigningToken),
+		"missing email":                   signHS256(t, claims(map[string]any{"email": nil}), testSigningToken),
 		"organisation_id is not a string": signHS256(t, claims(map[string]any{"organisation_id": 12345}), testSigningToken),
 		"not a token at all":              "garbage",
 		"empty":                           "",
@@ -211,6 +210,9 @@ func TestAuthenticationRefusesAMissingCookie(t *testing.T) {
 // The claim getters read what the middleware set, and return the zero value
 // rather than panicking on a context that carries nothing - which is what an
 // unauthenticated code path looks like.
+//
+// A malformed claim is the same as an absent one: uuid.Nil, never a partial
+// value that a tenant filter might then compare against.
 func TestClaimGettersOnAnEmptyContext(t *testing.T) {
 
 	ctx := context.Background()
@@ -225,8 +227,6 @@ func TestClaimGettersOnAnEmptyContext(t *testing.T) {
 		t.Errorf("GetEmail = %q, want empty", got)
 	}
 
-	// A malformed claim is the same as an absent one: uuid.Nil, never a partial
-	// value that a tenant filter might then compare against.
 	malformed := context.WithValue(ctx, OrganisationClaim, "not-a-uuid")
 	if got := GetOrganisationIdentifier(malformed); got != uuid.Nil {
 		t.Errorf("a malformed organisation claim resolved to %v", got)

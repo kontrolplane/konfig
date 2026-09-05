@@ -102,6 +102,8 @@ func TestAuditFiltersReachTheAPI(t *testing.T) {
 
 // --since takes what an operator types. The API compares RFC3339 only, so a
 // duration is converted here rather than pushed back onto the shell.
+//
+// A typo must not be read as "no filter" and silently widen the read.
 func TestAuditSinceAcceptsDurationAndTimestamp(t *testing.T) {
 
 	stamp, err := sinceTimestamp("2026-08-01T00:00:00Z")
@@ -122,7 +124,6 @@ func TestAuditSinceAcceptsDurationAndTimestamp(t *testing.T) {
 		t.Errorf("--since 24h resolved to %s, which is %s ago", stamp, age)
 	}
 
-	// A typo must not be read as "no filter" and silently widen the read.
 	if _, err := sinceTimestamp("yesterday"); err == nil {
 		t.Error("--since yesterday was accepted; want a usage error")
 	}

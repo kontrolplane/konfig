@@ -24,6 +24,12 @@ import (
 //
 // Filters: ?action=run.command, ?actor=<user uuid>, ?since=<RFC3339>,
 // ?limit / ?offset. Every read is org-scoped in SQL, so a filter cannot widen it.
+//
+// Out-of-range paging values are clamped by the query rather than rejected:
+// a bad ?limit should not fail an incident review. The same args the list
+// ran with, so the total describes the page rather than the organisation: a
+// review narrowed to one action must not be told how many entries it is not
+// looking at.
 func ListAudit(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 
@@ -56,8 +62,6 @@ func ListAudit(db *sql.DB) http.HandlerFunc {
 			args.Since = since
 		}
 
-		// Out-of-range paging values are clamped by the query rather than rejected:
-		// a bad ?limit should not fail an incident review.
 		if raw := query.Get("limit"); raw != "" {
 			if limit, err := strconv.Atoi(raw); err == nil {
 				args.Limit = limit
@@ -76,9 +80,6 @@ func ListAudit(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		// The same args the list ran with, so the total describes the page rather
-		// than the organisation: a review narrowed to one action must not be told
-		// how many entries it is not looking at.
 		total, err := queries.CountAudit(db, args)
 		if err != nil {
 			slog.Error("counting audit entries unsuccessful", slog.Any("error", err))

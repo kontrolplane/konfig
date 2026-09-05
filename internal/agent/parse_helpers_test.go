@@ -14,6 +14,8 @@ func TestMountsContain(t *testing.T) {
 	}
 }
 
+// TestModulesContain checks module lookup, including that dashes normalise to
+// underscores.
 func TestModulesContain(t *testing.T) {
 
 	modules := "br_netfilter 32768 0 - Live 0x0\noverlay 155648 1 - Live 0x0\n"
@@ -21,7 +23,6 @@ func TestModulesContain(t *testing.T) {
 	if !modulesContain(modules, "br_netfilter") {
 		t.Error("expected br_netfilter to be loaded")
 	}
-	// Dashes normalise to underscores.
 	if !modulesContain(modules, "br-netfilter") {
 		t.Error("expected br-netfilter (dash form) to match br_netfilter")
 	}

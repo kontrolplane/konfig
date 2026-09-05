@@ -375,6 +375,8 @@ func TestParseHCLPackageEnsureDefaults(t *testing.T) {
 // The fields that make a directive replaceable in place must survive parsing: if
 // they are dropped, `line_in_file` falls back to appending and a document that
 // declares "PermitRootLogin no" leaves the host permitting root login.
+//
+// A removal expressed by pattern alone declares no line of its own.
 func TestParseLineInFileMatching(t *testing.T) {
 
 	document := []byte(`
@@ -410,7 +412,6 @@ git "app" {
 	if state.Lines[0].Regexp != `^\s*#?\s*PermitRootLogin` || state.Lines[0].After != "^# Authentication" {
 		t.Errorf("unexpected line matching fields: %+v", state.Lines[0])
 	}
-	// A removal expressed by pattern alone declares no line of its own.
 	if state.Lines[1].Line != "" || state.Lines[1].Ensure != "absent" {
 		t.Errorf("unexpected pattern-only removal: %+v", state.Lines[1])
 	}
@@ -442,6 +443,9 @@ func TestParseLineInFileValidation(t *testing.T) {
 // dropped version silently installs whatever the mirror offers, and a dropped
 // `enabled` reverts to deriving boot persistence from ensure, which is the state
 // this field exists to be able to override.
+// The three cases are running but deliberately not persisted, enabled but not
+// started, and nothing declared at all - derived from ensure, and marked as
+// derived.
 func TestParsePackageVersionAndServiceEnabled(t *testing.T) {
 
 	document := []byte(`
@@ -471,17 +475,14 @@ service "plain" {}
 		t.Errorf("package version = %q, want the declared pin", got)
 	}
 
-	// running but deliberately not persisted.
 	want, declared := state.Services[0].BootPersistent()
 	if want || !declared {
 		t.Errorf("nginx BootPersistent() = (%v, %v), want (false, true)", want, declared)
 	}
-	// enabled but not started.
 	want, declared = state.Services[1].BootPersistent()
 	if !want || !declared {
 		t.Errorf("socket-activated BootPersistent() = (%v, %v), want (true, true)", want, declared)
 	}
-	// Nothing declared: derived from ensure, and marked as derived.
 	want, declared = state.Services[2].BootPersistent()
 	if !want || declared {
 		t.Errorf("plain BootPersistent() = (%v, %v), want (true, false)", want, declared)
@@ -495,6 +496,13 @@ service "plain" {}
 // end: the registry removed the mechanical tax, but the HCL block, the
 // conversion and the validation are the genuinely per-kind work that remains, and
 // this is what checks they were all done.
+// Ensure defaults to present, like every other present/absent kind. An
+// undeclared policy field is nil rather than false: the accessors are what turn
+// that into "on", and a bool would have made unset indistinguishable from
+// explicitly off. The reference form has to resolve for the new kinds too,
+// which is what the registry-driven reference list buys - `require =
+// [pkgrepo.docker]` is a parse error rather than a dangling id if the kind is
+// not referenceable.
 func TestParsePkgRepoAndSystemdUnit(t *testing.T) {
 
 	document := `
@@ -540,13 +548,9 @@ systemd_unit "backup.timer" {
 	if len(docker.Suites) != 1 || docker.Suites[0] != "bookworm" {
 		t.Errorf("suites are %v", docker.Suites)
 	}
-	// Ensure defaults to present, like every other present/absent kind.
 	if docker.Ensure != "present" {
 		t.Errorf("ensure defaulted to %q", docker.Ensure)
 	}
-	// An undeclared policy field is nil, not false: the accessors are what turn
-	// that into "on", and a bool would have made "unset" indistinguishable from
-	// "explicitly off".
 	if docker.GPGCheck != nil || docker.Enabled != nil || docker.Refresh != nil {
 		t.Error("an undeclared policy field parsed as a value rather than as unset")
 	}
@@ -565,9 +569,6 @@ systemd_unit "backup.timer" {
 	if state.SystemdUnits[1].UnitName() != "backup.timer" {
 		t.Errorf("timer name resolved to %q", state.SystemdUnits[1].UnitName())
 	}
-	// The reference form has to resolve for the new kinds too, which is what the
-	// registry-driven reference list buys: `require = [pkgrepo.docker]` is a parse
-	// error rather than a dangling id if the kind is not referenceable.
 	if len(state.SystemdUnits[0].Require) != 1 || state.SystemdUnits[0].Require[0] != "pkgrepo.docker" {
 		t.Errorf("require resolved to %v", state.SystemdUnits[0].Require)
 	}
@@ -576,6 +577,9 @@ systemd_unit "backup.timer" {
 // The author-time refusals. Each of these fails the whole fleet at converge time
 // if it reaches a host, which is why they are caught by `konfig validate` in the
 // pull request instead.
+//
+// The inverse: opting out of verification deliberately is allowed, so the
+// key check cannot simply demand a key on every repository.
 func TestPkgRepoAndSystemdUnitValidation(t *testing.T) {
 
 	cases := map[string]string{
@@ -614,8 +618,6 @@ systemd_unit "u" {
 		}
 	}
 
-	// The inverse: opting out of verification deliberately is allowed, so the key
-	// check cannot simply demand a key on every repository.
 	deliberate := `
 pkgrepo "r" {
   uri       = "https://example.test"

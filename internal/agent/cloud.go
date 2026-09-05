@@ -84,6 +84,11 @@ func probeCloud() map[string]string {
 // detectCloudProvider reads the provider off DMI, which costs a file read and no
 // network at all. Empty on a host that is not obviously in a cloud, which is the
 // case that must stay free.
+//
+// Nitro instances report the vendor; older Xen ones only stamp the uuid.
+// Microsoft Corporation is also Hyper-V on-premises, so the asset tag is
+// what separates an Azure instance from a hypervisor guest in someone's
+// rack. The constant is Azure's and is the documented way to tell.
 func detectCloudProvider() string {
 
 	vendor := readFirstLine("/sys/class/dmi/id/sys_vendor")
@@ -91,7 +96,6 @@ func detectCloudProvider() string {
 	uuid := readFirstLine("/sys/class/dmi/id/product_uuid")
 
 	switch {
-	// Nitro instances report the vendor; older Xen ones only stamp the uuid.
 	case strings.Contains(vendor, "Amazon EC2"),
 		strings.HasPrefix(strings.ToLower(uuid), "ec2"):
 		return "aws"
@@ -99,9 +103,6 @@ func detectCloudProvider() string {
 	case strings.Contains(vendor, "Google"), strings.Contains(product, "Google Compute Engine"):
 		return "gcp"
 
-	// Microsoft Corporation is also Hyper-V on-premises, so the asset tag is what
-	// separates an Azure instance from a hypervisor guest in someone's rack. The
-	// constant is Azure's and is the documented way to tell.
 	case strings.Contains(vendor, "Microsoft Corporation") &&
 		readFirstLine("/sys/class/dmi/id/chassis_asset_tag") == "7783-7084-3265-9085-8269-3286-77":
 		return "azure"
@@ -115,6 +116,10 @@ func detectCloudProvider() string {
 // IMDSv2. An instance configured to require v2 refuses an unauthenticated read
 // outright, so the token comes first and v1 is the fallback rather than the
 // other way round.
+//
+// Older instances serve no placement/region; the zone is the region plus a
+// letter, so deriving it is better than leaving the fact most selectors
+// want missing.
 func awsFacts() map[string]string {
 
 	facts := map[string]string{"cloud": "aws"}
@@ -136,9 +141,6 @@ func awsFacts() map[string]string {
 		}
 	}
 
-	// Older instances serve no placement/region; the zone is the region plus a
-	// letter, so deriving it is better than leaving the fact most selectors want
-	// missing.
 	if facts["region"] == "" && facts["availability_zone"] != "" {
 		zone := facts["availability_zone"]
 		facts["region"] = strings.TrimRight(zone, "abcdefghijklmnopqrstuvwxyz")
@@ -177,6 +179,11 @@ func imdsToken() string {
 }
 
 // gcpFacts reads the instance identity from GCE's metadata service.
+//
+// GCE returns these as full resource paths
+// ("projects/1234/machineTypes/e2-medium"); the last segment is the name an
+// operator would write in a selector. A GCE zone is the region plus a
+// trailing "-<letter>".
 func gcpFacts() map[string]string {
 
 	facts := map[string]string{"cloud": "gcp"}
@@ -186,16 +193,12 @@ func gcpFacts() map[string]string {
 	if id := metadataGet(base+"id", headers); id != "" {
 		facts["instance_id"] = id
 	}
-	// GCE returns these as full resource paths
-	// ("projects/1234/machineTypes/e2-medium"); the last segment is the name an
-	// operator would write in a selector.
 	if machine := metadataGet(base+"machine-type", headers); machine != "" {
 		facts["instance_type"] = lastSegment(machine)
 	}
 	if zone := metadataGet(base+"zone", headers); zone != "" {
 		zone = lastSegment(zone)
 		facts["availability_zone"] = zone
-		// A GCE zone is the region plus a trailing "-<letter>".
 		if index := strings.LastIndex(zone, "-"); index > 0 {
 			facts["region"] = zone[:index]
 		}
@@ -205,12 +208,14 @@ func gcpFacts() map[string]string {
 }
 
 // azureFacts reads the instance identity from Azure's instance metadata service.
+//
+// Azure's IMDS requires an api-version and returns JSON unless asked for
+// text.
 func azureFacts() map[string]string {
 
 	facts := map[string]string{"cloud": "azure"}
 	headers := map[string]string{"Metadata": "true"}
 	base := "http://" + metadataHost + "/metadata/instance/compute/"
-	// Azure's IMDS requires an api-version and returns JSON unless asked for text.
 	query := "?api-version=2021-02-01&format=text"
 
 	for fact, path := range map[string]string{
@@ -230,6 +235,9 @@ func azureFacts() map[string]string {
 // metadataGet performs one bounded metadata read, returning empty on any
 // failure: a fact konfig could not read is a fact it does not report, never a
 // guess.
+//
+// Bounded: a metadata value is a short string, and this reads from an
+// address the agent did not choose.
 func metadataGet(url string, headers map[string]string) string {
 
 	ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
@@ -252,8 +260,6 @@ func metadataGet(url string, headers map[string]string) string {
 		return ""
 	}
 
-	// Bounded: a metadata value is a short string, and this reads from an address
-	// the agent did not choose.
 	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
 	if err != nil {
 		return ""

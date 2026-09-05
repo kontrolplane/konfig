@@ -36,6 +36,19 @@ const rebootDelay = 2 * time.Second
 // which is exactly the wrong freshness for a decision taken seconds after an
 // upgrade. Asking the host directly is the difference between rebooting the
 // machines that need it and rebooting whatever needed it an hour ago.
+//
+// Refusing is the honest answer: konfig cannot tell on this host, and
+// rebooting anyway would be taking a machine down on a guess. After the
+// reply, not before it. The result is published by the caller once this
+// returns, so the reboot has to happen after this function does - a reboot
+// issued inline would take the process down with the answer still in it,
+// and the task would sit as running until the timeout swept it. Registered
+// rather than simply spawned, because the two callers exit differently. A
+// connected agent's process outlives the task and the goroutine fires on
+// its own; the one-shot applier - which is how an ssh_host reboots - prints
+// its result and *returns*, so a bare goroutine would be killed by the
+// process exiting and the reboot would never happen. That failure is silent
+// in the worst way: every host reports "rebooting" and none of them do.
 func applyReboot(payload map[string]interface{}) (string, error) {
 
 	onlyIfRequired := false
@@ -46,8 +59,6 @@ func applyReboot(payload map[string]interface{}) (string, error) {
 	if onlyIfRequired {
 		required, known := rebootRequired()
 		if !known {
-			// Refusing is the honest answer: konfig cannot tell on this host, and
-			// rebooting anyway would be taking a machine down on a guess.
 			return "", errCannotTellIfRebootNeeded
 		}
 		if !required {
@@ -60,17 +71,6 @@ func applyReboot(payload map[string]interface{}) (string, error) {
 		return "", err
 	}
 
-	// After the reply, not before it. The result is published by the caller once
-	// this returns, so the reboot has to happen after this function does - a reboot
-	// issued inline would take the process down with the answer still in it, and
-	// the task would sit as running until the timeout swept it.
-	//
-	// Registered rather than simply spawned, because the two callers exit
-	// differently. A connected agent's process outlives the task and the goroutine
-	// fires on its own; the one-shot applier - which is how an ssh_host reboots -
-	// prints its result and *returns*, so a bare goroutine would be killed by the
-	// process exiting and the reboot would never happen. That failure is silent in
-	// the worst way: every host reports "rebooting" and none of them do.
 	deferredActions.run(func() error {
 		time.Sleep(rebootDelay)
 		slog.Info("rebooting as instructed", slog.String("command", command))

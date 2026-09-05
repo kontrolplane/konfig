@@ -103,14 +103,14 @@ function NavList({ items, pathname }: { items: readonly NavItem[]; pathname: str
   )
 }
 
+// The patch feature is off unless the deployment turned it on, and an entry
+// pointing at a page that answers "not found" is worse than no entry: it reads
+// as a broken console rather than as a feature nobody enabled. Hidden until the
+// controlplane says otherwise, which is also what an unresolved answer should
+// look like.
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const { pathname } = useLocation()
 
-  // The patch feature is off unless the deployment turned it on, and an entry
-  // pointing at a page that answers "not found" is worse than no entry: it reads
-  // as a broken console rather than as a feature nobody enabled. Hidden until
-  // the controlplane says otherwise, which is also what an unresolved answer
-  // should look like.
   const { enabled: patchEnabled } = usePatchFeature()
   const fleetItems = patchEnabled ? fleet : fleet.filter((item) => item.to !== '/patch')
 

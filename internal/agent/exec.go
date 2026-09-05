@@ -32,6 +32,10 @@ const defaultCommandTimeout = 15 * time.Minute
 const commandTimeoutEnv = "KONFIG_COMMAND_TIMEOUT"
 
 // commandTimeout is the deadline every agent command runs under.
+//
+// Seconds, matching the other duration knobs the deployment exposes
+// (DRIFT_INTERVAL, JWT_TOKEN_EXPIRY). A value that does not parse, or is
+// not positive, falls back rather than leaving the agent unbounded.
 func commandTimeout() time.Duration {
 
 	raw := strings.TrimSpace(os.Getenv(commandTimeoutEnv))
@@ -39,9 +43,6 @@ func commandTimeout() time.Duration {
 		return defaultCommandTimeout
 	}
 
-	// Seconds, matching the other duration knobs the deployment exposes
-	// (DRIFT_INTERVAL, JWT_TOKEN_EXPIRY). A value that does not parse, or is not
-	// positive, falls back rather than leaving the agent unbounded.
 	seconds, err := strconv.Atoi(raw)
 	if err != nil || seconds <= 0 {
 		return defaultCommandTimeout
@@ -60,20 +61,23 @@ func runCommand(name string, args ...string) error {
 
 // runCommandOutput is runCommand for the callers that need what the command
 // printed. Both share one deadline and one error shape.
+// CommandContext kills the process when the deadline passes, but without
+// WaitDelay a child that ignores the kill, or holds the pipes open, can still
+// block the wait - which is the hang this exists to end. The kill also has to
+// reach what the command started rather than only the command itself, or a
+// shell's grandchild outlives the deadline konfig reported. The deadline is the
+// interesting failure and exec reports it as a plain "signal: killed" without
+// saying why, which is unreadable in a converge report, so the error names the
+// bound and how to raise it.
 func runCommandOutput(name string, args ...string) ([]byte, error) {
 
 	timeout := commandTimeout()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	// CommandContext kills the process when the deadline passes; without WaitDelay
-	// a child that ignores the kill (or holds the pipes open) can still block the
-	// wait, which is the hang this is here to end.
 	command := exec.CommandContext(ctx, name, args...)
 	command.WaitDelay = 10 * time.Second
 
-	// And the kill has to reach what the command started, not just the command:
-	// otherwise a shell's grandchild outlives the deadline konfig reported.
 	killWholeGroup(command)
 
 	output, err := command.CombinedOutput()
@@ -81,9 +85,6 @@ func runCommandOutput(name string, args ...string) ([]byte, error) {
 		return output, nil
 	}
 
-	// The context's deadline is the interesting failure, and exec reports it as a
-	// plain "signal: killed" without saying why, which is unreadable in a converge
-	// report. Name the bound and how to raise it.
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return output, fmt.Errorf("%s %s: timed out after %s (raise %s, in seconds, if this command is legitimately slower): %s",
 			name, strings.Join(args, " "), timeout, commandTimeoutEnv, strings.TrimSpace(string(output)))

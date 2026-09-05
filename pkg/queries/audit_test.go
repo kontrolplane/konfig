@@ -22,6 +22,9 @@ func auditOrg(t *testing.T, db *sql.DB, name string) uuid.UUID {
 
 // A recorded action must come back with every field intact. The audit log is
 // evidence, so a lossy round-trip is the whole feature failing quietly.
+//
+// actor_id references users(id), so a bare uuid would violate the FK; the
+// label is what makes a machine or deleted-user entry still readable.
 func TestRecordAndListAudit(t *testing.T) {
 
 	db := testDB(t, "konfig_queries_audit_test")
@@ -30,13 +33,11 @@ func TestRecordAndListAudit(t *testing.T) {
 	if err := RecordAudit(db, RecordAuditParams{
 		OrganisationId: org,
 		ActorKind:      types.ActorUser,
-		// actor_id references users(id), so a bare uuid would violate the FK; the
-		// label is what makes a machine or deleted-user entry still readable.
-		ActorLabel: "ops@example.com",
-		Action:     types.AuditRunCommand,
-		Target:     "role equals web",
-		Detail:     map[string]interface{}{"job_id": "j-1", "targets": 12},
-		Outcome:    types.AuditSuccess,
+		ActorLabel:     "ops@example.com",
+		Action:         types.AuditRunCommand,
+		Target:         "role equals web",
+		Detail:         map[string]interface{}{"job_id": "j-1", "targets": 12},
+		Outcome:        types.AuditSuccess,
 	}); err != nil {
 		t.Fatalf("recording: %v", err)
 	}
@@ -115,6 +116,9 @@ func TestListAuditIsOrganisationScoped(t *testing.T) {
 }
 
 // Newest first, because an incident review starts at the most recent action.
+//
+// now() is per-statement, so without a gap the three rows can share a
+// timestamp and the order becomes undefined.
 func TestListAuditOrdersNewestFirst(t *testing.T) {
 
 	db := testDB(t, "konfig_queries_audit_order_test")
@@ -130,8 +134,6 @@ func TestListAuditOrdersNewestFirst(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		// now() is per-statement, so without a gap the three rows can share a
-		// timestamp and the order becomes undefined.
 		time.Sleep(2 * time.Millisecond)
 	}
 
@@ -148,6 +150,8 @@ func TestListAuditOrdersNewestFirst(t *testing.T) {
 }
 
 // The filters an incident actually uses: one action, and everything since a time.
+//
+// A bad ?limit should never fail an incident review.
 func TestListAuditFilters(t *testing.T) {
 
 	db := testDB(t, "konfig_queries_audit_filter_test")
@@ -226,7 +230,6 @@ func TestListAuditFilters(t *testing.T) {
 	})
 
 	t.Run("an absurd limit is clamped, not rejected", func(t *testing.T) {
-		// A bad ?limit should never fail an incident review.
 		if _, err := ListAudit(db, ListAuditParams{OrganisationId: org, Limit: 1_000_000, Offset: -5}); err != nil {
 			t.Errorf("expected clamping, got %v", err)
 		}
@@ -317,6 +320,9 @@ func TestRecordAuditDefaultsOutcome(t *testing.T) {
 // that action under a total counting everything else as well: the pager offered
 // pages that came back empty, and the number on screen answered a question
 // nobody had asked.
+//
+// And unfiltered still counts everything, so the fix did not narrow the
+// default read.
 func TestCountAuditAppliesTheSameFilters(t *testing.T) {
 
 	db := testDB(t, "konfig_queries_audit_count_filter_test")
@@ -352,8 +358,6 @@ func TestCountAuditAppliesTheSameFilters(t *testing.T) {
 		t.Errorf("filtered count = %d, want 2: the total must describe the page being paged through, not the organisation", total)
 	}
 
-	// And unfiltered still counts everything, so the fix did not narrow the
-	// default read.
 	all, err := CountAudit(db, ListAuditParams{OrganisationId: org})
 	if err != nil {
 		t.Fatal(err)

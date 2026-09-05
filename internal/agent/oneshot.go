@@ -87,6 +87,19 @@ type oneShotResult struct {
 // the same reason they do over NATS - a converge where nine resources changed and
 // one failed has a failure *and* a detail, and putting the detail in the error is
 // how the detail ends up with no home.
+//
+// A result that cannot be encoded must not be silently reported as an empty
+// success: the caller reads this to decide whether the host did the thing.
+// Anything the task registered to happen after its result was reported has
+// to happen before this process exits, or it never happens at all. `reboot`
+// is the case: it answers first and goes down second, and in one-shot mode
+// - which is how an ssh_host is reached - the answer *is* the exit. Without
+// this, every agentless reboot reported "rebooting" and every host stayed
+// up. Anything a deferred action reported goes to stderr, which is the only
+// place left: the result has already been written, and it had to be,
+// because over ssh a reboot that worked is a dropped connection and the
+// message has to have arrived before the floor goes. See the note in
+// reboot.go about what `reboot` reports and what it does not.
 func runOneShotTask(args []string) int {
 
 	data, err := readOneShotInput(args)
@@ -114,23 +127,11 @@ func runOneShotTask(args []string) int {
 		outcome.Error = taskErr.Error()
 	}
 
-	// A result that cannot be encoded must not be silently reported as an empty
-	// success: the caller reads this to decide whether the host did the thing.
 	if err := json.NewEncoder(os.Stdout).Encode(outcome); err != nil {
 		fmt.Fprintln(os.Stderr, "encoding the result:", err)
 		return 1
 	}
 
-	// Anything the task registered to happen after its result was reported has to
-	// happen before this process exits, or it never happens at all. `reboot` is the
-	// case: it answers first and goes down second, and in one-shot mode - which is
-	// how an ssh_host is reached - the answer *is* the exit. Without this, every
-	// agentless reboot reported "rebooting" and every host stayed up.
-	// Anything a deferred action reported goes to stderr, which is the only place
-	// left: the result has already been written, and it had to be, because over ssh
-	// a reboot that worked is a dropped connection and the message has to have
-	// arrived before the floor goes. See the note in reboot.go about what `reboot`
-	// reports and what it does not.
 	for _, err := range deferredActions.wait() {
 		fmt.Fprintln(os.Stderr, "a deferred action failed:", err)
 		taskErr = err

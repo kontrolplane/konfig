@@ -12,6 +12,11 @@ import { cn } from '@/lib/utils'
 type VerdictVariant = 'success' | 'warning' | 'error' | 'info' | 'outline'
 
 // Classify a report line's verdict from the text after "<resource>: ".
+//
+// An agent running a newer build can report a verdict this console has never
+// heard of. Falling through to a known verdict would tell an operator their
+// fleet is fine on the strength of a word we failed to read, so show the word
+// the agent actually sent in a neutral outline instead.
 function classify(rest: string): { label: string; variant: VerdictVariant } {
   const l = rest.toLowerCase()
   if (l.startsWith('failed')) return { label: 'failed', variant: 'error' }
@@ -20,10 +25,6 @@ function classify(rest: string): { label: string; variant: VerdictVariant } {
   if (l === 'unchanged' || l.startsWith('unchanged ') || l.startsWith('unchanged('))
     return { label: 'managed', variant: 'success' }
   if (l.startsWith('applied')) return { label: 'applied', variant: 'info' }
-  // An agent running a newer build can report a verdict this console has never
-  // heard of. Falling through to a known verdict would tell an operator their
-  // fleet is fine on the strength of a word we failed to read, so show the word
-  // the agent actually sent in a neutral outline instead.
   return { label: (rest.split('(')[0] ?? rest).trim() || rest, variant: 'outline' }
 }
 
@@ -66,12 +67,25 @@ interface ReportRow {
   note?: string
 }
 
+// parse reads a converge report into a summary and per-resource rows.
+//
+// It tracks the resource a diff would attach to and whether one is running,
+// resetting on any line that is not part of a diff, so a diff can only ever be
+// owned by the resource line directly above it. A resource line is
+// "<type>.<name>: <verdict>"; anything else, such as a beacons or no-op line, is
+// a plain note.
+//
+// Blank lines need care. diff.go prefixes every line, so an empty line in the
+// diffed body arrives as "-", "+" or a single space, and a truly empty line is
+// not a diff line - but one is bridged anyway when a diff line follows it, since
+// losing the rest of a diff to the note branch is the failure this fixes, while
+// a trailing empty line from a report ending in a newline has nothing after it
+// and still closes the diff. Diff lines are therefore taken verbatim, before the
+// blank-line skip: a context line for an empty line in the file is a single
+// space, and trimming it away would silently drop lines from the diff.
 function parse(text: string): { summary?: string; rows: ReportRow[] } {
   let summary: string | undefined
   const rows: ReportRow[] = []
-  // The resource a diff would attach to, and whether one is currently running.
-  // Reset on any line that is not part of a diff, so a diff can only ever be
-  // owned by the resource line directly above it.
   let owner: ReportRow | undefined
   let inDiff = false
 
@@ -80,21 +94,12 @@ function parse(text: string): { summary?: string; rows: ReportRow[] } {
     const line = lines[i] ?? ''
     if (owner) {
       const kind = diffKind(line)
-      // diff.go prefixes every line, so an empty line in the diffed body
-      // arrives as "-", "+" or a single space and a truly empty line is not a
-      // diff line. Bridge one anyway when a diff line follows it, since losing
-      // the rest of a diff to the note branch is the failure this fixes; a
-      // trailing empty line (a report ending in a newline) has nothing after
-      // it and still closes the diff.
       const bridged = inDiff && line === '' && diffKind(lines[i + 1] ?? '') !== undefined
       if (kind === 'hunk' || (inDiff && kind !== undefined) || bridged) {
         inDiff = true
         const diff = owner.diff ?? []
         diff.push({ kind: kind ?? 'context', text: line })
         owner.diff = diff
-        // Diff lines are taken verbatim, before the blank-line skip below: a
-        // context line for an empty line in the file is a single space, and
-        // trimming it away would silently drop lines from the diff.
         continue
       }
       owner = undefined
@@ -108,8 +113,6 @@ function parse(text: string): { summary?: string; rows: ReportRow[] } {
     }
     const idx = line.indexOf(': ')
     const id = idx === -1 ? '' : line.slice(0, idx)
-    // A resource line is "<type>.<name>: <verdict>"; anything else (beacons,
-    // no-op) is a plain note.
     if (idx === -1 || !id.includes('.')) {
       rows.push({ note: line })
       continue

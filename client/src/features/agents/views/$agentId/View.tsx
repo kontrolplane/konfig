@@ -47,6 +47,19 @@ const SYSTEM_FACTS = [
 ]
 const BUILT_IN_FACTS = new Set([...IDENTITY_FACTS, ...SYSTEM_FACTS])
 
+// View is one agent's overview page.
+//
+// Patch posture is read through the patch feature's own reading of the facts, so
+// this page and the patch page cannot disagree about what the same host is
+// waiting on. A failed summary fetch must not fall through to "not converged":
+// that is a real fleet state, and an operator would go hunting drift on the host
+// instead of an unreachable controlplane.
+//
+// System facts are resolved to friendly labels and combined where it reads
+// better, as os/arch and distro with version are, and only the ones the agent
+// actually reported are shown. cpus and memory appear in the glance band above,
+// so the rest of the list describes the OS.
+// Anything the agent reported that is not a built-in fact is operator-defined.
 export function View() {
   const agentId = useAgentId()
   const { data: agent } = useAgent()
@@ -62,8 +75,6 @@ export function View() {
   const summary = summaries?.[agentId]
   const facts = agent.facts ?? {}
 
-  // Through the patch feature's own reading of the facts, so this page and the
-  // patch page cannot disagree about what the same host is waiting on.
   const patchRow = toPatchRow(agent)
   const posture = rowState(patchRow)
   const patchSummary = [
@@ -74,17 +85,12 @@ export function View() {
     .filter(Boolean)
     .join(' · ')
 
-  // A failed summary fetch must not fall through to "not converged": that is a
-  // real fleet state, and an operator would go hunting drift on the host instead
-  // of an unreachable controlplane.
   const converge = summariesFailed ? (
     <span className="text-xs text-muted-foreground">convergence unavailable</span>
   ) : (
     <ConvergeCounts summary={summary} />
   )
 
-  // System facts, resolved to friendly labels and combined where it reads better
-  // (os/arch, distro + version). Only the ones the agent actually reported show.
   const osArch = facts.os && facts.arch ? `${facts.os}/${facts.arch}` : facts.os || facts.arch
   const distro = facts.distro_version ? `${facts.distro} ${facts.distro_version}` : facts.distro
   const present = (fact: {
@@ -92,7 +98,6 @@ export function View() {
     value?: string
   }): fact is { label: string; value: string } => Boolean(fact.value)
 
-  // cpus/memory show in the glance band above; the rest describes the OS.
   const systemFacts = [
     { label: 'os / arch', value: osArch },
     { label: 'distro', value: distro },
@@ -101,7 +106,6 @@ export function View() {
     { label: 'package manager', value: facts.package_manager },
   ].filter(present)
 
-  // Anything the agent reported that is not a built-in fact is operator-defined.
   const customFacts = Object.entries(facts)
     .filter(([key]) => !BUILT_IN_FACTS.has(key))
     .sort(([a], [b]) => a.localeCompare(b))

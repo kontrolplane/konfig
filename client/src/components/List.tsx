@@ -63,10 +63,10 @@ export function RowLink({
 }) {
   const navigate = useNavigate()
 
+  // Leave modified clicks (open in a new tab/window) and any click that landed
+  // on a control of its own (the name link, a delete button) to the browser and
+  // that control; otherwise the row would hijack them.
   function onClick(event: MouseEvent<HTMLTableRowElement>) {
-    // Leave modified clicks (open in a new tab/window) and any click that landed
-    // on a control of its own (the name link, a delete button) to the browser
-    // and that control; otherwise the row would hijack them.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     if ((event.target as HTMLElement).closest('a,button,input,[role="menuitem"]')) return
     navigate({ to, params } as never)

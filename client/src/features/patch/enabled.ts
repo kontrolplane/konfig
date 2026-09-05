@@ -25,9 +25,9 @@ export interface PatchFeature {
   resolved: boolean
 }
 
+// A failed read resolves to "off": a console that cannot reach the controlplane
+// must not offer a page that will not load either.
 export function usePatchFeature(): PatchFeature {
   const { data, isSuccess, isError } = useQuery(vulnerabilitiesQuery())
-  // A failed read resolves to "off": a console that cannot reach the
-  // controlplane must not offer a page that will not load either.
   return { enabled: data?.enabled === true, resolved: isSuccess || isError }
 }

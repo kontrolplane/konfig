@@ -44,7 +44,7 @@ func TestPartialStateSendsChangedClosure(t *testing.T) {
 		Packages: []types.Package{{Name: "curl", Ensure: "present"}},
 	}
 	current := old
-	current.Files = []types.File{{Name: "conf", Path: "/etc/nginx.conf", Content: "new"}} // only the file changed
+	current.Files = []types.File{{Name: "conf", Path: "/etc/nginx.conf", Content: "new"}}
 
 	got := ids(PartialState(old, current))
 

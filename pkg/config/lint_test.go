@@ -2,6 +2,8 @@ package config
 
 import "testing"
 
+// TestCollectVariables checks the collected placeholders are sufficient to
+// parse the document.
 func TestCollectVariables(t *testing.T) {
 
 	document := []byte(`
@@ -44,7 +46,6 @@ command "greet" {
 		t.Error("params.port missing (index syntax)")
 	}
 
-	// The collected placeholders are sufficient to parse the document.
 	if _, err := Parse(document, vars); err != nil {
 		t.Fatalf("Parse with collected variables failed: %v", err)
 	}

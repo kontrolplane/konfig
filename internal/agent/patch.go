@@ -104,6 +104,10 @@ func (c *patchFactsCache) get() map[string]string {
 }
 
 // refresh probes the host and replaces what get returns.
+//
+// A host that cannot answer still counts as collected: it stores an empty
+// posture and waits out the TTL, rather than re-forking a package manager
+// on every heartbeat because the last attempt found nothing.
 func (c *patchFactsCache) refresh() {
 
 	probe := c.probeFunc()
@@ -112,9 +116,6 @@ func (c *patchFactsCache) refresh() {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
-	// A host that cannot answer still counts as collected: it stores an empty
-	// posture and waits out the TTL, rather than re-forking a package manager on
-	// every heartbeat because the last attempt found nothing.
 	if probed == nil {
 		probed = map[string]string{}
 	}
@@ -176,26 +177,29 @@ func probePatchPosture() map[string]string {
 // The security count is -1 when the host's package manager has no notion of one
 // (apk classifies nothing), which the caller turns into an omitted fact rather
 // than a zero.
+// apt is asked for a simulated upgrade, with locking off so it needs neither
+// root nor the dpkg lock, and reads only the lists already on disk. dnf is
+// asked cache-only, because check-update would otherwise refresh the metadata
+// over the network, which is not a thing a fact probe may decide to do.
+//
+// The security count is the part to be careful with. --security needs the
+// updateinfo a repository publishes, and a host whose repositories carry none
+// reports no advisories, which is indistinguishable from none applying - so the
+// count is trusted only when the plain check found something to classify. apk
+// publishes no security classification at all, so the count is omitted rather
+// than reported as zero.
 func pendingUpdates(manager packageManager) (total, security int, known bool) {
 
 	switch manager.binary {
 	case "apt-get":
-		// A simulated upgrade, with locking off so it needs neither root nor the
-		// dpkg lock, and reading only the lists already on disk.
 		output, _ := probeOutput("apt-get", "-s", "-o", "Debug::NoLocking=true", "upgrade")
 		total, security = countAptUpgrades(string(output))
 		return total, security, true
 
 	case "dnf", "yum":
-		// -C is cache-only: check-update would otherwise refresh the metadata over
-		// the network, which is not a thing a fact probe may decide to do.
 		output, _ := probeOutput(manager.binary, "-C", "--quiet", "check-update")
 		total = countRpmUpgrades(string(output))
 
-		// --security needs the updateinfo the repository publishes. A host whose
-		// repositories carry none reports no advisories, which is indistinguishable
-		// from none applying, so the count is only trusted when the plain check
-		// found something to classify.
 		security = -1
 		if total > 0 {
 			advisories, err := probeOutput(manager.binary, "-C", "--quiet", "--security", "check-update")
@@ -209,8 +213,6 @@ func pendingUpdates(manager packageManager) (total, security int, known bool) {
 
 	case "apk":
 		output, _ := probeOutput("apk", "version", "-l", "<")
-		// apk publishes no security classification at all, so the count is omitted
-		// rather than reported as zero.
 		return countApkUpgrades(string(output)), -1, true
 
 	default:
@@ -250,6 +252,9 @@ func countAptUpgrades(output string) (total, security int) {
 // lists packages that would be *replaced*, and counting them would report the
 // same upgrade twice; and dnf prints its own notices (a metadata expiry line, a
 // security advisory summary) that have nothing to count in them.
+//
+// A package line is exactly three fields, and its first names an
+// architecture after a dot. A notice line is prose and matches neither.
 func countRpmUpgrades(output string) int {
 
 	count := 0
@@ -268,8 +273,6 @@ func countRpmUpgrades(output string) int {
 			continue
 		}
 
-		// A package line is exactly three fields, and its first names an
-		// architecture after a dot. A notice line is prose and matches neither.
 		fields := strings.Fields(trimmed)
 		if len(fields) == 3 && strings.Contains(fields[0], ".") {
 			count++
@@ -281,6 +284,9 @@ func countRpmUpgrades(output string) int {
 
 // countApkUpgrades reads `apk version -l '<'`, which prints a header and then one
 // `name-version < available` line per upgradable package.
+//
+// The header apk prints above the list ("Installed: ... Available: ...")
+// contains no comparison operator of its own.
 func countApkUpgrades(output string) int {
 
 	count := 0
@@ -288,8 +294,6 @@ func countApkUpgrades(output string) int {
 	for _, line := range strings.Split(output, "\n") {
 
 		trimmed := strings.TrimSpace(line)
-		// The header apk prints above the list ("Installed: ... Available: ...")
-		// contains no comparison operator of its own.
 		if trimmed == "" || strings.HasPrefix(trimmed, "Installed:") {
 			continue
 		}
@@ -310,6 +314,14 @@ var rebootRequiredPaths = []string{"/run/reboot-required", "/var/run/reboot-requ
 
 // rebootRequired reports whether the host is waiting on a restart, and whether it
 // could be determined at all.
+//
+// The rpm-family answer, and the only one that is authoritative there: it
+// compares what is running against what is installed. Exit 1 means a reboot
+// is needed, 0 means it is not, so the exit code *is* the answer and a host
+// without the tool has no answer rather than a negative one. A
+// Debian-family host with no marker file has genuinely not been asked for a
+// reboot: the absence is the answer, and update-notifier-common writing
+// that file is standard on those hosts.
 func rebootRequired() (required, known bool) {
 
 	for _, path := range rebootRequiredPaths {
@@ -318,17 +330,10 @@ func rebootRequired() (required, known bool) {
 		}
 	}
 
-	// The rpm-family answer, and the only one that is authoritative there: it
-	// compares what is running against what is installed. Exit 1 means a reboot is
-	// needed, 0 means it is not, so the exit code *is* the answer and a host
-	// without the tool has no answer rather than a negative one.
 	if commandExists("needs-restarting") {
 		return !probeSucceeds("needs-restarting", "-r"), true
 	}
 
-	// A Debian-family host with no marker file has genuinely not been asked for a
-	// reboot: the absence is the answer, and update-notifier-common writing that
-	// file is standard on those hosts.
 	if manager, err := detectPackageManager(); err == nil && manager.binary == "apt-get" {
 		return false, true
 	}

@@ -31,6 +31,9 @@ Inst apache2-security-patch [1.0] (1.1 Debian:11.9/oldstable [all])
 Conf apache2-security-patch (1.1 Debian:11.9/oldstable [all])
 `
 
+// TestCountingAptUpgrades counts two upgrades from a -Security suite and
+// excludes a third whose name merely contains the word: reporting a security
+// update that is not one is how a patch window gets scheduled for nothing.
 func TestCountingAptUpgrades(t *testing.T) {
 
 	total, security := countAptUpgrades(aptSimulation)
@@ -38,10 +41,6 @@ func TestCountingAptUpgrades(t *testing.T) {
 	if total != 4 {
 		t.Errorf("total = %d, want the 4 Inst lines (Conf lines are the same upgrades again)", total)
 	}
-	// Two come from a -Security suite. The third is a package whose *name*
-	// contains the word, which must not be counted on the strength of that:
-	// reporting a security update that is not one is how a patch window gets
-	// scheduled for nothing.
 	if security != 2 {
 		t.Errorf("security = %d, want 2; a package named apache2-security-patch is not a security update", security)
 	}
@@ -125,6 +124,12 @@ musl-1.2.4-r2           < 1.2.4-r3
 // A fact konfig cannot determine is omitted, never reported as zero: "no security
 // updates" and "nobody could tell" are different answers, and only one of them
 // means the host is clean.
+//
+// apk publishes no security classification at all, so its count comes back
+// as -1 and the probe omits the fact rather than reporting a reassuring
+// zero. (No apk on the machine running this, so the counts are the
+// empty-output ones; what is asserted is the classification, not the
+// number.)
 func TestAnUndeterminedCountIsOmittedRatherThanZero(t *testing.T) {
 
 	total, security, known := pendingUpdates(packageManager{binary: "pkg_add"})
@@ -132,10 +137,6 @@ func TestAnUndeterminedCountIsOmittedRatherThanZero(t *testing.T) {
 		t.Errorf("a package manager konfig cannot count reported %d/%d as known", total, security)
 	}
 
-	// apk publishes no security classification at all, so its count comes back as
-	// -1 and the probe omits the fact rather than reporting a reassuring zero.
-	// (No apk on the machine running this, so the counts are the empty-output
-	// ones; what is asserted is the classification, not the number.)
 	_, security, known = pendingUpdates(packageManager{binary: "apk"})
 	if !known {
 		t.Error("apk cannot count pending updates at all, which it can")
@@ -148,6 +149,9 @@ func TestAnUndeterminedCountIsOmittedRatherThanZero(t *testing.T) {
 // The cache is the part with real behaviour: it must never make the caller wait
 // on a package manager, because the heartbeat is the caller and the controlplane
 // marks an agent offline after thirty seconds.
+// The first call finds nothing cached, starts the probe and returns anyway;
+// another call while that probe is still running must not start a second; and
+// the posture arrives once the probe returns.
 func TestThePatchProbeNeverBlocksTheCaller(t *testing.T) {
 
 	release := make(chan struct{})
@@ -162,7 +166,6 @@ func TestThePatchProbeNeverBlocksTheCaller(t *testing.T) {
 		return map[string]string{"pending_updates": "7"}
 	}}
 
-	// The first call finds nothing cached, starts the probe, and returns anyway.
 	done := make(chan map[string]string, 1)
 	go func() { done <- cache.get() }()
 
@@ -175,13 +178,11 @@ func TestThePatchProbeNeverBlocksTheCaller(t *testing.T) {
 		t.Fatal("get blocked on the probe: a heartbeat would have waited with it")
 	}
 
-	// And while that probe is still running, another call must not start a second.
 	cache.get()
 	cache.get()
 
 	close(release)
 
-	// The posture arrives once the probe returns.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		if facts := cache.get(); facts["pending_updates"] == "7" {
@@ -202,6 +203,8 @@ func TestThePatchProbeNeverBlocksTheCaller(t *testing.T) {
 
 // A host that can answer nothing must still count as collected, or every
 // heartbeat re-forks a package manager to be told nothing again.
+//
+// Give any (incorrect) second probe a chance to start before counting.
 func TestAHostThatCannotAnswerIsNotReprobedEveryTime(t *testing.T) {
 
 	var probes int
@@ -213,7 +216,6 @@ func TestAHostThatCannotAnswerIsNotReprobedEveryTime(t *testing.T) {
 	for index := 0; index < 5; index++ {
 		cache.get()
 	}
-	// Give any (incorrect) second probe a chance to start before counting.
 	time.Sleep(20 * time.Millisecond)
 
 	if probes != 1 {
@@ -224,6 +226,9 @@ func TestAHostThatCannotAnswerIsNotReprobedEveryTime(t *testing.T) {
 // The TTL is what makes the posture eventually current, and it is deliberately
 // far longer than the other facts': pending updates move when the host refreshes
 // its index, which is daily.
+//
+// A value that does not parse, or is not positive, falls back rather than
+// leaving a fleet probing apt on every heartbeat.
 func TestThePatchTTLIsSeparateAndLong(t *testing.T) {
 
 	if patchFactsTTL() != defaultPatchFactsTTL {
@@ -239,8 +244,6 @@ func TestThePatchTTLIsSeparateAndLong(t *testing.T) {
 		t.Errorf("TTL with the override = %s, want 2m", patchFactsTTL())
 	}
 
-	// A value that does not parse, or is not positive, falls back rather than
-	// leaving a fleet probing apt on every heartbeat.
 	for _, bad := range []string{"soon", "-1", "0"} {
 		t.Setenv(patchFactsTTLEnv, bad)
 		if patchFactsTTL() != defaultPatchFactsTTL {
@@ -250,6 +253,9 @@ func TestThePatchTTLIsSeparateAndLong(t *testing.T) {
 }
 
 // An expired posture is refreshed, and the caller still does not wait for it.
+//
+// Past the one-second TTL, the next read starts a second probe and returns
+// the posture it already had.
 func TestAnExpiredPostureIsRefreshed(t *testing.T) {
 
 	t.Setenv(patchFactsTTLEnv, "1")
@@ -266,8 +272,6 @@ func TestAnExpiredPostureIsRefreshed(t *testing.T) {
 		t.Fatalf("first posture = %q", got)
 	}
 
-	// Past the one-second TTL, the next read starts a second probe and returns the
-	// posture it already had.
 	cache.mutex.Lock()
 	cache.collected = time.Now().Add(-2 * time.Second)
 	cache.mutex.Unlock()

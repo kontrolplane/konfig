@@ -21,6 +21,15 @@ import (
 // It is deliberately systemd-only rather than routed through the service manager
 // abstraction. A unit file *is* a systemd concept; pretending it converges on an
 // openrc host would mean writing a file nothing reads.
+// The order is forced. The file comes first, because enabling a unit systemd has
+// not been told about fails and starting one whose content changed would start
+// the old one. The reload comes next, before enable or start read the unit, and
+// is what the daemon_reload default exists for: a changed unit systemd has not
+// re-read is exactly the drift this resource closes. A unit whose file changed
+// is then restarted rather than merely started, because a running unit is
+// already started and would otherwise keep serving the old content with the
+// report reading unchanged. A declaration this host cannot enforce is reported
+// as the no-op it is, with the reason.
 func applySystemdUnitResource(unit types.SystemdUnit, test bool) (bool, string, error) {
 
 	if unit.Name == "" {
@@ -46,8 +55,6 @@ func applySystemdUnitResource(unit types.SystemdUnit, test bool) (bool, string, 
 		return removeSystemdUnit(unit, name, test)
 	}
 
-	// The file first: enabling a unit systemd has not been told about fails, and
-	// starting one whose content changed would start the old one.
 	fileChanged := false
 	if unit.Content != "" {
 		content := unit.Content
@@ -66,9 +73,6 @@ func applySystemdUnitResource(unit types.SystemdUnit, test bool) (bool, string, 
 		}
 	}
 
-	// The reload has to happen before enable/start read the unit, and it is what
-	// the daemon_reload default exists for: a changed unit that systemd has not
-	// re-read is exactly the drift this resource closes.
 	if fileChanged && unit.Reloads() && !test {
 		if err := runCommand("systemctl", "daemon-reload"); err != nil {
 			return true, "", fmt.Errorf("unit written but daemon-reload failed: %w", err)
@@ -86,9 +90,6 @@ func applySystemdUnitResource(unit types.SystemdUnit, test bool) (bool, string, 
 		actions = append(actions, enablementAction)
 	}
 
-	// A unit whose file changed is restarted rather than merely started, because
-	// a running unit is already "started" and would otherwise keep serving the old
-	// content with the report reading unchanged.
 	stateChanged, stateAction, err := convergeUnitState(unit, name, fileChanged, test)
 	if err != nil {
 		return fileChanged || enablementChanged, "", err
@@ -99,7 +100,6 @@ func applySystemdUnitResource(unit types.SystemdUnit, test bool) (bool, string, 
 
 	changed := fileChanged || enablementChanged || stateChanged
 	if !changed {
-		// Nothing to do, but possibly something to say.
 		return false, note, nil
 	}
 	return true, withNote(unitMessage(actions, test), note), nil
@@ -108,6 +108,10 @@ func applySystemdUnitResource(unit types.SystemdUnit, test bool) (bool, string, 
 // removeSystemdUnit stops and disables the unit before deleting its file, in that
 // order: deleting first leaves systemd running a unit it can no longer describe,
 // and a later `systemctl stop` on a host that has since reloaded cannot find it.
+//
+// Only what can actually be disabled: `systemctl disable` against a static
+// unit does nothing, and reporting it as a change would be a converge that
+// claims to have removed an enablement symlink that never existed.
 func removeSystemdUnit(unit types.SystemdUnit, name string, test bool) (bool, string, error) {
 
 	actions := []string{}
@@ -123,9 +127,6 @@ func removeSystemdUnit(unit types.SystemdUnit, name string, test bool) (bool, st
 		}
 	}
 
-	// Only what can actually be disabled: `systemctl disable` against a static
-	// unit does nothing, and reporting it as a change would be a converge that
-	// claims to have removed an enablement symlink that never existed.
 	if state := unitEnablement(name); state.enabled && state.changeable {
 		changed = true
 		actions = append(actions, "disabled")
@@ -193,6 +194,11 @@ func convergeUnitEnablement(unit types.SystemdUnit, name string, state serviceEn
 }
 
 // convergeUnitState converges whether the unit runs right now.
+//
+// Already running, and nothing about it changed: leave it alone. The file
+// moved under a running unit, so restarting is what actually applies the
+// change. Reported as a restart, since that is a moment of downtime an
+// operator reading the report should see.
 func convergeUnitState(unit types.SystemdUnit, name string, fileChanged, test bool) (bool, string, error) {
 
 	if unit.State == "" {
@@ -203,15 +209,11 @@ func convergeUnitState(unit types.SystemdUnit, name string, fileChanged, test bo
 
 	switch unit.State {
 	case "started":
-		// Already running, and nothing about it changed: leave it alone.
 		if active && !fileChanged {
 			return false, "", nil
 		}
 		verb, past := "start", "started"
 		if active {
-			// The file moved under a running unit, so restarting is what actually
-			// applies the change. Reported as a restart, since that is a moment of
-			// downtime an operator reading the report should see.
 			verb, past = "restart", "restarted"
 		}
 		if test {

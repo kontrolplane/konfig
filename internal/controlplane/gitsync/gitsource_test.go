@@ -16,6 +16,8 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
+// TestGatherFiles checks what a repository's files/ directory yields. Nested
+// files keep a slash-separated path relative to files/.
 func TestGatherFiles(t *testing.T) {
 
 	dir := t.TempDir()
@@ -47,7 +49,6 @@ func TestGatherFiles(t *testing.T) {
 		}
 	}
 
-	// Nested files keep a slash-separated path relative to files/.
 	if byName["motd"] != "hello\n" || byName["nginx/nginx.conf"] != "worker_processes 1;" {
 		t.Fatalf("unexpected uploads: %+v", byName)
 	}
@@ -63,29 +64,32 @@ func TestGatherFilesNoDir(t *testing.T) {
 	}
 }
 
+// TestReconcileDeletes checks that a reconcile removes exactly what the manifest
+// stopped declaring: one of two names deletes only that one, everything declared
+// deletes nothing, and an empty or absent manifest deletes all of them.
 func TestReconcileDeletes(t *testing.T) {
 
 	web := uuid.New()
 	db := uuid.New()
 	existing := map[string]uuid.UUID{"web": web, "db": db}
 
-	// "web" is still declared, "db" is not: only "db" is deleted.
 	deletes := reconcileDeletes(existing, map[string]bool{"web": true})
 	if len(deletes) != 1 || deletes[0] != db {
 		t.Fatalf("expected only db (%s) deleted, got %v", db, deletes)
 	}
 
-	// Everything declared: nothing deleted.
 	if got := reconcileDeletes(existing, map[string]bool{"web": true, "db": true}); len(got) != 0 {
 		t.Fatalf("expected no deletes, got %v", got)
 	}
 
-	// Nothing declared (empty/absent manifest reconcile): all deleted.
 	if got := reconcileDeletes(existing, map[string]bool{}); len(got) != 2 {
 		t.Fatalf("expected both deleted, got %v", got)
 	}
 }
 
+// TestReconcileCountsRecord checks the per-kind tallies a sync reports, across
+// an object the manifest declares and the database lacks and one that exists
+// but differs.
 func TestReconcileCountsRecord(t *testing.T) {
 
 	counts := reconcileCounts{}
@@ -93,8 +97,8 @@ func TestReconcileCountsRecord(t *testing.T) {
 		t.Error("a pass that wrote nothing must not report a change")
 	}
 
-	counts.record(true)  // an object the manifest declares and the db lacks
-	counts.record(false) // one that exists and differs
+	counts.record(true)
+	counts.record(false)
 	counts.record(false)
 	counts.Deleted++
 
@@ -168,12 +172,13 @@ func TestSyncEventData(t *testing.T) {
 	}
 }
 
+// TestSyncEventDataFailure checks what a failed sync still reports. A sync that
+// pruned two files and then failed reports both: the operator needs to know the
+// org was left half-reconciled.
 func TestSyncEventDataFailure(t *testing.T) {
 
 	source := types.GitSource{OrganisationId: uuid.New(), Branch: "release"}
 
-	// A sync that pruned two files and then failed reports both: the operator needs
-	// to know the org was left half-reconciled.
 	counts := syncCounts{}
 	counts.add("files", reconcileCounts{Deleted: 2})
 
@@ -221,7 +226,7 @@ func TestEmitSyncEventPublishes(t *testing.T) {
 	changed := syncCounts{}
 	changed.add("profiles", reconcileCounts{Updated: 1})
 	sy.emitSyncEvent(source, "a1b2c3d4", changed, nil)
-	sy.emitSyncEvent(source, "a1b2c3d4", syncCounts{}, nil) // a no-op poll: silent
+	sy.emitSyncEvent(source, "a1b2c3d4", syncCounts{}, nil)
 
 	select {
 	case event := <-received:

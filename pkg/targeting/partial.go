@@ -44,10 +44,11 @@ func PartialState(oldState, newState types.DesiredState) types.DesiredState {
 // connectedResources grows the changed set to the full requisite-connected
 // component(s) it belongs to, so every included resource's ordering and triggers
 // still resolve within the partial state.
+//
+// Undirected adjacency over the requisite graph: an edge between a resource
+// and each id it requires/watches/onchanges (and back).
 func connectedResources(changed map[string]bool, resources map[string]resourceInfo) map[string]bool {
 
-	// Undirected adjacency over the requisite graph: an edge between a resource
-	// and each id it requires/watches/onchanges (and back).
 	adjacency := map[string][]string{}
 	for id, info := range resources {
 		deps := append(append(append([]string{}, info.requisites.Require...), info.requisites.Watch...), info.requisites.OnChanges...)

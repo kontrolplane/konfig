@@ -14,16 +14,17 @@ import (
 // `command` gets its own audit action because running arbitrary shell as root
 // across a fleet is what an incident review looks for first, and it should be
 // filterable on its own rather than buried among pings.
+//
+// An unrecognised function still records rather than being dropped.
 func TestActionFor(t *testing.T) {
 
 	cases := map[string]string{
-		"command":   types.AuditRunCommand,
-		"converge":  types.AuditAgentConverge,
-		"ping":      types.AuditRunFunction,
-		"package":   types.AuditRunFunction,
-		"service":   types.AuditRunFunction,
-		"file_read": types.AuditRunFunction,
-		// An unrecognised function still records rather than being dropped.
+		"command":     types.AuditRunCommand,
+		"converge":    types.AuditAgentConverge,
+		"ping":        types.AuditRunFunction,
+		"package":     types.AuditRunFunction,
+		"service":     types.AuditRunFunction,
+		"file_read":   types.AuditRunFunction,
 		"":            types.AuditRunFunction,
 		"future_verb": types.AuditRunFunction,
 	}
@@ -131,11 +132,12 @@ func TestRequireManagerAllowsWithoutADatabase(t *testing.T) {
 
 // A nil organisation is not attributable to anything, so it must be dropped
 // rather than written as a row nobody can read back through an org-scoped query.
+//
+// An unauthenticated request carries no organisation claim.
 func TestDropsEntriesWithNoOrganisation(t *testing.T) {
 
 	recorder := NewRecorder(nil)
 
-	// An unauthenticated request carries no organisation claim.
 	request := httptest.NewRequest("POST", "/run", nil)
 	recorder.Request(request, types.AuditRunCommand, "all agents", types.AuditSuccess, nil)
 }
@@ -144,6 +146,9 @@ func TestDropsEntriesWithNoOrganisation(t *testing.T) {
 // schedule fires on cron, a reactor answers a beacon, a forge push starts a sync
 // - and an entry that called those "system" would lose which rule it was, which
 // is the whole question after an unexplained converge at 03:00.
+//
+// The label is captured at the time, so the entry still reads after the
+// rule is renamed or deleted.
 func TestMachineActorsAreAttributedToTheirRule(t *testing.T) {
 
 	db := testdb.Open(t)
@@ -188,8 +193,6 @@ func TestMachineActorsAreAttributedToTheirRule(t *testing.T) {
 			t.Errorf("no entry recorded for actor kind %q", kind)
 			continue
 		}
-		// The label is captured at the time, so the entry still reads after the
-		// rule is renamed or deleted.
 		if entry.ActorLabel != wantLabel {
 			t.Errorf("%s: label = %q, want %q", kind, entry.ActorLabel, wantLabel)
 		}

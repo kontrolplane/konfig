@@ -166,6 +166,9 @@ func GetInvitation(db *sql.DB) http.HandlerFunc {
 
 // AcceptInvitation joins the authenticated user to the inviting organisation
 // and re-mints their session cookie so the change takes effect immediately.
+//
+// The user's org (and role) changed; re-mint the cookie so it reflects
+// immediately.
 func AcceptInvitation(cfg variables.ServerServiceConfiguration, db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 
@@ -179,7 +182,6 @@ func AcceptInvitation(cfg variables.ServerServiceConfiguration, db *sql.DB) http
 			return
 		}
 
-		// The user's org (and role) changed; re-mint the cookie so it reflects immediately.
 		user, err := queries.GetUser(db, userId)
 		if err == nil {
 			token, tokenErr := issueToken(cfg, user.Id.String(), user.OrganisationId.String(), user.Email, user.FirstName, user.LastName, user.Role)

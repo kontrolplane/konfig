@@ -56,6 +56,10 @@ func TestBase64OfASecretIsRedacted(t *testing.T) {
 // A secret inside a larger base64 blob does not encode to its own standalone
 // encoding unless it happens to start on a three-byte boundary, which is the
 // case a naive base64 variant misses on two occasions out of three.
+//
+// The middle of the secret's run is what can be matched; the two bytes at
+// each end share their bits with what surrounds them. What must not happen
+// is the whole value surviving.
 func TestASecretEmbeddedInABase64BlobIsRedacted(t *testing.T) {
 
 	for _, prefix := range []string{"", "x", "xy", "xyz", "xyzw"} {
@@ -66,9 +70,6 @@ func TestASecretEmbeddedInABase64BlobIsRedacted(t *testing.T) {
 		if got == "kind: Secret\ndata:\n  value: "+blob {
 			t.Errorf("prefix %q: nothing in the blob was redacted:\n%s", prefix, got)
 		}
-		// The middle of the secret's run is what can be matched; the two bytes at
-		// each end share their bits with what surrounds them. What must not happen
-		// is the whole value surviving.
 		if !strings.Contains(got, redactionMarker) {
 			t.Errorf("prefix %q: the embedded secret was not touched:\n%s", prefix, got)
 		}
@@ -78,6 +79,8 @@ func TestASecretEmbeddedInABase64BlobIsRedacted(t *testing.T) {
 // The quiet one, and the one that was leaking without anything unusual
 // happening: a converge report is encoded to JSON and then scrubbed as text, so
 // a secret holding a character JSON escapes never matched its own plaintext.
+//
+// The escaped body is what appears in the JSON, and it is what must go.
 func TestASecretInsideAJSONReportIsRedacted(t *testing.T) {
 
 	quoting := `pa"ss\word` + "\n" + `tail`
@@ -89,7 +92,6 @@ func TestASecretInsideAJSONReportIsRedacted(t *testing.T) {
 
 	got := scrubbed([]string{quoting}, string(report))
 
-	// The escaped body is what appears in the JSON, and it is what must go.
 	escaped := strings.Trim(mustQuote(t, quoting), `"`)
 	if strings.Contains(got, escaped) {
 		t.Errorf("the escaped secret survived JSON encoding:\n%s", got)
@@ -155,10 +157,11 @@ func TestUrlEncodedAndHexSpellingsAreRedacted(t *testing.T) {
 // itself is still replaced whatever its length - narrowing that would be a
 // regression - but its derived spellings are not, because at that length they
 // match coincidence more often than they match the secret.
+//
+// The hex of "ab" is "6162" and its base64 is "YWI=": both are strings that
+// turn up in ordinary output.
 func TestAShortSecretDoesNotRedactEverything(t *testing.T) {
 
-	// The hex of "ab" is "6162" and its base64 is "YWI=": both are strings that
-	// turn up in ordinary output.
 	got := scrubbed([]string{"ab"}, "the checksum is 6162 and the encoding is YWI= but the value ab is a secret")
 
 	if strings.Count(got, redactionMarker) != 1 {
@@ -172,13 +175,14 @@ func TestAShortSecretDoesNotRedactEverything(t *testing.T) {
 
 // The whitespace-tolerant form is the loosest matcher here, so it must not fire
 // on a value short enough to appear in prose by accident.
+//
+// A secret that already carries whitespace has no unbroken spelling to
+// re-break, and the pattern would be a needless second matcher.
 func TestTheSplitFormIsNotBuiltForAShortSecret(t *testing.T) {
 
 	if pattern := splitPattern("abc"); pattern != nil {
 		t.Error("a three-character secret got a whitespace-tolerant pattern")
 	}
-	// A secret that already carries whitespace has no unbroken spelling to
-	// re-break, and the pattern would be a needless second matcher.
 	if pattern := splitPattern("-----BEGIN KEY-----\nabcdefgh\n"); pattern != nil {
 		t.Error("a multi-line secret got a whitespace-tolerant pattern")
 	}
@@ -229,6 +233,9 @@ func TestScrubbingWithNoSecretsIsANoOp(t *testing.T) {
 // and a secret revealed to one agent is not scrubbed from another's report -
 // which would be a leak of the fact that the value exists, in the other
 // direction.
+//
+// A reveal with nothing in it stops the tracking, so a secret removed from
+// an agent's state stops being scrubbed from its reports.
 func TestScrubIsPerAgent(t *testing.T) {
 
 	resolver := Resolver{}
@@ -243,8 +250,6 @@ func TestScrubIsPerAgent(t *testing.T) {
 		t.Errorf("an agent that was never given the secret had text rewritten: %q", got)
 	}
 
-	// A reveal with nothing in it stops the tracking, so a secret removed from an
-	// agent's state stops being scrubbed from its reports.
 	resolver.remember("agent-a", nil)
 	if got := resolver.Scrub("agent-a", "leaked "+encoded); !strings.Contains(got, encoded) {
 		t.Errorf("a forgotten secret is still being scrubbed: %q", got)

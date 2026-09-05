@@ -48,6 +48,13 @@ export function clearAuthCookie() {
   document.cookie = 'Authorization=; Path=/; Max-Age=0; SameSite=Lax'
 }
 
+// request performs one API call and decodes the response.
+//
+// An expired or invalid session clears the cookie and sends the user to login,
+// skipping the public invitation preview so a signed-out visitor can still view
+// it. A 5xx body leaks internal detail such as database errors, so users get a
+// generic message, while 4xx messages - an apply parse error, say - are
+// meaningful and are kept. An empty body decodes to undefined.
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${BASE_URL}${path}`, {
     ...init,
@@ -56,21 +63,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
 
   if (!response.ok) {
-    // An expired/invalid session: clear the cookie and send the user to login.
-    // Skip the public invitation preview so a signed-out visitor can still view it.
     if (response.status === 401 && !path.startsWith('/invitations/')) {
       clearAuthCookie()
       if (window.location.pathname !== '/login') window.location.assign('/login')
     }
     const detail = (await response.text()) || response.statusText
-    // 5xx bodies leak internal detail (DB errors, etc.); show users a generic message.
-    // 4xx messages (e.g. an apply parse error) are meaningful, keep them.
     const message =
       response.status >= 500 ? 'Something went wrong on our end. Please try again.' : detail
     throw new ApiError(response.status, message)
   }
 
-  // Empty body decodes to undefined.
   const text = await response.text()
   return (text ? JSON.parse(text) : undefined) as T
 }

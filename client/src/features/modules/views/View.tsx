@@ -29,13 +29,13 @@ import {
 
 const COLUMNS = 6
 
+// How many profiles include each module, by name: the fastest way to spot a
+// module nothing uses.
 export function View() {
   const [search, setSearch] = useState('')
   const { data: modules, isLoading, isError } = useQuery(modulesQuery())
   const { data: profiles } = useQuery(profilesQuery())
 
-  // How many profiles include each module, by name: the fastest way to spot a
-  // module nothing uses.
   const usage = new Map<string, number>()
   for (const profile of profiles ?? []) {
     for (const include of profile.includes ?? []) {

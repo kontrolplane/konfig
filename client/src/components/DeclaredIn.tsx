@@ -18,10 +18,11 @@ import { gitSourceQuery } from '@/features/files/queries'
 // permalink builds a forge URL for a path at a commit. GitHub and GitLab share
 // the /blob/<ref>/<path> shape, which covers what konfig clones today; anything
 // else gets no link rather than a wrong one.
+//
+// Normalise the clone URL: strip a trailing .git and an ssh-style prefix.
 export function permalink(repo: string, sha: string, path: string): string | undefined {
   if (!repo || !sha || !path) return undefined
 
-  // Normalise the clone URL: strip a trailing .git and an ssh-style prefix.
   let base = repo.replace(/\.git$/, '')
   const ssh = base.match(/^git@([^:]+):(.+)$/)
   if (ssh) base = `https://${ssh[1]}/${ssh[2]}`
@@ -31,11 +32,11 @@ export function permalink(repo: string, sha: string, path: string): string | und
   return `${base}/blob/${sha}/${path}`
 }
 
+// No path means the object predates the column and has not been re-synced, or
+// there is no git source at all. Saying nothing is better than guessing.
 export function DeclaredIn({ path }: { path?: string }) {
   const { data: source } = useQuery(gitSourceQuery())
 
-  // No path means the object predates the column and has not been re-synced, or
-  // there is no git source at all. Saying nothing is better than guessing.
   if (!path) return null
 
   const sha = source?.last_sha ?? ''

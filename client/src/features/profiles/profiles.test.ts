@@ -21,10 +21,10 @@ describe('includeIssues', () => {
     ])
   })
 
+  // Neither the parse nor the converge fails on this: renderInclude seeds
+  // params with each parameter's default, so an unsupplied one renders as an
+  // empty string on the host. Saying so here is the only warning there is.
   it('flags a parameter with no default that the include does not supply', () => {
-    // Neither the parse nor the converge fails on this: renderInclude seeds
-    // params with each parameter's default, so an unsupplied one renders as an
-    // empty string on the host. Saying so here is the only warning there is.
     const issues = includeIssues(
       include({ tcp_ports: '22' }),
       module([{ name: 'tcp_ports' }, { name: 'zone' }]),
@@ -32,10 +32,10 @@ describe('includeIssues', () => {
     expect(issues).toEqual([{ kind: 'missing-arg', detail: 'zone is required and unset' }])
   })
 
+  // The distinction only exists because ModuleParameter.Default is a pointer in
+  // Go: `default = ""` reaches the console as "", an absent default as
+  // undefined. Collapsed, every optional-and-empty parameter reads as a typo.
   it('treats a declared empty default as optional, not as a missing argument', () => {
-    // The distinction only exists because ModuleParameter.Default is a pointer
-    // in Go: `default = ""` reaches the console as "", an absent default as
-    // undefined. Collapsed, every optional-and-empty parameter reads as a typo.
     const issues = includeIssues(include({}), module([{ name: 'udp_ports', default: '' }]))
     expect(issues).toEqual([])
   })

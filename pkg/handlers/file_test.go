@@ -40,6 +40,9 @@ func openFileTestDB(t *testing.T) *sql.DB {
 // succeeded and the next sync restored the artifact. The gate is what closes
 // that, and it has to be conditional - an organisation with no git source still
 // needs the routes, since the store is then the only way an artifact gets in.
+// With no git source the store is the only way in, so writes stay open; with
+// one, the repo owns files/ and the write is refused, and the refusal names
+// where the change belongs rather than only refusing it.
 func TestFileStoreGateFollowsTheGitSource(t *testing.T) {
 
 	db := openFileTestDB(t)
@@ -54,7 +57,6 @@ func TestFileStoreGateFollowsTheGitSource(t *testing.T) {
 		db.Exec(`DELETE FROM organisations WHERE id = $1`, organisationId)
 	})
 
-	// No git source: the store is the only way in, so writes stay open.
 	recorder := httptest.NewRecorder()
 	if gitManaged(db, recorder, organisationId) {
 		t.Error("writes were refused for an organisation with no git source")
@@ -64,7 +66,6 @@ func TestFileStoreGateFollowsTheGitSource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// With one, the repo owns files/ and the write is refused.
 	recorder = httptest.NewRecorder()
 	if !gitManaged(db, recorder, organisationId) {
 		t.Fatal("a write was allowed while a git source owns the file store")
@@ -72,7 +73,6 @@ func TestFileStoreGateFollowsTheGitSource(t *testing.T) {
 	if recorder.Code != http.StatusConflict {
 		t.Errorf("status = %d, want 409", recorder.Code)
 	}
-	// The refusal names where the change belongs, rather than only refusing it.
 	if body := recorder.Body.String(); !strings.Contains(body, "acme/config.git") {
 		t.Errorf("refusal does not name the repo to commit to: %q", body)
 	}

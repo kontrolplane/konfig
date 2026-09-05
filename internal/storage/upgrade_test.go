@@ -14,6 +14,10 @@ import (
 // the upgrade succeeds and the pre-existing data survives. Run in a throwaway
 // schema so it cannot collide with tests sharing KONFIG_TEST_DATABASE_URL, and
 // skipped when that is unset.
+// It pins to one connection so SET search_path holds for every later query and
+// the whole test stays inside its own schema, brings the database to n-1, writes
+// data the upgrade must preserve (organisations exists from 0001), then applies
+// n on top.
 func TestMigrateUpgradeFromPrevious(t *testing.T) {
 
 	url := os.Getenv("KONFIG_TEST_DATABASE_URL")
@@ -36,8 +40,6 @@ func TestMigrateUpgradeFromPrevious(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	// Pin to one connection so SET search_path holds for every later query, and
-	// the whole test stays inside its own schema.
 	db.SetMaxOpenConns(1)
 
 	if _, err := db.Exec(`DROP SCHEMA IF EXISTS konfig_upgrade_test CASCADE`); err != nil {
@@ -51,7 +53,6 @@ func TestMigrateUpgradeFromPrevious(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Bring the database to n-1.
 	if err := migrate(db, previous); err != nil {
 		t.Fatalf("migrating to previous version %s: %v", previous, err)
 	}
@@ -59,13 +60,11 @@ func TestMigrateUpgradeFromPrevious(t *testing.T) {
 		t.Fatalf("expected %d migrations at n-1, got %d", len(versions)-1, got)
 	}
 
-	// Data an upgrade must preserve (organisations exists from 0001).
 	var org string
 	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('upgrade') RETURNING id`).Scan(&org); err != nil {
 		t.Fatalf("seeding pre-upgrade data: %v", err)
 	}
 
-	// Apply n on top: the upgrade.
 	if err := Migrate(db); err != nil {
 		t.Fatalf("upgrading %s -> %s: %v", previous, latest, err)
 	}

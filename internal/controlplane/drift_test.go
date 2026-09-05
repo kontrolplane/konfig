@@ -13,6 +13,9 @@ import (
 // The splay has to be deterministic, not random: the same agent must land in the
 // same slot every sweep, or its converges jitter around and its cadence becomes
 // unpredictable. Random would re-spread the fleet on every tick.
+//
+// A zero or negative interval is the "drift check disabled" configuration
+// reaching here by accident; it must not divide by zero.
 func TestDriftSplayIsStablePerAgent(t *testing.T) {
 
 	const interval = 5 * time.Minute
@@ -24,8 +27,6 @@ func TestDriftSplayIsStablePerAgent(t *testing.T) {
 	if first < 0 || first >= interval {
 		t.Errorf("slot %v is outside the interval", first)
 	}
-	// A zero or negative interval is the "drift check disabled" configuration
-	// reaching here by accident; it must not divide by zero.
 	if got := driftSplay("web-01", 0); got != 0 {
 		t.Errorf("slot for a zero interval = %v, want 0", got)
 	}
@@ -34,6 +35,8 @@ func TestDriftSplayIsStablePerAgent(t *testing.T) {
 // The point of the splay: a fleet's converges spread across the interval rather
 // than landing in one burst. With 200 agents over 5 minutes, no single minute
 // should hold anything close to all of them.
+//
+// The old behaviour put 200 in one bucket and 0 in the rest.
 func TestDriftSplaySpreadsAFleet(t *testing.T) {
 
 	const interval = 5 * time.Minute
@@ -48,7 +51,6 @@ func TestDriftSplaySpreadsAFleet(t *testing.T) {
 		if count == 0 {
 			t.Errorf("minute %d got no agents at all: the spread is not covering the interval", minute)
 		}
-		// The old behaviour put 200 in one bucket and 0 in the rest.
 		if count > 120 {
 			t.Errorf("minute %d got %d of 200 agents: that is a burst, not a spread", minute, count)
 		}
@@ -61,6 +63,10 @@ func TestDriftSplaySpreadsAFleet(t *testing.T) {
 // the same conditions matchingSSHHosts checks before including hosts in an
 // operator's run, which is what keeps the two from disagreeing about whether
 // agentless converge is available.
+//
+// A database and ssh config but no applier binary: converge is the one ssh
+// function that needs the binary, so this must still be closed. And memory
+// mode, where there are no organisations to scope an inventory to.
 func TestSSHDriftSweepIsGatedOnBeingAbleToConverge(t *testing.T) {
 
 	cp := &Controlplane{}
@@ -68,8 +74,6 @@ func TestSSHDriftSweepIsGatedOnBeingAbleToConverge(t *testing.T) {
 		t.Error("an unconfigured controlplane reported that it can converge over ssh")
 	}
 
-	// A database and ssh config but no applier binary: converge is the one ssh
-	// function that needs the binary, so this must still be closed.
 	cp = &Controlplane{authDB: &sql.DB{}, config: Config{SSH: sshexec.Config{
 		PrivateKeyPath: "/etc/konfig/ssh_key", KnownHostsPath: "/etc/konfig/known_hosts",
 	}}}
@@ -82,7 +86,6 @@ func TestSSHDriftSweepIsGatedOnBeingAbleToConverge(t *testing.T) {
 		t.Error("a fully configured controlplane reported that it cannot converge over ssh")
 	}
 
-	// And memory mode, where there are no organisations to scope an inventory to.
 	cp.authDB = nil
 	if cp.sshConvergeReady() {
 		t.Error("memory mode reported that it can converge over ssh")
@@ -91,9 +94,10 @@ func TestSSHDriftSweepIsGatedOnBeingAbleToConverge(t *testing.T) {
 
 // An unready controlplane must return rather than query, so the sweep is free on
 // every deployment that does not use agentless at all - which is most of them.
+//
+// A nil authDB would panic on a query; reaching one is the failure.
 func TestSSHSweepsReturnWithoutADatabaseCall(t *testing.T) {
 
-	// A nil authDB would panic on a query; reaching one is the failure.
 	cp := &Controlplane{config: Config{DriftInterval: time.Minute}}
 	cp.sshDriftSweep()
 	cp.convergeOrganisationSSH(uuid.New())
@@ -103,6 +107,9 @@ func TestSSHSweepsReturnWithoutADatabaseCall(t *testing.T) {
 // the same string its task is recorded under. Sharing the key matters: it is what
 // makes a host's converge cadence as predictable as an agent's, and it is what
 // stops a host and an agent of the same name colliding into one slot.
+//
+// The prefix is load-bearing: an agent named web-01 and an inventory host
+// named web-01 are different hosts and must not share a slot.
 func TestSSHHostsSplayLikeAgents(t *testing.T) {
 
 	interval := 5 * time.Minute
@@ -114,8 +121,6 @@ func TestSSHHostsSplayLikeAgents(t *testing.T) {
 	if first >= interval {
 		t.Errorf("slot %v is outside the interval %v", first, interval)
 	}
-	// The prefix is load-bearing: an agent named web-01 and an inventory host
-	// named web-01 are different hosts and must not share a slot.
 	if first == driftSplay("web-01", interval) {
 		t.Error("an ssh host and a same-named agent landed in the same slot")
 	}

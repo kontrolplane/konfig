@@ -18,6 +18,9 @@ import (
 // A secret that will not open leaves the marker on the host: fail-closed, and
 // until now visible only in a log line. The key and the reason are recorded; the
 // marker is not, since a file:// path is a filesystem layout.
+//
+// env:// with no allow-list configured: refused, so the marker stays. The
+// value key, never the value or the marker.
 func TestRevealFailureIsAudited(t *testing.T) {
 
 	db := openTestDB(t)
@@ -34,7 +37,6 @@ func TestRevealFailureIsAudited(t *testing.T) {
 	})
 
 	agent := &types.Agent{Id: "web-01", OrganisationId: org}
-	// env:// with no allow-list configured: refused, so the marker stays.
 	merged := map[string]string{"db_password": "env://APP_DB_PASSWORD"}
 	cp.secrets.Reveal(agent, merged)
 
@@ -55,7 +57,6 @@ func TestRevealFailureIsAudited(t *testing.T) {
 	if entries[0].Target != "web-01" {
 		t.Errorf("target = %q, want the agent", entries[0].Target)
 	}
-	// The value key, never the value or the marker.
 	if detail, _ := entries[0].Detail["value_key"].(string); detail != "db_password" {
 		t.Errorf("detail = %v, want the value key", entries[0].Detail)
 	}

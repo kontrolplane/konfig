@@ -115,6 +115,20 @@ function ClosedNotice({ invitation, expired }: { invitation: Invitation; expired
   )
 }
 
+// View renders one invitation by token, for a visitor who may not be signed in.
+//
+// A 404 means the token is not an invitation the controlplane knows; anything
+// else means the request itself did not land. Telling a visitor their link is
+// bad when the controlplane was merely unreachable sends them back to whoever
+// invited them for a replacement that was never needed.
+//
+// Expiry is read from the timestamp rather than the status, because an emailed
+// link can sit unread for weeks and the controlplane only stamps `expired` when
+// something touches the row: a still-`pending` lapsed link would otherwise
+// offer an accept button whose failure the visitor can do nothing about. The
+// invitation names an email but accepting acts on whoever holds the cookie,
+// which is worth stating when those differ - an operator who forwarded a
+// colleague's link would otherwise move their own account instead.
 export function View() {
   const { token } = useParams({ from: '/invite/$token' })
   const navigate = useNavigate()
@@ -132,25 +146,14 @@ export function View() {
     },
   })
 
-  // A 404 means the token is not an invitation the controlplane knows; anything
-  // else means the request itself did not land. Telling a visitor their link is
-  // bad when the controlplane was merely unreachable sends them back to whoever
-  // invited them for a replacement that was never needed.
   const unknownToken = error instanceof ApiError && error.status === 404
 
-  // An emailed link can sit unread for weeks. The controlplane only stamps
-  // `expired` when something touches the row, so the timestamp is the truth: a
-  // still-`pending` lapsed link would otherwise offer an accept button whose
-  // failure the visitor can do nothing about.
   const expired =
     !!invitation &&
     (invitation.status === 'expired' || new Date(invitation.expires_at).getTime() < Date.now())
   const joinable = !!invitation && invitation.status === 'pending' && !expired
   const organisation = invitation?.organisation_name || 'an organisation'
 
-  // The invitation names an email, but accepting acts on whoever holds the
-  // cookie. Worth stating when those differ: an operator forwarded a colleague's
-  // link would otherwise move their own account instead.
   const addressedElsewhere =
     !!invitation &&
     !!account &&

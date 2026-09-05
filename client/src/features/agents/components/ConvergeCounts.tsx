@@ -11,6 +11,20 @@ import type { ConvergeSummary } from '@/lib/api/types'
 // state) but the sentence claims work that did not happen, and on a fleet list
 // every row said it at once. A run that touched nothing now says so, in grey:
 // nothing to read, nothing to check.
+// No summary at all means the controlplane has no converge on record for this
+// agent, which is a real fleet state and the one thing here worth chasing.
+//
+// The counts are coerced rather than read straight off the summary, because they
+// can be absent even when the summary is not: a controlplane older than the
+// changed/managed split sends neither field, and `undefined + undefined`
+// rendered as a literal "NaN applied" on every row of the fleet.
+//
+// Nothing changed and nothing out of place is almost every converge on a steady
+// fleet. The resource count follows the word quietly, since "unchanged" alone
+// cannot distinguish a host with a hundred managed resources from one with none,
+// and a converge the controlplane could not size - an agent it has not
+// dispatched to since it restarted - still says "unchanged": the run happened
+// and found nothing to do, which is the part worth reporting.
 export function ConvergeCounts({
   summary,
   className,
@@ -18,26 +32,14 @@ export function ConvergeCounts({
   summary?: ConvergeSummary
   className?: string
 }) {
-  // No summary at all: the controlplane has no converge on record for this agent,
-  // which is a real fleet state and the one thing here worth chasing.
   if (!summary) {
     return <span className={cn('text-xs text-muted-foreground', className)}>not converged</span>
   }
 
-  // Coerced rather than read straight off the summary, because the counts can be
-  // absent even when the summary is not: a controlplane older than the
-  // changed/managed split sends neither field, and `undefined + undefined`
-  // rendered as a literal "NaN applied" on every row of the fleet.
   const changed = summary.changed ?? 0
   const managed = summary.managed ?? 0
   const notApplied = summary.not_applied ?? 0
 
-  // Nothing changed and nothing is out of place, which on a steady fleet is
-  // almost every converge. The resource count follows the word quietly, because
-  // "unchanged" alone cannot distinguish a host with a hundred managed resources
-  // from one with none. A converge the controlplane could not size (an agent it
-  // has not dispatched to since it restarted) still says "unchanged": the run
-  // happened and found nothing to do, and that is the part worth reporting.
   if (changed === 0 && notApplied === 0) {
     return (
       <div

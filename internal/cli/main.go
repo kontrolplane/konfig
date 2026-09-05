@@ -462,6 +462,8 @@ func cmdState(args []string) error {
 // misplacedFlag reports the first argument that names a konfig flag, which after
 // the function is always a mistake rather than an argument to it. Returns "" when
 // nothing in args is one of ours.
+//
+// --fact=role=web as well as --fact role=web.
 func misplacedFlag(args []string) string {
 
 	known := append([]string{"fact", "batch"}, commonFlags...)
@@ -471,7 +473,6 @@ func misplacedFlag(args []string) string {
 			continue
 		}
 		name := strings.TrimLeft(arg, "-")
-		// --fact=role=web as well as --fact role=web.
 		if index := strings.Index(name, "="); index >= 0 {
 			name = name[:index]
 		}
@@ -485,6 +486,25 @@ func misplacedFlag(args []string) string {
 	return ""
 }
 
+// cmdRun fans a function out across the fleet.
+//
+// --targets answers "who would this hit", which is the question worth asking
+// before a fleet-wide command rather than after, so it needs no function.
+//
+// Flag placement is checked rather than trusted. Go's flag package stops
+// parsing at the first non-flag token, so a targeting flag written after the
+// function was silently dropped - and an empty selector matches every agent,
+// which turned `konfig run command ... --fact role=web` into a fleet-wide root
+// shell. A misplaced konfig flag is rejected rather than guessed at, and only
+// konfig's own flag names are rejected, so `konfig run command ls -la` still
+// passes -la through as an argument. An empty selector really is every agent in
+// the organisation, which is a legitimate thing to want but should never be a
+// surprise, so it says so on stderr rather than letting a forgotten flag look
+// like a narrow run; --agent is targeting too, so it silences the warning.
+//
+// A query's answer is the distribution across the fleet rather than a sequence
+// of arrivals, so its results are held and grouped rather than streamed one
+// line per host.
 func cmdRun(args []string) error {
 
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
@@ -528,8 +548,6 @@ per agent.`},
 	})
 	fs.Parse(args)
 
-	// --targets answers "who would this hit", which is the question worth asking
-	// before a fleet-wide command rather than after, so it needs no function.
 	if *targets {
 		return o.printTargets(facts, agentIds)
 	}
@@ -539,12 +557,6 @@ per agent.`},
 	}
 	function := fs.Arg(0)
 
-	// Go's flag package stops parsing at the first non-flag token, so a targeting
-	// flag written after the function was silently dropped - and an empty selector
-	// matches every agent, which turned `konfig run command ... --fact role=web`
-	// into a fleet-wide root shell. Reject a misplaced konfig flag rather than
-	// guessing: only our own flag names are rejected, so `konfig run command ls -la`
-	// still passes -la through as an argument.
 	if misplaced := misplacedFlag(fs.Args()[1:]); misplaced != "" {
 		return fmt.Errorf("%s must come before the function: konfig run %s ... %s [args]",
 			misplaced, misplaced, function)
@@ -555,10 +567,6 @@ per agent.`},
 		return err
 	}
 
-	// An empty selector is every agent in the organisation. That is a legitimate
-	// thing to want, but it should never be a surprise, so say so on stderr rather
-	// than letting a forgotten flag look like a narrow run. --agent is targeting
-	// too, so it silences the warning.
 	if len(selector.Requirements) == 0 && len(agentIds) == 0 {
 		fmt.Fprintf(os.Stderr, "warning: no --fact given, targeting every agent in the organisation\n")
 	}
@@ -596,14 +604,16 @@ per agent.`},
 	}
 	fmt.Println()
 
-	// A query's answer is the distribution across the fleet, not a sequence of
-	// arrivals, so its results are held and grouped rather than streamed one line
-	// per host.
 	return o.streamJobGrouped(dispatch.Job.Id, function == "query")
 }
 
 // functionArgs turns positional CLI arguments into the args map each execution
 // function expects. Functions taking no arguments ignore the rest.
+//
+// `query disk /var`: the second word is what to look at, for the kinds that
+// take a subject. `reboot required` restarts only a host that says it needs
+// one. Spelled as a bare word rather than a flag, matching `package nginx
+// absent` and `service nginx stopped`.
 func functionArgs(function string, rest []string) map[string]interface{} {
 
 	switch function {
@@ -629,16 +639,11 @@ func functionArgs(function string, rest []string) map[string]interface{} {
 		if len(rest) > 0 {
 			args["query"] = rest[0]
 		}
-		// `query disk /var`: the second word is what to look at, for the kinds
-		// that take a subject.
 		if len(rest) > 1 {
 			args["path"] = rest[1]
 		}
 		return args
 	case "reboot":
-		// `reboot required` restarts only a host that says it needs one. Spelled as
-		// a bare word rather than a flag, matching `package nginx absent` and
-		// `service nginx stopped`.
 		return map[string]interface{}{"required": len(rest) > 0 && rest[0] == "required"}
 	}
 	return map[string]interface{}{}
@@ -685,6 +690,12 @@ func parseFacts(facts factList) (types.Selector, error) {
 	return selector, nil
 }
 
+// parseFact reads one --fact expression into a requirement. A glob switches to
+// matches, so `--fact host=web-*` targets a prefix. `env in prod,staging` is
+// the one form that needs a word, since a punctuation spelling of a set is
+// worse to read than the word is to type. A bare name is an existence test, and
+// anything with a space in it is refused: that is a mistyped operator, and
+// reading it as a fact name would silently match nothing.
 func parseFact(fact string) (types.Requirement, error) {
 
 	trimmed := strings.TrimSpace(fact)
@@ -702,7 +713,6 @@ func parseFact(fact string) (types.Requirement, error) {
 		if key == "" {
 			return types.Requirement{}, fmt.Errorf("invalid fact %q (want key=value)", fact)
 		}
-		// A glob switches to matches, so `--fact host=web-*` targets a prefix.
 		operator := types.OperatorEquals
 		if strings.ContainsAny(value, "*?[") {
 			operator = types.OperatorMatches
@@ -710,8 +720,6 @@ func parseFact(fact string) (types.Requirement, error) {
 		return types.Requirement{Fact: key, Operator: operator, Value: value}, nil
 	}
 
-	// `env in prod,staging`: the one form that needs a word, since a punctuation
-	// spelling of a set is worse to read than the word is to type.
 	if key, list, found := strings.Cut(trimmed, " in "); found {
 		key = strings.TrimSpace(key)
 		values := []string{}
@@ -726,9 +734,6 @@ func parseFact(fact string) (types.Requirement, error) {
 		return types.Requirement{Fact: key, Operator: types.OperatorIn, Values: values}, nil
 	}
 
-	// A bare name is an existence test. Refuse anything with a space in it: that
-	// is a mistyped operator, and reading it as a fact name would silently match
-	// nothing.
 	if trimmed == "" || strings.ContainsAny(trimmed, " \t") {
 		return types.Requirement{}, fmt.Errorf("invalid fact %q (want key=value, key!=value, 'key in a,b,c', or a bare key)", fact)
 	}
@@ -744,6 +749,11 @@ func (o *opts) streamJob(jobId string) error {
 // streamJobGrouped follows a job, printing each agent as it returns - or, for a
 // query, holding the results and printing the distribution at the end, since a
 // query's answer is the shape of the fleet rather than a sequence of arrivals.
+//
+// "3/5 returned" and exit 0 was the worst of the untrustworthy statuses: a
+// fan-out where every agent failed looked like a success to anything
+// reading $?. A run succeeds when every targeted agent returned and none of
+// them failed.
 func (o *opts) streamJobGrouped(jobId string, grouped bool) error {
 
 	o.resolve()
@@ -794,10 +804,6 @@ func (o *opts) streamJobGrouped(jobId string, grouped bool) error {
 				}
 				fmt.Printf("done: %d/%d returned\n", report.Returned, report.Total)
 
-				// "3/5 returned" and exit 0 was the worst of the untrustworthy
-				// statuses: a fan-out where every agent failed looked like a
-				// success to anything reading $?. A run succeeds when every
-				// targeted agent returned and none of them failed.
 				failed := 0
 				for _, agent := range report.Agents {
 					if agent.Status == string(types.TaskStatusFailed) || agent.Error != "" {
@@ -840,10 +846,14 @@ type jobReport struct {
 // structured blobs are no better than a thousand lines of grep, and the answer
 // an operator wants is the distribution - which value, on how many hosts, and
 // which hosts are the exception.
+// Rows are grouped by their whole content, so identical answers collapse and
+// the odd host stands alone - the same rule the console's fleet dry run uses.
+// The most common group comes first, since the distribution's shape is the
+// answer and the tail is what needs looking at, and each group names its hosts
+// until there are too many to read, past which the count is the useful part and
+// the list is noise.
 func groupQueryResults(results []agentResult) {
 
-	// Rows are grouped by their whole content, so identical answers collapse and
-	// the odd host stands alone - the same rule the console's fleet dry run uses.
 	counts := map[string][]string{}
 	order := []string{}
 
@@ -867,8 +877,6 @@ func groupQueryResults(results []agentResult) {
 		}
 	}
 
-	// Most common first: the distribution's shape is the answer, and the tail is
-	// what needs looking at.
 	sort.SliceStable(order, func(i, j int) bool {
 		return len(counts[order[i]]) > len(counts[order[j]])
 	})
@@ -877,8 +885,6 @@ func groupQueryResults(results []agentResult) {
 	fmt.Fprintln(writer, "AGENTS\tVALUE\tHOSTS")
 	for _, line := range order {
 		agents := counts[line]
-		// The names, until there are too many to read: past that the count is
-		// the useful part and the list is noise.
 		hosts := strings.Join(agents, ",")
 		if len(agents) > 5 {
 			hosts = strings.Join(agents[:5], ",") + fmt.Sprintf(",+%d more", len(agents)-5)
@@ -905,17 +911,22 @@ func printAgentResult(result agentResult) {
 	fmt.Printf("  %s: %s\n", result.AgentId, value)
 }
 
+// cmdJobs lists fleet jobs and acts on one.
+//
+// `jobs cancel <id>` stops a rolling run before its next wave, and `jobs rerun
+// <id>` re-dispatches to the hosts that failed, and only those. The listing is
+// paged, with the total in the envelope, so a truncated view says so instead of
+// looking like the whole history - and it says when there is more rather than
+// letting a page read as the whole thing.
 func cmdJobs(args []string) error {
 
 	fs := flag.NewFlagSet("jobs", flag.ExitOnError)
 	o := bindCommon(fs)
 	fs.Parse(args)
 
-	// `jobs cancel <id>` stops a rolling run before its next wave.
 	if fs.NArg() >= 2 && fs.Arg(0) == "cancel" {
 		return o.cancelJob(fs.Arg(1))
 	}
-	// `jobs rerun <id>` re-dispatches to the hosts that failed, and only those.
 	if fs.NArg() >= 2 && fs.Arg(0) == "rerun" {
 		return o.rerunJob(fs.Arg(1))
 	}
@@ -932,8 +943,6 @@ func cmdJobs(args []string) error {
 		return nil
 	}
 
-	// Paged: the envelope carries the total, so a truncated view says so instead
-	// of looking like the whole history.
 	var listing struct {
 		Items []jobReport `json:"items"`
 		Total int         `json:"total"`
@@ -951,7 +960,6 @@ func cmdJobs(args []string) error {
 	if err := writer.Flush(); err != nil {
 		return err
 	}
-	// Say when there is more, rather than letting a page read as the whole thing.
 	if listing.Total > len(jobs) {
 		fmt.Printf("\nshowing %d of %d; ?page=2 for the next\n", len(jobs), listing.Total)
 	}
@@ -991,6 +999,10 @@ func (o *opts) cancelJob(jobId string) error {
 // job rather than a mutation of the old one, so the CLI prints the new id: the
 // failed run stays in history as it happened, and following the retry means
 // following a different job.
+//
+// An agent that has gone offline since is targeted and fails immediately
+// rather than being skipped, so the rerun's own report is the honest place
+// to read what happened - not this line.
 func (o *opts) rerunJob(jobId string) error {
 
 	data, err := o.do("POST", "/jobs/"+jobId+"/rerun", []byte("{}"))
@@ -1014,9 +1026,6 @@ func (o *opts) rerunJob(jobId string) error {
 	for _, agentId := range reply.Agents {
 		fmt.Printf("  %s\n", agentId)
 	}
-	// An agent that has gone offline since is targeted and fails immediately
-	// rather than being skipped, so the rerun's own report is the honest place
-	// to read what happened - not this line.
 	fmt.Printf("\nkonfig jobs %s\n", reply.Job.Id)
 	return nil
 }
@@ -1249,6 +1258,8 @@ func cmdOrchestrationsList(args []string) error {
 
 // cmdOrchestrationsRun triggers a run and follows it: it polls the run and prints
 // each step's outcome as it resolves, until the run finishes.
+//
+// Only announce terminal or running transitions, not the initial pending.
 func cmdOrchestrationsRun(args []string) error {
 
 	fs := flag.NewFlagSet("orchestrations run", flag.ExitOnError)
@@ -1288,7 +1299,6 @@ func cmdOrchestrationsRun(args []string) error {
 			if printed[step.Name] == step.Status {
 				continue
 			}
-			// Only announce terminal or running transitions, not the initial pending.
 			if step.Status != types.StepStatusPending {
 				fmt.Printf("  %-20s %s", step.Name, step.Status)
 				if step.Total > 0 || step.Status == types.StepStatusSucceeded || step.Status == types.StepStatusFailed {
@@ -1498,6 +1508,8 @@ func (o *opts) profileId(name string) (string, error) {
 	return "", fmt.Errorf("no profile named %q", name)
 }
 
+// cmdTest dry-runs a document against the fleet, in a stable order so a CI log
+// of a fleet dry run diffs against the last one.
 func cmdTest(args []string) error {
 
 	fs := flag.NewFlagSet("test", flag.ExitOnError)
@@ -1543,7 +1555,6 @@ config-repo pull request. a file whose body differs reports a unified diff.`},
 			return err
 		}
 		failed := []string{}
-		// Stable order, so a CI log of a fleet dry run diffs against the last one.
 		for _, agentId := range sortedKeys(previews) {
 			if err := o.pollTask(agentId, previews[agentId]); err != nil {
 				failed = append(failed, agentId)
@@ -1562,6 +1573,10 @@ config-repo pull request. a file whose body differs reports a unified diff.`},
 
 // pollTask waits for a task to reach a terminal state and prints its report:
 // the agent's per-resource "would change" lines for a dry run.
+//
+// A dry run whose task failed is not a successful dry run. Reporting the
+// failure and exiting 0 is what made `konfig test` unusable as a CI gate:
+// the report said one thing and the status said another.
 func (o *opts) pollTask(agentId, taskId string) error {
 
 	deadline := time.Now().Add(30 * time.Second)
@@ -1589,9 +1604,6 @@ func (o *opts) pollTask(agentId, taskId string) error {
 					fmt.Printf("  %s\n", line)
 				}
 			}
-			// A dry run whose task failed is not a successful dry run. Reporting
-			// the failure and exiting 0 is what made `konfig test` unusable as a
-			// CI gate: the report said one thing and the status said another.
 			if task.Status == types.TaskStatusFailed {
 				return failedErrorf("%s: dry run failed", agentId)
 			}

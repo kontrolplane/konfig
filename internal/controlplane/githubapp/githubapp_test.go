@@ -102,7 +102,7 @@ func TestInstallationForOwner(t *testing.T) {
 
 	app := New("123", string(pemBytes))
 
-	id, err := app.InstallationForOwner("KontrolPlane") // case-insensitive match
+	id, err := app.InstallationForOwner("KontrolPlane")
 	if err != nil || id != 42 {
 		t.Fatalf("InstallationForOwner = %d, %v; want 42, nil", id, err)
 	}
@@ -112,16 +112,17 @@ func TestInstallationForOwner(t *testing.T) {
 	}
 }
 
+// TestRepoPath covers the urls that do and do not name a GitHub repository. An
+// installation is a GitHub concept, so a url from another forge, or one with
+// too many segments, has nothing it could legitimately be bound to.
 func TestRepoPath(t *testing.T) {
 
 	cases := map[string]string{
-		"https://github.com/acme/config":     "acme/config",
-		"https://github.com/acme/config.git": "acme/config",
-		"https://github.com/acme/config/":    "acme/config",
-		"http://github.com/acme/config":      "acme/config",
-		"git@github.com:acme/config.git":     "acme/config",
-		// Not a github repository url: an installation is a github concept, so
-		// there is nothing these could legitimately be bound to.
+		"https://github.com/acme/config":           "acme/config",
+		"https://github.com/acme/config.git":       "acme/config",
+		"https://github.com/acme/config/":          "acme/config",
+		"http://github.com/acme/config":            "acme/config",
+		"git@github.com:acme/config.git":           "acme/config",
 		"https://gitlab.com/acme/config":           "",
 		"/srv/config":                              "",
 		"https://github.com/acme":                  "",
@@ -144,6 +145,14 @@ func TestRepoPath(t *testing.T) {
 // The check verifies access to *this repository* rather than ownership of the
 // installation, which is what lets one installation legitimately serve two konfig
 // organisations - the case that made refusing an already-bound id the wrong fix.
+//
+// GitHub answers 404 rather than 403 for a repository a credential cannot
+// see, so a token cannot be used to enumerate private repos. The
+// installation can read the repo the source points at: allowed, whoever
+// else may also be using that installation. Somebody else's installation:
+// it mints a token (the app is the same app), and that token cannot see
+// this repository. A non-GitHub source cannot have a GitHub installation
+// bound to it at all, and must be refused before any request is made.
 func TestInstallationMustBeAbleToReadTheSourceRepository(t *testing.T) {
 
 	var requested string
@@ -154,8 +163,6 @@ func TestInstallationMustBeAbleToReadTheSourceRepository(t *testing.T) {
 			fmt.Fprint(w, `{"token":"ghs_test","expires_at":"2099-01-01T00:00:00Z"}`)
 		case strings.HasPrefix(r.URL.Path, "/repos/"):
 			requested = r.URL.Path
-			// GitHub answers 404 rather than 403 for a repository a credential
-			// cannot see, so a token cannot be used to enumerate private repos.
 			if r.URL.Path == "/repos/acme/config" {
 				w.WriteHeader(http.StatusOK)
 				fmt.Fprint(w, `{"full_name":"acme/config"}`)
@@ -174,8 +181,6 @@ func TestInstallationMustBeAbleToReadTheSourceRepository(t *testing.T) {
 
 	app := testApp(t)
 
-	// The installation can read the repo the source points at: allowed, whoever
-	// else may also be using that installation.
 	if err := app.InstallationCanRead(42, "https://github.com/acme/config"); err != nil {
 		t.Errorf("an installation with access to the repository was refused: %v", err)
 	}
@@ -183,8 +188,6 @@ func TestInstallationMustBeAbleToReadTheSourceRepository(t *testing.T) {
 		t.Errorf("checked %q rather than the source repository", requested)
 	}
 
-	// Somebody else's installation: it mints a token (the app is the same app),
-	// and that token cannot see this repository.
 	err := app.InstallationCanRead(43, "https://github.com/someone-else/private")
 	if err == nil {
 		t.Fatal("an installation with no access to the repository was accepted")
@@ -193,8 +196,6 @@ func TestInstallationMustBeAbleToReadTheSourceRepository(t *testing.T) {
 		t.Errorf("the refusal does not name the repository: %v", err)
 	}
 
-	// A non-GitHub source cannot have a GitHub installation bound to it at all,
-	// and must be refused before any request is made.
 	if err := app.InstallationCanRead(42, "https://gitlab.com/acme/config"); err == nil {
 		t.Error("an installation was bound to a repository on another forge")
 	}

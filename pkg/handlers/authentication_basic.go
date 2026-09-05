@@ -19,6 +19,11 @@ import (
 // It exists so the CLI and API can authenticate without GitHub OAuth, which
 // makes an auth-enabled stack usable for local development and testing. The
 // route is registered only when both credentials are set.
+//
+// Constant-time compare so a wrong username and a wrong password cost the
+// same; both must match. Reuse the OAuth provisioning path with a "basic"
+// provider so a seeded user lands in its seeded org, and a fresh one gets a
+// personal org.
 func BasicLogin(cfg variables.ServerServiceConfiguration, db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 
@@ -29,8 +34,6 @@ func BasicLogin(cfg variables.ServerServiceConfiguration, db *sql.DB) http.Handl
 			return
 		}
 
-		// Constant-time compare so a wrong username and a wrong password cost the
-		// same; both must match.
 		userOK := subtle.ConstantTimeCompare([]byte(user), []byte(cfg.BasicAuthUser)) == 1
 		passOK := subtle.ConstantTimeCompare([]byte(password), []byte(cfg.BasicAuthPassword)) == 1
 		if !userOK || !passOK {
@@ -38,8 +41,6 @@ func BasicLogin(cfg variables.ServerServiceConfiguration, db *sql.DB) http.Handl
 			return
 		}
 
-		// Reuse the OAuth provisioning path with a "basic" provider so a seeded
-		// user lands in its seeded org, and a fresh one gets a personal org.
 		organisationId, userId, err := queries.FindOrCreateOAuthUser(db, "basic", user, user, user, "", cfg.AgentEnrolmentToken)
 		if err != nil {
 			slog.Error("provisioning basic-auth user failed", slog.Any("error", err))

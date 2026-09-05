@@ -72,7 +72,8 @@ EOF
     exit 0
     ;;
 
-  heal) ;;  # fall through to the scripted demonstration below
+  # fall through to the scripted demonstration below
+  heal) ;;
 
   *)
     echo "usage: $0 [up|down]   (no argument runs the self-heal demonstration)" >&2

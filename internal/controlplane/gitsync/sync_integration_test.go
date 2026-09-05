@@ -47,6 +47,10 @@ file "banner" {
 }
 `
 
+// TestSyncGitSourceClonesAndReconciles drives a real clone and reconcile. Only
+// files/ becomes artifacts, so a README.md at the root is not one, and a second
+// sync of the same commit changes nothing: that is what makes the two-minute
+// poll cheap and what stops it publishing an event every tick.
 func TestSyncGitSourceClonesAndReconciles(t *testing.T) {
 
 	db := testdb.Open(t)
@@ -96,13 +100,10 @@ func TestSyncGitSourceClonesAndReconciles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// files/ only: README.md at the root is not an artifact.
 	if len(artifacts) != 2 {
 		t.Errorf("artifacts = %d, want the two under files/", len(artifacts))
 	}
 
-	// A second sync of the same commit changes nothing: that is what makes the
-	// two-minute poll cheap and what stops it publishing an event every tick.
 	if _, again, err := sy.Sync(source); err != nil {
 		t.Fatalf("re-sync failed: %v", err)
 	} else if again.changed() {
@@ -113,6 +114,8 @@ func TestSyncGitSourceClonesAndReconciles(t *testing.T) {
 // The invariant worth the most: a manifest that does not parse must leave the
 // organisation's configuration exactly as it was. Parse-before-delete is what
 // stops one bad commit from pruning every profile a fleet depends on.
+//
+// Now break the manifest and commit it, the way a bad pull request would.
 func TestSyncGitSourceWritesNothingWhenTheManifestFails(t *testing.T) {
 
 	db := testdb.Open(t)
@@ -148,7 +151,6 @@ func TestSyncGitSourceWritesNothingWhenTheManifestFails(t *testing.T) {
 		t.Fatalf("expected the profile to be synced first, got %+v", before)
 	}
 
-	// Now break the manifest and commit it, the way a bad pull request would.
 	testrepo.Write(t, repo, map[string]string{
 		"konfig.hcl": "profile \"web\" { document = \n",
 	})

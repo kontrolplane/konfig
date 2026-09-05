@@ -28,6 +28,9 @@ func identityDB(t *testing.T) (*sql.DB, uuid.UUID, uuid.UUID) {
 	return db, mine, theirs
 }
 
+// TestEnrolAndReadAnAgentIdentity round-trips one identity. Accepted implies a
+// moment it was accepted at, which is what an operator reads when reviewing who
+// joined and when.
 func TestEnrolAndReadAnAgentIdentity(t *testing.T) {
 
 	db, mine, _ := identityDB(t)
@@ -53,8 +56,6 @@ func TestEnrolAndReadAnAgentIdentity(t *testing.T) {
 	if record.Status != types.EnrolmentAccepted {
 		t.Errorf("status = %q, want accepted", record.Status)
 	}
-	// Accepted implies a moment it was accepted at, which is what an operator
-	// reads when reviewing who joined and when.
 	if record.AcceptedAt == nil {
 		t.Error("an accepted identity has no accepted_at")
 	}
@@ -66,6 +67,9 @@ func TestEnrolAndReadAnAgentIdentity(t *testing.T) {
 // An agent id is unique across the deployment: the second enrolment of one id
 // must fail rather than overwrite, because overwriting is exactly the
 // impersonation the identity exists to prevent.
+//
+// Not even from another organisation: an id is a hostname, and two tenants
+// sharing one is a collision to refuse, not to resolve silently.
 func TestEnrolAgentRefusesADuplicateId(t *testing.T) {
 
 	db, mine, theirs := identityDB(t)
@@ -82,8 +86,6 @@ func TestEnrolAgentRefusesADuplicateId(t *testing.T) {
 		t.Error("the same id enrolled twice")
 	}
 
-	// Not even from another organisation: an id is a hostname, and two tenants
-	// sharing one is a collision to refuse, not to resolve silently.
 	foreign := params
 	foreign.OrganisationId = theirs
 	foreign.PublicKey = "another-key"
@@ -104,6 +106,9 @@ func TestGetAgentIdentityReportsNoRowsForAStranger(t *testing.T) {
 
 // Accepting is scoped to the organisation and conditional on the row still being
 // pending, so two approvals cannot issue two live credentials for one agent.
+//
+// Another organisation cannot approve it. A second approval finds nothing
+// pending, so it cannot mint a rival credential for an agent already live.
 func TestAcceptAgentIsScopedAndOnlyOnce(t *testing.T) {
 
 	db, mine, theirs := identityDB(t)
@@ -116,7 +121,6 @@ func TestAcceptAgentIsScopedAndOnlyOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Another organisation cannot approve it.
 	if err := AcceptAgent(db, "web-01", theirs, HashCredential("theirs")); err == nil {
 		t.Error("a foreign organisation approved an agent")
 	}
@@ -124,8 +128,6 @@ func TestAcceptAgentIsScopedAndOnlyOnce(t *testing.T) {
 	if err := AcceptAgent(db, "web-01", mine, HashCredential("first")); err != nil {
 		t.Fatal(err)
 	}
-	// A second approval finds nothing pending, so it cannot mint a rival
-	// credential for an agent already live.
 	if err := AcceptAgent(db, "web-01", mine, HashCredential("second")); err == nil {
 		t.Error("an accepted agent was approved a second time")
 	}
@@ -179,6 +181,9 @@ func TestListAgentIdentitiesIsScopedAndFilterable(t *testing.T) {
 // Revoking is how one host is cut off without touching any other agent's
 // credential; it is scoped, and it genuinely removes the row so the id can be
 // enrolled again by a replacement machine.
+//
+// Revoking something already gone is an error rather than a silent success,
+// so `konfig enrolments revoke` cannot report a no-op as a revocation.
 func TestRevokeAgentIdentity(t *testing.T) {
 
 	db, mine, theirs := identityDB(t)
@@ -200,8 +205,6 @@ func TestRevokeAgentIdentity(t *testing.T) {
 	if _, err := GetAgentIdentity(db, "web-01"); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("the identity survived a revoke: %v", err)
 	}
-	// Revoking something already gone is an error rather than a silent success,
-	// so `konfig enrolments revoke` cannot report a no-op as a revocation.
 	if err := RevokeAgentIdentity(db, "web-01", mine); err == nil {
 		t.Error("revoking an absent identity reported success")
 	}

@@ -32,6 +32,8 @@ const BACKGROUNDS = [
   { value: '#ffffff', label: 'white' },
 ] as const
 
+// Both picture mutations write the same avatar, so one line reports whichever
+// failed: a silently unchanged swatch reads as the console ignoring the click.
 export function View() {
   const { account, refresh } = useAuth()
   const queryClient = useQueryClient()
@@ -96,8 +98,6 @@ export function View() {
     .slice(0, 2)
     .toUpperCase()
   const memberSince = user ? new Date(user.created_at).toLocaleDateString() : ''
-  // Both picture mutations write the same avatar, so one line reports whichever
-  // failed: a silently unchanged swatch reads as the console ignoring the click.
   const pictureError = updateAvatar.error ?? updateColor.error
   const role = user?.role ?? account?.role
 

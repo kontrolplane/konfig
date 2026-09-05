@@ -12,18 +12,19 @@ import (
 // Emitting must not block on the bus. Ingest runs on one NATS callback, and a
 // JetStream publish is a round trip, so an inline publish put a broker RTT in
 // front of every heartbeat and result the fleet sent.
+//
+// A bus-less controlplane returns before queueing, so give it a queue and
+// no drain: what is under test is that emitting stays non-blocking when
+// nothing is consuming. More events than the queue holds: the overflow must
+// be dropped, not waited on.
 func TestEmitEventDoesNotBlockIngest(t *testing.T) {
 
 	cp := NewControlplane(nil, nil)
-	// A bus-less controlplane returns before queueing, so give it a queue and no
-	// drain: what is under test is that emitting stays non-blocking when nothing
-	// is consuming.
 	cp.events = make(chan *types.Event, 2)
 	cp.messageBus = busPlaceholder()
 
 	done := make(chan struct{})
 	go func() {
-		// More events than the queue holds: the overflow must be dropped, not waited on.
 		for i := 0; i < 50; i++ {
 			cp.emitEvent("agent", "registered", "a1", uuid.New(), nil)
 		}

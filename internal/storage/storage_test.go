@@ -7,6 +7,8 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
+// TestFailStaleTasks checks the sweep covers a task dispatched but never acked
+// by the agent, as well as one that was.
 func TestFailStaleTasks(t *testing.T) {
 
 	store := NewFake()
@@ -16,7 +18,6 @@ func TestFailStaleTasks(t *testing.T) {
 		Status:    types.TaskStatusRunning,
 		CreatedAt: time.Now().Add(-10 * time.Minute),
 	}
-	// Dispatched but never acked by the agent: must be swept too.
 	staleDispatched := &types.Task{
 		Id:        "stale-dispatched",
 		Status:    types.TaskStatusPending,

@@ -168,6 +168,11 @@ function desiredState(payload: Record<string, unknown>): DesiredState | undefine
 // plane sent, and silently hiding it would make the pane lie about the dispatch.
 const STATE_KEYS = new Set(['state', 'test', 'fast'])
 
+// Memoised so an absent payload does not hand the work below a fresh `{}` on
+// every render: the state view re-tokenises every file it holds.
+//
+// What the payload is, in one line: a state's size and how it was dispatched,
+// or how many fields a function's arguments carry.
 export function PayloadView({
   payload,
   className,
@@ -178,8 +183,6 @@ export function PayloadView({
   const [raw, setRaw] = useState(false)
   const [copied, setCopied] = useState(false)
 
-  // Memoised so an absent payload does not hand the work below a fresh `{}` on
-  // every render: the state view re-tokenises every file it holds.
   const data = useMemo(() => payload ?? {}, [payload])
   const json = useMemo(() => JSON.stringify(data, null, 2), [data])
   const state = desiredState(data)
@@ -187,8 +190,6 @@ export function PayloadView({
   const jsonHtml = useMemo(() => (raw ? highlightCode(json) : ''), [raw, json])
 
   const keys = Object.keys(data)
-  // What the payload is, in one line: a state's size and how it was dispatched,
-  // or how many fields a function's arguments carry.
   let summary: string
   if (state) {
     const count = countStateResources(sections)

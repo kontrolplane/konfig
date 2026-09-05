@@ -12,6 +12,8 @@ import (
 
 // The login page renders from this endpoint, so a wrong answer means an operator
 // is shown a door that does not open (or none at all).
+//
+// The handler only reads the configuration; the handle is never used.
 func TestAuthenticationMethods(t *testing.T) {
 
 	cases := []struct {
@@ -54,7 +56,6 @@ func TestAuthenticationMethods(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			cp := NewControlplane(nil, nil)
 			if testCase.auth {
-				// The handler only reads the configuration; the handle is never used.
 				cp.authDB = &sql.DB{}
 				cp.authConfig = testCase.cfg
 			}

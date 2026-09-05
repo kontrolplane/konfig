@@ -11,6 +11,9 @@ import (
 // pinned in both directions: a bare name is a service, and a name that already
 // names its type is left exactly as written. Getting it wrong would have konfig
 // write "backup.timer.service", which systemd would never start.
+//
+// A dot that is part of the name rather than a type suffix: konfig must not
+// treat ".io" as a unit type and leave the unit unstartable.
 func TestABareNameIsAService(t *testing.T) {
 
 	cases := map[string]string{
@@ -20,9 +23,7 @@ func TestABareNameIsAService(t *testing.T) {
 		"app.socket":        "app.socket",
 		"multi-user.target": "multi-user.target",
 		"srv-data.mount":    "srv-data.mount",
-		// A dot that is part of the name rather than a type suffix: konfig must not
-		// treat ".io" as a unit type and leave the unit unstartable.
-		"registry.io": "registry.io.service",
+		"registry.io":       "registry.io.service",
 	}
 
 	for name, want := range cases {
@@ -64,13 +65,17 @@ func TestDaemonReloadDefaultsToOn(t *testing.T) {
 // two disagreed - a masked unit, a generated one - and the bool could not express
 // "there is no enablement here to converge", which is how a declaration this host
 // cannot enforce came to be reported as satisfied with nothing said.
+// Asking for what the host already is, by something other than konfig, is
+// nothing to do and has to say so. The other side of the same unit cannot be
+// honoured at all, which is an error rather than a note, since konfig cannot
+// disable a static unit. An undeclared enablement gets neither: nothing was
+// asked, so there is nothing to report, and that is what keeps a `.timer`
+// paired with a oneshot `.service` quiet.
 func TestAStaticUnitSaysTheDeclarationIsInert(t *testing.T) {
 
 	on, off := true, false
 	static := classifySystemdEnablement("static")
 
-	// The case the whole item is about: asking for what the host already is, by
-	// something other than konfig. Nothing to do, and it has to say so.
 	changed, action, note, err := convergeUnitEnablement(
 		types.SystemdUnit{Name: "myapp", Enabled: &on}, "myapp.service", static, true)
 	if err != nil || changed || action != "" {
@@ -80,16 +85,11 @@ func TestAStaticUnitSaysTheDeclarationIsInert(t *testing.T) {
 		t.Errorf("note = %q, want it to name why nothing enforces this", note)
 	}
 
-	// The other side of the same unit cannot be honoured at all, which is an
-	// error rather than a note: konfig cannot disable a static unit.
 	if _, _, _, err := convergeUnitEnablement(
 		types.SystemdUnit{Name: "myapp", Enabled: &off}, "myapp.service", static, true); err == nil {
 		t.Error("enabled = false on a static unit was accepted")
 	}
 
-	// And an undeclared enablement gets neither: nothing was asked, so there is
-	// nothing to report. This is what keeps a `.timer` paired with a oneshot
-	// `.service` quiet.
 	_, _, note, err = convergeUnitEnablement(types.SystemdUnit{Name: "myapp"}, "myapp.service", static, true)
 	if err != nil || note != "" {
 		t.Errorf("an undeclared enablement produced note=%q err=%v", note, err)

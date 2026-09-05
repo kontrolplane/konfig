@@ -54,6 +54,11 @@ function stages(schedule: Schedule, orchestration?: Orchestration): FlowStage[] 
   ]
 }
 
+// A run schedule fans out to the agents its selector matches; one matching
+// nothing fires on an empty fleet every time it comes round.
+//
+// What firing does, in words. A schedule acts with nobody watching, so the page
+// says it plainly before listing the fields it was declared with.
 function ScheduleDetail({
   schedule,
   orchestration,
@@ -67,8 +72,6 @@ function ScheduleDetail({
   known: boolean
   fleetFailed: boolean
 }) {
-  // A run schedule fans out to the agents its selector matches; one matching
-  // nothing fires on an empty fleet every time it comes round.
   const matched =
     schedule.kind === 'run' && schedule.target.selector
       ? agentsMatching(schedule.target.selector, agents)
@@ -78,8 +81,6 @@ function ScheduleDetail({
   const hasArgs = Object.keys(args).length > 0
   const described = describeCron(schedule.cron)
 
-  // What firing does, in words. A schedule acts with nobody watching, so the
-  // page says it plainly before listing the fields it was declared with.
   const effect: ReactNode =
     schedule.kind === 'orchestration' ? (
       <>
@@ -255,6 +256,9 @@ function ScheduleDetail({
   )
 }
 
+// A failed schedule list must not be reported as a deleted schedule: the
+// operator would go looking in the git repo for something still declared there,
+// instead of retrying a controlplane that is down.
 export function View() {
   const { scheduleId } = useParams({ strict: false })
   const { data: schedules, isPending, isError } = useQuery(schedulesQuery())
@@ -263,9 +267,6 @@ export function View() {
   const schedule = schedules?.find((s) => s.id === scheduleId)
 
   if (isPending) return <DetailSkeleton />
-  // A failed schedule list must not be reported as a deleted schedule: the
-  // operator would go looking in the git repo for something still declared
-  // there, instead of retrying a controlplane that is down.
   if (isError)
     return (
       <Card className="flex flex-col items-center gap-2 py-16 text-center">

@@ -41,6 +41,11 @@ func enrolmentFixture(t *testing.T) (*Controlplane, uuid.UUID, string) {
 // The hole this closes: one token was shared by the whole organisation, so
 // anyone holding it could claim an agent id already in the fleet and be sent
 // that host's rendered desired state, secrets opened.
+//
+// A second host with the same org token, claiming the same id, with its own
+// key. This is the attack, and it is refused. And the real host's
+// credential still works, so the refusal did not take the legitimate agent
+// down with it.
 func TestEnrolmentRefusesAnotherHostClaimingAnEnrolledId(t *testing.T) {
 
 	cp, _, token := enrolmentFixture(t)
@@ -52,8 +57,6 @@ func TestEnrolmentRefusesAnotherHostClaimingAnEnrolledId(t *testing.T) {
 		t.Fatalf("first enrolment failed: %+v", first)
 	}
 
-	// A second host with the same org token, claiming the same id, with its own
-	// key. This is the attack, and it is refused.
 	second := cp.handleEnrolment(&types.EnrolRequest{
 		AgentId: "web-01", Name: "web-01", Token: token, PublicKey: "key-of-the-impostor",
 	})
@@ -64,8 +67,6 @@ func TestEnrolmentRefusesAnotherHostClaimingAnEnrolledId(t *testing.T) {
 		t.Error("a refused enrolment must not carry a credential")
 	}
 
-	// And the real host's credential still works, so the refusal did not take the
-	// legitimate agent down with it.
 	organisationId, enrolled, ok := cp.identityFor("web-01", first.Credential)
 	if !enrolled || !ok || organisationId == uuid.Nil {
 		t.Error("the enrolled agent lost its authorisation")
@@ -74,6 +75,8 @@ func TestEnrolmentRefusesAnotherHostClaimingAnEnrolledId(t *testing.T) {
 
 // Same key means the same host: a rebuilt machine that kept its key, or one
 // whose credential file was lost, recovers without an operator.
+//
+// The new one works and the old one does not: that is what rotation means.
 func TestEnrolmentReissuesToTheSameKey(t *testing.T) {
 
 	cp, _, token := enrolmentFixture(t)
@@ -91,7 +94,6 @@ func TestEnrolmentReissuesToTheSameKey(t *testing.T) {
 	if second.Credential == first.Credential {
 		t.Error("a re-issue should mint a new credential, not return the old one")
 	}
-	// The new one works and the old one does not: that is what rotation means.
 	if _, _, ok := cp.identityFor("web-02", second.Credential); !ok {
 		t.Error("the re-issued credential does not authorise")
 	}
@@ -118,7 +120,6 @@ func TestOrgTokenCannotActAsAnEnrolledAgent(t *testing.T) {
 		t.Error("the organisation token was accepted for an enrolled agent")
 	}
 
-	// Its own credential still is.
 	if _, authorized := cp.authorizeAgent("web-03", map[string]interface{}{"token": reply.Credential}); !authorized {
 		t.Error("the agent's own credential was refused")
 	}
@@ -141,6 +142,9 @@ func TestUnenrolledAgentStillAuthorisesOnTheOrgToken(t *testing.T) {
 
 // Revoking is how one compromised host is cut off without rotating the
 // credential every other agent holds.
+//
+// The revoked credential stops working, and a different host may then take
+// the id, which is the point of revoking rather than of blocking forever.
 func TestRevokingAnIdentityForcesReenrolment(t *testing.T) {
 
 	cp, organisationId, token := enrolmentFixture(t)
@@ -156,12 +160,9 @@ func TestRevokingAnIdentityForcesReenrolment(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The credential is dead...
 	if _, enrolled, _ := cp.identityFor("web-04", reply.Credential); enrolled {
 		t.Error("a revoked identity still resolves")
 	}
-	// ...and a different host may now take the id, which is the point of revoking
-	// rather than of blocking forever.
 	fresh := cp.handleEnrolment(&types.EnrolRequest{
 		AgentId: "web-04", Token: token, PublicKey: "a-new-key",
 	})
@@ -185,6 +186,8 @@ func TestEnrolmentRefusesAnUnknownToken(t *testing.T) {
 
 // The acceptance gate: off by default, and when on an agent is recorded but
 // holds no credential until an operator approves it.
+//
+// The operator approves, and the credential is issued once.
 func TestAcceptanceGateWithholdsTheCredential(t *testing.T) {
 
 	t.Setenv(acceptanceModeEnv, "manual")
@@ -201,12 +204,10 @@ func TestAcceptanceGateWithholdsTheCredential(t *testing.T) {
 		t.Error("a pending agent must not hold a credential")
 	}
 
-	// Pending means it cannot act.
 	if _, _, ok := cp.identityFor("web-06", "anything"); ok {
 		t.Error("a pending agent authorised")
 	}
 
-	// The operator approves, and the credential is issued once.
 	credential := "issued-" + uuid.NewString()
 	if err := queries.AcceptAgent(cp.authDB, "web-06", organisationId, queries.HashCredential(credential)); err != nil {
 		t.Fatal(err)
@@ -216,6 +217,9 @@ func TestAcceptanceGateWithholdsTheCredential(t *testing.T) {
 	}
 }
 
+// TestCredentialsAreComparedAgainstTheirHash checks the stored hash is what a
+// presented credential is compared against. An identity with no credential yet,
+// still pending, must never match, least of all an empty presentation.
 func TestCredentialsAreComparedAgainstTheirHash(t *testing.T) {
 
 	credential, err := newCredential()
@@ -233,8 +237,6 @@ func TestCredentialsAreComparedAgainstTheirHash(t *testing.T) {
 	if queries.CredentialMatches("wrong", hash) {
 		t.Error("a wrong credential matched")
 	}
-	// An identity with no credential yet (pending) must never match, least of all
-	// an empty presentation.
 	if queries.CredentialMatches("", "") {
 		t.Error("an empty credential matched an empty hash")
 	}
@@ -249,6 +251,12 @@ func TestCredentialsAreComparedAgainstTheirHash(t *testing.T) {
 // It is reported rather than refused (a fleet already in this state is working,
 // and refusing would turn a latent weakness into an outage), so what has to be
 // true is that it does not pass unnoticed.
+//
+// One key, two hosts: exactly what a cloned image produces once cloud-init
+// has given each instance its own hostname. Still enrolled: this reports,
+// it does not refuse. And it is in the audit trail naming the other host,
+// which is what an operator needs to act on it. A host with its own key is
+// not reported, or the signal is noise.
 func TestASharedAgentKeyIsReported(t *testing.T) {
 
 	db := openTestDB(t)
@@ -269,8 +277,6 @@ func TestASharedAgentKeyIsReported(t *testing.T) {
 		db.Exec(`DELETE FROM organisations WHERE id = $1`, organisationId)
 	})
 
-	// One key, two hosts: exactly what a cloned image produces once cloud-init
-	// has given each instance its own hostname.
 	const clonedKey = "AAAAC3NzaC1lZDI1NTE5AAAAIcloned"
 
 	first := cp.handleEnrolment(&types.EnrolRequest{AgentId: "web-01", PublicKey: clonedKey, Token: token})
@@ -281,7 +287,6 @@ func TestASharedAgentKeyIsReported(t *testing.T) {
 	before := cp.metrics.sharedKeys
 	second := cp.handleEnrolment(&types.EnrolRequest{AgentId: "web-02", PublicKey: clonedKey, Token: token})
 
-	// Still enrolled: this reports, it does not refuse.
 	if second.Error != "" {
 		t.Fatalf("the cloned host was refused rather than reported: %s", second.Error)
 	}
@@ -293,8 +298,6 @@ func TestASharedAgentKeyIsReported(t *testing.T) {
 		t.Errorf("shared key counter = %d, want %d: the reuse was not counted", cp.metrics.sharedKeys, before+1)
 	}
 
-	// And it is in the audit trail naming the other host, which is what an
-	// operator needs to act on it.
 	var entries int
 	if err := db.QueryRow(
 		`SELECT count(*) FROM audit_log WHERE organisation_id = $1 AND target = 'web-02'`,
@@ -305,7 +308,6 @@ func TestASharedAgentKeyIsReported(t *testing.T) {
 		t.Error("no audit entry recorded the shared key")
 	}
 
-	// A host with its own key is not reported, or the signal is noise.
 	before = cp.metrics.sharedKeys
 	third := cp.handleEnrolment(&types.EnrolRequest{AgentId: "web-03", PublicKey: "AAAAC3NzaC1lZDI1NTE5AAAAIunique", Token: token})
 	if third.Error != "" {

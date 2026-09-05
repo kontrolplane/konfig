@@ -107,6 +107,8 @@ func TestFmtDoesNotAddTrailingNewline(t *testing.T) {
 	}
 }
 
+// TestFmtRewritesMisalignedFile aligns a file and then runs again: the second
+// pass must change nothing.
 func TestFmtRewritesMisalignedFile(t *testing.T) {
 
 	dir := writeRepo(t, map[string]string{
@@ -133,7 +135,6 @@ func TestFmtRewritesMisalignedFile(t *testing.T) {
 		t.Errorf("not canonical after fmt:\n%q", got)
 	}
 
-	// Idempotent: a second pass changes nothing.
 	output, err = captureOutput(t, func() error { return cmdFmt([]string{"-d", dir}) })
 	if err != nil {
 		t.Fatalf("second fmt failed: %v", err)
@@ -166,7 +167,6 @@ func TestFmtCheckExitsNonZeroAndWritesNothing(t *testing.T) {
 		t.Error("-check wrote to the file")
 	}
 
-	// -w does not override -check.
 	if _, err := captureOutput(t, func() error { return cmdFmt([]string{"-d", dir, "-check", "-w"}) }); err == nil {
 		t.Fatal("-check -w should still fail")
 	}
@@ -175,6 +175,8 @@ func TestFmtCheckExitsNonZeroAndWritesNothing(t *testing.T) {
 	}
 }
 
+// TestFmtDiffShowsChangeWithoutWriting checks -diff reports without writing,
+// and that -diff -w both shows the change and applies it.
 func TestFmtDiffShowsChangeWithoutWriting(t *testing.T) {
 
 	unformatted := "file \"banner\" {\n  path   = \"/etc/banner\"\n  mode = \"0644\"\n}\n"
@@ -203,7 +205,6 @@ func TestFmtDiffShowsChangeWithoutWriting(t *testing.T) {
 		t.Error("-diff wrote to the file")
 	}
 
-	// -diff -w shows the change and applies it.
 	if _, err := captureOutput(t, func() error { return cmdFmt([]string{"-d", dir, "-diff", "-w"}) }); err != nil {
 		t.Fatalf("-diff -w failed: %v", err)
 	}

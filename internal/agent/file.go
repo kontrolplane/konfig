@@ -19,6 +19,10 @@ const (
 )
 
 // applyFile converges the file described by an ad-hoc task payload.
+//
+// The one-off `file` fleet function has no report to record into, so
+// changes are discarded here rather than the applier needing to know the
+// difference.
 func applyFile(payload map[string]interface{}) (string, error) {
 
 	path, ok := payload["path"].(string)
@@ -35,8 +39,6 @@ func applyFile(payload map[string]interface{}) (string, error) {
 		Group:   stringField(payload, "group"),
 	}
 
-	// The one-off `file` fleet function has no report to record into, so changes
-	// are discarded here rather than the applier needing to know the difference.
 	changed, message, err := applyFileResource(file, false, func(string, string, string) {})
 	if err != nil {
 		return "", err
@@ -71,13 +73,14 @@ func readFile(payload map[string]interface{}) (string, error) {
 // about the report they end up in.
 type changeRecorder func(field, from, to string)
 
+// applyFileResource converges one file resource, pulling konfig:// content by
+// hash from the controlplane first.
 func applyFileResource(file types.File, test bool, record changeRecorder) (bool, string, error) {
 
 	if file.Path == "" {
 		return false, "", fmt.Errorf("file %q is missing a path", file.Name)
 	}
 
-	// Pull konfig:// content (by hash) from the controlplane before converging.
 	if err := resolveFileSource(&file); err != nil {
 		return false, "", err
 	}
@@ -107,6 +110,13 @@ func applyFileResource(file types.File, test bool, record changeRecorder) (bool,
 // it records are the fields, and the diff is the content - kept apart because a
 // file's body can be a rendered secret and a change list is read in more places
 // than a diff is.
+// What moved is recorded field by field, before the write, so a dry run reports
+// the same list a real converge would. Ownership covers whichever of owner and
+// group were declared: an undeclared one keeps the existing ids and is not a
+// change. A content diff is included when the body differs, on a real converge
+// as much as on a dry run - "what changed on this host at 03:00" is the
+// question a converge report exists to answer, and it used to be answerable
+// only in advance.
 func applyPlainFile(file types.File, test bool, record changeRecorder) (bool, string, error) {
 
 	fileMode, err := parseFileMode(file.Mode, defaultFileMode)
@@ -127,8 +137,6 @@ func applyPlainFile(file types.File, test bool, record changeRecorder) (bool, st
 		return false, "", nil
 	}
 
-	// What moved, field by field. Recorded before the write so a dry run reports
-	// the same list a real converge would.
 	body := diff.Unified(string(current), file.Content)
 	switch {
 	case !existed:
@@ -140,14 +148,10 @@ func applyPlainFile(file types.File, test bool, record changeRecorder) (bool, st
 		record("mode", fmt.Sprintf("%04o", info.Mode().Perm()), fmt.Sprintf("%04o", fileMode))
 	}
 	if !ownershipMatches {
-		// The declared owner/group, whichever were asked for: an undeclared one
-		// keeps the existing ids and is not a change.
 		record("ownership", "", strings.TrimPrefix(file.Owner+":"+file.Group, ":"))
 	}
 
 	if test {
-		// Include a content diff when the body differs, so a dry run shows what
-		// would actually change, not just that something would.
 		if body != "" {
 			return true, "would change\n" + body, nil
 		}
@@ -163,9 +167,6 @@ func applyPlainFile(file types.File, test bool, record changeRecorder) (bool, st
 		return false, "", err
 	}
 
-	// The diff on a real converge too, not only on a dry run: "what changed on
-	// this host at 03:00" is the question a converge report exists to answer, and
-	// it was only answerable in advance.
 	if body != "" {
 		return true, "changed\n" + body, nil
 	}
@@ -195,28 +196,41 @@ func applyPlainFile(file types.File, test bool, record changeRecorder) (bool, st
 // inherit the previous file's extended attributes or ACLs. konfig does not manage
 // either, and on an SELinux host a new file takes its context from policy, but a
 // context set by hand on the old file is not carried over.
+// The existing file is read before writing: with no owner or group declared it
+// keeps the ownership it already had, which in-place writes preserved for free
+// but a new inode would silently hand to the agent's own user - for an agent
+// running as root, quietly taking a deploy-owned file away from deploy.
+//
+// The temporary file carries a dot prefix, keeping a half-written file out of
+// shell globs and out of the way of anything watching the directory for config,
+// and every path out that is not the rename leaves nothing behind. Its mode is
+// set explicitly rather than through CreateTemp's 0600, because the mode has to
+// be the declared one before the file is reachable under its real name and a
+// create mode would be masked by the umask anyway. The content is flushed
+// before the rename, so a crash cannot leave the destination name pointing at
+// an empty inode: the rename is atomic, the write behind it is not.
+//
+// Validation runs against the candidate before it becomes the destination,
+// which is the whole point of running it here rather than after: the
+// highest-blast-radius files are the ones a typo locks you out of, and `sshd -t
+// -f %s` failing has to leave the working sshd_config in place. The temp file
+// already exists with the declared mode and ownership, so what is checked is
+// exactly what would be installed.
 func writeFileAtomically(file types.File, mode os.FileMode) error {
 
 	directory := filepath.Dir(file.Path)
 
-	// Read before writing: with no owner or group declared, the file keeps the
-	// ownership it already had. In-place writes preserved it for free; a new inode
-	// would otherwise silently become the agent's own user, which for an agent
-	// running as root means quietly taking a `deploy`-owned file away from deploy.
 	uid, gid, err := ownershipToApply(file.Path, file.Owner, file.Group)
 	if err != nil {
 		return err
 	}
 
-	// The dot prefix keeps a half-written file out of shell globs, and out of the
-	// way of anything watching the directory for config.
 	temporary, err := os.CreateTemp(directory, ".konfig-"+filepath.Base(file.Path)+"-*")
 	if err != nil {
 		return err
 	}
 	name := temporary.Name()
 
-	// Any path out of here that is not the rename leaves nothing behind.
 	renamed := false
 	defer func() {
 		temporary.Close()
@@ -228,8 +242,6 @@ func writeFileAtomically(file types.File, mode os.FileMode) error {
 	if _, err := temporary.WriteString(file.Content); err != nil {
 		return err
 	}
-	// Flushed before the rename so a crash cannot leave the destination name
-	// pointing at an empty inode: the rename is atomic, the write behind it is not.
 	if err := temporary.Sync(); err != nil {
 		return err
 	}
@@ -237,9 +249,6 @@ func writeFileAtomically(file types.File, mode os.FileMode) error {
 		return err
 	}
 
-	// Explicitly, rather than through CreateTemp's 0600: the mode has to be the
-	// declared one before the file is reachable under its real name, and a create
-	// mode would be masked by the umask anyway.
 	if err := os.Chmod(name, mode); err != nil {
 		return err
 	}
@@ -249,12 +258,6 @@ func writeFileAtomically(file types.File, mode os.FileMode) error {
 		}
 	}
 
-	// Validate the candidate before it becomes the destination. This is the whole
-	// point of running it here rather than after: the highest-blast-radius files
-	// are the ones a typo locks you out of, and `sshd -t -f %s` failing has to
-	// leave the working sshd_config in place. The temp file already exists with
-	// the declared mode and ownership, so what is checked is exactly what would
-	// be installed.
 	if file.Validate != "" {
 		command := file.Validate
 		if strings.Contains(command, "%s") {
@@ -317,6 +320,14 @@ const maxRecordedEntries = 10
 // clean tree is `unchanged` and a dirty one says which entries moved. The check
 // and the correction happen in one walk pass, per entry - see recurseTree for why
 // that is a security property and not only an efficiency one.
+// The directory itself is reported field by field, the way applyPlainFile
+// reports. A directory that does not exist yet has nothing to walk: it is
+// created empty, and the entries a later converge finds are somebody else's.
+// The walk over the contents corrects as it goes unless this is a dry run, so
+// the entries it reports and the entries it fixed are the same set by
+// construction, and paths are reported relative to the tree, because the
+// resource id already names the root and a change list of absolute paths
+// repeating it is unreadable at any width.
 func applyDirectory(file types.File, test bool, record changeRecorder) (bool, string, error) {
 
 	dirMode, err := parseFileMode(file.Mode, defaultDirMode)
@@ -332,7 +343,6 @@ func applyDirectory(file types.File, test bool, record changeRecorder) (bool, st
 		return false, "", err
 	}
 
-	// The directory itself, field by field, the way applyPlainFile reports.
 	topChanged := false
 	switch {
 	case !exists:
@@ -349,8 +359,6 @@ func applyDirectory(file types.File, test bool, record changeRecorder) (bool, st
 		}
 	}
 
-	// Nothing to walk in a directory that does not exist yet: it is created empty,
-	// and the entries a later converge finds are somebody else's.
 	if !exists && test {
 		return true, "would change", nil
 	}
@@ -361,8 +369,6 @@ func applyDirectory(file types.File, test bool, record changeRecorder) (bool, st
 		}
 	}
 
-	// The contents. The walk corrects as it goes unless this is a dry run, so the
-	// entries it reports and the entries it fixed are the same set by construction.
 	drifted := []string{}
 	if file.Recurse {
 		drifted, err = recurseTree(file, dirMode, test)
@@ -375,8 +381,6 @@ func applyDirectory(file types.File, test bool, record changeRecorder) (bool, st
 		return false, "", nil
 	}
 
-	// Relative to the tree, because the resource id already names the root and a
-	// change list of absolute paths repeating it is unreadable at any width.
 	for index, path := range drifted {
 		if index >= maxRecordedEntries {
 			break
@@ -450,6 +454,14 @@ func relativeToTree(root, path string) string {
 // in the tree is worth following: a link's own mode is meaningless on Linux, and
 // its target is either inside the tree (and walked on its own) or outside it (and
 // none of this resource's business).
+// WalkDir reads the type from the directory entry, so a symlink is identified
+// without a stat that would follow it, and the entry's info is an lstat for the
+// same reason - one that fails now, because the entry was removed mid-walk, is
+// not this resource's drift. The root is skipped, since applyDirectory reports
+// the resource itself and counting it would make a clean tree read as one
+// drifted entry whenever the directory's own mode moved. Ownership goes through
+// Lchown even though the entry is not a link: if something swaps it for one
+// between the readdir and here, Lchown changes the link and not its target.
 func recurseTree(file types.File, dirMode os.FileMode, test bool) ([]string, error) {
 
 	desiredUid, desiredGid := -1, -1
@@ -463,8 +475,6 @@ func recurseTree(file types.File, dirMode os.FileMode, test bool) ([]string, err
 
 	drifted := []string{}
 
-	// WalkDir reads the type from the directory entry, so a symlink is identified
-	// without a stat that would follow it.
 	err := filepath.WalkDir(file.Path, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -472,16 +482,10 @@ func recurseTree(file types.File, dirMode os.FileMode, test bool) ([]string, err
 		if entry.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
-		// The resource itself is reported by applyDirectory; this walk is about its
-		// contents, and counting the root would make a clean tree read as one drifted
-		// entry whenever the directory's own mode moved.
 		if path == file.Path {
 			return nil
 		}
 
-		// Info on the entry, which is an lstat and so does not follow anything. A
-		// stat that fails now (the entry was removed mid-walk) is not this
-		// resource's drift.
 		info, infoErr := entry.Info()
 		if infoErr != nil {
 			if os.IsNotExist(infoErr) {
@@ -512,8 +516,6 @@ func recurseTree(file types.File, dirMode os.FileMode, test bool) ([]string, err
 		if !ownershipWrong {
 			return nil
 		}
-		// Lchown even though the entry is not a link: if something swaps it for one
-		// between the readdir and here, Lchown changes the link and not its target.
 		return os.Lchown(path, desiredUid, desiredGid)
 	})
 
@@ -542,6 +544,8 @@ func entryOwnershipWrong(info os.FileInfo, desiredUid, desiredGid int) (bool, er
 }
 
 // applySymlink ensures a symlink at the path points at Content (the target).
+//
+// Replace whatever is at the path so the link points where we want.
 func applySymlink(file types.File, test bool) (bool, string, error) {
 
 	current, err := os.Readlink(file.Path)
@@ -557,7 +561,6 @@ func applySymlink(file types.File, test bool) (bool, string, error) {
 		return false, "", err
 	}
 
-	// Replace whatever is at the path so the link points where we want.
 	if err := os.Remove(file.Path); err != nil && !os.IsNotExist(err) {
 		return false, "", err
 	}
@@ -570,9 +573,10 @@ func applySymlink(file types.File, test bool) (bool, string, error) {
 }
 
 // applyAbsent removes the path if it exists (recursively for directories).
+//
+// Lstat so a dangling symlink still counts as present.
 func applyAbsent(file types.File, test bool) (bool, string, error) {
 
-	// Lstat so a dangling symlink still counts as present.
 	if _, err := os.Lstat(file.Path); os.IsNotExist(err) {
 		return false, "", nil
 	} else if err != nil {
@@ -607,6 +611,8 @@ func parseFileMode(mode, def string) (os.FileMode, error) {
 
 // fileOwnershipMatches reports whether the file's current owner and group
 // already match the desired ones. Empty owner/group means "leave as is".
+//
+// The file does not exist yet, so ownership cannot match.
 func fileOwnershipMatches(path, owner, group string) (bool, error) {
 
 	if owner == "" && group == "" {
@@ -620,7 +626,6 @@ func fileOwnershipMatches(path, owner, group string) (bool, error) {
 
 	currentUid, currentGid, err := fileOwnerIds(path)
 	if err != nil {
-		// The file does not exist yet, so ownership cannot match.
 		return false, nil
 	}
 

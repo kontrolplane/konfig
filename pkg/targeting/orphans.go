@@ -22,6 +22,10 @@ import "github.com/kontrolplane/konfig/pkg/types"
 // `service` is a different intent from ceasing to manage it, and un-setting a
 // `sysctl` has no defined value to return to - so what an orphan gets is a
 // report naming it, and the decision stays with the operator.
+//
+// Walked through the registry rather than a switch over kinds, for the
+// reason the registry exists: a kind this loop forgot would be a kind that
+// can never be reported as orphaned, and nothing would fail.
 func Orphaned(oldState, newState types.DesiredState) []types.OrphanedResource {
 
 	current := map[string]bool{}
@@ -31,9 +35,6 @@ func Orphaned(oldState, newState types.DesiredState) []types.OrphanedResource {
 		}
 	}
 
-	// Walked through the registry rather than a switch over kinds, for the reason
-	// the registry exists: a kind this loop forgot would be a kind that can never
-	// be reported as orphaned, and nothing would fail.
 	orphans := []types.OrphanedResource{}
 	for _, kind := range types.Kinds {
 		for _, resource := range kind.List(&oldState) {

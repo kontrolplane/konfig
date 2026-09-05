@@ -64,6 +64,11 @@ func GithubLogin(cfg variables.ServerServiceConfiguration) http.HandlerFunc {
 
 // GithubCallback completes the code exchange, provisions the user on first
 // login, sets the Authorization cookie, and sends the browser back to the app.
+//
+// External calls to GitHub - bound them so a hung request can't wedge the
+// handler. Pull the persisted user so the token carries the current name
+// (which the user may have edited on a previous session), not just the
+// GitHub profile.
 func GithubCallback(cfg variables.ServerServiceConfiguration, db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 
@@ -80,7 +85,6 @@ func GithubCallback(cfg variables.ServerServiceConfiguration, db *sql.DB) http.H
 			return
 		}
 
-		// External calls to GitHub - bound them so a hung request can't wedge the handler.
 		callCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
@@ -105,8 +109,6 @@ func GithubCallback(cfg variables.ServerServiceConfiguration, db *sql.DB) http.H
 			return
 		}
 
-		// Pull the persisted user so the token carries the current name (which the
-		// user may have edited on a previous session), not just the GitHub profile.
 		user, err := queries.GetUser(db, userId)
 		if err != nil {
 			slog.Error("loading user for token failed", slog.Any("error", err))
@@ -194,6 +196,9 @@ type githubProfile struct {
 
 // fetchGithubProfile loads the authenticated GitHub user and resolves a usable
 // email address for them.
+//
+// GitHub returns a null email when the user keeps it private; fall back to
+// their primary verified address.
 func fetchGithubProfile(ctx context.Context, token string) (githubProfile, error) {
 
 	var profile githubProfile
@@ -218,8 +223,6 @@ func fetchGithubProfile(ctx context.Context, token string) (githubProfile, error
 	profile.email = user.Email
 	profile.avatarURL = user.AvatarURL
 
-	// GitHub returns a null email when the user keeps it private; fall back to
-	// their primary verified address.
 	if profile.email == "" {
 		var emails []struct {
 			Email    string `json:"email"`

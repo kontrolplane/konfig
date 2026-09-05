@@ -28,6 +28,12 @@ const archiveStampPrefix = ".konfig-archive"
 // sha256, and extracts it into Path. It is skipped when the destination already
 // holds this exact archive: the Creates guard (or a populated Path) plus, when a
 // sha256 is declared, a stamp matching it.
+//
+// Stamp what was extracted, not what was declared, so a document that later
+// adds the sha256 of the tarball already on disk does not re-extract. A
+// stamp that cannot be written is reported rather than swallowed: the
+// resource would otherwise re-extract and read "changed" on every converge
+// from now on.
 func applyArchiveResource(archive types.Archive, test bool) (bool, string, error) {
 
 	if archive.Source == "" || archive.Path == "" {
@@ -62,10 +68,6 @@ func applyArchiveResource(archive types.Archive, test bool) (bool, string, error
 		return false, "", err
 	}
 
-	// Stamp what was extracted, not what was declared, so a document that later
-	// adds the sha256 of the tarball already on disk does not re-extract. A stamp
-	// that cannot be written is reported rather than swallowed: the resource would
-	// otherwise re-extract and read "changed" on every converge from now on.
 	if err := writeArchiveStamp(archive, digest); err != nil {
 		return true, fmt.Sprintf("extracted (version stamp not written: %v)", err), nil
 	}
@@ -77,14 +79,15 @@ func applyArchiveResource(archive types.Archive, test bool) (bool, string, error
 // Presence alone is not enough: a directory extracted from last month's release
 // looks just as populated as one holding the declared sha256, which is why a
 // version bump used to converge as "unchanged" forever.
+//
+// With no declared digest there is nothing to compare a stamp against, so
+// the destination's mere presence remains the only guard konfig has.
 func archiveSatisfied(archive types.Archive) bool {
 
 	if !archiveExtracted(archive) {
 		return false
 	}
 
-	// With no declared digest there is nothing to compare a stamp against, so the
-	// destination's mere presence remains the only guard konfig has.
 	if archive.Sha256 == "" {
 		return true
 	}
@@ -170,6 +173,8 @@ func download(url string) ([]byte, error) {
 
 // extractTarball extracts a (optionally gzip-compressed) tar stream into dest,
 // rejecting entries that would escape the destination directory.
+//
+// Reject path traversal (zip-slip): the cleaned target must stay in dest.
 func extractTarball(reader io.Reader, dest string) error {
 
 	buffered := bufferedPeek(reader)
@@ -192,7 +197,6 @@ func extractTarball(reader io.Reader, dest string) error {
 		}
 
 		target := filepath.Join(dest, header.Name)
-		// Reject path traversal (zip-slip): the cleaned target must stay in dest.
 		if !strings.HasPrefix(target, filepath.Clean(dest)+string(os.PathSeparator)) && target != filepath.Clean(dest) {
 			return fmt.Errorf("archive entry %q escapes destination", header.Name)
 		}

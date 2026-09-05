@@ -112,6 +112,14 @@ function Inventory() {
 // orchestration, and the repo's files/ directory fills the artifact store. This
 // page is where that repository is linked, synced, and (for private repos)
 // authorised via a GitHub App.
+// The GitHub App round-trip returns here with a status param, the setup callback
+// redirecting rather than showing a bare error page, so it is surfaced as a toast
+// and then stripped, which keeps a refresh from repeating the message.
+//
+// A failed fetch is not an unlinked repository: showing the connect form would
+// tell the operator their source is gone and invite them to re-enter it while
+// the controlplane is simply unreachable. With nothing linked yet, the whole
+// page is the one action that matters.
 export function View() {
   const { account } = useAuth()
   const manager = isManager(account?.role)
@@ -124,9 +132,6 @@ export function View() {
 
   const invalidateGit = () => queryClient.invalidateQueries({ queryKey: fileKeys.gitSource })
 
-  // The GitHub App round-trip returns here with a status param (the setup
-  // callback redirects rather than showing a bare error page): surface it as a
-  // toast, then strip it so a refresh does not repeat the message.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     if (params.get('connected')) toast.success('github app connected')
@@ -150,8 +155,8 @@ export function View() {
 
   const syncGit = useMutation({
     mutationFn: () => api.gitSource.sync(),
+    // A sync reconciles everything konfig.hcl declares, so refresh the lot.
     onSuccess: (result) => {
-      // A sync reconciles everything konfig.hcl declares, so refresh the lot.
       queryClient.invalidateQueries()
       toast.success(`synced ${result.sha.slice(0, 7)}`)
     },
@@ -226,9 +231,6 @@ export function View() {
     )
   }
 
-  // A failed fetch is not an unlinked repository: showing the connect form here
-  // would tell the operator their source is gone and invite them to re-enter it
-  // while the controlplane is simply unreachable.
   if (isError) {
     return (
       <div>
@@ -243,7 +245,6 @@ export function View() {
     )
   }
 
-  // Nothing linked yet: the whole page is the one action that matters.
   if (!gitSource) {
     return (
       <div>

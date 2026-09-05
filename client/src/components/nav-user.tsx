@@ -21,12 +21,12 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar'
 
+// Name comes from the JWT (account); the /user query is only for the avatar,
+// which is too large to carry in the cookie.
 export function NavUser() {
   const { isMobile } = useSidebar()
   const { account, logout } = useAuth()
   const navigate = useNavigate()
-  // Name comes from the JWT (account); the /user query is only for the avatar,
-  // which is too large to carry in the cookie.
   const { data: user } = useQuery({ ...userQuery(), enabled: !!account })
 
   if (!account) return null

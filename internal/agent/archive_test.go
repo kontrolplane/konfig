@@ -62,6 +62,8 @@ func TestExtractTarballRejectsTraversal(t *testing.T) {
 	}
 }
 
+// TestApplyArchive extracts the archive, then converges again: creates now
+// exists, so the second pass is a no-op.
 func TestApplyArchive(t *testing.T) {
 
 	data := buildTarGz(t, map[string]string{"VERSION": "1.0"})
@@ -89,7 +91,6 @@ func TestApplyArchive(t *testing.T) {
 		t.Errorf("VERSION = %q, want 1.0", content)
 	}
 
-	// Creates now exists, so a second converge is a no-op.
 	changed, _, err = applyArchiveResource(archive, false)
 	if err != nil || changed {
 		t.Errorf("second apply: changed=%v err=%v, want idempotent", changed, err)
@@ -100,6 +101,10 @@ func TestApplyArchive(t *testing.T) {
 // forever, because a populated destination looked satisfied. The host kept
 // running the old binary while the converge reported "unchanged", so the fleet
 // silently diverged from the declaration.
+//
+// Creates points at a path both releases contain, which is the shape that
+// hid the bug: the guard is satisfied by the *old* extraction. The declared
+// version moves on: a new tarball behind the same URL.
 func TestApplyArchiveReExtractsOnVersionBump(t *testing.T) {
 
 	versions := map[string][]byte{
@@ -119,8 +124,6 @@ func TestApplyArchiveReExtractsOnVersionBump(t *testing.T) {
 	}
 
 	dest := t.TempDir()
-	// Creates points at a path both releases contain, which is the shape that hid
-	// the bug: the guard is satisfied by the *old* extraction.
 	archive := types.Archive{
 		Name:    "release",
 		Source:  server.URL,
@@ -136,7 +139,6 @@ func TestApplyArchiveReExtractsOnVersionBump(t *testing.T) {
 		t.Fatalf("unchanged converge: changed=%v err=%v, want idempotent", changed, err)
 	}
 
-	// The declared version moves on: a new tarball behind the same URL.
 	served = versions["2.0"]
 	archive.Sha256 = digest(versions["2.0"])
 
@@ -160,6 +162,8 @@ func TestApplyArchiveReExtractsOnVersionBump(t *testing.T) {
 
 // Adopting an extraction made before the stamp existed: declaring the sha256 of
 // the tarball already on disk must not re-extract on every converge.
+//
+// No sha256 declared yet, so the stamp records what was actually extracted.
 func TestApplyArchiveStampAdoptsDeclaredDigest(t *testing.T) {
 
 	data := buildTarGz(t, map[string]string{"VERSION": "1.0"})
@@ -171,7 +175,6 @@ func TestApplyArchiveStampAdoptsDeclaredDigest(t *testing.T) {
 	defer server.Close()
 
 	dest := t.TempDir()
-	// No sha256 declared yet, so the stamp records what was actually extracted.
 	archive := types.Archive{Name: "release", Source: server.URL, Path: dest}
 	if changed, _, err := applyArchiveResource(archive, false); err != nil || !changed {
 		t.Fatalf("first extract: changed=%v err=%v", changed, err)

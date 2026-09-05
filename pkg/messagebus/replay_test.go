@@ -14,6 +14,10 @@ import (
 //
 //	docker run -d --rm -p 42422:4222 nats:2.11-alpine -js
 //	KONFIG_TEST_NATS_URL=nats://localhost:42422 go test ./pkg/messagebus -run TestReplayEvents -v
+//
+// A unique org so repeated runs against the same server do not see each
+// other's events through the org subject filter. Oldest-first: the last
+// three of a..e are c, d, e.
 func TestReplayEvents(t *testing.T) {
 
 	url := os.Getenv("KONFIG_TEST_NATS_URL")
@@ -30,8 +34,6 @@ func TestReplayEvents(t *testing.T) {
 		t.Fatal("JetStream was not available on the test server (start NATS with -js)")
 	}
 
-	// A unique org so repeated runs against the same server do not see each
-	// other's events through the org subject filter.
 	org := "replay-" + time.Now().Format("150405.000")
 	for i := 0; i < 5; i++ {
 		event := &types.Event{OrgId: org, Category: "job", Name: "returned", AgentId: string(rune('a' + i))}
@@ -48,7 +50,6 @@ func TestReplayEvents(t *testing.T) {
 	if len(past) != 3 {
 		t.Fatalf("expected the last 3 events, got %d", len(past))
 	}
-	// Oldest-first: the last three of a..e are c, d, e.
 	if past[0].AgentId != "c" || past[2].AgentId != "e" {
 		t.Fatalf("replay out of order: %q..%q", past[0].AgentId, past[2].AgentId)
 	}

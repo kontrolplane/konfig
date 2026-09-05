@@ -86,6 +86,8 @@ function StepRow({ step, index }: { step: StepResult; index: number }) {
   )
 }
 
+// A failed fetch is not a missing run: an operator chasing a failed deploy must
+// not be told the run is gone when the control plane is simply down.
 export function View() {
   const { runId } = useParams({ strict: false })
 
@@ -106,8 +108,6 @@ export function View() {
   } = useQuery(orchestrationsQuery())
 
   if (isPending) return <DetailSkeleton />
-  // A failed fetch is not a missing run: an operator chasing a failed deploy
-  // must not be told the run is gone when the control plane is simply down.
   if (isError)
     return (
       <Card className="flex flex-col items-center gap-2 py-16 text-center">

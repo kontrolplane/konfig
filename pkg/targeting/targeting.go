@@ -66,6 +66,9 @@ func requirementHolds(facts map[string]string, requirement types.Requirement) bo
 // line per kind: a kind that was forgotten here used to vanish silently whenever
 // two profiles both matched an agent, which is a resource going missing with
 // nothing reporting it.
+//
+// Beacons are not registered - they carry no id and take no part in the
+// requisite graph - so they merge by name here.
 func Merge(states []types.DesiredState) types.DesiredState {
 
 	merged := types.DesiredState{}
@@ -74,8 +77,6 @@ func Merge(states []types.DesiredState) types.DesiredState {
 		kind.Merge(states, &merged)
 	}
 
-	// Beacons are not registered - they carry no id and take no part in the
-	// requisite graph - so they merge by name here.
 	merged.Beacons = mergeBeacons(states)
 
 	return merged

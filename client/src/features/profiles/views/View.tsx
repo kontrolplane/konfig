@@ -37,12 +37,14 @@ const COLUMNS = 7
 // keeps to one line and leaves the selector room to stay readable.
 const MODULE_PREVIEW = 2
 
+// Agent facts turn "agents" from a guess into what applies today; the matcher
+// mirrors pkg/targeting (see lib/selector.ts).
+// The include problems it reports are a module that does not exist, an arg the
+// module has no parameter for, and a required parameter left unset.
 export function View() {
   const [search, setSearch] = useState('')
   const { data: profiles, isLoading, isError } = useQuery(profilesQuery())
   const { data: modules } = useQuery(modulesQuery())
-  // Agent facts turn "agents" from a guess into what applies today; the matcher
-  // mirrors pkg/targeting (see lib/selector.ts).
   const { data: agents, isSuccess: fleetKnown } = useQuery(agentsQuery())
   const fleet = agents ?? []
 
@@ -123,8 +125,6 @@ export function View() {
               const includes = p.includes ?? []
               const names = includes.map((inc) => inc.module)
               const matched = agentsMatching(p.selector, fleet)
-              // An include naming a module that does not exist, passing an arg the
-              // module has no parameter for, or leaving a required one unset.
               const issues =
                 modules == null
                   ? 0

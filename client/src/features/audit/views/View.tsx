@@ -39,16 +39,16 @@ import {
 const COLUMNS = 5
 const LIMIT = 50
 
+// The route is manager-gated on the controlplane, which would answer 403; the
+// page says so itself rather than rendering an empty table over an error, the
+// same way the converge button is hidden for a member rather than shown and
+// failing.
 export function View() {
   const [page, setPage] = useState(0)
   const [action, setAction] = useState<string>('all')
   const [window, setWindow] = useState<AuditWindow>('all')
 
   const { data: user } = useQuery(userQuery())
-  // The route is manager-gated on the controlplane, which would answer 403; the
-  // page says so itself rather than rendering an empty table over an error, the
-  // same way the converge button is hidden for a member rather than shown and
-  // failing.
   const allowed = user ? isManager(user.role) : true
 
   const { data, isLoading, isError, isFetching } = useQuery({

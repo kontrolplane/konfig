@@ -46,6 +46,9 @@ type planReport struct {
 // opposite polarity from `konfig test`, whose 1 means "the dry run failed" -
 // here a difference is the expected outcome, not an error, and the distinction
 // is what makes it usable as a gate.
+//
+// Not a failure of the plan, so the message says what it found rather than
+// "error"; the exit code is what CI reads.
 func cmdPlan(args []string) error {
 
 	fs := flag.NewFlagSet("plan", flag.ExitOnError)
@@ -102,8 +105,6 @@ secret. use konfig test for the bodies.`},
 		return nil
 	}
 	if report.Changed > 0 {
-		// Not a failure of the plan, so the message says what it found rather
-		// than "error"; the exit code is what CI reads.
 		return failedErrorf("%d of %d agent(s) would change", report.Changed, report.Matched)
 	}
 	return nil

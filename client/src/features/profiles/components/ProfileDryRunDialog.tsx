@@ -27,6 +27,8 @@ import {
 // So identical outcomes collapse into one row with a count, and the host whose
 // diff differs becomes its own row - which is the host worth looking at, and the
 // one a list of 43 reports buries.
+//
+// One poll per agent, which is what the endpoint hands back: agentId -> taskId.
 
 export function ProfileDryRunDialog({ profileId, name }: { profileId: string; name: string }) {
   const [open, setOpen] = useState(false)
@@ -39,7 +41,6 @@ export function ProfileDryRunDialog({ profileId, name }: { profileId: string; na
       toast.error(error instanceof Error ? error.message : 'could not start the dry run'),
   })
 
-  // One poll per agent, which is what the endpoint hands back: agentId -> taskId.
   const results = useQueries({
     queries: Object.entries(previews).map(([agentId, taskId]) => ({
       queryKey: ['tasks', 'detail', taskId],

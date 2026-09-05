@@ -58,13 +58,14 @@ func KnownCategory(category string) bool {
 // empty field is a wildcard, matching the way a reactor pattern does: an empty
 // category matches every event, and an empty event matches every event in its
 // category.
+//
+// No category: the event must exist somewhere.
 func KnownEvent(category, event string) bool {
 
 	if event == "" {
 		return category == "" || KnownCategory(category)
 	}
 
-	// No category: the event must exist somewhere.
 	if category == "" {
 		for _, events := range Categories {
 			if contains(events, event) {

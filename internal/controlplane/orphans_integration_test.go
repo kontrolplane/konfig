@@ -71,6 +71,9 @@ func TestTheLedgerRecordsWhatTheConfigurationDropped(t *testing.T) {
 // orphaned_at is a first sighting. Refreshing it on every converge would make a
 // resource that has been undeclared for a month read as noticed on this sweep,
 // and the age is the whole reason an operator acts on one entry before another.
+//
+// A later converge that still does not declare it. The drift sweep does
+// this every five minutes for as long as the entry stands.
 func TestTheLedgerKeepsTheFirstSighting(t *testing.T) {
 
 	cp := ledgerController(t)
@@ -83,8 +86,6 @@ func TestTheLedgerKeepsTheFirstSighting(t *testing.T) {
 		t.Fatal("nothing recorded")
 	}
 
-	// A later converge that still does not declare it. The drift sweep does this
-	// every five minutes for as long as the entry stands.
 	time.Sleep(10 * time.Millisecond)
 	cp.updateOrphanLedger(orphanTestAgent, before, types.DesiredState{})
 
@@ -95,6 +96,9 @@ func TestTheLedgerKeepsTheFirstSighting(t *testing.T) {
 
 // Declaring a resource again is the operator saying they want it after all. The
 // entry has to go, or the list becomes one people learn to ignore.
+//
+// Put back: the previous dispatch was the empty state, this one declares
+// it.
 func TestTheLedgerForgetsARedeclaredResource(t *testing.T) {
 
 	cp := ledgerController(t)
@@ -106,7 +110,6 @@ func TestTheLedgerForgetsARedeclaredResource(t *testing.T) {
 		t.Fatal("the removal was not recorded")
 	}
 
-	// Put back: the previous dispatch was the empty state, this one declares it.
 	cp.updateOrphanLedger(orphanTestAgent, types.DesiredState{}, declared)
 
 	if recorded := ledger(t, cp); len(recorded) != 0 {
@@ -117,13 +120,14 @@ func TestTheLedgerForgetsARedeclaredResource(t *testing.T) {
 // A converge that changed nothing must not touch the ledger at all. This is the
 // case every drift sweep in the fleet takes, so it is the one that decides
 // whether the ledger is affordable in the dispatch path.
+//
+// Seed an entry, then converge with an identical state either side.
 func TestAnUnchangedConvergeLeavesTheLedgerAlone(t *testing.T) {
 
 	cp := ledgerController(t)
 
 	unchanged := types.DesiredState{Files: []types.File{{Name: "motd", Path: "/etc/motd"}}}
 
-	// Seed an entry, then converge with an identical state either side.
 	cp.updateOrphanLedger(orphanTestAgent, types.DesiredState{Files: []types.File{{Name: "gone", Path: "/etc/gone"}}}, unchanged)
 	cp.updateOrphanLedger(orphanTestAgent, unchanged, unchanged)
 

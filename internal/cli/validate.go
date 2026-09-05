@@ -49,6 +49,9 @@ func contains(values []string, want string) bool {
 // dangling schedule/step references), every document (parsed with placeholder
 // variables), include references, and konfig:// sources against files/. No
 // controlplane is needed, so it runs in CI on config-repo pull requests.
+//
+// Advisory, and printed even when the run passes: a warning nobody sees is
+// not a warning.
 func cmdValidate(args []string) error {
 
 	fs := flag.NewFlagSet("validate", flag.ExitOnError)
@@ -75,8 +78,6 @@ can actually emit. exits 1 naming each problem, 0 when the repo is sound.`},
 	for _, problem := range problems {
 		fmt.Fprintln(os.Stderr, "problem:", problem)
 	}
-	// Advisory, and printed even when the run passes: a warning nobody sees is
-	// not a warning.
 	for _, warning := range warnings {
 		fmt.Fprintln(os.Stderr, "warning:", warning)
 	}
@@ -158,6 +159,8 @@ func validateRepo(dir string) (string, []string, error) {
 
 // validateRepoWithWarnings is validateRepo plus the advisory findings, which are
 // reported but never fail the run.
+// An orchestration step names a fleet function too, and a step that cannot
+// dispatch fails the run partway through rather than at author time.
 func validateRepoWithWarnings(dir string) (string, []string, []string, error) {
 
 	manifest, found, err := config.ParseManifest(dir)
@@ -211,6 +214,15 @@ func validateRepoWithWarnings(dir string) (string, []string, []string, error) {
 	// checkDocument parses a document with placeholder variables and verifies
 	// its konfig:// sources exist under files/. Sources whose name interpolates
 	// a variable cannot be checked statically and are skipped.
+	// It also warns on the naming convention: underscores for the names konfig
+	// owns. That is a warning and never an error, because a repo migrated from salt
+	// is full of dashes on day one and failing there would make validate
+	// unadoptable exactly when it is most useful; kinds whose label the host owns
+	// (package, service, user, group, kernel_module, sysctl, mount) are
+	// deliberately not checked, since a dash in those is the OS's spelling rather
+	// than a style choice. Beacon types need no check at all: config.Parse already
+	// rejects one the agent does not watch, so an invalid type is reported as a
+	// parse failure before this sees the state.
 	checkDocument := func(kind, name, document string) {
 		state, err := config.Parse([]byte(document), config.CollectVariables([]byte(document)))
 		if err != nil {
@@ -226,22 +238,12 @@ func validateRepoWithWarnings(dir string) (string, []string, []string, error) {
 				problems = append(problems, fmt.Sprintf("%s %q: file %q references konfig://%s but files/%s is missing", kind, name, file.Name, source, source))
 			}
 		}
-		// The naming convention: underscores for the names konfig owns. A warning,
-		// never an error - a repo migrated from salt is full of dashes on day one,
-		// and failing there would make validate unadoptable exactly when it is
-		// most useful. Kinds whose label the host owns (package, service, user,
-		// group, kernel_module, sysctl, mount) are deliberately not checked: a
-		// dash in those is the OS's spelling, not a style choice.
 		for _, id := range konfigOwnedLabels(state) {
 			if strings.Contains(id, "-") {
 				warnings = append(warnings, fmt.Sprintf("%s %q: %s uses dashes; konfig-owned names conventionally use underscores", kind, name, id))
 			}
 		}
 
-		// Beacon types need no check here: config.Parse already rejects one the
-		// agent does not watch, so an invalid type is reported above as a parse
-		// failure before this sees the state. events.BeaconTypes exists for the
-		// console and the catalogue, not for a second check.
 	}
 
 	// checkReactor refuses a pattern konfig can never publish. Nothing fails at
@@ -249,6 +251,10 @@ func validateRepoWithWarnings(dir string) (string, []string, []string, error) {
 	// every event, and silently never fires, which is why the example config repo
 	// carried two reactors on `beacon.disk_low` (the beacon emits `disk_high`) for
 	// as long as it existed.
+	// Where the event does live is named, since the usual cause is the right event
+	// under the wrong category rather than an invented name. A `run` action names a
+	// fleet function; anything else cannot be dispatched, and the reactor fails
+	// only once it fires.
 	checkReactor := func(reactor types.Reactor) {
 
 		switch {
@@ -259,8 +265,6 @@ func validateRepoWithWarnings(dir string) (string, []string, []string, error) {
 		case !events.KnownEvent(reactor.Category, reactor.Event):
 			problem := fmt.Sprintf("reactor %q matches %s.%s, which konfig never emits",
 				reactor.Name, reactor.Category, reactor.Event)
-			// Name where the event does live, since the usual cause is the right
-			// event under the wrong category rather than an invented name.
 			if elsewhere := events.CategoriesOf(reactor.Event); len(elsewhere) > 0 {
 				problem += fmt.Sprintf(" (%s is emitted by %s)", reactor.Event, strings.Join(elsewhere, ", "))
 			} else if reactor.Category != "" {
@@ -269,8 +273,6 @@ func validateRepoWithWarnings(dir string) (string, []string, []string, error) {
 			problems = append(problems, problem)
 		}
 
-		// A `run` action names a fleet function; anything else cannot be
-		// dispatched, and the reactor fails only once it fires.
 		if reactor.Action == types.ReactorActionRun && !contains(events.Functions, reactor.Function) {
 			problems = append(problems, fmt.Sprintf("reactor %q runs function %q, which is not a fleet function (functions: %s)",
 				reactor.Name, reactor.Function, strings.Join(events.Functions, ", ")))
@@ -293,8 +295,6 @@ func validateRepoWithWarnings(dir string) (string, []string, []string, error) {
 		checkReactor(reactor)
 	}
 
-	// An orchestration step names a fleet function too, and a step that cannot
-	// dispatch fails the run partway through rather than at author time.
 	for _, orchestration := range manifest.Orchestrations {
 		for _, step := range orchestration.Steps {
 			if !contains(events.Functions, step.Function) {

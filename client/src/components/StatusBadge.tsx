@@ -27,9 +27,9 @@ const variant: Record<AgentStatus | TaskStatus, StatusVariant> = {
   failed: 'error',
 }
 
+// The status word is the label, so hue only reinforces it: an operator who
+// cannot separate the amber pill from the green one still reads the fleet.
 export function StatusBadge({ status }: { status: AgentStatus | TaskStatus }) {
-  // The status word is the label, so hue only reinforces it: an operator who
-  // cannot separate the amber pill from the green one still reads the fleet.
   return <Badge variant={variant[status]}>{status}</Badge>
 }
 
@@ -48,12 +48,12 @@ const dot: Record<AgentStatus, string> = {
   unreachable: 'bg-warning ring-warning/20',
 }
 
+// Colour alone does not survive a monochrome display or a colour-blind
+// operator, and dropping the badge drops the word that carried the meaning - so
+// the status is stated for assistive technology and on hover, and the dot
+// itself stays out of the accessibility tree rather than being read as an
+// unlabelled graphic.
 export function StatusDot({ status, className }: { status: AgentStatus; className?: string }) {
-  // Colour alone does not survive a monochrome display or a colour-blind
-  // operator, and dropping the badge drops the word that carried the meaning -
-  // so the status is stated for assistive technology and on hover, and the dot
-  // itself stays out of the accessibility tree rather than being read as an
-  // unlabelled graphic.
   return (
     <span className={cn('inline-flex shrink-0 items-center', className)} title={status}>
       <span aria-hidden className={cn('size-2.5 rounded-full ring-4', dot[status])} />

@@ -18,12 +18,13 @@ import (
 // The response status used to be ignored entirely, so a sink returning 500 was
 // indistinguishable from success: konfig's flagship pattern - beacon fires,
 // reactor answers, webhook tells someone - ended at a POST nobody checked.
+//
+// Fail twice, then succeed: a sink restarting, which is the case a retry is
+// actually for.
 func TestWebhookRetriesAServerError(t *testing.T) {
 
 	var attempts int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Fail twice, then succeed: a sink restarting, which is the case a retry
-		// is actually for.
 		if atomic.AddInt32(&attempts, 1) < 3 {
 			w.WriteHeader(http.StatusInternalServerError)
 			return

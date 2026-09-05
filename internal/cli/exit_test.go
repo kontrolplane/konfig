@@ -12,6 +12,9 @@ import (
 	"testing"
 )
 
+// TestExitCodeFor checks an error nobody classified still fails rather than
+// defaulting to success, and that the code survives wrapping so a caller can
+// add context.
 func TestExitCodeFor(t *testing.T) {
 
 	cases := []struct {
@@ -23,10 +26,7 @@ func TestExitCodeFor(t *testing.T) {
 		{"usage", usageErrorf("usage: konfig test --agent <id>"), exitUsage},
 		{"failure", failedErrorf("2 of 5 agent(s) failed"), exitFailed},
 		{"unauthorized", unauthorized("401 Unauthorized", ""), exitUnreachable},
-		// An error nobody classified must still fail rather than defaulting to
-		// success.
 		{"unclassified", errors.New("something went wrong"), exitFailed},
-		// The code survives wrapping, so a caller can add context.
 		{"wrapped", fmt.Errorf("reading the fleet: %w", usageErrorf("bad flag")), exitUsage},
 	}
 
@@ -159,6 +159,9 @@ func TestUnauthorizedPointsAtLogin(t *testing.T) {
 // Every subcommand's -h was a bare flag dump: no synopsis, no example, and no
 // mention of the rules that decide what a run targets. The rules that only
 // existed in the docs are the ones worth checking are here.
+// What it looks for is the synopsis rather than "Usage of run:", what the
+// command does, something to copy, a real command line, the rule that decides
+// what it targets, and that the flags are still listed.
 func TestRunHelpCarriesTheTargetingRules(t *testing.T) {
 
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
@@ -176,12 +179,12 @@ func TestRunHelpCarriesTheTargetingRules(t *testing.T) {
 	help := buffer.String()
 
 	for _, want := range []string{
-		"konfig run",                 // the synopsis, not "Usage of run:"
-		"run a function on every",    // what it does
-		"examples:",                  // something to copy
-		"konfig run --fact role=web", // a real command line
-		"AND, never OR",              // the rule that decides what it targets
-		"-fact",                      // the flags are still there
+		"konfig run",
+		"run a function on every",
+		"examples:",
+		"konfig run --fact role=web",
+		"AND, never OR",
+		"-fact",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("help is missing %q:\n%s", want, help)

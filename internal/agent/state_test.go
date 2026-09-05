@@ -88,16 +88,19 @@ func TestRunStateTestModeDoesNotWrite(t *testing.T) {
 // A "fast" re-dispatch of a state that already converged clean skips the check
 // pass entirely, so out-of-band drift is NOT corrected there; a normal (never
 // fast) converge, like the periodic drift check, still catches it.
+// The sequence is: a first, non-fast converge creates the directory and caches
+// its hash; something removes it out of band; a fast re-dispatch of the
+// identical state skips the check pass and does not notice; and a normal
+// converge does.
 func TestApplyStateFastPathSkipsUnchangedState(t *testing.T) {
 
-	cleanStateHash.reset() // isolate from any prior test in this package
+	cleanStateHash.reset()
 
 	dir := filepath.Join(t.TempDir(), "managed")
 	desired := types.DesiredState{
 		Files: []types.File{{Name: "d", Path: dir, Ensure: "directory"}},
 	}
 
-	// First converge (not fast) creates the directory and caches its hash.
 	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
 		t.Fatalf("first converge: %v", err)
 	}
@@ -105,10 +108,8 @@ func TestApplyStateFastPathSkipsUnchangedState(t *testing.T) {
 		t.Fatalf("directory was not created: %v", err)
 	}
 
-	// Something removes the directory out of band.
 	os.RemoveAll(dir)
 
-	// A fast re-dispatch of the identical state skips the check pass.
 	report, err := applyState(map[string]interface{}{"state": desired, "fast": true})
 	if err != nil {
 		t.Fatalf("fast converge: %v", err)
@@ -120,7 +121,6 @@ func TestApplyStateFastPathSkipsUnchangedState(t *testing.T) {
 		t.Error("fast path should have skipped, but the directory was recreated")
 	}
 
-	// A normal converge (fast=false, as the drift check runs) catches the drift.
 	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
 		t.Fatalf("drift converge: %v", err)
 	}
@@ -172,17 +172,26 @@ func BenchmarkNoOpConvergeFastPath(b *testing.B) {
 // skipped resource used to be filed into the failed map, so a run with one real
 // failure and one skip led with "2 failed" above a report that said one of each,
 // and the console showed the header.
+// The four resources cover each outcome: one changes, one fails because an
+// invalid mode is rejected before anything is written, one is skipped because
+// it requires the failure, and one is skipped by that skip rather than by the
+// failure itself.
+//
+// A run with a failure still reports. The report used to be returned inside the
+// error with the result left empty, so a converge where one resource of four
+// failed gave the console a failure and no detail; the two are separate returns
+// now, and the error is a short summary while the detail lives in the report.
+// The cause each skip names has to be the real one, and the counts have to add
+// up to the resources in the run, which is what makes the header checkable
+// against the body.
 func TestReportCountsSkippedSeparately(t *testing.T) {
 
 	directory := t.TempDir()
 
 	state := types.DesiredState{
 		Files: []types.File{
-			// Converges: the run has something that changed.
 			{Name: "ok", Path: filepath.Join(directory, "ok.conf"), Content: "x\n", Mode: "0644"},
-			// Fails: an invalid mode is rejected before anything is written.
 			{Name: "bad", Path: filepath.Join(directory, "bad.conf"), Content: "x\n", Mode: "not-a-mode"},
-			// Skipped: it requires the one that failed.
 			{
 				Name:       "blocked",
 				Path:       filepath.Join(directory, "blocked.conf"),
@@ -190,7 +199,6 @@ func TestReportCountsSkippedSeparately(t *testing.T) {
 				Mode:       "0644",
 				Requisites: types.Requisites{Require: []string{"file.bad"}},
 			},
-			// Skipped too, by the skip above rather than by the failure.
 			{
 				Name:       "downstream",
 				Path:       filepath.Join(directory, "downstream.conf"),
@@ -201,10 +209,6 @@ func TestReportCountsSkippedSeparately(t *testing.T) {
 		},
 	}
 
-	// A run with a failure still reports. The report used to be returned *inside*
-	// the error with the result left empty, so a converge where one resource of
-	// four failed gave the console a failure and no detail; the two are separate
-	// returns now, and the error is a summary rather than the whole report.
 	report, err := runState(state, false)
 	if err == nil {
 		t.Fatal("a run containing a failed resource should report an error")
@@ -215,7 +219,6 @@ func TestReportCountsSkippedSeparately(t *testing.T) {
 	if len(report.Results) != 4 {
 		t.Errorf("results = %d, want one per resource in the run", len(report.Results))
 	}
-	// The failure is a short summary; the detail lives in the report.
 	if strings.Contains(err.Error(), "summary:") {
 		t.Errorf("the whole report is still inside the error: %v", err)
 	}
@@ -223,15 +226,12 @@ func TestReportCountsSkippedSeparately(t *testing.T) {
 	if !strings.Contains(report.Text, "summary: 1 changed, 1 failed, 2 skipped, 0 unchanged") {
 		t.Errorf("summary does not match the lines below it:\n%s", report.Text)
 	}
-	// The cause each skip names has to be the real one.
 	if !strings.Contains(report.Text, "file.blocked: skipped (requisite file.bad failed)") {
 		t.Errorf("a skip behind a failure should name the failure:\n%s", report.Text)
 	}
 	if !strings.Contains(report.Text, "file.downstream: skipped (requisite file.blocked was skipped)") {
 		t.Errorf("a skip behind a skip should say so, not call it a failure:\n%s", report.Text)
 	}
-	// And the counts have to add up to the resources in the run, which is what
-	// makes the header checkable against the body.
 	if !strings.Contains(report.Text, "file.ok: ") {
 		t.Errorf("the converged resource is missing from the report:\n%s", report.Text)
 	}
@@ -268,6 +268,11 @@ func TestGroupsAreBuiltBeforeUsers(t *testing.T) {
 // a newline-joined string, so every consumer re-derived structure from prose: the
 // console sniffed for a "summary:" prefix, the CLI grepped the first line, and a
 // per-resource duration or a renderable diff had nowhere to live.
+// It converges twice, the second run being where "unchanged" has to be reported
+// as its own verdict rather than as the absence of one. The counts are the
+// run's shape and add up to it, which is the invariant that lets a summary be
+// checked against the lines under it, and the flat text is derived from the
+// structure rather than the reverse.
 func TestStateReportIsStructured(t *testing.T) {
 
 	dir := t.TempDir()
@@ -281,8 +286,6 @@ func TestStateReportIsStructured(t *testing.T) {
 		{Name: "steady", Path: filepath.Join(dir, "steady"), Content: "same\n"},
 	}}
 
-	// Converge twice: the second run is where "unchanged" has to be reported as
-	// its own verdict rather than as the absence of one.
 	if _, err := runState(state, false); err != nil {
 		t.Fatal(err)
 	}
@@ -299,12 +302,9 @@ func TestStateReportIsStructured(t *testing.T) {
 			t.Errorf("%s: verdict = %q, want unchanged on a second converge", result.Id, result.Verdict)
 		}
 	}
-	// The counts are the run's shape, and they add up to it: that invariant is
-	// what lets a summary be checked against the lines under it.
 	if report.Unchanged != 2 || report.Total() != 2 {
 		t.Errorf("counts do not describe the run: %+v", report)
 	}
-	// And the flat text is derived from the structure rather than the reverse.
 	if !strings.HasPrefix(report.Text, "summary: 0 changed, 0 failed, 0 skipped, 2 unchanged") {
 		t.Errorf("derived text does not match the structure:\n%s", report.Text)
 	}
@@ -313,6 +313,12 @@ func TestStateReportIsStructured(t *testing.T) {
 // A file reports what moved, field by field, not only that something did: a bare
 // "changed" left an operator unable to tell a rewritten config from a mode
 // correction.
+//
+// The diff rides its own field on a real converge, not only on a dry run,
+// and is kept out of the change list: a body can be a rendered secret and a
+// change list is read in more places than a diff is. Every resource is
+// timed, which is what finds the one slow resource in a converge that is
+// slow overall.
 func TestFileReportsWhatChanged(t *testing.T) {
 
 	dir := t.TempDir()
@@ -343,9 +349,6 @@ func TestFileReportsWhatChanged(t *testing.T) {
 	if mode := moved["mode"]; mode.From != "0644" || mode.To != "0600" {
 		t.Errorf("mode change = %+v, want 0644 -> 0600", mode)
 	}
-	// The diff rides its own field on a real converge, not only on a dry run, and
-	// is kept out of the change list: a body can be a rendered secret and a change
-	// list is read in more places than a diff is.
 	if !strings.Contains(result.Diff, "+  level: DEBUG") {
 		t.Errorf("the converge carries no diff: %q", result.Diff)
 	}
@@ -354,8 +357,6 @@ func TestFileReportsWhatChanged(t *testing.T) {
 			t.Errorf("file content leaked into the change list: %+v", change)
 		}
 	}
-	// Every resource is timed, which is what finds the one slow resource in a
-	// converge that is slow overall.
 	if result.DurationMs < 0 {
 		t.Errorf("duration = %d", result.DurationMs)
 	}
@@ -364,6 +365,12 @@ func TestFileReportsWhatChanged(t *testing.T) {
 // on_fail is the mirror of on_changes against the failed set: a resource that
 // runs *because* something failed. Without it a resource behind a failure can
 // only be skipped, so a converge could never roll back or raise an alarm itself.
+// One resource fails because /proc is read-only, a second runs because it did,
+// and a third does not run because its own requisite succeeded. The one that
+// ran is not skipped: a resource waiting on a failure is triggered by it rather
+// than blocked by it, which is the distinction the runner has to make before
+// the skip check would drop it. The failure it answered is still counted as
+// one, because a handler running does not make the run a success.
 func TestOnFailRunsOnlyWhenARequisiteFailed(t *testing.T) {
 
 	dir := t.TempDir()
@@ -372,13 +379,10 @@ func TestOnFailRunsOnlyWhenARequisiteFailed(t *testing.T) {
 
 	state := types.DesiredState{
 		Files: []types.File{
-			// Fails: /proc is read-only.
 			{Name: "bad", Path: "/proc/definitely/not/writable", Content: "x"},
 			{Name: "ok", Path: filepath.Join(dir, "ok"), Content: "fine\n"},
-			// Runs because file.bad failed.
 			{Name: "rollback", Path: rollback, Content: "rolled back\n",
 				Requisites: types.Requisites{OnFail: []string{"file.bad"}}},
-			// Does not run: file.ok succeeded.
 			{Name: "quiet", Path: quiet, Content: "should not exist\n",
 				Requisites: types.Requisites{OnFail: []string{"file.ok"}}},
 		},
@@ -406,17 +410,12 @@ func TestOnFailRunsOnlyWhenARequisiteFailed(t *testing.T) {
 	if verdicts["file.rollback"] != types.VerdictChanged {
 		t.Errorf("the handler's verdict = %q, want changed", verdicts["file.rollback"])
 	}
-	// Not skipped: a resource waiting on a failure is triggered by it, not
-	// blocked by it, which is the distinction the runner has to make before the
-	// skip check would drop it.
 	if verdicts["file.quiet"] != types.VerdictUnchanged {
 		t.Errorf("an untriggered handler = %q, want unchanged", verdicts["file.quiet"])
 	}
 	if reasons["file.quiet"] != "no on_fail trigger" {
 		t.Errorf("an untriggered handler should say why: %q", reasons["file.quiet"])
 	}
-	// And the failure it answered is still counted as one: a handler running does
-	// not make the run a success.
 	if report.Failed != 1 {
 		t.Errorf("failed = %d, want the one real failure", report.Failed)
 	}
@@ -425,6 +424,8 @@ func TestOnFailRunsOnlyWhenARequisiteFailed(t *testing.T) {
 // validate is salt's check_cmd: the files with the highest blast radius are the
 // ones a typo locks you out of, so the candidate is checked before it is moved
 // into place and a failure leaves the working file untouched.
+//
+// The working file survives, which is the entire point.
 func TestValidateRefusesToInstallABadFile(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "sshd_config")
@@ -439,7 +440,6 @@ func TestValidateRefusesToInstallABadFile(t *testing.T) {
 		t.Fatal("a file that fails validation should fail its resource")
 	}
 
-	// The working file survives, which is the entire point.
 	current, readErr := os.ReadFile(path)
 	if readErr != nil {
 		t.Fatal(readErr)
@@ -457,12 +457,14 @@ func TestValidateRefusesToInstallABadFile(t *testing.T) {
 
 // A validate command that passes installs the file, and %s is the candidate
 // rather than the destination: what is checked is exactly what is installed.
+//
+// grep the candidate: passes only if the temp file really holds the
+// content.
 func TestValidateInstallsWhenItPasses(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "config")
 
 	if _, err := runState(types.DesiredState{Files: []types.File{
-		// grep the candidate: passes only if the temp file really holds the content.
 		{Name: "config", Path: path, Content: "expected\n", Validate: "grep -q expected %s"},
 	}}, false); err != nil {
 		t.Fatalf("a file that passes validation should be installed: %v", err)
@@ -481,6 +483,11 @@ func TestValidateInstallsWhenItPasses(t *testing.T) {
 // mundane reasons ("only on the host holding the VIP"), and having them on one
 // kind meant wrapping a perfectly good `file` in a shell command and losing
 // everything the resource knew how to do.
+// The cases cover creates with the marker present, unless with a succeeding
+// command, only_if with a failing one, and only_if that holds. A satisfied
+// guard is unchanged and never skipped: skipped is reserved for a resource
+// blocked by a failed requisite, and conflating the two would make the
+// four-way count lie about why a resource did nothing.
 func TestGuardsApplyToEveryKind(t *testing.T) {
 
 	dir := t.TempDir()
@@ -493,16 +500,12 @@ func TestGuardsApplyToEveryKind(t *testing.T) {
 	wanted := filepath.Join(dir, "wanted")
 
 	report, err := runState(types.DesiredState{Files: []types.File{
-		// creates: the marker exists, so this file is left alone.
 		{Name: "skipped_by_creates", Path: guarded, Content: "x\n",
 			Requisites: types.Requisites{Creates: marker}},
-		// unless: the command succeeds, so this one too.
 		{Name: "skipped_by_unless", Path: filepath.Join(dir, "unless"), Content: "x\n",
 			Requisites: types.Requisites{Unless: "true"}},
-		// only_if: the command fails, so this one is not applied.
 		{Name: "skipped_by_only_if", Path: filepath.Join(dir, "only_if"), Content: "x\n",
 			Requisites: types.Requisites{OnlyIf: "false"}},
-		// only_if that holds: applied.
 		{Name: "wanted", Path: wanted, Content: "x\n",
 			Requisites: types.Requisites{OnlyIf: "true"}},
 	}}, false)
@@ -519,9 +522,6 @@ func TestGuardsApplyToEveryKind(t *testing.T) {
 		t.Errorf("a resource whose only_if held was not applied: %v", err)
 	}
 
-	// A satisfied guard is unchanged, never skipped: skipped is reserved for a
-	// resource blocked by a failed requisite, and conflating the two would make
-	// the four-way count lie about why a resource did nothing.
 	if report.Skipped != 0 {
 		t.Errorf("skipped = %d, want 0: a guard is not a skip", report.Skipped)
 	}
@@ -559,6 +559,9 @@ func convergedState(t *testing.T) (types.DesiredState, map[string]interface{}) {
 	return desired, map[string]interface{}{"state": desired, "fast": true}
 }
 
+// TestTheCleanStateMarkerSurvivesARestart converges clean, which writes the
+// marker, then reads it back through a cold cache over the same directory - the
+// restart an agent actually performs.
 func TestTheCleanStateMarkerSurvivesARestart(t *testing.T) {
 
 	dir := t.TempDir()
@@ -566,14 +569,12 @@ func TestTheCleanStateMarkerSurvivesARestart(t *testing.T) {
 
 	t.Cleanup(func() { cleanStateHash.dir = ""; cleanStateHash.reset() })
 
-	// This process converges clean, which writes the marker.
 	cleanStateHash.reset()
 	cleanStateHash.persistIn(dir)
 	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
 		t.Fatal(err)
 	}
 
-	// A restart: a cold cache reading the same directory.
 	cleanStateHash.reset()
 	cleanStateHash.persistIn(dir)
 
@@ -590,6 +591,9 @@ func TestTheCleanStateMarkerSurvivesARestart(t *testing.T) {
 // state" is a claim about what *that* code checked, and a release that changes
 // what a resource converges would otherwise skip the converge that applies the
 // new meaning and report the host as converged.
+//
+// Rewrite the marker as an older agent would have left it, keeping the
+// hash.
 func TestAMarkerFromAnotherBuildIsDiscarded(t *testing.T) {
 
 	dir := t.TempDir()
@@ -603,7 +607,6 @@ func TestAMarkerFromAnotherBuildIsDiscarded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Rewrite the marker as an older agent would have left it, keeping the hash.
 	blob, err := os.ReadFile(filepath.Join(dir, convergedStateFile))
 	if err != nil {
 		t.Fatal(err)
@@ -691,6 +694,9 @@ func TestTheMarkerIsWrittenPrivately(t *testing.T) {
 // A test with no state directory configured must not write one: converging in a
 // test would otherwise drop a file in the developer's home, the same reason
 // activeBeacons and activeFileSource are nil here.
+//
+// Nothing to assert about a file that was never named; what matters is that
+// the in-memory half still works, so the fast path is not lost in tests.
 func TestWithNoStateDirectoryNothingIsPersisted(t *testing.T) {
 
 	desired, _ := convergedState(t)
@@ -702,8 +708,6 @@ func TestWithNoStateDirectoryNothingIsPersisted(t *testing.T) {
 	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
 		t.Fatal(err)
 	}
-	// Nothing to assert about a file that was never named; what matters is that
-	// the in-memory half still works, so the fast path is not lost in tests.
 	if !cleanStateHash.matches(cleanStateHash.hash) {
 		t.Error("the in-memory clean state was not recorded")
 	}
@@ -713,6 +717,9 @@ func TestWithNoStateDirectoryNothingIsPersisted(t *testing.T) {
 // agent receives can now *be* a fast no-op, and beacons used to be configured
 // after that return - so the agent came back with no watchers at all and stayed
 // that way until the desired state next changed.
+//
+// A restart: cold cache, cold beacon manager, and the first dispatch is a
+// fast no-op.
 func TestAFastNoOpStillConfiguresBeacons(t *testing.T) {
 
 	dir := t.TempDir()
@@ -734,8 +741,6 @@ func TestAFastNoOpStillConfiguresBeacons(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A restart: cold cache, cold beacon manager, and the first dispatch is a
-	// fast no-op.
 	cleanStateHash.reset()
 	cleanStateHash.persistIn(dir)
 	activeBeacons = newBeaconManager(nil, "agent-1", "token")

@@ -50,11 +50,12 @@ export interface PatchTotals {
 const POSTURE_FACTS = ['pending_updates', 'security_updates', 'reboot_required']
 
 /** parseCount reads a fact that should hold a number, or null when it does not. */
+//
+// A fact is operator-writable, so a non-numeric one is possible and must read
+// as "no answer" rather than as NaN propagating into a total.
 export function parseCount(value: string | undefined): number | null {
   if (value === undefined || value.trim() === '') return null
   const parsed = Number(value)
-  // A fact is operator-writable, so a non-numeric one is possible and must read
-  // as "no answer" rather than as NaN propagating into a total.
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
 }
 

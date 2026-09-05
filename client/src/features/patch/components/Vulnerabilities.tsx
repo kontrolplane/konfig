@@ -64,6 +64,8 @@ function Note({ children }: { children: ReactNode }) {
   )
 }
 
+// Which of the empty states applies, worked out once so the table body reads as
+// a single decision rather than five stacked conditions.
 export function Vulnerabilities() {
   const [search, setSearch] = useState('')
   const { data: report, isLoading, isError } = useQuery(vulnerabilitiesQuery())
@@ -79,8 +81,6 @@ export function Vulnerabilities() {
     )
   })
 
-  // Which of the empty states applies, worked out once so the table body reads
-  // as a single decision rather than five stacked conditions.
   const note = (() => {
     if (isError) {
       return 'the request for advisory data failed, so this is not a statement about the fleet’s exposure.'

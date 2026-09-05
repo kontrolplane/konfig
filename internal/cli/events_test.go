@@ -6,9 +6,10 @@ import (
 	"testing"
 )
 
+// TestFormatEvent covers the rendering of one event, including a job return,
+// which carries a status the rendering surfaces.
 func TestFormatEvent(t *testing.T) {
 
-	// A job return carries a status, which the rendering surfaces.
 	line := `{"category":"job","name":"returned","agent_id":"web-1","data":{"status":"completed"},"timestamp":"2026-07-11T18:38:09Z"}`
 
 	var event eventLine

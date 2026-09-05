@@ -26,11 +26,12 @@ import (
 // lowercase form would stop reading exactly the call sites that moved out.
 var emitCall = regexp.MustCompile(`[eE]mitEvent\(\s*"([a-z_]+)",\s*"([a-z_]+)"`)
 
+// TestCatalogueCoversEveryLiteralEmitSite walks every directory that can emit.
+// A new subsystem package carved out of the controlplane has to be added to
+// that list or its events stop being checked - which is the failure this test
+// exists to prevent, so it is worth the line.
 func TestCatalogueCoversEveryLiteralEmitSite(t *testing.T) {
 
-	// Every directory that can emit. A new subsystem package carved out of the
-	// controlplane has to be added here, or its events stop being checked -
-	// which is the failure this test exists to prevent, so it is worth the line.
 	for _, dir := range []string{
 		"../../internal/controlplane",
 		"../../internal/controlplane/gitsync",
@@ -69,6 +70,11 @@ func TestCatalogueCoversEveryLiteralEmitSite(t *testing.T) {
 // The events built by a helper rather than written at the call site: a git sync
 // names its event from its outcome, and a beacon from its transition. They are
 // checked by reading the functions that return them.
+// The pattern is a quoted lower_snake literal returned by the file, over-broad
+// on purpose: a name it misses is a name the catalogue is not checked against,
+// and the cost of a false positive is one line in the allow-list - which holds
+// the strings these files return that are not event names, such as
+// fileSignature's "no such file" signature.
 func TestCatalogueCoversTheDerivedEventNames(t *testing.T) {
 
 	cases := []struct {
@@ -79,14 +85,9 @@ func TestCatalogueCoversTheDerivedEventNames(t *testing.T) {
 		{"../../internal/agent/beacon.go", "beacon"},
 	}
 
-	// A quoted lower_snake literal returned by the file. Over-broad on purpose:
-	// a name this misses is a name the catalogue is not checked against, and the
-	// cost of a false positive is one line in the allow-list below.
 	returned := regexp.MustCompile(`return "([a-z][a-z_]+)"`)
 
-	// Strings these files return that are not event names.
 	notEvents := map[string]bool{
-		// fileSignature's "no such file" signature, not an event.
 		"absent": true,
 	}
 
@@ -108,6 +109,13 @@ func TestCatalogueCoversTheDerivedEventNames(t *testing.T) {
 	}
 }
 
+// TestKnownEventWildcards covers the empty-field forms a reactor may declare.
+//
+// An empty event matches its whole category; an empty category with a named
+// event is legal and matches that event wherever it comes from; and both empty
+// matches everything, which is a reactor on the whole bus. It also pins the
+// example config repo's long-standing typo: the beacon emits disk_high, so a
+// reactor on disk_low never fired.
 func TestKnownEventWildcards(t *testing.T) {
 
 	cases := []struct {
@@ -116,20 +124,14 @@ func TestKnownEventWildcards(t *testing.T) {
 	}{
 		{"beacon", "service_down", true},
 		{"beacon", "disk_high", true},
-		// The example config repo's long-standing typo: the beacon emits
-		// disk_high, so a reactor on disk_low never fired.
 		{"beacon", "disk_low", false},
 		{"agent", "registered", true},
 		{"agent", "service_down", false},
 		{"typo", "registered", false},
-		// A reactor with an empty event matches its whole category.
 		{"beacon", "", true},
 		{"typo", "", false},
-		// An empty category with a named event is legal: it matches that event
-		// wherever it comes from.
 		{"", "service_down", true},
 		{"", "not_an_event", false},
-		// Both empty: matches everything, which is a reactor on the whole bus.
 		{"", "", true},
 	}
 

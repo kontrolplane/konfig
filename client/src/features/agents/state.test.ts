@@ -8,6 +8,8 @@ import type { DesiredState } from '@/lib/api/types'
 const state = (fields: Partial<DesiredState>) => ({ ...fields }) as DesiredState
 
 describe('buildStateSections', () => {
+  // "cmd", not "command": the prefix is the agent's, and a section that
+  // invented its own would pair one kind's rows with another's outcomes.
   it('keys every row by the id the agent reports provenance and outcomes under', () => {
     const sections = buildStateSections(
       state({
@@ -17,8 +19,6 @@ describe('buildStateSections', () => {
     )
 
     const ids = sections.flatMap((s) => s.rows.map((r) => r.id))
-    // "cmd", not "command": the prefix is the agent's, and a section that
-    // invented its own would pair one kind's rows with another's outcomes.
     expect(ids).toEqual(['file.motd', 'cmd.deploy'])
   })
 
@@ -47,9 +47,9 @@ describe('buildStateSections', () => {
     })
   })
 
+  // A state task's payload marshals an empty slice as null, and a payload pane
+  // that threw on one would show nothing at all for the whole dispatch.
   it('survives a kind that arrived as null', () => {
-    // A state task's payload marshals an empty slice as null, and a payload pane
-    // that threw on one would show nothing at all for the whole dispatch.
     const sections = buildStateSections(JSON.parse('{"files": null, "packages": null}'))
     expect(countStateResources(sections)).toBe(0)
   })
@@ -69,10 +69,13 @@ describe('buildStateSections', () => {
 })
 
 describe('beacons', () => {
+  // A beacon's meaningful field differs per type: a file has a path, a service
+  // a name, a disk a mount point and a threshold. Printing all of them would
+  // put three empty columns next to every row.
+  //
+  // The agent's default poll, shown rather than left blank: the interval is
+  // what decides how fast a reactor can answer.
   it('reads a beacon by what it watches, not by every field it could carry', () => {
-    // A beacon's meaningful field differs per type: a file has a path, a service
-    // a name, a disk a mount point and a threshold. Printing all of them would
-    // put three empty columns next to every row.
     const sections = buildStateSections(
       state({
         beacons: [
@@ -88,8 +91,6 @@ describe('beacons', () => {
     const [service, disk] = beacons!.rows
     expect(service.detail).toBe('traefik')
     expect(service.badges).toContain('service')
-    // The agent's default poll, shown rather than left blank: the interval is
-    // what decides how fast a reactor can answer.
     expect(service.badges).toContain('every 10s')
 
     expect(disk.detail).toBe('/')

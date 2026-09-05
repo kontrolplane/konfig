@@ -37,9 +37,6 @@ describe('matchesSelector', () => {
   })
 
   it('treats an absent fact as not-equal, the way the controlplane does', () => {
-    // The asymmetry that matters: `equals` needs the fact present, `not_equals`
-    // is satisfied by its absence. Getting this backwards silently widens a
-    // selector to hosts that never reported the fact.
     const equals = selector({ fact: 'role', operator: 'equals', value: 'web' })
     const notEquals = selector({ fact: 'role', operator: 'not_equals', value: 'web' })
 
@@ -49,25 +46,23 @@ describe('matchesSelector', () => {
     expect(matchesSelector(notEquals, { role: 'web' })).toBe(false)
   })
 
+  // `*` stops at a separator, which is what makes this path.Match rather than a
+  // regexp `.*`; `?` is exactly one character and `[...]` a class; a pattern is
+  // anchored, so a substring does not match; an unterminated class is a bad
+  // pattern rather than a match; and a regexp metacharacter is a literal here.
   it('matches globs the way path.Match does, not as a regexp', () => {
     const glob = (value: string) => selector({ fact: 'hostname', operator: 'matches', value })
 
     expect(matchesSelector(glob('web-*'), { hostname: 'web-01' })).toBe(true)
     expect(matchesSelector(glob('web-*'), { hostname: 'db-01' })).toBe(false)
-    // `*` stops at a separator, which is what makes this path.Match and not a
-    // regexp `.*`.
     expect(matchesSelector(glob('a/*'), { hostname: 'a/b' })).toBe(true)
     expect(matchesSelector(glob('a/*'), { hostname: 'a/b/c' })).toBe(false)
-    // `?` is exactly one character, `[...]` is a class.
     expect(matchesSelector(glob('web-0?'), { hostname: 'web-01' })).toBe(true)
     expect(matchesSelector(glob('web-0?'), { hostname: 'web-012' })).toBe(false)
     expect(matchesSelector(glob('web-[0-9]'), { hostname: 'web-7' })).toBe(true)
     expect(matchesSelector(glob('web-[0-9]'), { hostname: 'web-x' })).toBe(false)
-    // A pattern is anchored: a substring does not match.
     expect(matchesSelector(glob('web'), { hostname: 'web-01' })).toBe(false)
-    // An unterminated class is a bad pattern, not a match.
     expect(matchesSelector(glob('web-[0-9'), { hostname: 'web-7' })).toBe(false)
-    // A regexp metacharacter is a literal here.
     expect(matchesSelector(glob('web.01'), { hostname: 'webX01' })).toBe(false)
     expect(matchesSelector(glob('web.01'), { hostname: 'web.01' })).toBe(true)
   })
@@ -84,8 +79,6 @@ describe('matchesSelector', () => {
   })
 
   it('refuses an operator it does not know rather than matching', () => {
-    // A controlplane speaking a newer selector language must not have the console
-    // report a wider fleet than will actually converge.
     const unknown = { fact: 'role', operator: 'startswith', value: 'web' } as unknown as Requirement
     expect(matchesSelector(selector(unknown), { role: 'web' })).toBe(false)
   })
@@ -115,8 +108,6 @@ describe('agentsMatching', () => {
     )
     expect(matched.map((a) => a.name)).toEqual(['web-01'])
 
-    // An empty selector reaches everything, including the agent that has reported
-    // nothing yet.
     expect(agentsMatching(selector(), fleet)).toHaveLength(3)
   })
 })

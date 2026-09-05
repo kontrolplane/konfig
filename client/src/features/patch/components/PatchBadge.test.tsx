@@ -14,6 +14,8 @@ function flag(facts: Record<string, string>): string {
   return renderToStaticMarkup(<PatchFlag agent={agent} />)
 }
 
+// The one that matters: silence here means "nothing to flag", and a host that
+// has reported nothing must not be dressed as one that reported clean.
 describe('the fleet-list patch flag', () => {
   it('flags a host with security updates', () => {
     expect(flag({ pending_updates: '9', security_updates: '2' })).toContain('security updates')
@@ -23,9 +25,9 @@ describe('the fleet-list patch flag', () => {
     expect(flag({ pending_updates: '0', reboot_required: 'true' })).toContain('reboot pending')
   })
 
+  // Real, but not worth interrupting a fleet scan for: the patch page is where
+  // that is worked through.
   it('says nothing about a host with only ordinary updates', () => {
-    // Real, but not worth interrupting a fleet scan for: the patch page is where
-    // that is worked through.
     expect(flag({ pending_updates: '4', reboot_required: 'false' })).toBe('')
   })
 
@@ -33,8 +35,6 @@ describe('the fleet-list patch flag', () => {
     expect(flag({ pending_updates: '0', security_updates: '0', reboot_required: 'false' })).toBe('')
   })
 
-  // The one that matters: silence here means "nothing to flag", and a host that
-  // has reported nothing must not be dressed as one that reported clean.
   it('says nothing about a host that has reported nothing', () => {
     expect(flag({ role: 'web' })).toBe('')
   })

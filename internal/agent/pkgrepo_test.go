@@ -13,6 +13,8 @@ func boolPtr(v bool) *bool { return &v }
 // host, a Fedora host and an Alpine host each read as their own. Rendering is
 // pure, so it is tested directly rather than through a package manager.
 
+// TestDebianSourcesRendersADeb822Stanza checks the rendered stanza. Trusted is
+// the opt-out, so it must not appear on a verified repository.
 func TestDebianSourcesRendersADeb822Stanza(t *testing.T) {
 
 	repo := types.PkgRepo{
@@ -37,7 +39,6 @@ func TestDebianSourcesRendersADeb822Stanza(t *testing.T) {
 			t.Errorf("rendered stanza is missing %q:\n%s", want, got)
 		}
 	}
-	// Trusted is the opt-out, so it must not appear on a verified repository.
 	if strings.Contains(got, "Trusted:") {
 		t.Errorf("a verified repository declared Trusted:\n%s", got)
 	}
@@ -47,6 +48,9 @@ func TestDebianSourcesRendersADeb822Stanza(t *testing.T) {
 // repository - the shape a small vendor publishes - would have failed
 // `apt-get update` on every host that took it. "/" is how apt spells the whole
 // tree sitting at the url.
+//
+// No key, so nothing to sign against: Signed-By must be omitted rather than
+// pointing at a path that was never written.
 func TestAFlatRepositoryStillDeclaresASuite(t *testing.T) {
 
 	got := debianSources(types.PkgRepo{Name: "vendor", URI: "https://example.test/repo"}, "")
@@ -54,8 +58,6 @@ func TestAFlatRepositoryStillDeclaresASuite(t *testing.T) {
 	if !strings.Contains(got, "Suites: /") {
 		t.Errorf("a repository with no suites rendered without one:\n%s", got)
 	}
-	// No key, so nothing to sign against: Signed-By must be omitted rather than
-	// pointing at a path that was never written.
 	if strings.Contains(got, "Signed-By:") {
 		t.Errorf("a keyless repository rendered Signed-By:\n%s", got)
 	}
@@ -127,6 +129,9 @@ func TestPolicyDefaultsAreOn(t *testing.T) {
 
 // Every supported manager has a layout, and an unsupported one fails naming
 // itself rather than writing a file nothing reads.
+//
+// One of the two must be set: a manager either owns a file per repository
+// or a line in a shared one.
 func TestEveryPackageManagerHasARepositoryLayout(t *testing.T) {
 
 	repo := types.PkgRepo{Name: "vendor"}
@@ -140,8 +145,6 @@ func TestEveryPackageManagerHasARepositoryLayout(t *testing.T) {
 		if layout.definitionPath == "" {
 			t.Errorf("%s has a layout with no definition path", manager.binary)
 		}
-		// One of the two must be set: a manager either owns a file per repository
-		// or a line in a shared one.
 		if (layout.content == nil) == (layout.line == nil) {
 			t.Errorf("%s must render either a file or a line, not both or neither", manager.binary)
 		}

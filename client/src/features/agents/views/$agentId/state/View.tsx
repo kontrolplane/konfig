@@ -289,6 +289,25 @@ function SyncedAt({ state }: { state: DesiredState }) {
   )
 }
 
+// View shows the desired state one agent converges to.
+//
+// A failed fetch must not read as "nothing applied": an operator checking
+// whether a profile reached this agent would draw the opposite conclusion, and a
+// poll that fails while a state is already on screen keeps showing it. The empty
+// state is shown both when the agent has no state at all and when every resource
+// kind came back empty, because to an operator those are the same answer.
+// Orphans are rendered before those emptiness checks rather than after: a host
+// whose entire desired state was removed renders as "no desired state yet", and
+// that is exactly the host whose leftovers an operator needs to see.
+//
+// The document is read into sections of resources and then decorated with the
+// provenance and converge outcome the agent reports per resource id. The reading
+// itself is shared with the payload view, so a dispatched state and the state
+// this page shows can never describe the same resource differently. The layers
+// it is composed from - each matching profile, the modules it includes, and
+// whether a manual apply contributed - are derived from that per-resource
+// provenance for the "inherited from" overview, and the converge summary's
+// per-outcome counts are ordered most urgent first.
 export function View() {
   const { data: state, isLoading, isError } = useAgentState()
 
@@ -316,9 +335,6 @@ export function View() {
     )
   }
 
-  // A failed fetch must not read as "nothing applied": an operator checking
-  // whether a profile reached this agent would draw the opposite conclusion. A
-  // poll that fails while a state is already on screen keeps showing it.
   if (isError && !state) {
     return (
       <div>
@@ -330,8 +346,6 @@ export function View() {
     )
   }
 
-  // Shown both when the agent has no state at all and when every resource kind
-  // came back empty: to an operator those are the same answer.
   const empty = (
     <div>
       {header}
@@ -343,9 +357,6 @@ export function View() {
 
   if (!state) return empty
 
-  // Before the emptiness checks, not after: a host whose entire desired state
-  // was removed renders as "no desired state yet", and that is exactly the host
-  // whose leftovers an operator needs to see.
   const orphans = state.orphans ?? []
   const nothingDeclared = (
     <div>
@@ -359,10 +370,6 @@ export function View() {
     </div>
   )
 
-  // The document as sections of resources, then decorated with the provenance and
-  // converge outcome the agent reports per resource id. The reading itself is
-  // shared with the payload view, so a dispatched state and the state this page
-  // shows can never describe the same resource differently.
   const sections: Section[] = buildStateSections(state).map((s) => ({
     ...s,
     rows: s.rows.map((row) => ({
@@ -375,9 +382,6 @@ export function View() {
   if (sections.every((s) => s.rows.length === 0))
     return orphans.length > 0 ? nothingDeclared : empty
 
-  // The layers this state is composed from, for the "inherited from" overview:
-  // each matching profile, the modules it includes, and whether a manual apply
-  // contributed. Derived from the per-resource provenance.
   const profiles: Record<string, Set<string>> = {}
   let hasManual = false
   for (const source of Object.values(state.sources ?? {})) {
@@ -393,7 +397,6 @@ export function View() {
   }
   const profileEntries = Object.entries(profiles)
 
-  // Per-outcome counts for the converge summary, most urgent first.
   const outcomeValues = Object.values(state.outcomes ?? {})
   const summary = (['failed', 'skipped', 'applied', 'unchanged'] as ResourceOutcome[])
     .map((outcome) => ({ outcome, count: outcomeValues.filter((v) => v === outcome).length }))

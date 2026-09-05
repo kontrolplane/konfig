@@ -82,11 +82,12 @@ func TestOrphanedIsEmptyWithNoBaseline(t *testing.T) {
 // a loop over the registry precisely so a new kind cannot be forgotten, and this
 // is the test that fails if somebody replaces it with a switch: a state holding
 // one resource of every kind must orphan every one of them, by name.
+//
+// One zero-valued resource in every registered slice, through reflection
+// for the same reason the registry test does it: a per-kind fixture is a
+// list that falls behind, and this cannot.
 func TestOrphanedCoversEveryRegisteredKind(t *testing.T) {
 
-	// One zero-valued resource in every registered slice, through reflection for
-	// the same reason the registry test does it: a per-kind fixture is a list that
-	// falls behind, and this cannot.
 	all := types.DesiredState{}
 	value := reflect.ValueOf(&all).Elem()
 	for i := 0; i < value.NumField(); i++ {

@@ -75,11 +75,12 @@ func (a *Agent) register() {
 	a.messageBus.PublishToControlplane(message)
 }
 
+// heartbeat reports this agent to the controlplane on a fixed interval, after a
+// one-time random phase offset in [0, interval) so agents that booted together
+// - a fleet deploy, or all of them reconnecting after a controlplane restart -
+// do not all land on the same tick.
 func (a *Agent) heartbeat() {
 
-	// A one-time random phase offset in [0, interval) so agents that booted
-	// together (a fleet deploy, or all reconnecting after a controlplane restart)
-	// do not all land on the same tick.
 	time.Sleep(time.Duration(rand.Int63n(int64(heartbeatInterval))))
 
 	for {
@@ -113,12 +114,19 @@ func (a *Agent) handleMessage(message *types.Message) {
 	}
 }
 
+// executeTask runs one dispatched task and reports the outcome.
+//
+// The ack is sent before the work starts, so the controlplane can tell a task
+// that began and may legitimately run long from one that was never picked up.
+// The report and the failure then travel together: a converge where nine
+// resources changed and one failed used to send only the error, so the whole
+// report ended up in the task's error field with result empty, leaving the
+// console a failure with no detail and the detail with no home. Both are sent
+// now, with the structured report alongside them.
 func (a *Agent) executeTask(message *types.Message) {
 
 	slog.Info("executing task", slog.String("task_id", message.TaskId))
 
-	// Ack before running so the controlplane can tell a task that started (and
-	// may legitimately run long) from one that was never picked up.
 	a.messageBus.PublishToControlplane(&types.Message{
 		Type:      types.MessageTypeTaskAck,
 		AgentId:   a.id,
@@ -135,11 +143,6 @@ func (a *Agent) executeTask(message *types.Message) {
 		Timestamp: time.Now(),
 	}
 
-	// The report and the failure travel together. A converge where nine
-	// resources changed and one failed used to send only the error, so the whole
-	// report ended up in the task's error field with `result` empty: the console
-	// had a failure with no detail, and the detail with no home. Both are sent
-	// now, and the structured report alongside them.
 	payload := map[string]interface{}{}
 	if result != "" {
 		payload["result"] = result
@@ -194,6 +197,12 @@ func (a *Agent) runTask(message *types.Message) (string, any, error) {
 // implementation that can disagree with it. None of these ever needed the
 // receiver - a shell command and a package install are host operations, not
 // connection operations.
+//
+// Its own type rather than a `shell` running `reboot`, because the
+// connection dies mid-command and a failed task cannot be told apart from a
+// reboot that worked. See reboot.go. A structured query answers a question
+// rather than taking an action, so its data rides the same structured field
+// a converge report does.
 func executeTaskType(taskType string, payload map[string]interface{}) (string, any, error) {
 
 	switch taskType {
@@ -219,17 +228,12 @@ func executeTaskType(taskType string, payload map[string]interface{}) (string, a
 		text, err := applyService(payload)
 		return text, nil, err
 	case "reboot":
-		// Its own type rather than a `shell` running `reboot`, because the
-		// connection dies mid-command and a failed task cannot be told apart from a
-		// reboot that worked. See reboot.go.
 		text, err := applyReboot(payload)
 		return text, nil, err
 	case "state":
 		report, err := applyState(payload)
 		return report.Text, &report, err
 	case "query":
-		// A structured query answers a question rather than taking an action, so
-		// its data rides the same structured field a converge report does.
 		text, result, err := runQuery(payload)
 		if err != nil {
 			return "", nil, err
@@ -265,13 +269,29 @@ func newLogger(level string) *slog.Logger {
 // It returns rather than calling os.Exit so that `defer messageBus.Close()`
 // below actually runs: os.Exit skips deferred calls, so the old shape dropped
 // the NATS connection on the floor on every error path.
+// The one-shot subcommands - converge a pushed state, run one ad-hoc task (both
+// the agentless applier), or print facts - exit without ever connecting to
+// NATS. Otherwise the agent id defaults to the hostname, so an agent keeps its
+// identity, and its desired state, across restarts.
+//
+// Identity is a keypair generated on first boot and exchanged once for a
+// credential of its own; everything after that presents the credential rather
+// than the organisation's enrolment token, which stops being usable as this
+// agent's credential the moment enrolment succeeds. Enrolment failing is not
+// fatal: the agent carries on with the configured token, exactly as it behaved
+// before identity existed. The clean-state marker lives beside the identity
+// key, so an agent that restarts - or a host that reboots, or a fleet that just
+// upgraded its agent through a converge - comes back on the converge fast path
+// instead of full-passing; it is keyed on this binary's build, so an upgraded
+// agent deliberately converges in full once (see stateHashCache). The file
+// source lets `source = "konfig://..."` resources fetch content by hash from
+// the controlplane over NATS request/reply, cached locally, and the beacon
+// manager watches what the desired state configures and emits beacon events
+// back.
 func Run(args []string) int {
 
 	slog.SetDefault(newLogger(os.Getenv("LOG_LEVEL")))
 
-	// One-shot subcommands: converge a pushed state, run one ad-hoc task (both
-	// the agentless applier), or print facts, then exit without ever connecting to
-	// NATS.
 	if len(args) > 0 {
 		switch args[0] {
 		case "apply":
@@ -287,8 +307,6 @@ func Run(args []string) int {
 
 	hostname, _ := os.Hostname()
 
-	// The agent ID defaults to the hostname so an agent keeps its identity:
-	// and its desired state: across restarts.
 	agentId := os.Getenv("AGENT_ID")
 	if agentId == "" {
 		agentId = hostname
@@ -313,29 +331,14 @@ func Run(args []string) int {
 	}
 	defer messageBus.Close()
 
-	// This agent's own identity: a keypair generated on first boot, exchanged
-	// once for a credential of its own. Everything below presents that credential
-	// rather than the organisation's enrolment token, which stops being usable as
-	// this agent's credential the moment enrolment succeeds. Enrolment failing is
-	// not fatal: the agent carries on with the configured token, exactly as it
-	// behaved before identity existed.
 	self := loadIdentity()
 	self.enrol(messageBus, agentId, agentName, agentToken)
 	token := self.token(agentToken)
 
-	// The clean-state marker lives beside the identity key, so an agent that
-	// restarts - or a host that reboots, or a fleet that just upgraded its agent
-	// through a converge - comes back on the converge fast path instead of
-	// full-passing. It is keyed on this binary's build, so an upgraded agent
-	// deliberately converges in full once: see stateHashCache.
 	cleanStateHash.persistIn(self.dir)
 
-	// The file source lets `source = "konfig://..."` resources fetch content by
-	// hash from the controlplane over NATS request/reply, cached locally.
 	activeFileSource = newFileSource(messageBus, token)
 
-	// The beacon manager watches what the desired state configures and emits
-	// beacon events to the controlplane.
 	activeBeacons = newBeaconManager(messageBus, agentId, token)
 	go activeBeacons.start()
 

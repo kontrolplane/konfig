@@ -38,6 +38,8 @@ func TestParseFacts(t *testing.T) {
 	}
 }
 
+// TestParseOSRelease covers the os-release spellings that differ in practice:
+// Alpine has no VERSION_ID quotes and a bare ID.
 func TestParseOSRelease(t *testing.T) {
 
 	content := `NAME="Debian GNU/Linux"
@@ -54,7 +56,6 @@ PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
 		t.Errorf("version = %q, want 12", version)
 	}
 
-	// Alpine has no VERSION_ID quotes and a bare ID.
 	id, version = parseOSRelease("ID=alpine\nVERSION_ID=3.20.0\n")
 	if id != "alpine" || version != "3.20.0" {
 		t.Errorf("alpine parse = (%q, %q), want (alpine, 3.20.0)", id, version)
@@ -65,13 +66,16 @@ PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
 	}
 }
 
+// TestHumanizeKiB covers the sizes a real host reports: values that stay in
+// KiB, whole MiB, exactly 1 GiB, a small container, and the "16 GB" host that
+// actually reports about 15.6 GiB.
 func TestHumanizeKiB(t *testing.T) {
 	cases := map[int64]string{
-		512:      "512 KiB",  // stays in KiB
-		2048:     "2 MiB",    // whole MiB
-		16333764: "15.6 GiB", // a "16 GB" host reports ~15.6 GiB
-		1048576:  "1 GiB",    // exactly 1 GiB
-		131072:   "128 MiB",  // small container
+		512:      "512 KiB",
+		2048:     "2 MiB",
+		16333764: "15.6 GiB",
+		1048576:  "1 GiB",
+		131072:   "128 MiB",
 	}
 	for kib, want := range cases {
 		if got := humanizeKiB(kib); got != want {
@@ -80,9 +84,10 @@ func TestHumanizeKiB(t *testing.T) {
 	}
 }
 
+// TestHeartbeatDelay checks every delay falls in [interval, interval+jitter).
+// Across many draws it must also show spread rather than a constant, so the
+// fleet actually desyncs.
 func TestHeartbeatDelay(t *testing.T) {
-	// Every delay must fall in [interval, interval+jitter); across many draws we
-	// should also see spread (not a constant), so the fleet actually desyncs.
 	seen := map[time.Duration]bool{}
 	for i := 0; i < 200; i++ {
 		d := heartbeatDelay()
@@ -192,6 +197,9 @@ func TestFactsTTLFallsBackOnGarbage(t *testing.T) {
 
 // facts.d is salt's custom-grains equivalent, and the two things it must get
 // right are that an executable is run and a non-executable is not.
+//
+// Not executable: a data file that happens to sit in the directory must not
+// be run, and must not be read as facts either.
 func TestFactsDirectoryRunsExecutablesOnly(t *testing.T) {
 
 	directory := t.TempDir()
@@ -202,8 +210,6 @@ func TestFactsDirectoryRunsExecutablesOnly(t *testing.T) {
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\necho rack=b12\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Not executable: a data file that happens to sit in the directory must not be
-	// run, and must not be read as facts either.
 	plain := filepath.Join(directory, "20-notes")
 	if err := os.WriteFile(plain, []byte("tier=ignored\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -263,10 +269,12 @@ func TestAllAddressesIsSortedAndExcludesLoopback(t *testing.T) {
 
 // A host that is not obviously in a cloud must make no network request at all,
 // which is what keeps the metadata probe free on bare metal and on a laptop.
+//
+// The detection reads DMI only. On a development machine there is none, so
+// it must answer "not a cloud" rather than reaching for the link-local
+// address.
 func TestCloudDetectionIsLocalOnly(t *testing.T) {
 
-	// The detection reads DMI only. On a development machine there is none, so it
-	// must answer "not a cloud" rather than reaching for the link-local address.
 	if provider := detectCloudProvider(); provider != "" {
 		t.Logf("this host identifies as %q, so the no-request path is not exercised here", provider)
 	}

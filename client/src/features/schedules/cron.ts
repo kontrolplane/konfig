@@ -28,6 +28,8 @@ type Field = {
   step: number | null
 }
 
+// Only a lone `*/n` is a rate; `*/n,3` is a set, and phrasing it as one would
+// drop the second half of the field.
 function parseField(raw: string, min: number, max: number): Field | null {
   const values = new Set<number>()
   let step: number | null = null
@@ -48,8 +50,6 @@ function parseField(raw: string, min: number, max: number): Field | null {
     if (range === '*') {
       lo = min
       hi = max
-      // Only a lone `*/n` is a rate; `*/n,3` is a set, and phrasing it as one
-      // would drop the second half of the field.
       if (slash >= 0 && raw === part && every > 1) step = every
     } else if (range.includes('-')) {
       const dash = range.indexOf('-')
@@ -91,12 +91,12 @@ function list(parts: string[]): string {
 // phrasings ("at 03:00") take it before, so both compose into one sentence.
 type Time = { text: string; kind: 'rate' | 'clock' }
 
+// Past this point the minute must be a single moment: "at 03:00 and 03:30" is a
+// list of times the expression writes more clearly itself.
 function describeTime(minute: Field, hour: Field): Time | null {
   if (minute.star && hour.star) return { text: 'every minute', kind: 'rate' }
   if (minute.step && hour.star) return { text: `every ${minute.step} minutes`, kind: 'rate' }
 
-  // Past this point the minute must be a single moment: "at 03:00 and 03:30" is
-  // a list of times the expression writes more clearly itself.
   if (minute.values.length !== 1) return null
   const at = minute.values[0]
 
@@ -113,6 +113,11 @@ function describeTime(minute: Field, hour: Field): Time | null {
 // The day clause, or an empty string for "every day". Null means "not worth
 // phrasing" (a month restriction, a long list of dates) and drops the whole
 // description rather than describing half of it.
+//
+// Both restricted is vixie-cron's or-rule (either day matching fires it), which
+// no short phrase carries honestly.
+//
+// 7 and 0 are both sunday to the controlplane's parser.
 function describeDays(dom: Field, month: Field, dow: Field): string | null {
   if (!month.star) return null
 
@@ -123,11 +128,8 @@ function describeDays(dom: Field, month: Field, dow: Field): string | null {
     return `on the ${list(dom.values.map(ordinal))} of the month`
   }
 
-  // Both restricted is vixie-cron's or-rule (either day matching fires it),
-  // which no short phrase carries honestly.
   if (!dom.star) return null
 
-  // 7 and 0 are both sunday to the controlplane's parser.
   const days = [...new Set(dow.values.map((d) => (d === 7 ? 0 : d)))].sort((a, b) => a - b)
   const key = days.join(',')
   if (key === '1,2,3,4,5') return 'on weekdays'

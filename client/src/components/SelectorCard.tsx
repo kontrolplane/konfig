@@ -6,9 +6,10 @@ import { DetailCard, DetailEmpty, DetailRow } from '@/components/Detail'
 // schedule targets all say which agents they apply to. An empty selector is
 // spelled out rather than left blank, because "matches everything" is the
 // riskiest case to misread.
+//
+// A selector with no requirements arrives as an absent list rather than an
+// empty one, so treat both the same way: server-side, neither narrows anything.
 export function SelectorCard({ selector, subject }: { selector: Selector; subject: string }) {
-  // A selector with no requirements arrives as an absent list rather than an
-  // empty one, so treat both the same way: server-side, neither narrows anything.
   const reqs = selector.requirements ?? []
 
   if (reqs.length === 0) {

@@ -62,6 +62,9 @@ func TestIdentityRecoversFromACorruptKey(t *testing.T) {
 // The credential replaces the configured token once it exists, and the agent
 // falls back to the token until then - which is what keeps a fleet converging
 // against a controlplane that cannot enrol it.
+//
+// And it survives a restart, so an agent enrols once rather than on every
+// boot.
 func TestIdentityPrefersItsCredential(t *testing.T) {
 
 	dir := t.TempDir()
@@ -77,8 +80,6 @@ func TestIdentityPrefersItsCredential(t *testing.T) {
 		t.Errorf("token after enrolment = %q, want the issued credential", got)
 	}
 
-	// And it survives a restart, so an agent enrols once rather than on every
-	// boot.
 	restarted := loadIdentity()
 	if got := restarted.token("org-token"); got != "issued-credential" {
 		t.Errorf("token after a restart = %q, want the issued credential", got)

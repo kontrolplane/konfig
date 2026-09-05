@@ -50,6 +50,10 @@ func TestMisplacedFlag(t *testing.T) {
 // flag's default meant every `konfig <cmd> -h` printed the caller's session JWT
 // into the terminal, CI logs, and any pasted bug report. The defaults must stay
 // empty; precedence belongs in resolve().
+//
+// The endpoint is not a credential, but it is resolved the same way, so
+// keeping it out of the default proves the mechanism rather than a one-off
+// exclusion.
 func TestBindCommonKeepsCredentialsOutOfHelp(t *testing.T) {
 
 	t.Setenv("KONFIG_TOKEN", "a-real-looking-session-jwt")
@@ -64,8 +68,6 @@ func TestBindCommonKeepsCredentialsOutOfHelp(t *testing.T) {
 	if strings.Contains(help.String(), "a-real-looking-session-jwt") {
 		t.Errorf("help output leaked the token:\n%s", help.String())
 	}
-	// The endpoint is not a credential, but it is resolved the same way, so keeping
-	// it out of the default proves the mechanism rather than a one-off exclusion.
 	if strings.Contains(help.String(), "controlplane.internal") {
 		t.Errorf("help output leaked the resolved endpoint:\n%s", help.String())
 	}
@@ -107,13 +109,17 @@ func TestOptsResolvePrecedence(t *testing.T) {
 
 // With no environment and no config file the endpoint falls back to the bare
 // binary's port, which is what `konfig agents` against a fresh checkout hits.
+//
+// os.UserConfigDir reads XDG_CONFIG_HOME on unix but
+// $HOME/Library/Application Support on darwin, so both have to be
+// redirected or this reads the developer's real config file - which holds a
+// live session token. Length, never the value: a failing assertion must not
+// print a credential into CI output, which is the same mistake this file's
+// other test exists to prevent.
 func TestOptsResolveFallsBackToLocalhost(t *testing.T) {
 
 	t.Setenv("KONFIG_ENDPOINT", "")
 	t.Setenv("KONFIG_TOKEN", "")
-	// os.UserConfigDir reads XDG_CONFIG_HOME on unix but $HOME/Library/Application
-	// Support on darwin, so both have to be redirected or this reads the developer's
-	// real config file - which holds a live session token.
 	empty := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", empty)
 	t.Setenv("HOME", empty)
@@ -123,8 +129,6 @@ func TestOptsResolveFallsBackToLocalhost(t *testing.T) {
 	if o.endpoint != "http://localhost:8080" {
 		t.Errorf("endpoint = %q, want the localhost fallback", o.endpoint)
 	}
-	// Length, never the value: a failing assertion must not print a credential into
-	// CI output, which is the same mistake this file's other test exists to prevent.
 	if o.token != "" {
 		t.Errorf("token is set (%d bytes), want empty with no source configured", len(o.token))
 	}
@@ -133,6 +137,9 @@ func TestOptsResolveFallsBackToLocalhost(t *testing.T) {
 // The selector language has five operators and --fact could reach two, so
 // "everything except prod" - a routine compound match - was declarable in
 // konfig.hcl and impossible from the CLI.
+// A glob still switches to matches, as it always did; spacing inside an `in`
+// list is the author's business rather than the parser's; and an empty value is
+// a legitimate equals, meaning the fact is set to nothing.
 func TestParseFactOperators(t *testing.T) {
 
 	cases := []struct {
@@ -143,14 +150,11 @@ func TestParseFactOperators(t *testing.T) {
 		values   []string
 	}{
 		{fact: "role=web", operator: types.OperatorEquals, key: "role", value: "web"},
-		// A glob still switches to matches, as it always did.
 		{fact: "host=web-*", operator: types.OperatorMatches, key: "host", value: "web-*"},
 		{fact: "env!=prod", operator: types.OperatorNotEquals, key: "env", value: "prod"},
 		{fact: "env in prod,staging", operator: types.OperatorIn, key: "env", values: []string{"prod", "staging"}},
-		// Spacing inside the list is the author's business, not the parser's.
 		{fact: "env in  prod , staging ", operator: types.OperatorIn, key: "env", values: []string{"prod", "staging"}},
 		{fact: "datacenter", operator: types.OperatorExists, key: "datacenter"},
-		// An empty value is a legitimate equals: "the fact is set to nothing".
 		{fact: "role=", operator: types.OperatorEquals, key: "role", value: ""},
 	}
 
@@ -182,12 +186,12 @@ func TestParseFactReadsNotEqualsBeforeEquals(t *testing.T) {
 	}
 }
 
+// TestParseFactRejectsNonsense checks a mistyped operator does not read as a
+// bare existence test, which would silently match every agent carrying that
+// fact. `role = web` is deliberately not in the list: spaces around a real
+// operator are a spelling rather than a mistake, and it parses as equals.
 func TestParseFactRejectsNonsense(t *testing.T) {
 
-	// A mistyped operator must not read as a bare existence test, which would
-	// silently match every agent carrying that fact. `role = web` is not in this
-	// list: spaces around a real operator are a spelling, not a mistake, and it
-	// parses as equals.
 	for _, fact := range []string{"=web", "", "env in ", "  ", "role web"} {
 		if got, err := parseFact(fact); err == nil {
 			t.Errorf("parseFact(%q) = %+v, want an error", fact, got)

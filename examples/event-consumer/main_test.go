@@ -13,9 +13,12 @@ import (
 // The example is documentation, so the thing worth pinning is that it still
 // decodes what the controlplane actually publishes. A reader who forks this and
 // finds it silently discarding every message has been given worse than nothing.
+//
+// Exactly the shape emitEvent marshals. And the handler survives the whole
+// path, including the ack on a message with no reply subject (which is what
+// a live, non-JetStream delivery is).
 func TestHandleDecodesAPublishedEvent(t *testing.T) {
 
-	// Exactly the shape emitEvent marshals.
 	published, err := json.Marshal(types.Event{
 		Id:        "e1",
 		OrgId:     "none",
@@ -37,8 +40,6 @@ func TestHandleDecodesAPublishedEvent(t *testing.T) {
 		t.Errorf("decoded event lost fields: %+v", decoded)
 	}
 
-	// And the handler survives the whole path, including the ack on a message
-	// with no reply subject (which is what a live, non-JetStream delivery is).
 	handle(&nats.Msg{Subject: "events.none.state.result", Data: published})
 }
 

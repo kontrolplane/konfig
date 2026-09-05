@@ -12,6 +12,8 @@ import (
 // /version is what makes a rollout checkable and skew diagnosable, so it answers
 // without a session (like /health) and always names a build, even from a `go
 // build` with no linker stamps.
+//
+// Unstamped is the case that has to keep working: never empty, never a lie.
 func TestVersionEndpoint(t *testing.T) {
 
 	cp := NewControlplane(nil, nil)
@@ -28,7 +30,6 @@ func TestVersionEndpoint(t *testing.T) {
 		t.Fatalf("decoding: %v (body %s)", err, recorder.Body.String())
 	}
 
-	// Unstamped is the case that has to keep working: never empty, never a lie.
 	for field, value := range map[string]string{
 		"version":  info.Version,
 		"commit":   info.Commit,

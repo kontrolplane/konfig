@@ -1224,12 +1224,12 @@ konfig plan --ref main --exit-zero             # report without gating the merge
   },
 ]
 
+// Scroll-spy: highlight the section nearest the top of the viewport in the
+// table of contents. The bottom rootMargin biases selection toward whatever the
+// reader has scrolled to, rather than whatever is merely on screen.
 export function View() {
   const [activeId, setActiveId] = useState(sections[0].id)
 
-  // Scroll-spy: highlight the section nearest the top of the viewport in the
-  // table of contents. The bottom rootMargin biases selection toward whatever
-  // the reader has scrolled to, rather than whatever is merely on screen.
   useEffect(() => {
     const observer = new IntersectionObserver(
       (entries) => {

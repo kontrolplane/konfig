@@ -38,6 +38,12 @@ function host(facts: Record<string, string>): Agent {
 // Both pages live under the pathless `app` layout route in the real tree, and
 // the overview reads its param from that id, so the test tree mirrors the shape
 // rather than the auth gate that route also carries.
+//
+// The one bit either page wants from the advisory report: does this deployment
+// have the patch feature at all.
+//
+// A thrown render is swallowed by the router's boundary and becomes an empty
+// string, which would make every "not.toContain" below pass against nothing.
 async function render(path: '/agents' | `/agents/${string}`, agent: Agent, patchEnabled: boolean) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(agentKeys.all, [agent])
@@ -45,8 +51,6 @@ async function render(path: '/agents' | `/agents/${string}`, agent: Agent, patch
   client.setQueryData([...agentKeys.all, 'converge-summary'], {})
   client.setQueryData([...agentKeys.all, 'latest-state'], [])
   client.setQueryData(profileKeys.agentProfiles(agent.id), [])
-  // The one bit either page wants from the advisory report: does this
-  // deployment have the patch feature at all.
   client.setQueryData(patchKeys.vulnerabilities(undefined), {
     enabled: patchEnabled,
     inventoried_hosts: 0,
@@ -82,8 +86,6 @@ async function render(path: '/agents' | `/agents/${string}`, agent: Agent, patch
       </TooltipProvider>
     </QueryClientProvider>,
   )
-  // A thrown render is swallowed by the router's boundary and becomes an empty
-  // string, which would make every "not.toContain" below pass against nothing.
   expect(markup.length).toBeGreaterThan(500)
   return markup.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 }
@@ -103,13 +105,13 @@ describe('the agent overview patch cell', () => {
     expect(body).toContain('3 security')
   })
 
+  // The rest of the overview is unaffected (the name is the layout's, not this
+  // view's, so the identity card stands in for it here).
   it('is hidden when the feature is off, however loudly the facts read', async () => {
     const body = await render(`/agents/${AGENT_ID}`, host(NEEDS_PATCHING), false)
 
     expect(body).not.toContain('security updates')
     expect(body).not.toContain('3 security')
-    // The rest of the overview is unaffected (the name is the layout's, not
-    // this view's, so the identity card stands in for it here).
     expect(body).toContain('agent id')
     expect(body).toContain('linux/amd64')
   })

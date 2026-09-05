@@ -24,6 +24,10 @@ func serve(t *testing.T, body string) (*httptest.Server, *string) {
 	return server, &asked
 }
 
+// TestTasksReadsOneAgentsHistory checks the listing. A converge report is many
+// lines, so a list shows the first and leaves the rest to `konfig jobs` and the
+// console, and a failed task leads with its error rather than an empty result
+// column.
 func TestTasksReadsOneAgentsHistory(t *testing.T) {
 
 	server, asked := serve(t, `{"items":[
@@ -44,12 +48,9 @@ func TestTasksReadsOneAgentsHistory(t *testing.T) {
 	if *asked != "/agents/web-01/tasks" {
 		t.Errorf("asked for %q, want /agents/web-01/tasks", *asked)
 	}
-	// A converge report is many lines; a list shows the first and leaves the rest
-	// to `konfig jobs` and the console.
 	if !strings.Contains(output, "summary: 1 changed") || strings.Contains(output, "file.motd") {
 		t.Errorf("expected the first line of the report only:\n%s", output)
 	}
-	// A failed task leads with its error rather than an empty result column.
 	if !strings.Contains(output, "exit status 1") {
 		t.Errorf("expected the failure to be shown:\n%s", output)
 	}
@@ -64,6 +65,8 @@ func TestTasksNeedsAnAgent(t *testing.T) {
 	}
 }
 
+// TestAgentTokenPrintsTheBareToken checks the token prints bare, so it pipes
+// straight into an AGENT_TOKEN= without editing.
 func TestAgentTokenPrintsTheBareToken(t *testing.T) {
 
 	server, asked := serve(t, `{"agent_token":"tok_abc123"}`)
@@ -77,12 +80,14 @@ func TestAgentTokenPrintsTheBareToken(t *testing.T) {
 	if *asked != "/organisation/agent-token" {
 		t.Errorf("asked for %q", *asked)
 	}
-	// Bare, so it pipes straight into an AGENT_TOKEN= without editing.
 	if strings.TrimSpace(output) != "tok_abc123" {
 		t.Errorf("output = %q, want the bare token", output)
 	}
 }
 
+// TestModulesDistinguishRequiredParameters checks an empty default reads as
+// optional-and-empty rather than required: the distinction the pointer in
+// ModuleParameter exists for.
 func TestModulesDistinguishRequiredParameters(t *testing.T) {
 
 	server, _ := serve(t, `[{"id":"3f2504e0-4f89-11d3-9a0c-0305e82c3301","name":"firewall","document":"","parameters":[
@@ -101,8 +106,6 @@ func TestModulesDistinguishRequiredParameters(t *testing.T) {
 	if !strings.Contains(output, "tcp_ports (required)") {
 		t.Errorf("a parameter with no default should read as required:\n%s", output)
 	}
-	// An empty default is optional-and-empty, not required: the distinction the
-	// pointer in ModuleParameter exists for.
 	if strings.Contains(output, "udp_ports (required)") {
 		t.Errorf("a parameter defaulting to empty is optional:\n%s", output)
 	}
@@ -111,6 +114,10 @@ func TestModulesDistinguishRequiredParameters(t *testing.T) {
 	}
 }
 
+// TestSelectorText renders selectors. The case worth naming is that an empty
+// selector matches the whole fleet, the same footgun the run parser guards
+// against, and that exists carries no value, so its row must not trail
+// whitespace.
 func TestSelectorText(t *testing.T) {
 
 	cases := []struct {
@@ -119,8 +126,6 @@ func TestSelectorText(t *testing.T) {
 		want     string
 	}{
 		{
-			// The case worth naming: an empty selector matches the whole fleet,
-			// which is the same footgun the run parser guards against.
 			name:     "empty",
 			selector: types.Selector{},
 			want:     "every agent",
@@ -140,7 +145,6 @@ func TestSelectorText(t *testing.T) {
 			want: "env in prod|staging",
 		},
 		{
-			// exists carries no value, so the row must not trail whitespace.
 			name: "exists",
 			selector: types.Selector{Requirements: []types.Requirement{
 				{Fact: "datacenter", Operator: types.OperatorExists},
@@ -159,6 +163,10 @@ func TestSelectorText(t *testing.T) {
 // --targets answers "who would this hit" before the command runs rather than
 // after. It matches with pkg/targeting, the same function the controlplane runs,
 // so a preview cannot disagree with the dispatch it precedes.
+//
+// Nothing was dispatched: a preview that POSTs is not a preview. Online
+// count is the second number an operator needs: matched is not the same as
+// "would receive this now".
 func TestTargetsPreviewsWithoutDispatching(t *testing.T) {
 
 	var methods []string
@@ -180,7 +188,6 @@ func TestTargetsPreviewsWithoutDispatching(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Nothing was dispatched: a preview that POSTs is not a preview.
 	for _, call := range methods {
 		if strings.HasPrefix(call, "POST") {
 			t.Errorf("--targets dispatched: %v", methods)
@@ -192,8 +199,6 @@ func TestTargetsPreviewsWithoutDispatching(t *testing.T) {
 	if strings.Contains(output, "db-01") {
 		t.Errorf("db-01 does not match role=web:\n%s", output)
 	}
-	// Online count is the second number an operator needs: matched is not the
-	// same as "would receive this now".
 	if !strings.Contains(output, "2 agent(s) matched, 1 online") {
 		t.Errorf("expected the matched/online summary:\n%s", output)
 	}
@@ -201,6 +206,9 @@ func TestTargetsPreviewsWithoutDispatching(t *testing.T) {
 
 // --agent narrows the selector rather than replacing it, so naming hosts and a
 // role targets the intersection and never a wider set than either alone.
+//
+// db-01 was named but is not role=web; web-02 is role=web but was not
+// named.
 func TestTargetsIntersectAgentAndFact(t *testing.T) {
 
 	server, _ := serve(t, `[
@@ -219,7 +227,6 @@ func TestTargetsIntersectAgentAndFact(t *testing.T) {
 	if !strings.Contains(output, "web-01") {
 		t.Errorf("web-01 satisfies both and should match:\n%s", output)
 	}
-	// db-01 was named but is not role=web; web-02 is role=web but was not named.
 	if strings.Contains(output, "db-01") || strings.Contains(output, "web-02") {
 		t.Errorf("--agent and --fact should intersect:\n%s", output)
 	}

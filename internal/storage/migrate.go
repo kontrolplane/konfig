@@ -29,6 +29,22 @@ func Migrate(db *sql.DB) error {
 // migrate applies unapplied migrations in order. When upTo is non-empty it stops
 // after applying that version, so the upgrade test can bring a database to n-1
 // before applying n on top of it.
+//
+// One migration run at a time across the whole deployment. Migrate runs on
+// every startup, so a rolling restart (or a second controlplane, which is
+// the point of the lock) can otherwise race two processes into applying the
+// same version, where one dies on the primary key and takes the boot with
+// it. A session-level advisory lock, held for the run and released
+// explicitly: the loser waits rather than failing, and finds the work
+// already applied. The number is arbitrary but fixed; it identifies this
+// lock, not a row. Everything below runs on this one connection rather than
+// on the pool. A session-level lock belongs to the session that took it, so
+// releasing it means executing on the same connection - and reading or
+// migrating through the pool while this one is checked out needs a *second*
+// connection, which a pool capped at one (the upgrade test pins it so SET
+// search_path holds) can never hand out: the run then waits on itself
+// forever. A database without advisory locks (the memory-mode tests do not
+// reach here) should not stop a single controlplane from migrating.
 func migrate(db *sql.DB, upTo string) error {
 
 	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -39,21 +55,6 @@ func migrate(db *sql.DB, upTo string) error {
 		return fmt.Errorf("creating schema_migrations: %w", err)
 	}
 
-	// One migration run at a time across the whole deployment. Migrate runs on
-	// every startup, so a rolling restart (or a second controlplane, which is the
-	// point of the lock) can otherwise race two processes into applying the same
-	// version, where one dies on the primary key and takes the boot with it.
-	//
-	// A session-level advisory lock, held for the run and released explicitly: the
-	// loser waits rather than failing, and finds the work already applied. The
-	// number is arbitrary but fixed; it identifies this lock, not a row.
-	//
-	// Everything below runs on this one connection rather than on the pool. A
-	// session-level lock belongs to the session that took it, so releasing it
-	// means executing on the same connection - and reading or migrating through
-	// the pool while this one is checked out needs a *second* connection, which a
-	// pool capped at one (the upgrade test pins it so SET search_path holds) can
-	// never hand out: the run then waits on itself forever.
 	connection, err := db.Conn(context.Background())
 	if err != nil {
 		return fmt.Errorf("taking a connection for the migration lock: %w", err)
@@ -61,8 +62,6 @@ func migrate(db *sql.DB, upTo string) error {
 	defer connection.Close()
 
 	if _, err := connection.ExecContext(context.Background(), `SELECT pg_advisory_lock($1);`, migrationLockId); err != nil {
-		// A database without advisory locks (the memory-mode tests do not reach
-		// here) should not stop a single controlplane from migrating.
 		slog.Warn("advisory lock unavailable, migrating without it", slog.Any("error", err))
 	} else {
 		defer func() {

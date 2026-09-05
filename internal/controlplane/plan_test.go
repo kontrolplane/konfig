@@ -19,6 +19,9 @@ import (
 // a slice whose order varies between renders, a field that serialises
 // differently each time - would show phantom changes on every agent and make
 // the gate useless.
+//
+// Dispatch exactly what the manifest renders, which is what a converge of
+// this ref would have sent.
 func TestPlanningTheLiveRefIsEmpty(t *testing.T) {
 
 	agent := &types.Agent{Id: "web-01", Facts: map[string]string{"role": "web", "hostname": "web-01"}}
@@ -26,8 +29,6 @@ func TestPlanningTheLiveRefIsEmpty(t *testing.T) {
 
 	cp := &Controlplane{dispatched: newDispatchTracker()}
 
-	// Dispatch exactly what the manifest renders, which is what a converge of
-	// this ref would have sent.
 	live := render.Merge(render.ProfileStates(agent, manifest.Profiles, cp.planVars(agent, manifest.Values), moduleLookup(manifest)))
 	cp.dispatched.states[agent.Id] = live
 
@@ -47,6 +48,12 @@ func TestPlanningTheLiveRefIsEmpty(t *testing.T) {
 // A change in the ref is reported as the kind of change it is, not merely as
 // "different": a reviewer decides differently about a removed service than a
 // changed file body.
+//
+// The baseline: the same state, minus the package (so the ref adds it),
+// with a different file body (so the ref changes it), plus a service the
+// ref no longer declares (so the ref removes it). And a resource that did
+// not move is not reported at all, which is what keeps a plan of a large
+// fleet readable.
 func TestPlanReportsAddedChangedAndRemoved(t *testing.T) {
 
 	agent := &types.Agent{Id: "web-01", Facts: map[string]string{"role": "web", "hostname": "web-01"}}
@@ -54,9 +61,6 @@ func TestPlanReportsAddedChangedAndRemoved(t *testing.T) {
 
 	cp := &Controlplane{dispatched: newDispatchTracker()}
 
-	// The baseline: the same state, minus the package (so the ref adds it), with
-	// a different file body (so the ref changes it), plus a service the ref no
-	// longer declares (so the ref removes it).
 	baseline := render.Merge(render.ProfileStates(agent, manifest.Profiles, cp.planVars(agent, manifest.Values), moduleLookup(manifest)))
 	baseline.Packages = nil
 	if len(baseline.Files) == 0 {
@@ -82,8 +86,6 @@ func TestPlanReportsAddedChangedAndRemoved(t *testing.T) {
 		}
 	}
 
-	// And a resource that did not move is not reported at all, which is what
-	// keeps a plan of a large fleet readable.
 	if _, reported := actions["service.nginx"]; reported {
 		t.Errorf("an unchanged resource was reported as a change: %v", actions)
 	}
@@ -118,6 +120,9 @@ func TestNeverConvergedAgentReportsNoBaselineRatherThanEverything(t *testing.T) 
 //
 // So both sides render the same way, and the report stays safe by carrying only
 // the resource id (asserted below), not by refusing to resolve.
+//
+// An env:// reference resolves on the dispatch path, so the agent holds the
+// plaintext. A plan of the same ref must reach the same bytes.
 func TestASecretDoesNotProduceAPhantomChange(t *testing.T) {
 
 	agent := &types.Agent{Id: "web-01", Facts: map[string]string{"role": "web"}}
@@ -130,8 +135,6 @@ func TestASecretDoesNotProduceAPhantomChange(t *testing.T) {
 		}},
 	}
 
-	// An env:// reference resolves on the dispatch path, so the agent holds the
-	// plaintext. A plan of the same ref must reach the same bytes.
 	t.Setenv("SECRETS_ENV_ALLOW", "PLAN_TEST_SECRET")
 	t.Setenv("PLAN_TEST_SECRET", "hunter2")
 
@@ -150,6 +153,9 @@ func TestASecretDoesNotProduceAPhantomChange(t *testing.T) {
 
 // And the report itself carries no content, which is what makes a plan safe to
 // paste into a pull request even though it renders secrets to compare them.
+//
+// A baseline holding the *old* secret, so the plan genuinely reports a
+// change to a line containing one.
 func TestThePlanReportCarriesNoContent(t *testing.T) {
 
 	agent := &types.Agent{Id: "web-01", Facts: map[string]string{"role": "web"}}
@@ -164,8 +170,6 @@ func TestThePlanReportCarriesNoContent(t *testing.T) {
 	t.Setenv("SECRETS_ENV_ALLOW", "PLAN_TEST_SECRET")
 	t.Setenv("PLAN_TEST_SECRET", "hunter2")
 
-	// A baseline holding the *old* secret, so the plan genuinely reports a change
-	// to a line containing one.
 	cp := &Controlplane{dispatched: newDispatchTracker()}
 	cp.dispatched.states[agent.Id] = types.DesiredState{
 		Files: []types.File{{Name: "app_config", Path: "/etc/app.conf", Content: "password=correcthorse"}},
@@ -250,6 +254,10 @@ func TestDiffComparesEveryField(t *testing.T) {
 // erroring because a gate would pass on it. Reflection over DesiredState means
 // the new field fails this the day it is added rather than the day someone
 // notices a plan was wrong.
+//
+// A non-slice field is state metadata rather than a resource list. One
+// resource of this kind, named distinctly so it can be found in the output
+// whatever id scheme its kind uses.
 func TestEveryResourceKindIsPlanned(t *testing.T) {
 
 	state := reflect.ValueOf(&types.DesiredState{}).Elem()
@@ -257,12 +265,9 @@ func TestEveryResourceKindIsPlanned(t *testing.T) {
 	for i := 0; i < state.NumField(); i++ {
 		field := state.Type().Field(i)
 		if field.Type.Kind() != reflect.Slice {
-			// A non-slice field is state metadata rather than a resource list.
 			continue
 		}
 
-		// One resource of this kind, named distinctly so it can be found in the
-		// output whatever id scheme its kind uses.
 		one := reflect.New(field.Type.Elem()).Elem()
 		name := one.FieldByName("Name")
 		if !name.IsValid() || name.Kind() != reflect.String {

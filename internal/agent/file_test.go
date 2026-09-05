@@ -10,6 +10,10 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
+// TestApplyFile covers the ordinary file converge. A real converge reports the
+// diff, not only a dry run: "what changed on this host" is the question a
+// converge report exists to answer, and it used to be answerable only in
+// advance.
 func TestApplyFile(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "nested", "motd")
@@ -56,9 +60,6 @@ func TestApplyFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("third apply failed: %v", err)
 	}
-	// A real converge reports the diff now, not only a dry run: "what changed on
-	// this host" is the question a converge report exists to answer, and it used
-	// to be answerable only in advance.
 	if !strings.HasPrefix(result, "changed") {
 		t.Errorf("apply after drift = %q, want it to lead with changed", result)
 	}
@@ -224,6 +225,9 @@ func TestTighteningModeNeverWidensContent(t *testing.T) {
 
 // A mode that drifted on a file whose content is already correct still converges:
 // this is the same syscall order, from the other direction.
+//
+// And a second converge is a no-op, so the rename path cannot report a
+// change forever.
 func TestModeOnlyChangeConverges(t *testing.T) {
 
 	directory := t.TempDir()
@@ -247,8 +251,6 @@ func TestModeOnlyChangeConverges(t *testing.T) {
 		t.Errorf("mode = %o, want 640", info.Mode().Perm())
 	}
 
-	// And a second converge is a no-op, so the rename path cannot report a change
-	// forever.
 	changed, _, err = applyFileResource(types.File{Name: "app", Path: path, Content: "same\n", Mode: "0640"}, false, noChanges)
 	if err != nil {
 		t.Fatalf("second converge: %v", err)
@@ -262,6 +264,9 @@ func TestModeOnlyChangeConverges(t *testing.T) {
 // A write that cannot complete must leave the destination as it was, which is the
 // other half of atomicity: an unwritable directory fails before the rename, so the
 // original file is still the original file.
+//
+// Readable and traversable, but not writable: the temp file cannot be
+// created.
 func TestFailedWriteLeavesTheOriginal(t *testing.T) {
 
 	if os.Geteuid() == 0 {
@@ -273,7 +278,6 @@ func TestFailedWriteLeavesTheOriginal(t *testing.T) {
 	if err := os.WriteFile(path, []byte("original\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Readable and traversable, but not writable: the temp file cannot be created.
 	if err := os.Chmod(directory, 0o500); err != nil {
 		t.Fatal(err)
 	}
@@ -296,6 +300,10 @@ func TestFailedWriteLeavesTheOriginal(t *testing.T) {
 // TestRecurseDoesNotFollowSymlinks is the privilege-escalation regression. The
 // walk used os.Chmod and os.Chown, which follow a link, so anyone able to create
 // one inside a recursed tree could have konfig chmod any file on the host as root.
+// The tree holds a symlink to a file outside it, which must be left alone, and
+// a real file inside it, to prove the walk still does its job. The hazard is
+// real on this platform rather than theoretical: os.Chmod, which the walk used
+// to call on every entry, changes the target's mode.
 func TestRecurseDoesNotFollowSymlinks(t *testing.T) {
 
 	root := t.TempDir()
@@ -304,7 +312,6 @@ func TestRecurseDoesNotFollowSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The file the attacker points at, outside the tree konfig was told about.
 	outside := filepath.Join(root, "shadow")
 	if err := os.WriteFile(outside, []byte("root:!:x\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -312,7 +319,6 @@ func TestRecurseDoesNotFollowSymlinks(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(tree, "innocent")); err != nil {
 		t.Fatal(err)
 	}
-	// A real file in the tree, to prove the walk still does its job.
 	inside := filepath.Join(tree, "real.conf")
 	if err := os.WriteFile(inside, []byte("x\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -336,8 +342,6 @@ func TestRecurseDoesNotFollowSymlinks(t *testing.T) {
 		t.Errorf("the symlink's target is now %o, want 600: the walk followed the link", target.Mode().Perm())
 	}
 
-	// And the hazard is real on this platform rather than theoretical: os.Chmod,
-	// which the walk used to call on every entry, changes the target's mode.
 	if err := os.Chmod(filepath.Join(tree, "innocent"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -360,6 +364,9 @@ func TestRecurseDoesNotFollowSymlinks(t *testing.T) {
 
 // ownershipToApply decides what a new inode inherits. Without it, a file written
 // through a temp file would silently change owner to whoever the agent runs as.
+//
+// Nothing declared, file exists: carry the ids it already has. Nothing
+// declared and no file yet: nothing to carry, so chown is skipped.
 func TestOwnershipToApply(t *testing.T) {
 
 	directory := t.TempDir()
@@ -368,7 +375,6 @@ func TestOwnershipToApply(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Nothing declared, file exists: carry the ids it already has.
 	uid, gid, err := ownershipToApply(path, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -377,7 +383,6 @@ func TestOwnershipToApply(t *testing.T) {
 		t.Errorf("ownershipToApply = (%d, %d), want the file's current (%d, %d)", uid, gid, os.Getuid(), os.Getgid())
 	}
 
-	// Nothing declared and no file yet: nothing to carry, so chown is skipped.
 	uid, gid, err = ownershipToApply(filepath.Join(directory, "absent.conf"), "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -415,6 +420,9 @@ func noChanges(string, string, string) {}
 
 // tree builds a directory whose entries all already hold mode, so the resource
 // has nothing to do unless the test dirties something.
+//
+// WriteFile and MkdirAll are both masked by the umask, so the modes are set
+// explicitly rather than requested.
 func tree(t *testing.T, mode os.FileMode) string {
 
 	t.Helper()
@@ -428,8 +436,6 @@ func tree(t *testing.T, mode os.FileMode) string {
 			t.Fatal(err)
 		}
 	}
-	// WriteFile and MkdirAll are both masked by the umask, so the modes are set
-	// explicitly rather than requested.
 	for _, name := range []string{".", "sub", "one.conf", "sub/two.conf"} {
 		if err := os.Chmod(filepath.Join(root, name), mode); err != nil {
 			t.Fatal(err)
@@ -457,6 +463,11 @@ func TestACleanRecursedTreeIsUnchanged(t *testing.T) {
 	}
 }
 
+// TestADirtyEntryIsReportedAndNamed checks a drifted entry inside a recursed
+// tree is named relative to the tree, so the change list is readable and says
+// which entry moved rather than only that one did. It also has to be actually
+// corrected rather than only reported, which the second converge finding
+// nothing proves.
 func TestADirtyEntryIsReportedAndNamed(t *testing.T) {
 
 	root := tree(t, 0o750)
@@ -478,12 +489,9 @@ func TestADirtyEntryIsReportedAndNamed(t *testing.T) {
 	if message != "corrected 1 entry under the tree" {
 		t.Errorf("message = %q", message)
 	}
-	// Named relative to the tree, so the change list is readable and says which
-	// entry moved rather than only that one did.
 	if _, named := changes[filepath.Join("sub", "two.conf")]; !named {
 		t.Errorf("the drifted entry was not named in the changes: %v", changes)
 	}
-	// And it was actually corrected, not only reported.
 	info, err := os.Stat(dirty)
 	if err != nil {
 		t.Fatal(err)
@@ -492,7 +500,6 @@ func TestADirtyEntryIsReportedAndNamed(t *testing.T) {
 		t.Errorf("entry mode = %04o, want 0750", info.Mode().Perm())
 	}
 
-	// The second converge finds nothing, which is the whole point.
 	changed, _, err = applyFileResource(recursedDirectory(root), false, noChanges)
 	if err != nil {
 		t.Fatal(err)

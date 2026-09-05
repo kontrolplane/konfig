@@ -30,6 +30,10 @@ func DeleteDispatchedState(db *sql.DB, agentId string) error {
 
 // LoadDispatchedStates returns every agent's last dispatched state, to seed the
 // in-memory partial-converge baseline on startup.
+//
+// Rows written before the JSON tags were renamed still carry the old keys,
+// and this baseline is what the partial diff compares a fresh state
+// against.
 func LoadDispatchedStates(db *sql.DB) (map[string]types.DesiredState, error) {
 	rows, err := db.Query(`SELECT agent_id, state FROM dispatched_state`)
 	if err != nil {
@@ -45,8 +49,6 @@ func LoadDispatchedStates(db *sql.DB) (map[string]types.DesiredState, error) {
 			return nil, err
 		}
 		var state types.DesiredState
-		// Rows written before the JSON tags were renamed still carry the old keys,
-		// and this baseline is what the partial diff compares a fresh state against.
 		if err := types.UnmarshalStoredState(resources, &state); err != nil {
 			return nil, err
 		}

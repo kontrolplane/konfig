@@ -19,7 +19,7 @@ func TestHandleTaskAck(t *testing.T) {
 
 	cp.handleTaskAck(&types.Message{Type: types.MessageTypeTaskAck, TaskId: "dispatched"})
 	cp.handleTaskAck(&types.Message{Type: types.MessageTypeTaskAck, TaskId: "done"})
-	cp.handleTaskAck(&types.Message{Type: types.MessageTypeTaskAck, TaskId: "unknown"}) // must not panic
+	cp.handleTaskAck(&types.Message{Type: types.MessageTypeTaskAck, TaskId: "unknown"})
 
 	dispatched, _ := store.GetTask("dispatched")
 	if dispatched.Status != types.TaskStatusRunning {

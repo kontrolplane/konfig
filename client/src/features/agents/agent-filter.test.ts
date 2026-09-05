@@ -33,6 +33,8 @@ describe('matches', () => {
   })
 })
 
+// A hand-edited or stale link must not leave the page in a state the Select
+// cannot render, so anything that is not a status falls back to all.
 describe('the url carries the filter', () => {
   it('round-trips', () => {
     const filter = { query: 'web', status: 'online' as const }
@@ -44,8 +46,6 @@ describe('the url carries the filter', () => {
     expect(toSearchParams({ query: '', status: 'all' })).toEqual({})
   })
 
-  // A hand-edited or stale link must not leave the page in a state the Select
-  // cannot render, so anything that is not a status falls back to all.
   it('falls back to all statuses on an unreadable one', () => {
     expect(fromSearchParams({ status: 'nonsense' }).status).toBe('all')
     expect(fromSearchParams({}).status).toBe('all')

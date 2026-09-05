@@ -25,19 +25,21 @@ function host(id: string, facts: Record<string, string>): Agent {
   return { id, name: id, status: 'online', last_seen: '2026-08-26T08:00:00Z', facts } as Agent
 }
 
+// render mounts the dashboard for a fleet. The advisory report is read for one
+// bit only, whether this deployment has the patch feature at all, and everything
+// else the dashboard reads stays empty - those panels have their own empty
+// states and none of them is what these tests are about. A thrown render is
+// caught by the router's boundary and becomes an empty string, which would make
+// every assertion pass against nothing, so it is checked for.
 async function render(agents: Agent[], patchEnabled = true): Promise<string> {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(agentKeys.all, agents)
-  // The dashboard reads the advisory report for one bit only: whether this
-  // deployment has the patch feature at all.
   client.setQueryData(patchKeys.vulnerabilities(undefined), {
     enabled: patchEnabled,
     inventoried_hosts: 0,
     total_hosts: agents.length,
     vulnerabilities: [],
   })
-  // Everything else the dashboard reads stays empty; those panels have their own
-  // empty states and none of them is what this is about.
   client.setQueryData([...agentKeys.all, 'latest-state'], [])
 
   const rootRoute = createRootRoute()
@@ -63,21 +65,24 @@ async function render(agents: Agent[], patchEnabled = true): Promise<string> {
       </TooltipProvider>
     </QueryClientProvider>,
   )
-  // A thrown render is caught by the router's boundary and becomes an empty
-  // string, which would make every assertion below pass against nothing.
   expect(markup.length).toBeGreaterThan(1000)
   return markup
 }
 
 const text = (markup: string) => markup.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 
+// The patch band's job is to say what the fleet is waiting on without taking
+// over the dashboard: the rest of it stays unaffected. Pending updates and a
+// waiting reboot live in the band rather than a banner, because three banners is
+// three nobody reads, and a security count that interrupts the operator has to
+// lead somewhere - which /patch is not, here. The tile links to the page that
+// explains coverage rather than dead-ending.
 describe('the dashboard patch band', () => {
   it('is hidden when no agent reports a posture', async () => {
     const body = text(await render([host('web-01', { os: 'linux', arch: 'arm64' })]))
 
     expect(body).not.toContain('security updates')
     expect(body).not.toContain('awaiting reboot')
-    // The rest of the dashboard is unaffected.
     expect(body).toContain('agents')
   })
 
@@ -96,8 +101,6 @@ describe('the dashboard patch band', () => {
       ),
     )
 
-    // Not the band, and not the banner either: a security count that interrupts
-    // the operator has to lead somewhere, and /patch is not a page here.
     expect(body).not.toContain('security updates')
     expect(body).not.toContain('awaiting reboot')
     expect(body).not.toContain('security updates pending')
@@ -127,8 +130,6 @@ describe('the dashboard patch band', () => {
         host('web-01', { pending_updates: '9', security_updates: '0', reboot_required: 'true' }),
       ]),
     )
-    // Pending updates and a waiting reboot are in the band, not in a banner: three
-    // banners is three nobody reads.
     expect(clean).not.toContain('security updates pending')
 
     const exposed = text(
@@ -149,7 +150,6 @@ describe('the dashboard patch band', () => {
     const body = text(markup)
 
     expect(body).toContain('posture unknown')
-    // The tile links to the page that explains coverage rather than dead-ending.
     expect(markup).toContain('href="/patch"')
   })
 })

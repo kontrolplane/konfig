@@ -9,14 +9,14 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { useAgent, useAgentId } from '../agent'
 
+// Loading and not-found are handled by the detail layout, which only renders
+// this tab once the agent has resolved; the fallback just keeps the confirm
+// copy readable if the cache is evicted mid-session.
 export function View() {
   const agentId = useAgentId()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
-  // Loading and not-found are handled by the detail layout, which only renders
-  // this tab once the agent has resolved; the fallback just keeps the confirm
-  // copy readable if the cache is evicted mid-session.
   const { data: agent } = useAgent()
   const agentName = agent?.name || 'this agent'
 

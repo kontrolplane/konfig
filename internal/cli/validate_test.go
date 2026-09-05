@@ -123,6 +123,10 @@ package "bad" {
 // default that no argument supplies (renders empty on the host) and an argument
 // the module does not declare (dropped). A parameter that declares an empty
 // default is neither: it says empty is the intended value.
+// The fixture covers all four cases: zone is declared, required and never
+// passed; protocol is passed but is not a parameter of the module; udp_ports
+// declares an empty default and so is optional, drawing no complaint; and
+// tcp_ports is required and supplied.
 func TestValidateRepoIncludeArguments(t *testing.T) {
 
 	dir := writeRepo(t, map[string]string{
@@ -156,19 +160,15 @@ file "fw" {
 	}
 
 	joined := strings.Join(problems, "\n")
-	// zone: declared, required, and never passed.
 	if !strings.Contains(joined, `without "zone"`) {
 		t.Errorf("expected a problem for the unsupplied required parameter, got %v", problems)
 	}
-	// protocol: passed, but not a parameter of the module.
 	if !strings.Contains(joined, `passes "protocol"`) {
 		t.Errorf("expected a problem for the unknown argument, got %v", problems)
 	}
-	// udp_ports declares an empty default, so it is optional: no problem for it.
 	if strings.Contains(joined, "udp_ports") {
 		t.Errorf("a parameter defaulting to empty is optional and must not be reported: %v", problems)
 	}
-	// tcp_ports is required and supplied.
 	if strings.Contains(joined, "tcp_ports") {
 		t.Errorf("a supplied parameter must not be reported: %v", problems)
 	}
@@ -181,6 +181,10 @@ file "fw" {
 // it parses, syncs, matches nothing and never fires. The example config repo
 // carried `beacon.disk_low` for as long as it existed - the beacon emits
 // `disk_high` - so its demonstration of the run and webhook actions was dead.
+//
+// A reactor that names a real event, and one that matches a whole category
+// with no event, are both legal. The message points at where the event does
+// live, since the usual cause is the right event under the wrong category.
 func TestValidateRepoRejectsUnreachableReactors(t *testing.T) {
 
 	dir := writeRepo(t, map[string]string{
@@ -237,15 +241,11 @@ reactor "whole-category" {
 			t.Errorf("expected a problem for reactor %q, got %v", want, problems)
 		}
 	}
-	// A reactor that names a real event, and one that matches a whole category
-	// with no event, are both legal.
 	for _, unwanted := range []string{"fine", "whole-category"} {
 		if strings.Contains(joined, unwanted) {
 			t.Errorf("reactor %q is valid but was reported: %v", unwanted, problems)
 		}
 	}
-	// The message points at where the event does live, since the usual cause is
-	// the right event under the wrong category.
 	if !strings.Contains(joined, "service_down is emitted by beacon") {
 		t.Errorf("the wrong-category problem should name the category that emits it: %v", problems)
 	}
@@ -301,6 +301,10 @@ func TestValidateRepoNoManifest(t *testing.T) {
 // not rename labels. It warns rather than fails: a repo migrated from salt is
 // full of dashes on day one, and failing there would make validate unadoptable
 // exactly when it is most useful.
+//
+// A warning is not a problem: the repo is still valid. The host owns these
+// names: ca-certificates and systemd-resolved are spelled the way the OS
+// spells them, and "fixing" them would break the resource.
 func TestValidateWarnsOnDashedKonfigOwnedNames(t *testing.T) {
 
 	dir := writeRepo(t, map[string]string{
@@ -335,7 +339,6 @@ service "systemd-resolved" {
 		t.Fatalf("validateRepoWithWarnings failed: %v", err)
 	}
 
-	// A warning is not a problem: the repo is still valid.
 	if len(problems) != 0 {
 		t.Errorf("a naming warning must not fail the run: %v", problems)
 	}
@@ -347,8 +350,6 @@ service "systemd-resolved" {
 	if !strings.Contains(joined, "file.traefik-config") {
 		t.Errorf("expected a warning for the dashed file name: %v", warnings)
 	}
-	// The host owns these names: ca-certificates and systemd-resolved are spelled
-	// the way the OS spells them, and "fixing" them would break the resource.
 	for _, unwanted := range []string{"ca-certificates", "systemd-resolved", "app_dir"} {
 		if strings.Contains(joined, unwanted) {
 			t.Errorf("%q must not be warned about: %v", unwanted, warnings)

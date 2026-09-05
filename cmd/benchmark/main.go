@@ -30,6 +30,20 @@ import (
 
 const benchFact = "bench" // every simulated agent carries role=bench
 
+// main drives a synthetic fleet against a running controlplane.
+//
+// A controlplane with a database has authentication on, which is the whole
+// point of benchmarking against one: the published numbers were measured in
+// memory mode, where there is no JWT middleware in front of any of this. The
+// session token is trimmed, because a token piped in from a shell almost always
+// arrives with a newline and net/http drops the cookie rather than the newline.
+//
+// In postgres mode the simulated agents have to enrol into the caller's
+// organisation, or the API scopes them out of every read and the run measures
+// nothing - an agent with no organisation is deliberately visible to none. That
+// enrolment happens after the session token is set, since it needs it. Every
+// agent is then given a small manual state, so a converge renders and
+// dispatches real per-agent desired state rather than an empty one.
 func main() {
 
 	agents := flag.Int("agents", 100, "number of simulated agents")
@@ -38,20 +52,11 @@ func main() {
 	controlplane := flag.String("controlplane", "http://localhost:10720", "controlplane base URL")
 	maxFirst := flag.Duration("max-first", 0, "fail when the median time to first result exceeds this (0 disables)")
 	maxComplete := flag.Duration("max-complete", 0, "fail when the median time to completion exceeds this (0 disables)")
-	// A controlplane with a database has authentication on, which is the whole
-	// point of benchmarking against one: the published numbers were measured in
-	// memory mode, where there is no JWT middleware in front of any of this.
 	token := flag.String("token", "", "controlplane session token (postgres mode; the JWT middleware is part of what is being measured)")
 	flag.Parse()
 
-	// Trimmed: a token piped in from a shell almost always arrives with a
-	// newline, and net/http drops the cookie rather than the newline.
 	sessionToken = strings.TrimSpace(*token)
 
-	// In postgres mode the simulated agents have to enrol into the caller's
-	// organisation, or the API scopes them out of every read and the run measures
-	// nothing: an agent with no organisation is deliberately visible to none.
-	// After the session token is set, since this call needs it.
 	if sessionToken != "" {
 		fetched, err := fetchAgentToken(*controlplane)
 		if err != nil {
@@ -77,8 +82,6 @@ func main() {
 	pingFirst, pingComplete := sampleJobs(*controlplane, "ping", *runs)
 	report("ping fan-out", *agents, pingFirst, pingComplete)
 
-	// Give every agent a small manual state so a converge renders and
-	// dispatches real per-agent desired state, not an empty one.
 	document := []byte("file \"bench\" {\n  path = \"/tmp/konfig-bench\"\n  content = \"bench ${hostname}\"\n}\n")
 	for _, id := range ids {
 		if _, err := do("POST", *controlplane+"/agents/"+id+"/apply", document); err != nil {
@@ -106,6 +109,9 @@ func main() {
 // startAgents registers count simulated agents on the bus and returns their
 // ids. Each subscribes to its task subject and answers instantly: ack, then a
 // canned result.
+//
+// Keep the fleet online: without heartbeats agents drop offline after 30s,
+// which a longer run at 1000 agents would hit and undercount the fan-out.
 func startAgents(bus *messagebus.MessageBus, count int) []string {
 
 	ids := make([]string, 0, count)
@@ -142,8 +148,6 @@ func startAgents(bus *messagebus.MessageBus, count int) []string {
 		})
 	}
 
-	// Keep the fleet online: without heartbeats agents drop offline after 30s,
-	// which a longer run at 1000 agents would hit and undercount the fan-out.
 	go heartbeat(bus, ids)
 
 	return ids

@@ -234,6 +234,10 @@ WHERE user_id = $1 AND team_id IN (SELECT id FROM teams WHERE organisation_id = 
 
 // EjectMember removes a member from an org by reassigning them to a fresh personal
 // organisation (as owner) and dropping their memberships in the old org's teams.
+//
+// The spun-off organisation gets its own token: a configured
+// AGENT_ENROLMENT_TOKEN belongs to the deployment's own organisation, not
+// to one created by ejecting a member.
 func EjectMember(db *sql.DB, organisationId uuid.UUID, memberId uuid.UUID) error {
 
 	tx, err := db.Begin()
@@ -248,9 +252,6 @@ func EjectMember(db *sql.DB, organisationId uuid.UUID, memberId uuid.UUID) error
 		return err
 	}
 
-	// The spun-off organisation gets its own token: a configured
-	// AGENT_ENROLMENT_TOKEN belongs to the deployment's own organisation, not to
-	// one created by ejecting a member.
 	spunOffToken, err := randomToken()
 	if err != nil {
 		return fmt.Errorf("issuing agent token: %w", err)

@@ -19,6 +19,8 @@ func debian(name, version string) types.InstalledPackage {
 	return types.InstalledPackage{Ecosystem: "Debian:12", Package: name, Version: version}
 }
 
+// TestReplacingAnInventoryDropsWhatIsGone replaces an inventory for a host that
+// removed nano and upgraded openssl, and checks nothing stale survives.
 func TestReplacingAnInventoryDropsWhatIsGone(t *testing.T) {
 
 	db := testdb.Open(t)
@@ -33,7 +35,6 @@ func TestReplacingAnInventoryDropsWhatIsGone(t *testing.T) {
 	}
 	t.Cleanup(func() { DeleteInventory(db, "web-01") })
 
-	// The host removed nano and upgraded openssl.
 	if err := ReplaceInventory(db, "web-01", org, []types.InstalledPackage{
 		debian("openssl", "3.0.11-2"),
 		debian("curl", "7.88.1-10"),
@@ -85,6 +86,10 @@ func TestOneNameCanHoldTwoVersions(t *testing.T) {
 // The distinct read is what the advisory service is asked about: a thousand
 // hosts on one base image are one question, and a version present on any host
 // has to appear exactly once.
+//
+// One host is behind on openssl, which is a second question. And the hosts
+// come back attached to the right version, which is what makes an advisory
+// row actionable rather than a name.
 func TestDistinctPackagesAsksOneQuestionPerVersion(t *testing.T) {
 
 	db := testdb.Open(t)
@@ -99,7 +104,6 @@ func TestDistinctPackagesAsksOneQuestionPerVersion(t *testing.T) {
 		}
 		t.Cleanup(func() { DeleteInventory(db, host) })
 	}
-	// One host is behind on openssl, which is a second question.
 	if err := ReplaceInventory(db, "web-03", org, []types.InstalledPackage{
 		debian("openssl", "3.0.10-1"),
 		debian("curl", "7.88.1-10"),
@@ -115,8 +119,6 @@ func TestDistinctPackagesAsksOneQuestionPerVersion(t *testing.T) {
 		t.Fatalf("got %d distinct packages, want 3 (two openssl versions and one curl): %+v", len(distinct), distinct)
 	}
 
-	// And the hosts come back attached to the right version, which is what makes
-	// an advisory row actionable rather than a name.
 	behind, err := HostsWithPackage(db, org, "Debian:12", "openssl", "3.0.10-1")
 	if err != nil {
 		t.Fatal(err)
@@ -136,6 +138,10 @@ func TestDistinctPackagesAsksOneQuestionPerVersion(t *testing.T) {
 // A host whose distribution konfig has no ecosystem mapping for cannot be
 // matched against anything, and asking with an empty ecosystem would either
 // error or match another distribution's advisory.
+//
+// It is still in the host's own inventory: "what is installed" and "what
+// can be matched" are different questions, and the host's list is the
+// first.
 func TestAPackageWithNoEcosystemIsNotAsked(t *testing.T) {
 
 	db := testdb.Open(t)
@@ -157,8 +163,6 @@ func TestAPackageWithNoEcosystemIsNotAsked(t *testing.T) {
 		t.Errorf("distinct packages = %+v, want only the one with an ecosystem", distinct)
 	}
 
-	// It is still in the host's own inventory: "what is installed" and "what can
-	// be matched" are different questions, and the host's list is the first.
 	held, _ := AgentInventory(db, "gentoo-01")
 	if len(held) != 2 {
 		t.Errorf("the host's own inventory lost the unmatched package: %+v", held)

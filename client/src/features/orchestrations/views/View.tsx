@@ -56,15 +56,15 @@ function StepFlow({ orchestration }: { orchestration: Orchestration }) {
   )
 }
 
+// The last outcome is the question an operator brings to this list: a workflow
+// that has never run, or failed the last time it did, is the one worth opening.
+// Runs come back newest first, but the comparison is explicit so the column
+// cannot quietly depend on that.
 export function View() {
   const [search, setSearch] = useState('')
   const { data: orchestrations, isLoading, isError } = useQuery(orchestrationsQuery())
   const { data: runs } = useQuery(orchestrationRunsQuery())
 
-  // The last outcome is the question an operator brings to this list: a
-  // workflow that has never run, or failed the last time it did, is the one
-  // worth opening. Runs come back newest first, but the comparison is explicit
-  // so the column cannot quietly depend on that.
   const latestRun = new Map<string, OrchestrationRun>()
   for (const run of runs ?? []) {
     const seen = latestRun.get(run.orchestration_id)

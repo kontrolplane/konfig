@@ -23,6 +23,9 @@ import (
 // Writing in place is the default; -check writes nothing and exits non-zero
 // naming the files that need formatting (the CI mode), and -diff prints a
 // unified diff of what would change.
+//
+// -check never writes, whatever else was asked for. Otherwise writing is
+// the default, and -diff alone means "show me, change nothing".
 func cmdFmt(args []string) error {
 
 	fs := flag.NewFlagSet("fmt", flag.ExitOnError)
@@ -51,8 +54,6 @@ a file that does not parse is reported and left alone.`},
 		return err
 	}
 
-	// -check never writes, whatever else was asked for. Otherwise writing is the
-	// default, and -diff alone means "show me, change nothing".
 	inPlace := !*check && (*write || !*showDiff)
 
 	for _, file := range changed {
@@ -150,6 +151,9 @@ func formatRepo(dir string) (changed []formatCandidate, scanned int, problems []
 // file-store artifacts delivered to agents byte for byte, and an .hcl artifact
 // (a nomad job, a packer template) is content, not konfig config. Symlinks are
 // left alone rather than written through.
+//
+// The manifest first, since it is the entry point a reader looks for; the
+// walk's lexical order is kept for the rest.
 func hclFiles(dir string) ([]string, error) {
 
 	var files []string
@@ -185,8 +189,6 @@ func hclFiles(dir string) ([]string, error) {
 		return nil, err
 	}
 
-	// The manifest first, since it is the entry point a reader looks for; the
-	// walk's lexical order is kept for the rest.
 	for i, file := range files {
 		if file == config.ManifestFile {
 			copy(files[1:i+1], files[0:i])

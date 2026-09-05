@@ -27,15 +27,15 @@ const report = (overrides: Partial<PlanReport> = {}): PlanReport => ({
   ...overrides,
 })
 
+// The case the separate count exists for: an agent whose state could not be
+// rendered from the ref is not an agent with nothing to do, and a headline that
+// quietly dropped it would report a cleaner plan than the plan is.
 describe('planHeadline', () => {
   it('reads as a count of the fleet', () => {
     expect(planHeadline(report({ changed: 3 }))).toBe('3 of 10 agents would change')
     expect(planHeadline(report({ matched: 1, changed: 1 }))).toBe('1 of 1 agent would change')
   })
 
-  // The case the separate count exists for: an agent whose state could not be
-  // rendered from the ref is not an agent with nothing to do, and a headline
-  // that quietly dropped it would report a cleaner plan than the plan is.
   it('says so when an agent could not be planned', () => {
     expect(planHeadline(report({ changed: 0, no_baseline: 2 }))).toBe(
       '0 of 10 agents would change; 2 could not be planned',
@@ -44,11 +44,11 @@ describe('planHeadline', () => {
 })
 
 describe('planIsClean', () => {
+  // The one worth being explicit about: "we could not tell" must not read as
+  // "converged", which is the same rule konfig plan's exit status follows.
   it('is a green light only when nothing changes and nothing failed', () => {
     expect(planIsClean(report())).toBe(true)
     expect(planIsClean(report({ changed: 1 }))).toBe(false)
-    // The one worth being explicit about: "we could not tell" must not read as
-    // "converged", which is the same rule konfig plan's exit status follows.
     expect(planIsClean(report({ no_baseline: 1 }))).toBe(false)
   })
 })

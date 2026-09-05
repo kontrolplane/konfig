@@ -23,6 +23,11 @@ import (
 // SIGKILL rather than SIGTERM, deliberately. This path is only reached once the
 // deadline has already passed - the command has had its full budget - and a
 // graceful signal here would mean a second timeout to bound.
+//
+// Negative pid addresses the group. Setpgid above makes the child its own
+// group leader, so the group id is the child's pid and nothing outside this
+// command is in it. The group may already be gone, which is not a failure
+// to report: fall back to the single process so cancellation still happens.
 func killWholeGroup(command *exec.Cmd) {
 
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -31,12 +36,7 @@ func killWholeGroup(command *exec.Cmd) {
 		if command.Process == nil {
 			return nil
 		}
-		// Negative pid addresses the group. Setpgid above makes the child its own
-		// group leader, so the group id is the child's pid and nothing outside
-		// this command is in it.
 		if err := syscall.Kill(-command.Process.Pid, syscall.SIGKILL); err != nil {
-			// The group may already be gone, which is not a failure to report:
-			// fall back to the single process so cancellation still happens.
 			return command.Process.Kill()
 		}
 		return nil

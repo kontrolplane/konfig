@@ -10,10 +10,10 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
+// TestOrderSteps checks requisites beat declaration order: restart-web requires
+// migrate-db, so migrate-db runs first even though it is declared second.
 func TestOrderSteps(t *testing.T) {
 
-	// restart-web requires migrate-db, so migrate-db must come first even though
-	// it is declared second.
 	steps := []types.Step{
 		{Name: "restart-web", Require: []string{"migrate-db"}},
 		{Name: "migrate-db"},
@@ -74,6 +74,9 @@ func TestOrchestrationEventData(t *testing.T) {
 
 // The step event names the function but never its args (a command line), and
 // carries the job id an operator follows to the per-agent results.
+//
+// A step that never got a job (an unresolvable selector or function) omits
+// the key rather than publishing an empty handle.
 func TestStepEventData(t *testing.T) {
 
 	runId := uuid.New()
@@ -97,8 +100,6 @@ func TestStepEventData(t *testing.T) {
 		t.Errorf("the step args must stay out of the payload: %s", rendered)
 	}
 
-	// A step that never got a job (an unresolvable selector or function) omits the
-	// key rather than publishing an empty handle.
 	noJob := stepEventData(runId, orchestration, step, types.StepResult{Name: "restart-web", Status: types.StepStatusFailed})
 	if _, ok := noJob["job_id"]; ok {
 		t.Errorf("data = %+v, want no job_id when no job was created", noJob)
@@ -152,6 +153,9 @@ func TestCompletedEventDataRunError(t *testing.T) {
 	}
 }
 
+// TestStepOutcomesAndFirstFailed checks the per-step outcomes and which failure
+// is reported first. Results are in declared order, so the first failure named
+// is the one the run hit first.
 func TestStepOutcomesAndFirstFailed(t *testing.T) {
 
 	results := []types.StepResult{
@@ -164,7 +168,6 @@ func TestStepOutcomesAndFirstFailed(t *testing.T) {
 	if outcomes[types.StepStatusSucceeded] != 1 || outcomes[types.StepStatusFailed] != 2 {
 		t.Errorf("outcomes = %+v, want 1 succeeded and 2 failed", outcomes)
 	}
-	// Declared order, so the first failure named is the one the run hit first.
 	if got := firstFailedStep(results); got != "b" {
 		t.Errorf("firstFailedStep = %q, want b", got)
 	}

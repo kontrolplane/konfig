@@ -22,6 +22,9 @@ LIMIT 1;
 `
 
 // GetUser returns the user with the given id.
+//
+// The error (including sql.ErrNoRows, which the handler turns into a 401)
+// is wrapped and returned for the caller to log and classify.
 func GetUser(db *sql.DB, userId uuid.UUID) (types.User, error) {
 
 	row := db.QueryRow(getUserQuery, userId)
@@ -42,8 +45,6 @@ func GetUser(db *sql.DB, userId uuid.UUID) (types.User, error) {
 		&user.UpdatedAt,
 	)
 	if err != nil {
-		// The error (including sql.ErrNoRows, which the handler turns into a 401)
-		// is wrapped and returned for the caller to log and classify.
 		return types.User{}, fmt.Errorf("scanning user: %w", err)
 	}
 

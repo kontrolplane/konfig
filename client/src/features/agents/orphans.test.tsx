@@ -52,6 +52,9 @@ async function render(state: Partial<DesiredState>): Promise<string> {
   return markup.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 }
 
+// The regression this test exists for: the emptiness check used to return
+// before anything else could render, so the host with nothing declared and
+// everything left over showed the friendly onboarding notice and no orphans.
 describe('resources that are no longer declared', () => {
   it('are listed beside the state that is', async () => {
     const body = await render({
@@ -63,9 +66,6 @@ describe('resources that are no longer declared', () => {
     expect(body).toContain('file.issue')
   })
 
-  // The regression this test exists for: the emptiness check used to return
-  // before anything else could render, so the host with nothing declared and
-  // everything left over showed the friendly onboarding notice and no orphans.
   it('are listed even when nothing is declared at all', async () => {
     const body = await render({
       orphans: [{ id: 'package.nginx', kind: 'package', orphaned_at: '2026-08-20T08:00:00Z' }],
@@ -85,6 +85,8 @@ describe('resources that are no longer declared', () => {
   })
 })
 
+// A host that has never reported a commit must read as neither synced nor
+// behind: the same rule the patch page follows for a host with no posture.
 describe('the commit a host converged', () => {
   it('is shown, and flags a host behind the source', async () => {
     const body = await render({
@@ -109,8 +111,6 @@ describe('the commit a host converged', () => {
     expect(body).not.toContain('behind')
   })
 
-  // A host that has never reported a commit must read as neither synced nor
-  // behind: the same rule the patch page follows for a host with no posture.
   it('says nothing was reported rather than guessing', async () => {
     const body = await render({
       files: [{ name: 'motd', path: '/etc/motd', content: '' }],
