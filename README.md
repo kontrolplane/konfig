@@ -17,20 +17,25 @@ You pick which machines an operation runs on by the **facts** they report, such 
 Here is a config that installs Traefik, writes its config file, and keeps the service running:
 
 ```hcl
-package "traefik" { ensure = "present" }
+package "traefik" { 
+  version = "v3.7.13" 
+  ensure  = "present" 
+}
 
+// content from the org file store
 file "traefik_config" {
   path     = "/etc/traefik/traefik.yml"
-  source   = "konfig://traefik.yml"     # content from the org file store
+  source   = "konfig://traefik.yml"
   require  = [
     package.traefik
   ]
 }
 
+// restart when the config changes
 service "traefik" {
   ensure = "running"
   watch  = [
-    file.traefik_config                 # restart when the config changes
+    file.traefik_config
   ]
 }
 ```
