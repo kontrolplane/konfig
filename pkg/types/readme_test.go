@@ -21,7 +21,9 @@ import (
 //
 // A kind that is added and not written up fails this test with the name of the
 // kind, which is the whole point: the fix is one line of prose, and the failure
-// says which line.
+// says which line. The names are read in the order the sentence gives them,
+// stripped of the backticks and the "and" the prose needs and the registry does
+// not.
 
 // numberWords covers the range a resource registry plausibly occupies. A count
 // past this is a good problem and needs one more entry here.
@@ -58,8 +60,6 @@ func TestReadmeCountsTheResourceKinds(t *testing.T) {
 		t.Errorf("README says %q kinds, registry holds %d (%q)", match[1], len(registered), want)
 	}
 
-	// The listed names, in the order the sentence gives them, stripped of the
-	// backticks and the "and" the prose needs and the registry does not.
 	listed := []string{}
 	for _, part := range strings.Split(match[2], ",") {
 		name := strings.TrimSpace(part)

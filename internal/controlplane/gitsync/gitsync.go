@@ -104,15 +104,18 @@ func New(db *sql.DB, cfg variables.ServerServiceConfiguration, app *githubapp.Ap
 
 const gitSyncInterval = 2 * time.Minute
 
-// Watch periodically syncs every org's git source into its file store.
 // applyGitSourceEnv makes every org's git source match GIT_SOURCE_URL, so a
 // self-hosted deployment is pointed at its config repo through the environment
 // rather than a manual `git-source set`. It enforces the value: an org with no
-// source gets one, and a stale or hand-edited repo/branch is corrected back to
-// the env (a connected app installation and the webhook secret are preserved). It
-// writes only when something differs, and is a no-op when GIT_SOURCE_URL is unset.
-// Returns how many org sources changed. Single-fleet assumption: every org gets
-// the same repo, so this suits a self-hosted deployment, not a multi-tenant one.
+// source gets one, and a stale or hand-edited repo or branch is corrected back
+// to the env, preserving a connected app installation and the webhook secret. A
+// non-zero installation id is enforced too; a zero one leaves whatever the UI
+// connect flow set in place, so env and manual connection can coexist.
+//
+// It writes only when something differs, is a no-op when GIT_SOURCE_URL is
+// unset, and returns how many org sources changed. Single-fleet assumption:
+// every org gets the same repo, so this suits a self-hosted deployment rather
+// than a multi-tenant one.
 func (sy *Syncer) applyGitSourceEnv() (int64, error) {
 
 	repo := strings.TrimSpace(sy.config.GitSourceURL)
@@ -124,8 +127,6 @@ func (sy *Syncer) applyGitSourceEnv() (int64, error) {
 		branch = "main"
 	}
 
-	// A non-zero installation id is enforced too; a zero one leaves whatever the
-	// UI connect flow set in place, so env and manual connection can coexist.
 	install := sy.config.GitSourceInstallationId
 
 	res, err := sy.db.Exec(`
@@ -168,7 +169,7 @@ func (sy *Syncer) BootstrapSource() {
 			return
 		}
 		if orgs == 0 {
-			time.Sleep(2 * time.Second) // wait for the org to be seeded
+			time.Sleep(2 * time.Second)
 			continue
 		}
 		if n, err := sy.applyGitSourceEnv(); err != nil {
@@ -188,6 +189,10 @@ func (sy *Syncer) BootstrapSource() {
 // them within a beat, with no restart. A no-op when the token is unset or
 // already held by an organisation; retried for a while because the organisation
 // may be created after startup (a first login mints one).
+// Failing to claim the token is not an error: either an organisation already
+// holds it, which is the common case, or none exists yet, because on a fresh
+// deployment nobody has signed in and the organisation minted by that first
+// login claims the token as it is created.
 func (sy *Syncer) BootstrapAgentToken() {
 
 	token := strings.TrimSpace(sy.config.AgentEnrolmentToken)
@@ -205,8 +210,6 @@ func (sy *Syncer) BootstrapAgentToken() {
 			slog.Info("organisation claimed AGENT_ENROLMENT_TOKEN", slog.String("organisation", organisation))
 			return
 		}
-		// Not claimed: either an organisation already holds the token (done, the
-		// common case) or none exists yet to hold it.
 		var holders int
 		if err := sy.db.QueryRow(`SELECT COUNT(*) FROM organisations WHERE agent_token = $1`, token).Scan(&holders); err != nil {
 			slog.Error("bootstrap agent token: counting holders failed", slog.Any("error", err))
@@ -215,13 +218,14 @@ func (sy *Syncer) BootstrapAgentToken() {
 		if holders > 0 {
 			return
 		}
-		time.Sleep(2 * time.Second) // wait for an organisation to appear
+		time.Sleep(2 * time.Second)
 	}
-	// Not an error: on a fresh deployment nobody has signed in yet, and the
-	// organisation minted by that first login claims the token as it is created.
 	slog.Info("AGENT_ENROLMENT_TOKEN is set; waiting for a first login to bind it to an organisation")
 }
 
+// Watch periodically syncs every org's git source into its file store, and
+// re-applies GIT_SOURCE_URL every tick to cover organisations created after
+// startup.
 func (sy *Syncer) Watch() {
 
 	ticker := time.NewTicker(gitSyncInterval)
@@ -249,11 +253,12 @@ func (sy *Syncer) Watch() {
 // runGitSync syncs one source, records the outcome, and, when the sync changed
 // anything, converges the org's online agents so a merged change rolls out
 // immediately instead of waiting for the drift check.
+// Failures are counted as a rate rather than only aged by the gauge: a source
+// failing every attempt and one failing intermittently have the same age and
+// very different causes.
 func (sy *Syncer) runGitSync(source types.GitSource) {
 
 	sha, counts, err := sy.Sync(source)
-	// A rate rather than the age gauge below: a source failing every attempt and
-	// one failing intermittently have the same age and very different causes.
 	sy.fleet.ObserveSync(err)
 
 	syncError := ""
@@ -375,6 +380,11 @@ func (sy *Syncer) redirectToSource(w http.ResponseWriter, r *http.Request, key, 
 // GithubAppInstallHandler redirects the operator to install the GitHub App on their
 // account. After install, GitHub returns them to GithubAppSetupHandler (the app's
 // configured setup URL) with the new installation id.
+// Only a manager may bind an installation, for the same reason only a manager
+// may set the git source: the installation is what the controlplane clones
+// private config with. A state nonce rides the setup redirect so the callback
+// can tell an install this browser just completed from a link somebody was
+// sent.
 func (sy *Syncer) GithubAppInstallHandler(w http.ResponseWriter, r *http.Request) {
 
 	if !sy.app.Configured() {
@@ -388,15 +398,10 @@ func (sy *Syncer) GithubAppInstallHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Only a manager may bind an installation to the organisation, for the same
-	// reason only a manager may set the git source: the installation is what the
-	// controlplane clones private config with.
 	if !sy.audit.RequireManager(w, r, types.AuditGitSourceSet, "github-app") {
 		return
 	}
 
-	// The state nonce GitHub hands back on the setup redirect, so the callback can
-	// tell an install this browser just completed from a link somebody was sent.
 	state, err := randomInstallState()
 	if err != nil {
 		sy.redirectToSource(w, r, "error", "could not start the github app install")
@@ -437,15 +442,24 @@ func randomInstallState() (string, error) {
 // on the caller's git source so private syncs can clone with it, then returns
 // the operator to the source page. Uninstalling (or any non-install action)
 // clears the installation.
+// This was a GET that acted on the caller's organisation with no nonce and no
+// role check, so a link was enough to rebind or clear somebody else's
+// installation, and clearing it silently stops a private repo syncing. Both
+// halves of the fix are here, and the state cookie is cleared either way so a
+// nonce cannot be replayed.
+//
+// The id itself is verified, not merely the intent to bind one: the nonce
+// proves this browser started the install but nothing about whose installation
+// the id names, and a guessable integer plus a git source url was otherwise
+// enough to have konfig clone through a stranger's. The check asks whether the
+// installation can read this repository rather than whether it belongs to the
+// caller, so one installation legitimately serving two konfig organisations
+// passes for both while a stranger's fails. Clearing (id 0) skips it, because
+// disconnecting must keep working whatever GitHub says.
 func (sy *Syncer) GithubAppSetupHandler(w http.ResponseWriter, r *http.Request) {
 
 	organisationId := middlewares.GetOrganisationIdentifier(r.Context())
 
-	// A GET that acted on the caller's organisation with no nonce and no role
-	// check: a link was enough to rebind, or clear, somebody else's installation,
-	// and clearing it silently stops a private repo syncing. Both halves of the
-	// fix are here, and the state cookie is cleared either way so a nonce cannot
-	// be replayed.
 	if !sy.audit.RequireManager(w, r, types.AuditGitSourceSet, "github-app") {
 		return
 	}
@@ -468,16 +482,6 @@ func (sy *Syncer) GithubAppSetupHandler(w http.ResponseWriter, r *http.Request) 
 		installationId = 0
 	}
 
-	// The id itself has to be verified, not just the intent to bind one. The
-	// nonce above proves this browser started the install; it proves nothing about
-	// whose installation the id names, and a guessable integer plus a git source
-	// url was otherwise enough to have konfig clone through a stranger's.
-	//
-	// The check is "can this installation read this repository", not "does this
-	// installation belong to you": one installation legitimately serving two konfig
-	// organisations grants access to both their repositories and passes, while a
-	// stranger's does not grant access to this one and fails. Clearing (id 0) skips
-	// it, because disconnecting must keep working whatever GitHub says.
 	if installationId != 0 {
 		source, err := queries.GetGitSource(sy.db, organisationId)
 		if err != nil {
@@ -518,13 +522,13 @@ const CloneTimeout = 10 * time.Minute
 // it stays out of the argv and out of the stored remote; anything that still
 // leaks into git's error output goes through redactToken before it reaches a log
 // or a status field.
+// With no recorded installation, after a purged database say, it is resolved
+// from the app itself by the repo's owner and persisted, so the UI shows the
+// connection and later syncs skip the lookup.
 func (sy *Syncer) CloneCredential(source types.GitSource) (string, error) {
 
 	installationId := source.GithubInstallationId
 	if installationId == 0 && sy.app.Configured() {
-		// No recorded installation (e.g. the database was purged): resolve it from
-		// the app itself by the repo's owner, and persist it so the UI shows the
-		// connection and later syncs skip the lookup.
 		if owner := githubapp.Owner(source.Repo); owner != "" {
 			if resolved, err := sy.app.InstallationForOwner(owner); err != nil {
 				slog.Warn("could not resolve github app installation for repo", slog.String("repo", source.Repo), slog.Any("error", err))
@@ -555,14 +559,20 @@ func (sy *Syncer) CloneCredential(source types.GitSource) (string, error) {
 // when the repo already matched). The manifest is parsed before any write, so a
 // broken repo leaves the org untouched. Syncs are serialised per org: a
 // webhook-triggered sync cannot interleave with the poll loop's.
+// Counts are tallied as the sync goes, so one that fails halfway still reports
+// the writes it did land. The clone is bounded: it reaches a host konfig does
+// not control, over a protocol that can stall mid-transfer, on the sync loop's
+// own goroutine, and unbounded one unresponsive forge stopped every org's
+// config from reconciling. The config cache is invalidated before anything is
+// rewritten, so a drift sweep in flight cannot keep serving what it read
+// before. Artifacts are uploaded and then the ones the repo no longer carries
+// are pruned: files/ is authoritative, like the manifest.
 func (sy *Syncer) Sync(source types.GitSource) (string, syncCounts, error) {
 
 	lock, _ := sy.syncLocks.LoadOrStore(source.OrganisationId, &sync.Mutex{})
 	lock.(*sync.Mutex).Lock()
 	defer lock.(*sync.Mutex).Unlock()
 
-	// Tallied as the sync goes, so a sync that fails halfway still reports the
-	// writes it did land.
 	counts := syncCounts{}
 
 	dir, err := os.MkdirTemp("", "konfig-git-")
@@ -571,9 +581,6 @@ func (sy *Syncer) Sync(source types.GitSource) (string, syncCounts, error) {
 	}
 	defer os.RemoveAll(dir)
 
-	// A clone reaches a host konfig does not control, over a protocol that can
-	// stall mid-transfer, on the sync loop's own goroutine: unbounded, one
-	// unresponsive forge stopped every org's config from reconciling.
 	ctx, cancel := context.WithTimeout(context.Background(), CloneTimeout)
 	defer cancel()
 
@@ -597,8 +604,6 @@ func (sy *Syncer) Sync(source types.GitSource) (string, syncCounts, error) {
 		return "", counts, err
 	}
 
-	// Anything below this point may rewrite the organisation's configuration, so
-	// a drift sweep in flight must not keep serving what it read before.
 	defer sy.fleet.InvalidateConfigCache()
 
 	uploads, err := GatherFiles(filepath.Join(dir, "files"))
@@ -613,8 +618,6 @@ func (sy *Syncer) Sync(source types.GitSource) (string, syncCounts, error) {
 
 	files := reconcileCounts{}
 
-	// Upload new or changed artifacts, then prune the ones the repo no longer
-	// carries: files/ is authoritative, like the manifest.
 	existing, err := queries.ListFiles(sy.db, source.OrganisationId)
 	if err != nil {
 		return sha, counts, err
@@ -1047,6 +1050,9 @@ func scheduleParams(s types.Schedule) queries.UpdateScheduleParams {
 	return queries.UpdateScheduleParams{Name: s.Name, Cron: s.Cron, Kind: s.Kind, Target: s.Target}
 }
 
+// reconcileSchedules writes the manifest's schedules. The parser guarantees a
+// referenced orchestration is declared in the same manifest, so it resolves
+// against the just-reconciled set.
 func (sy *Syncer) reconcileSchedules(org uuid.UUID, desired []config.ManifestSchedule, orchestrations map[string]uuid.UUID) (reconcileCounts, error) {
 
 	counts := reconcileCounts{}
@@ -1065,8 +1071,6 @@ func (sy *Syncer) reconcileSchedules(org uuid.UUID, desired []config.ManifestSch
 	declared := map[string]bool{}
 	for _, ms := range desired {
 		s := ms.Schedule
-		// The parser guarantees the referenced orchestration is declared in the
-		// same manifest, so it resolves against the just-reconciled set.
 		if ms.Orchestration != "" {
 			s.Target = types.ScheduleTarget{OrchestrationId: orchestrations[ms.Orchestration].String()}
 		}
@@ -1117,6 +1121,12 @@ const (
 // read whatever the controlplane can reach (its own environment, the master key,
 // the GitHub App private key) and publish it to the org's file store. And size is
 // bounded, because the content is buffered in memory.
+// WalkDir reports entries with Lstat semantics, so a symlink is typed as one
+// rather than as the file it points at, and is skipped rather than fatal: a
+// stray link is not config, and one bad entry should not block a fleet's whole
+// sync. An oversized file is an error rather than a skip, because silently
+// dropping it would leave every `konfig://` reference to it resolving to
+// nothing, which the operator needs to see in the sync status.
 func GatherFiles(filesDir string) ([]queries.PutFileParams, error) {
 
 	if info, err := os.Stat(filesDir); err != nil || !info.IsDir() {
@@ -1138,10 +1148,6 @@ func GatherFiles(filesDir string) ([]queries.PutFileParams, error) {
 			return err
 		}
 
-		// WalkDir reports entries with Lstat semantics, so a symlink is typed as
-		// one here rather than as the file it points at. Skipped, not fatal: a
-		// stray link is not config, and one bad entry should not block a fleet's
-		// whole sync.
 		if !entry.Type().IsRegular() {
 			slog.Warn("skipping a non-regular file in the config repo",
 				slog.String("file", filepath.ToSlash(name)),
@@ -1153,9 +1159,6 @@ func GatherFiles(filesDir string) ([]queries.PutFileParams, error) {
 		if err != nil {
 			return err
 		}
-		// Oversized is an error rather than a skip: silently dropping it would
-		// leave every `konfig://` reference to it resolving to nothing, so the
-		// operator needs to see this in the sync status.
 		if info.Size() > maxRepoFileBytes {
 			return fmt.Errorf("file %q is %d bytes, over the %d-byte limit",
 				filepath.ToSlash(name), info.Size(), maxRepoFileBytes)
@@ -1201,6 +1204,13 @@ func HeadSha(dir string) (string, error) {
 }
 
 // SyncNowHandler triggers an immediate sync of the caller's org git source.
+// A sync rewrites every profile, value, module, reactor, orchestration and
+// schedule in the organisation and prunes what the repo dropped, so "who pulled
+// which commit" is exactly the question after a fleet changes shape. The sha
+// and per-kind counts go in the audit detail; the repo url does not, since it
+// can carry an embedded credential. The sync is put on the event stream like a
+// polled one: the reactor or console does not care which loop noticed the
+// commit.
 func (sy *Syncer) SyncNowHandler(w http.ResponseWriter, r *http.Request) {
 
 	organisationId := middlewares.GetOrganisationIdentifier(r.Context())
@@ -1222,11 +1232,6 @@ func (sy *Syncer) SyncNowHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	queries.UpdateGitSourceStatus(sy.db, organisationId, sha, syncError)
 
-	// A sync rewrites every profile, value, module, reactor, orchestration and
-	// schedule in the organisation and prunes what the repo dropped, so "who
-	// pulled which commit" is exactly the question after a fleet changes shape.
-	// The sha and the per-kind counts go in the detail; the repo url does not,
-	// since it can carry an embedded credential.
 	outcome := types.AuditSuccess
 	detail := map[string]interface{}{"sha": sha, "changed": counts.changed()}
 	if err != nil {
@@ -1235,8 +1240,6 @@ func (sy *Syncer) SyncNowHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	sy.audit.Request(r, types.AuditGitSourceSync, source.Branch, outcome, detail)
 
-	// An operator-triggered sync is on the stream like a polled one: the reactor
-	// or console does not care which loop noticed the commit.
 	sy.emitSyncEvent(source, sha, counts, err)
 
 	if err != nil {
@@ -1257,6 +1260,9 @@ func (sy *Syncer) SyncNowHandler(w http.ResponseWriter, r *http.Request) {
 // session; GET /git-source shows the secret to configure the forge with). The
 // sync runs in the background and the request is acknowledged immediately,
 // keeping webhook callers well inside their delivery timeouts.
+// It is attributed to the webhook rather than to a user: nobody is signed in on
+// a forge push, and recording it as system would hide that an outside caller
+// with the capability URL can start this.
 func (sy *Syncer) WebhookHandler(w http.ResponseWriter, r *http.Request) {
 
 	source, err := queries.GitSourceByWebhookSecret(sy.db, mux.Vars(r)["secret"])
@@ -1265,9 +1271,6 @@ func (sy *Syncer) WebhookHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Attributed to the webhook rather than to a user: nobody is signed in on a
-	// forge push, and recording it as system would hide that an outside caller
-	// with the capability URL can start this.
 	sy.audit.Machine(source.OrganisationId, types.ActorWebhook, "git-source webhook",
 		types.AuditGitSourceSync, source.Branch, nil)
 

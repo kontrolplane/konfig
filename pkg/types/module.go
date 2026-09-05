@@ -37,18 +37,17 @@ func (p ModuleParameter) Required() bool { return p.Default == nil }
 // Module is a reusable, parameterised configuration document. Profiles include
 // modules (with argument values) to compose shared config. Its document is
 // rendered with the agent's normal template context plus a `params` map of the
-// resolved arguments.
+// resolved arguments. DocumentPath is where the document came from in the
+// config repo ("modules/nginx.hcl"); see types.Profile.DocumentPath.
 type Module struct {
-	Id             uuid.UUID `json:"id"`
-	OrganisationId uuid.UUID `json:"-"`
-	Name           string    `json:"name"`
-	Document       string    `json:"document"`
-	// DocumentPath is where the document came from in the config repo
-	// ("modules/nginx.hcl"); see types.Profile.DocumentPath.
-	DocumentPath string            `json:"document_path,omitempty"`
-	Parameters   []ModuleParameter `json:"parameters"`
-	CreatedAt    time.Time         `json:"created_at"`
-	UpdatedAt    time.Time         `json:"updated_at"`
+	Id             uuid.UUID         `json:"id"`
+	OrganisationId uuid.UUID         `json:"-"`
+	Name           string            `json:"name"`
+	Document       string            `json:"document"`
+	DocumentPath   string            `json:"document_path,omitempty"`
+	Parameters     []ModuleParameter `json:"parameters"`
+	CreatedAt      time.Time         `json:"created_at"`
+	UpdatedAt      time.Time         `json:"updated_at"`
 }
 
 // Include references a module by name and supplies its argument values.

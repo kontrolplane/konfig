@@ -42,6 +42,9 @@ func (cp *Controlplane) scoped(r *http.Request) (uuid.UUID, bool) {
 // the response and returning false when it may not. Every by-id agent route
 // goes through this, so adding a route means adding one call rather than
 // remembering a filter.
+// An agent that enrolled with the global token carries no organisation and is
+// visible to nobody once scoping is on: it belongs to no tenant, so there is no
+// tenant it can be shown to without picking one arbitrarily.
 func (cp *Controlplane) agentInCallerOrg(w http.ResponseWriter, r *http.Request, agentId string) (*types.Agent, bool) {
 
 	agent, err := cp.storage.GetAgent(agentId)
@@ -55,9 +58,6 @@ func (cp *Controlplane) agentInCallerOrg(w http.ResponseWriter, r *http.Request,
 		return agent, true
 	}
 
-	// An agent that enrolled with the global token carries no organisation. It is
-	// visible to nobody once scoping is on: it belongs to no tenant, so there is
-	// no tenant it can be shown to without picking one arbitrarily.
 	if organisationId == uuid.Nil || agent.OrganisationId != organisationId {
 		http.Error(w, "agent not found", http.StatusNotFound)
 		return nil, false

@@ -21,13 +21,12 @@ import (
 // second host presenting the same agent id with a different public key is
 // refused, and revoking one agent no longer means rotating the fleet.
 
-// Agent enrolment statuses.
+// Agent enrolment statuses. Accepted means the agent holds a credential and may
+// register; pending means it is recorded and awaiting an operator's approval,
+// which is only reachable when the deployment turns the acceptance gate on.
 const (
-	// EnrolmentAccepted: the agent holds a credential and may register.
 	EnrolmentAccepted = "accepted"
-	// EnrolmentPending: recorded, awaiting an operator's approval. Only reachable
-	// when the deployment turns the acceptance gate on.
-	EnrolmentPending = "pending"
+	EnrolmentPending  = "pending"
 )
 
 // AgentIdentity is one agent's recorded identity: the public key it presented at

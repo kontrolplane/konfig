@@ -52,8 +52,6 @@ func TestUnmarshalLegacyKeys(t *testing.T) {
 	if len(command.OnChanges) != 1 || command.OnChanges[0] != "file.motd" {
 		t.Errorf("on_changes = %v, want the requisite the legacy `onchanges` carried", command.OnChanges)
 	}
-	// The embedded Requisites are the reason this is decoded at the DesiredState
-	// level: an UnmarshalJSON on them would be promoted onto every resource.
 	if command.Run != "/opt/bootstrap.sh" {
 		t.Errorf("run = %q, want the rest of the resource to survive the rewrite", command.Run)
 	}
@@ -70,7 +68,6 @@ func TestUnmarshalLegacyKeys(t *testing.T) {
 		t.Errorf("fs_type = %q, want the legacy `fstype` value", state.Mounts[0].FsType)
 	}
 
-	// Untouched resources still decode as they always did.
 	if len(state.Files) != 1 || state.Files[0].Content != "hello\n" {
 		t.Errorf("files = %+v, want the file to decode unchanged", state.Files)
 	}
@@ -127,9 +124,9 @@ func TestLegacyKeysPresent(t *testing.T) {
 		`{"mounts": [{"fstype": "ext4"}]}`:                         true,
 		`{"commands": [{"onchanges": ["file.a"]}]}`:                true,
 		`{"gits": [{"repo": "x"}]}`:                                true,
-		`{"gits": [{"revision": "main"}]}`:                         false, // not a legacy `rev`
-		`{"files": [{"content": "please rev the engine\n"}]}`:      false, // prose, unquoted
-		`{"files": [{"content": "the word \"rev\" in a file\n"}]}`: false, // quoted in content, but escaped by JSON
+		`{"gits": [{"revision": "main"}]}`:                         false,
+		`{"files": [{"content": "please rev the engine\n"}]}`:      false,
+		`{"files": [{"content": "the word \"rev\" in a file\n"}]}`: false,
 		`{"files": []}`: false,
 	}
 

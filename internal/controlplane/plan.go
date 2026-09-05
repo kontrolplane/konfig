@@ -78,6 +78,12 @@ type planReport struct {
 }
 
 // planRef clones the organisation's git source at a ref and plans it.
+// A ref that will not parse is the most useful possible plan result, so it is
+// reported as one rather than as a server error. Agents that could not be
+// planned are counted separately from agents that differ: "we cannot tell" is
+// not the same answer as "nothing changes", and a gate should not read it as
+// one. Agents with the most to do sort first, since a plan is read from the
+// top.
 func (cp *Controlplane) planRef(w http.ResponseWriter, r *http.Request) {
 
 	organisationId := middlewares.GetOrganisationIdentifier(r.Context())
@@ -107,8 +113,6 @@ func (cp *Controlplane) planRef(w http.ResponseWriter, r *http.Request) {
 
 	manifest, sha, err := cp.manifestAtRef(source, request.Ref)
 	if err != nil {
-		// A ref that will not parse is the most useful possible plan result, so
-		// it is reported as one rather than as a server error.
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -129,9 +133,6 @@ func (cp *Controlplane) planRef(w http.ResponseWriter, r *http.Request) {
 
 		planned := cp.planForAgent(agent, manifest)
 		if planned.Error != "" {
-			// Counted separately from a difference: "we cannot tell" is not the
-			// same answer as "nothing changes", and a gate should not read it as
-			// one.
 			report.NoBaseline++
 			report.Agents = append(report.Agents, planned)
 			continue
@@ -143,7 +144,6 @@ func (cp *Controlplane) planRef(w http.ResponseWriter, r *http.Request) {
 		report.Agents = append(report.Agents, planned)
 	}
 
-	// Agents with the most to do first; a plan is read from the top.
 	sort.SliceStable(report.Agents, func(i, j int) bool {
 		return len(report.Agents[i].Changes) > len(report.Agents[j].Changes)
 	})
@@ -153,12 +153,17 @@ func (cp *Controlplane) planRef(w http.ResponseWriter, r *http.Request) {
 
 // planForAgent renders one agent's would-be state and diffs it against the last
 // state dispatched to it.
+// It runs the same render a converge does, with the manifest standing in for
+// the database. A manual per-agent apply is deliberately left out: a plan
+// answers what this commit would change, and an operator's override is not in
+// the commit. An agent that has never converged has no baseline, which is
+// reported rather than shown as "everything is added" - true, but it would
+// drown the ref's actual change in a newly enrolled host's entire state, and
+// make a gate fire on enrolment rather than on a config change.
 func (cp *Controlplane) planForAgent(agent *types.Agent, manifest config.Manifest) planAgent {
 
 	planned := planAgent{AgentId: agent.Id, Changes: []planResource{}}
 
-	// The same render a converge does, with the manifest standing in for the
-	// database.
 	modules := map[string]types.Module{}
 	for _, module := range manifest.Modules {
 		modules[module.Name] = module
@@ -173,18 +178,10 @@ func (cp *Controlplane) planForAgent(agent *types.Agent, manifest config.Manifes
 		return module, nil
 	})
 
-	// A manual per-agent apply is not part of a ref, so it is deliberately left
-	// out: a plan answers "what would this commit change", and an operator's
-	// override is not in the commit.
 	next := render.Merge(sources)
 
 	current, known := cp.dispatched.get(agent.Id)
 	if !known {
-		// The agent has never been converged, so there is no baseline. Reported
-		// rather than shown as "everything is added", which would be true but
-		// would drown the ref's actual change in a newly enrolled host's entire
-		// state - and would make a gate fire on enrolment rather than on a
-		// config change.
 		planned.Error = "never converged, so there is no baseline to compare this ref against"
 		return planned
 	}
@@ -202,6 +199,8 @@ func (cp *Controlplane) planForAgent(agent *types.Agent, manifest config.Manifes
 // file interpolating a secret as changed, on every agent, forever. The resolved
 // plaintext never leaves this function - diffStates reduces it to a resource id
 // and a verb.
+// Values are applied in priority order, lowest first, so the highest wins - the
+// same rule valueFor applies to the database's values.
 func (cp *Controlplane) planVars(agent *types.Agent, values []types.Value) map[string]any {
 
 	vars := map[string]any{"agent_id": agent.Id, "name": agent.Name}
@@ -212,8 +211,6 @@ func (cp *Controlplane) planVars(agent *types.Agent, values []types.Value) map[s
 	merged := map[string]string{}
 	hasSecret := false
 
-	// Priority order, lowest first, so the highest wins - the same rule valueFor
-	// applies to the database's values.
 	ordered := append([]types.Value{}, values...)
 	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Priority < ordered[j].Priority })
 	for _, value := range ordered {
@@ -273,6 +270,10 @@ func diffStates(current, next types.DesiredState) ([]planResource, int) {
 }
 
 // resourceBodies renders every resource in a state as id -> marshalled content.
+// It walks every registered kind, so a kind added to the registry is in the plan
+// the day it exists rather than the day someone remembers this function. The
+// reflection test over DesiredState guards the other direction: a field added
+// to the state without a registration fails there.
 func resourceBodies(state types.DesiredState) map[string]string {
 
 	bodies := map[string]string{}
@@ -284,10 +285,6 @@ func resourceBodies(state types.DesiredState) map[string]string {
 		bodies[id] = string(encoded)
 	}
 
-	// Every registered kind, so a kind added to the registry is in the plan the
-	// day it exists rather than the day someone remembers this function. The
-	// reflection test over DesiredState still guards the other direction: a field
-	// added to the state without a registration fails there.
 	for _, r := range state.Resources() {
 		add(r.Id(), r)
 	}
@@ -300,6 +297,10 @@ func resourceBodies(state types.DesiredState) map[string]string {
 // manifestAtRef clones the org's repo at a ref and parses its manifest, without
 // touching the organisation's stored configuration: a plan reads, it never
 // reconciles.
+// It takes a full clone rather than the sync loop's --depth 1: a plan's ref is
+// often a pull request's head sha, which a shallow clone of the tracked branch
+// would not contain. A failure to resolve is almost always a ref that does not
+// exist, which reads better as the checkout error than as a separate lookup.
 func (cp *Controlplane) manifestAtRef(source types.GitSource, ref string) (config.Manifest, string, error) {
 
 	dir, err := os.MkdirTemp("", "konfig-plan-")
@@ -316,9 +317,6 @@ func (cp *Controlplane) manifestAtRef(source types.GitSource, ref string) (confi
 		return config.Manifest{}, "", err
 	}
 
-	// A full clone rather than the sync loop's --depth 1: a plan's ref is often a
-	// pull request's head sha, which a shallow clone of the tracked branch would
-	// not contain.
 	clone := exec.CommandContext(ctx, "git", "clone", source.Repo, dir)
 	clone.WaitDelay = 10 * time.Second
 	if token != "" {
@@ -330,8 +328,6 @@ func (cp *Controlplane) manifestAtRef(source types.GitSource, ref string) (confi
 
 	checkout := exec.CommandContext(ctx, "git", "-C", dir, "checkout", "--detach", ref)
 	if output, err := checkout.CombinedOutput(); err != nil {
-		// Almost always a ref that does not exist, which reads better as the
-		// checkout error than as a lookup this would have to do separately.
 		return config.Manifest{}, "", fmt.Errorf("git checkout %s: %s", ref, githubapp.RedactToken(strings.TrimSpace(string(output)), token))
 	}
 

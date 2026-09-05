@@ -21,6 +21,11 @@ const orchestrationStepTimeout = taskTimeout + time.Minute
 
 // runOrchestration starts a run of the named orchestration and returns the run
 // record immediately; the steps execute in the background.
+// It is a manager's to trigger, like the other write paths, since it fans
+// arbitrary functions across tiers of the fleet. requireManager records only
+// refusals, so until now a run that went ahead left no entry: the fan-out is
+// attributable per step, but the decision to start it was not. It is recorded
+// by name and run id, which is what ties it to the per-step jobs afterwards.
 func (cp *Controlplane) runOrchestration(w http.ResponseWriter, r *http.Request) {
 
 	organisationId := middlewares.GetOrganisationIdentifier(r.Context())
@@ -31,8 +36,6 @@ func (cp *Controlplane) runOrchestration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// An orchestration fans arbitrary functions across tiers of the fleet, so it
-	// is a manager's to trigger like the other three write paths.
 	if !cp.auditor().RequireManager(w, r, types.AuditOrchestrateRun, id.String()) {
 		return
 	}
@@ -51,10 +54,6 @@ func (cp *Controlplane) runOrchestration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// requireManager records only the refusal, so until now a run that went ahead
-	// left no entry: the fan-out it causes is attributable per step, but the
-	// decision to start it was not. Recorded by name and run id, which is what
-	// ties it to the per-step jobs afterwards.
 	cp.auditor().Request(r, types.AuditOrchestrateRun, orchestration.Name, types.AuditSuccess,
 		map[string]interface{}{"run_id": run.Id.String(), "steps": len(orchestration.Steps)})
 
@@ -94,9 +93,18 @@ func (cp *Controlplane) startOrchestrationRun(organisationId uuid.UUID, orchestr
 // to return before evaluating the next. A step is skipped when a step it
 // requires did not succeed; a failed step stops the run unless it is marked
 // continue_on_failure.
+// Results are kept in declared order for stable display, with a name index for
+// gating, and completion goes through one path that persists the final status
+// and publishes the completion event together, so the two never disagree about
+// how a run ended. The started event is published before anything is ordered or
+// dispatched, so a consumer tracking runs in flight always sees the start of
+// the run it later sees complete, including one that dies on its own requisite
+// cycle. Each step outcome is its own event: a long rolling restart is
+// otherwise a single silence between started and completed, and the step that
+// failed is what an operator, or a reactor rolling something back, reacts to.
+// Failure is fail-fast, so everything not yet run is skipped.
 func (cp *Controlplane) executeOrchestration(runId, organisationId uuid.UUID, orchestration types.Orchestration) {
 
-	// Results in declared order for stable display; a name index for gating.
 	results := make([]types.StepResult, len(orchestration.Steps))
 	byName := map[string]*types.StepResult{}
 	for i, step := range orchestration.Steps {
@@ -110,16 +118,11 @@ func (cp *Controlplane) executeOrchestration(runId, organisationId uuid.UUID, or
 		}
 	}
 
-	// complete ends the run: it persists the final status and publishes the
-	// completion event, so the two never disagree about how a run ended.
 	complete := func(status types.OrchestrationRunStatus, runErr error) {
 		persist(status)
 		cp.emitEvent("orchestration", "completed", "", organisationId, completedEventData(runId, orchestration, results, status, runErr))
 	}
 
-	// Published before anything is ordered or dispatched, so a consumer tracking
-	// runs in flight always sees the start of the run it later sees complete -
-	// including a run that dies on its own requisite cycle.
 	started := orchestrationEventData(runId, orchestration)
 	started["steps"] = len(orchestration.Steps)
 	cp.emitEvent("orchestration", "started", "", organisationId, started)
@@ -162,13 +165,9 @@ func (cp *Controlplane) executeOrchestration(runId, organisationId uuid.UUID, or
 		}
 		slog.Info("orchestration step finished", slog.Any("run_id", runId), slog.String("step", step.Name), slog.Any("status", result.Status), slog.Int("returned", returned), slog.Int("total", total))
 		persist(types.OrchestrationRunRunning)
-		// One event per step outcome: a long rolling restart is otherwise a single
-		// silence between started and completed, and the step that failed is the
-		// thing an operator (or a reactor rolling something back) reacts to.
 		cp.emitEvent("orchestration", "step", "", organisationId, stepEventData(runId, orchestration, step, *result))
 
 		if !ok && !step.ContinueOnFailure {
-			// Fail-fast: everything not yet run is skipped.
 			for i := range results {
 				if results[i].Status == types.StepStatusPending {
 					results[i].Status = types.StepStatusSkipped
@@ -261,6 +260,21 @@ func firstFailedStep(results []types.StepResult) string {
 
 // executeStep dispatches one step as a job, waits for it to return, and reports
 // whether every target succeeded, along with the returned/total counts.
+// The health gate runs when the step declares one, holding the rollout after
+// each wave until the hosts it just touched are back; nil is what every step
+// did before this existed. An unbatched step is one wave, so its gate runs once
+// after it - a step that reboots a whole tier at once is a choice the author
+// made, but the gate still has to hold the run until the tier is back or the
+// next step is dispatched at a fleet that is not there. For a batched step,
+// runBatched blocks per wave, which is the pacing a step wants and where the
+// gate belongs: between one wave coming back and the next going out.
+//
+// A step succeeds only when every target returned and none failed, so an
+// offline target, pre-recorded as failed, fails the step. A gate that did not
+// pass fails it whatever the tasks said, and that is the point: every task in a
+// reboot wave "succeeded", the hosts having acknowledged the reboot and gone
+// down. The verdict has to be about the service rather than the dispatch, or
+// the run marches on over a tier that never came back.
 func (cp *Controlplane) executeStep(organisationId uuid.UUID, orchestration string, step types.Step) (bool, string, int, int) {
 
 	job, online, dispatch, batchSize, err := cp.prepareJob(organisationId, step.Selector, nil, step.Function, step.Args, step.Batch, "orchestration "+orchestration+" step "+step.Name)
@@ -269,9 +283,6 @@ func (cp *Controlplane) executeStep(organisationId uuid.UUID, orchestration stri
 		return false, "", 0, 0
 	}
 
-	// The health gate, when the step declares one: after each wave, hold the
-	// rollout until the hosts it just touched are back. Nil otherwise, which is
-	// what every step did before this existed.
 	var passes gate
 	if wait, gated := step.Gate(); gated {
 		passes = func(wave []*types.Agent, since time.Time) error {
@@ -293,17 +304,10 @@ func (cp *Controlplane) executeStep(organisationId uuid.UUID, orchestration stri
 		}
 		cp.waitForTasks(ids, orchestrationStepTimeout)
 
-		// An unbatched step is one wave, so its gate runs once, after it. A step
-		// that reboots the whole tier at once is a choice an author made; the gate
-		// still has to hold the *run* until the tier is back, or the next step is
-		// dispatched at a fleet that is not there.
 		if passes != nil {
 			gateFailed = passes(online, time.Now())
 		}
 	} else {
-		// runBatched blocks per wave, which is exactly the pacing a step wants, and
-		// it is where the gate belongs: between one wave coming back and the next
-		// going out.
 		gateFailed = cp.runBatched(job.Id, online, batchSize, dispatch, passes)
 	}
 
@@ -312,8 +316,6 @@ func (cp *Controlplane) executeStep(organisationId uuid.UUID, orchestration stri
 		return false, job.Id, 0, 0
 	}
 
-	// A step succeeds only when every target returned and none failed. An
-	// offline target (pre-recorded as failed) therefore fails the step.
 	succeeded := report.Complete
 	for _, agent := range report.Agents {
 		if agent.Status == types.TaskStatusFailed {
@@ -321,10 +323,6 @@ func (cp *Controlplane) executeStep(organisationId uuid.UUID, orchestration stri
 		}
 	}
 
-	// A gate that did not pass fails the step whatever the tasks said, and that is
-	// the point: every task in a reboot wave "succeeded" - the hosts acknowledged
-	// the reboot and went down. The step's verdict has to be about the service, not
-	// about the dispatch, or the run marches on over a tier that never came back.
 	if gateFailed != nil {
 		slog.Error("orchestration step failed its health gate",
 			slog.String("step", step.Name), slog.Any("error", gateFailed))
@@ -337,6 +335,7 @@ func (cp *Controlplane) executeStep(organisationId uuid.UUID, orchestration stri
 // orderSteps returns the steps in an order that respects every `require` (a
 // required step comes first). It errors on a requisite cycle. An unknown
 // requisite is left for the run-time gate to skip, not ordered around.
+// The walk is in declaration order, so independent steps keep a stable one.
 func orderSteps(steps []types.Step) ([]types.Step, error) {
 
 	remaining := map[string]bool{}
@@ -348,7 +347,6 @@ func orderSteps(steps []types.Step) ([]types.Step, error) {
 	for len(remaining) > 0 {
 		progressed := false
 
-		// Walk in declaration order so independent steps keep a stable order.
 		for _, step := range steps {
 			if !remaining[step.Name] {
 				continue

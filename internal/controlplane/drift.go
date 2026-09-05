@@ -79,6 +79,22 @@ func (cp *Controlplane) sweep() {
 }
 
 // driftSweep converges every online agent once, paced across the interval.
+// An organisation's profiles and values are the same for every agent in the
+// sweep, so they are read once and reused: 1000 agents in one organisation
+// meant 1000 identical profile queries per sweep. The cache is installed by
+// sweep rather than here, so the agent and ssh sweeps share one and neither
+// drops it under the other, and it is invalidated by any config write in
+// between (see invalidateConfigCache), so a converge triggered by a git sync
+// mid-sweep cannot be served last week's profiles.
+//
+// Agents are sorted by slot, so the walk is one pass with a sleep between
+// neighbours rather than a timer per agent, and each waits for its own slot. A
+// sweep that overruns its interval - a very large fleet, or a slow database -
+// simply stops sleeping and drains, so the next tick finds the work done rather
+// than piling a second sweep on top; the overrun is recorded on the way out,
+// since it is the signal that the fleet has outgrown the pacing and is
+// invisible in any per-converge number. The check is always full, never fast
+// and never partial, because catching out-of-band drift is its whole job.
 func (cp *Controlplane) driftSweep() {
 
 	agents, err := cp.storage.ListAgents()
@@ -97,16 +113,6 @@ func (cp *Controlplane) driftSweep() {
 		return
 	}
 
-	// The organisation's profiles and values are the same for every agent in this
-	// sweep, so they are read once and reused: 1000 agents in one organisation
-	// meant 1000 identical profile queries per sweep. The cache is installed by
-	// `sweep` above rather than here, so the agent and ssh sweeps share one and
-	// neither drops it under the other; it is invalidated by any config write in
-	// between (see invalidateConfigCache), so a converge triggered by a git sync
-	// mid-sweep cannot be served last week's profiles.
-
-	// Sorted by slot, so the walk below is one pass with a sleep between
-	// neighbours rather than a timer per agent.
 	sort.Slice(online, func(i, j int) bool {
 		return driftSplay(online[i].Id, cp.config.DriftInterval) < driftSplay(online[j].Id, cp.config.DriftInterval)
 	})
@@ -118,23 +124,15 @@ func (cp *Controlplane) driftSweep() {
 		go func() {
 			defer workers.Done()
 			for agent := range work {
-				// The drift check's whole job is catching out-of-band drift, so it
-				// always does the full check pass (never fast, never partial).
 				cp.converge(agent.Id, dispatchFull)
 			}
 		}()
 	}
 
 	started := time.Now()
-	// Recorded on the way out: a sweep that overruns its interval is the signal
-	// that the fleet has outgrown the pacing, and it is invisible in any
-	// per-converge number.
 	defer func() { cp.metrics.observeSweep(len(online), time.Since(started)) }()
 
 	for _, agent := range online {
-		// Wait until this agent's slot. A sweep that overruns its interval (a very
-		// large fleet, or a slow database) simply stops sleeping and drains: the
-		// next tick finds the work done rather than piling a second sweep on top.
 		if wait := driftSplay(agent.Id, cp.config.DriftInterval) - time.Since(started); wait > 0 {
 			time.Sleep(wait)
 		}
@@ -179,6 +177,11 @@ func (cp *Controlplane) sshConvergeReady() bool {
 
 // sshDriftSweep converges every inventory host once, paced across the interval
 // the same way agents are.
+// Hosts get the same deterministic splay agents do, keyed on the same string
+// the task is recorded under, so a host lands in the same slot every sweep and
+// its converges stay evenly spaced. There is no job id, matching the agent
+// drift converge: a job per host every five minutes would bury /jobs under the
+// sweep rather than under the runs an operator actually caused.
 func (cp *Controlplane) sshDriftSweep() {
 
 	if !cp.sshConvergeReady() {
@@ -194,9 +197,6 @@ func (cp *Controlplane) sshDriftSweep() {
 		return
 	}
 
-	// The same deterministic splay agents get, keyed on the same string the task
-	// is recorded under, so a host lands in the same slot every sweep and its
-	// converges stay evenly spaced.
 	slot := func(host types.SSHHost) time.Duration {
 		return driftSplay("ssh:"+host.Name, cp.config.DriftInterval)
 	}
@@ -209,9 +209,6 @@ func (cp *Controlplane) sshDriftSweep() {
 		go func() {
 			defer workers.Done()
 			for host := range work {
-				// No job id, matching the agent drift converge: a job per host every
-				// five minutes would bury /jobs under the sweep rather than under the
-				// runs an operator actually caused.
 				cp.ssh.Converge(host, "", host.OrganisationId)
 			}
 		}()

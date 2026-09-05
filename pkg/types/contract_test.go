@@ -27,9 +27,17 @@ import (
 // or an exclude_files entry that swallowed more than it meant to all leave a
 // stale-clean file that this catches.
 //
-// The check is deliberately one-way: the file may hold types the list below does
-// not name, but a field the API *does* send and the console cannot name is a
+// The check is deliberately one-way: the file may hold types the list below
+// does not name, but a field the API does send and the console cannot name is a
 // rendering bug waiting to happen.
+//
+// Generation keeps the names identical, which is the point: the console's own
+// aliases (a `file` block is a FileResource there, because `File` in a React
+// codebase is the DOM's) live in types.ts, not here. The list covers the state
+// response itself as well as the resources inside it - their absence is why
+// DesiredState.Beacons could ride the wire for as long as it did with no client
+// field to land in, the mirror having caught every resource the console renders
+// and not the envelope carrying them.
 func TestClientTypesMirrorTheAPI(t *testing.T) {
 
 	source, err := os.ReadFile(filepath.Join("..", "..", "client", "src", "lib", "api", "generated.ts"))
@@ -38,9 +46,6 @@ func TestClientTypesMirrorTheAPI(t *testing.T) {
 	}
 	interfaces := parseInterfaces(string(source))
 
-	// Generation keeps the names identical, which is the point: the console's own
-	// aliases (a `file` block is a FileResource there, because `File` in a React
-	// codebase is the DOM's) live in types.ts, not here.
 	mirrors := []any{
 		File{}, Package{}, Service{}, Command{}, UserAccount{}, Group{}, Cron{},
 		Git{}, Archive{}, Sysctl{}, Mount{}, KernelModule{}, LineInFile{},
@@ -50,17 +55,9 @@ func TestClientTypesMirrorTheAPI(t *testing.T) {
 		Step{}, Wait{}, Orchestration{}, StepResult{}, OrchestrationRun{},
 		Schedule{}, ScheduleTarget{}, Reactor{},
 		Task{}, Agent{}, Job{},
-		// The state response itself, and the one resource kind that only appears
-		// inside it. Their absence from this list is why `DesiredState.Beacons`
-		// could ride the wire for as long as it did with no client field to land
-		// in: the mirror caught every resource the console renders and not the
-		// envelope carrying them.
 		Beacon{}, Change{}, ResourceResult{}, StateReport{}, DesiredState{},
-		// People and audit.
 		User{}, TeamMember{}, Invitation{}, AuditEntry{}, Event{}, GitSource{},
-		// The package inventory and what advisory data says about it.
 		InstalledPackage{}, Vulnerability{}, VulnerabilityReport{},
-		// What a host still holds that the configuration no longer declares.
 		OrphanedResource{},
 	}
 
@@ -108,8 +105,6 @@ func jsonTags(value any) []string {
 }
 
 var (
-	// `export interface X {` and `export interface X extends Y {`, since the
-	// resource interfaces inherit the shared requisites the Go structs embed.
 	interfacePattern = regexp.MustCompile(`(?m)^export interface (\w+)(?: extends ([\w, ]+))? \{`)
 	fieldPattern     = regexp.MustCompile(`(?m)^\s{2}(\w+)\??:`)
 )
@@ -117,11 +112,13 @@ var (
 // parseInterfaces maps each `export interface` in the generated types to the
 // field names it declares. Deliberately a small regexp rather than a TypeScript
 // parser: the file is machine-written in one consistent style, and a check
-// nobody can read is a check nobody maintains.
+// nobody can read is a check nobody maintains. It matches both `interface X {`
+// and `interface X extends Y {`, since the resource interfaces inherit the
+// shared requisites the Go structs embed, and resolves those parents in a
+// second pass because an interface can extend one declared after it.
 func parseInterfaces(source string) map[string]map[string]bool {
 
 	interfaces := map[string]map[string]bool{}
-	// interface name -> the interfaces it extends, resolved after every one is read.
 	extends := map[string][]string{}
 
 	matches := interfacePattern.FindAllStringSubmatchIndex(source, -1)
@@ -148,7 +145,6 @@ func parseInterfaces(source string) map[string]map[string]bool {
 		}
 	}
 
-	// A second pass, because an interface can extend one declared after it.
 	for name, parents := range extends {
 		for _, parent := range parents {
 			for field := range interfaces[strings.TrimSpace(parent)] {

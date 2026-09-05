@@ -47,6 +47,12 @@ const gatePollInterval = 5 * time.Second
 // the gate asks for a heartbeat *after* the wave - and for `converged`, a converge
 // that completed after it. Without that, a reboot step would pass its own gate
 // instantly, in the window between the task returning and the machine going down.
+// Cancellation is honoured here as much as between waves: an operator who stops
+// a run should not have to wait out the gate to see it stop. Hosts that did not
+// come back are named, up to a readable number of them, because "three hosts did
+// not come back" is the sentence an operator needs and which three is the next
+// one. The wait is capped at what is left, so a gate given three seconds does
+// not overshoot to five: the deadline an author wrote is the deadline they get.
 func (cp *Controlplane) awaitWaveHealthy(jobId string, wave []*types.Agent, gate types.Wait, since time.Time) error {
 
 	timeout := gateTimeout(gate)
@@ -63,21 +69,15 @@ func (cp *Controlplane) awaitWaveHealthy(jobId string, wave []*types.Agent, gate
 			return nil
 		}
 
-		// Cancellation is honoured here as much as between waves: an operator who
-		// stops a run should not have to wait out the gate to see it stop.
 		if cp.jobCancelled(jobId) {
 			return fmt.Errorf("cancelled while waiting for %d host(s) to become %s", len(unhealthy), gate.For)
 		}
 
 		if time.Now().After(deadline) {
-			// Named, up to a readable number of them: "three hosts did not come back"
-			// is the sentence an operator needs, and which three is the next one.
 			return fmt.Errorf("%d of %d host(s) did not become %s within %s: %s",
 				len(unhealthy), len(wave), gate.For, timeout, nameSome(unhealthy, 5))
 		}
 
-		// Capped at what is left, so a gate given three seconds does not overshoot
-		// to five: the deadline an author wrote is the deadline they get.
 		time.Sleep(min(gatePollInterval, time.Until(deadline)))
 	}
 }
@@ -121,6 +121,8 @@ func (cp *Controlplane) unhealthyInWave(wave []*types.Agent, gate types.Wait, si
 // An agent the controlplane can no longer find is unhealthy rather than absent:
 // a host deregistered mid-run is not a host that came back, and treating a
 // missing record as "fine" would let a gate pass on a fleet that shrank.
+// Healthy means online and heard from since the wave: the second half is what a
+// host about to reboot fails, which is the whole point of the gate.
 func (cp *Controlplane) agentHealthy(agentId string, gate types.Wait, since time.Time) bool {
 
 	agent, err := cp.storage.GetAgent(agentId)
@@ -128,8 +130,6 @@ func (cp *Controlplane) agentHealthy(agentId string, gate types.Wait, since time
 		return false
 	}
 
-	// Online, and heard from since the wave: the second half is what a host that
-	// is about to reboot fails, which is the whole point of the gate.
 	if agent.Status != types.AgentStatusOnline || agent.LastSeen.Before(since) {
 		return false
 	}
@@ -148,6 +148,11 @@ func (cp *Controlplane) agentHealthy(agentId string, gate types.Wait, since time
 // alone, because a converge where nine resources changed and one failed is stored
 // with both a result and an error - and a host whose configuration half-applied
 // after a reboot is exactly the host the next wave must not be dispatched behind.
+// A completed converge with no failed resource is green, and the report is
+// consulted because `completed` is the task's verdict on the round trip rather
+// than on the resources. A failed converge is not a host to move past and will
+// not become green by waiting, so it is reported now rather than at the timeout;
+// pending or running is still in flight, and so not yet an answer.
 func (cp *Controlplane) convergedGreenSince(agentId string, since time.Time) bool {
 
 	tasks, _, err := cp.storage.ListTasksByAgent(agentId, 20, 0)
@@ -161,16 +166,10 @@ func (cp *Controlplane) convergedGreenSince(agentId string, since time.Time) boo
 		}
 		switch task.Status {
 		case types.TaskStatusCompleted:
-			// A completed converge with no failed resource is green. The report is
-			// consulted because `completed` is the task's verdict on the round trip,
-			// not on the resources.
 			return !convergeReportFailed(task)
 		case types.TaskStatusFailed:
-			// A failed converge is not a host to move past, and it will not become
-			// green by waiting: report it now rather than at the timeout.
 			return false
 		}
-		// Pending or running: still in flight, so not yet an answer.
 		return false
 	}
 

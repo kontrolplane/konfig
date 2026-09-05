@@ -85,6 +85,8 @@ func envValueAllowed(name, allowList string) error {
 // fileValuePath resolves a file:// path and reports whether it is inside the
 // configured root. Symlinks are resolved before the containment check, so a link
 // planted inside the root cannot point out of it.
+// The file itself must exist to be resolved, which is also the case where
+// reading it would fail anyway.
 func fileValuePath(path, root string) (string, error) {
 
 	path = strings.TrimSpace(path)
@@ -102,8 +104,6 @@ func fileValuePath(path, root string) (string, error) {
 		return "", fmt.Errorf("%s %q cannot be read: %w", secretFileRootEnv, root, err)
 	}
 
-	// The file itself must exist to be resolved, which is also the case where
-	// reading it would fail anyway.
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", fmt.Errorf("%q cannot be read: %w", path, err)

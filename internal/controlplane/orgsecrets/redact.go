@@ -66,6 +66,9 @@ type redactor struct {
 }
 
 // newRedactor expands revealed plaintexts into what a report might carry them in.
+// Spellings are ordered longest first: two secrets where one is a suffix of the
+// other, or a derived form containing a shorter one, would otherwise leave the
+// tail of the longer one in the text beside a marker.
 func newRedactor(plaintexts []string) *redactor {
 
 	seen := map[string]bool{}
@@ -94,9 +97,6 @@ func newRedactor(plaintexts []string) *redactor {
 		}
 	}
 
-	// Longest first. Two secrets where one is a suffix of the other, or a
-	// derived form that contains a shorter one, would otherwise leave the tail of
-	// the longer one in the text beside a marker.
 	sort.SliceStable(literals, func(i, j int) bool { return len(literals[i]) > len(literals[j]) })
 
 	return &redactor{literals: literals, patterns: patterns}
@@ -120,6 +120,16 @@ func (r *redactor) scrub(text string) string {
 
 // derivedSpellings returns the encodings and escapings of a plaintext that a
 // report can plausibly carry instead of the plaintext itself.
+// Base64 is produced in both alphabets, padded and unpadded: the `base64` tool
+// pads, JSON encoders and JWT-adjacent code do not, and the URL alphabet is what
+// anything putting a token in a query string uses. A value embedded inside a
+// larger base64 blob - a rendered Kubernetes Secret, an encoded config file - is
+// covered separately, since it is not the standalone encoding unless the secret
+// happens to begin on a three-byte boundary (see embeddedBase64). The escaped
+// body of a quoted string is what a secret looks like inside the JSON report or
+// a `%q` in an error, and only the body counts: the surrounding quotes belong to
+// the text around it. Anything identical to the plaintext is already covered,
+// and anything too short to be distinctive is dropped.
 func derivedSpellings(plaintext string) []string {
 
 	if len(plaintext) < minimumDerivedLength {
@@ -129,9 +139,6 @@ func derivedSpellings(plaintext string) []string {
 	variants := []string{}
 	raw := []byte(plaintext)
 
-	// Both alphabets, padded and unpadded: `base64` the tool pads, JSON encoders
-	// and JWT-adjacent code do not, and the URL alphabet is what anything that
-	// puts a token in a query string uses.
 	for _, encoding := range []*base64.Encoding{
 		base64.StdEncoding, base64.RawStdEncoding,
 		base64.URLEncoding, base64.RawURLEncoding,
@@ -139,24 +146,16 @@ func derivedSpellings(plaintext string) []string {
 		variants = append(variants, encoding.EncodeToString(raw))
 	}
 
-	// The same value *inside* a larger base64 blob - a rendered Kubernetes Secret,
-	// an encoded config file - which is not the standalone encoding above unless
-	// the secret happens to begin on a three-byte boundary. See embeddedBase64.
 	variants = append(variants, embeddedBase64(raw)...)
 
 	variants = append(variants, hex.EncodeToString(raw), strings.ToUpper(hex.EncodeToString(raw)))
 
-	// The escaped body of a quoted string, which is what a secret looks like once
-	// it is inside the JSON report or a `%q` in an error. Only the body: the
-	// surrounding quotes belong to the text around it, not to the secret.
 	if quoted := strconv.Quote(plaintext); quoted != `"`+plaintext+`"` {
 		variants = append(variants, strings.TrimSuffix(strings.TrimPrefix(quoted, `"`), `"`))
 	}
 
 	variants = append(variants, url.QueryEscape(plaintext), url.PathEscape(plaintext))
 
-	// Anything that came back as the plaintext itself is already covered, and
-	// anything too short to be distinctive is dropped for the reason above.
 	kept := make([]string, 0, len(variants))
 	for _, variant := range variants {
 		if variant != plaintext && len(variant) >= minimumDerivedLength {
@@ -181,6 +180,8 @@ func derivedSpellings(plaintext string) []string {
 // form. That is a deliberate floor rather than an oversight: the alternative is
 // the whole value in the clear, and the leading and trailing characters cannot be
 // predicted without knowing what surrounds it.
+// Only the characters wholly determined by the filler bytes are kept, along with
+// the trailing partial group whose bits the following bytes would land in.
 func embeddedBase64(raw []byte) []string {
 
 	runs := []string{}
@@ -191,8 +192,6 @@ func embeddedBase64(raw []byte) []string {
 			padded := append(make([]byte, shift), raw...)
 			encoded := encoding.EncodeToString(padded)
 
-			// Characters wholly determined by the filler bytes, and the trailing
-			// partial group whose bits the following bytes would land in.
 			front := (shift*8 + 5) / 6
 			complete := ((shift + len(raw)) / 3) * 4
 
@@ -213,6 +212,9 @@ func embeddedBase64(raw []byte) []string {
 // be worth a pattern that size, or that carries whitespace of its own - the last
 // because a multi-line secret has no single unbroken spelling to re-break, and
 // the literal already covers it.
+// A pattern that will not compile must not take the scrubber down with it: the
+// literal forms still apply, and a scrubber that panics on an unusual secret is
+// worse than one that covers a little less of it.
 func splitPattern(plaintext string) *regexp.Regexp {
 
 	if len(plaintext) < minimumSplitLength || len(plaintext) > maximumSplitLength {
@@ -230,9 +232,6 @@ func splitPattern(plaintext string) *regexp.Regexp {
 		builder.WriteString(regexp.QuoteMeta(string(character)))
 	}
 
-	// A pattern that will not compile must not take the scrubber down with it:
-	// the literal forms still apply, and a scrubber that panics on an unusual
-	// secret is worse than one that covers a little less of it.
 	pattern, err := regexp.Compile(builder.String())
 	if err != nil {
 		return nil

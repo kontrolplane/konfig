@@ -149,12 +149,13 @@ func newConfigCache(db *sql.DB) *configCache {
 }
 
 // listProfiles returns the organisation's profiles, reading them once per sweep.
+// A read error is returned rather than an empty set: the caller asked a question
+// this cache cannot answer, and empty would render an empty desired state for
+// every agent in the sweep - a silent unconfigure rather than a visible
+// failure.
 func (c *configCache) listProfiles(organisationId uuid.UUID) ([]types.Profile, error) {
 
 	if c == nil || c.db == nil {
-		// Not "no profiles": the caller asked a question this cache cannot answer,
-		// and returning an empty set would render an empty desired state for every
-		// agent in the sweep - a silent unconfigure rather than a visible failure.
 		return nil, errNoConfigDatabase
 	}
 

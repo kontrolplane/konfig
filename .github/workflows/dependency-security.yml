@@ -42,6 +42,11 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
 
   codeql:
+    # analyze uploads to code scanning, which needs Advanced Security. That is
+    # unavailable on a private repo outside a paid Code Security plan, so the
+    # job builds fine and then fails on upload. Skip it while private; it
+    # starts running on its own once the repo is public or GHAS is bought.
+    if: github.event.repository.visibility == 'public'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

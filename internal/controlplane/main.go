@@ -39,6 +39,13 @@ import (
 	"github.com/gorilla/mux"
 )
 
+// Cadences and bounds. driftCheckInterval is the default drift-check cadence,
+// overridden by DRIFT_INTERVAL (seconds) and disabled by 0. Batch pacing is
+// fixed rather than per-request; make it tunable if a fleet needs it.
+// jobStreamPollInterval is how often the SSE stream re-reads a job's tasks,
+// bounding the first-result latency `konfig run` can show, so it is short: the
+// read is one indexed query per open stream per tick. That is polling rather
+// than pub/sub, worth revisiting if streams-per-controlplane grows.
 const (
 	defaultPort    = "8080"
 	defaultNatsURL = "nats://localhost:4222"
@@ -46,120 +53,97 @@ const (
 	livenessCheckInterval = 10 * time.Second
 	agentOfflineAfter     = 30 * time.Second
 
-	// Default drift-check cadence; override with DRIFT_INTERVAL (seconds), 0 disables.
 	driftCheckInterval = 5 * time.Minute
 
 	taskTimeoutCheckInterval = 30 * time.Second
 	taskTimeout              = 5 * time.Minute
 
-	// note: fixed batch pacing; make per-request if a fleet needs tuning.
 	batchPollInterval = 500 * time.Millisecond
 	batchWaveTimeout  = 2 * time.Minute
 
-	// jobStreamPollInterval is how often the SSE stream re-reads a job's tasks.
-	// It bounds the first-result latency `konfig run` can show (quick pillar),
-	// so it is short; the read is one indexed query per open stream per tick.
-	// note: polling, not pub/sub; revisit if streams-per-controlplane grows.
 	jobStreamPollInterval = 100 * time.Millisecond
 	jobStreamMaxDuration  = taskTimeout + time.Minute
 )
 
+// Controlplane serves the API, tracks the fleet, and dispatches converges.
+//
+// Four fields are nil until EnableAuthentication builds them, because they are
+// org-scoped and postgres-backed: authDB and authConfig (a nil authDB means
+// authentication is off and every route is served without a session), reactors,
+// gitsync, and secrets, which opens sealed and referenced values while
+// rendering a host's state and scrubs what it opened out of anything the agent
+// sends back. The rest are never nil: render falls back to rendering only
+// manually pushed state without a database, an ssh Runner with no identity
+// matches no hosts, and an unconfigured githubApp reports Configured() == false,
+// which is what a deployment cloning only public repos or local paths runs with.
+//
+// metrics accumulates request, agent, converge and sweep numbers as they
+// happen, so a /metrics scrape never walks a table. render owns the sweep cache
+// that keeps a thousand agents in one organisation from each re-reading its
+// configuration, and githubApp caches installation tokens and the install URL
+// so a sweep does not re-mint them. events buffers fleet events on their way to
+// the bus so publishing never runs on the ingest goroutine (see emitEvent),
+// cancelled marks batched jobs that should stop before their next wave, and
+// dispatched is the partial-converge baseline of what each agent was last sent.
+//
+// planLocks serialises plans per organisation. A plan clones a repo from
+// somebody else's git host and any org member can ask for one, so without it a
+// CI job that plans on every push, or a refreshed browser tab, piles up
+// concurrent clones against a rate-limited forge; the lock is about the clone
+// rather than about consistency. config is read from the environment once in
+// Run, having previously been seven fields poked in one at a time after
+// construction, which made their required ordering - all of them before
+// EnableAuthentication - something you could only learn by getting it wrong.
+// advisories is off unless the deployment turns it on, because asking sends the
+// fleet's software inventory to a third party.
 type Controlplane struct {
 	storage    storage.Storage
 	messageBus *messagebus.MessageBus
 
-	// metrics accumulates request, agent, converge and sweep numbers as they
-	// happen, so a /metrics scrape never walks a table.
 	metrics *metrics
+	render  *render.Renderer
 
-	// render works out what a host should be running, and owns the sweep cache
-	// that keeps a thousand agents in one organisation from each re-reading its
-	// configuration. Never nil; without a database it renders only manually
-	// pushed state.
-	render *render.Renderer
-
-	// cancelled marks batched jobs that should stop before their next wave.
 	cancelMu  sync.RWMutex
 	cancelled map[string]bool
 
-	// events buffers fleet events on their way to the bus, so publishing never
-	// runs on the ingest goroutine (see emitEvent).
 	events chan *types.Event
-
-	// config is what this deployment chose, read from the environment once in
-	// Run. It used to be seven fields poked in one at a time after construction,
-	// which made the order they had to be set in - all of them before
-	// EnableAuthentication, which builds the subsystems from them - something you
-	// could only learn by getting it wrong.
 	config Config
 
-	// authDB and authConfig are set only in postgres mode; when authDB is nil,
-	// authentication is disabled and every route is served without a session.
 	authDB     *sql.DB
 	authConfig variables.ServerServiceConfiguration
 
-	// reactors fires stored reactors on matching fleet events. Nil until
-	// EnableAuthentication: reactors are org-scoped and postgres-backed.
-	reactors *reactor.Engine
-
-	// dispatched is the partial-converge baseline: what each agent was last sent.
+	reactors   *reactor.Engine
 	dispatched *dispatchTracker
-
-	// planLocks serialises plans per organisation. A plan clones a repo from
-	// somebody else's git host, and any org member can ask for one: without this
-	// a CI job that plans on every push, or a refreshed browser tab, piles up
-	// concurrent clones against a rate-limited forge. Read-only work, so the
-	// lock is about the clone rather than about consistency.
-	planLocks sync.Map
-
-	// gitsync reconciles each organisation against its git source. Nil until
-	// EnableAuthentication: config lives in a database, so there is nothing to
-	// reconcile without one.
-	gitsync *gitsync.Syncer
-
-	// ssh reaches the machines that cannot run an agent. Never nil; a Runner
-	// with no SSH identity configured matches no hosts, which is what a
-	// deployment with no inventory runs with.
-	ssh *sshfleet.Runner
-
-	// secrets opens sealed and referenced values while rendering a host's state,
-	// and scrubs what it opened out of anything that agent sends back. Nil until
-	// EnableAuthentication: an org's sealing keypair lives in the database.
-	secrets orgsecrets.Resolver
-
-	// githubApp is konfig's identity as a GitHub App: the credential that clones
-	// an organisation's private config repo, and the two caches (installation
-	// tokens, the install URL) that keep a sweep from re-minting them. Never nil;
-	// an unconfigured app reports Configured() == false, which is what a
-	// deployment cloning only public repos or local paths runs with.
-	githubApp *githubapp.App
-
-	// advisories relays what an advisory database says about the packages agents
-	// report holding. Off unless the deployment turns it on, because asking sends
-	// the fleet's software inventory to a third party - see the package comment.
+	planLocks  sync.Map
+	gitsync    *gitsync.Syncer
+	ssh        *sshfleet.Runner
+	secrets    orgsecrets.Resolver
+	githubApp  *githubapp.App
 	advisories *advisories.Client
 }
 
-// dispatchMode selects how much of an agent's desired state a converge sends and
-// how the agent treats it.
+// dispatchMode selects how much of an agent's desired state a converge sends
+// and how the agent treats it. Full sends everything and checks every resource,
+// for converges that must do real work now: the drift check, a reactor firing,
+// an explicit operator converge. Fast sends everything but lets the agent skip
+// the check pass when it already converged this exact state clean, for
+// reconnect and heartbeat re-dispatches. Partial sends only the resources that
+// changed since the last dispatch plus their requisite closure, for
+// config-change dispatches such as a manual apply or a profile converge.
 type dispatchMode int
 
 const (
-	// dispatchFull sends the whole state and has the agent check every resource.
-	// Used where a converge must do real work now: the drift check, a reactor
-	// firing, an explicit operator converge.
 	dispatchFull dispatchMode = iota
-	// dispatchFast sends the whole state but lets the agent skip the check pass
-	// when it already converged this exact state clean. Used for reconnect /
-	// heartbeat re-dispatches.
 	dispatchFast
-	// dispatchPartial sends only the resources that changed since the last
-	// dispatch, plus their requisite closure. Used for config-change dispatches
-	// (a manual apply, a profile converge).
 	dispatchPartial
 )
 
-// NewControlplane creates a controlplane backed by the given storage and message bus.
+// NewControlplane creates a controlplane backed by the given storage and
+// message bus. The ssh, render and githubApp placeholders are replaced by
+// EnableAuthentication once the configuration and database exist; until then
+// each is in the state a controlplane without one should be in, which is why
+// none of them is nil. The event drain runs for the life of the process, and
+// with no bus (unit tests) emitEvent returns before queueing anything.
 func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *Controlplane {
 	cp := &Controlplane{
 		storage:    store,
@@ -168,19 +152,11 @@ func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *
 		dispatched: newDispatchTracker(),
 		config:     Config{DriftInterval: driftCheckInterval},
 		metrics:    newMetrics(),
-		// Replaced by EnableAuthentication once the configuration is read; a
-		// Runner with no identity matches no hosts, so this is never nil.
-		ssh: sshfleet.New(nil, nil, store, sshexec.Config{}, ""),
-		// Replaced by EnableAuthentication once a database exists. Until then it
-		// renders manual state only, which is what it should do.
-		render: render.New(nil, store, nil),
-		// Replaced by EnableAuthentication once the configuration is read; an
-		// unconfigured app is the correct state for a controlplane that has none.
-		githubApp: githubapp.New("", ""),
+		ssh:        sshfleet.New(nil, nil, store, sshexec.Config{}, ""),
+		render:     render.New(nil, store, nil),
+		githubApp:  githubapp.New("", ""),
 	}
 
-	// The drain runs for the life of the process. With no bus (unit tests) there
-	// is nothing to publish to, and emitEvent returns before it queues anything.
 	if messageBus != nil {
 		go cp.publishEvents()
 	}
@@ -191,39 +167,35 @@ func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *
 // Config is what a deployment chooses. Run reads it from the environment; every
 // field has a working zero value, and Configure must be called before
 // EnableAuthentication, which builds the subsystems that read it.
+//
+// AgentToken, when non-empty, is the shared secret an agent must present in its
+// register and heartbeat messages before it is admitted to the fleet.
+// ConvergeOnSync converges an org's online agents after a git sync that changed
+// anything, so a merged change rolls out immediately; CONVERGE_ON_SYNC=false
+// disables it and the drift check then applies changes. RetentionDays
+// (RETENTION_DAYS, when > 0) prunes task, job and orchestration-run history
+// older than that many days on an hourly sweep, and 0 keeps everything.
+// DriftInterval (DRIFT_INTERVAL, seconds) is how often desired state is
+// re-applied to every online agent; 0 turns the drift check off entirely,
+// leaving converges to git sync, reactors and schedules, so self-healing only
+// happens when one of those fires.
+//
+// SSH is the controlplane's identity for agentless hosts, and when unset
+// ssh_host inventory is not dispatched to. ApplierBinaryPath
+// (KONFIG_APPLIER_BINARY) is the agent binary copied to an ssh_host to converge
+// it agentlessly; empty disables ssh converge while ping and command still
+// work, and the host must match the binary's OS and architecture. MasterKey
+// (KONFIG_MASTER_KEY, base64 32 bytes) encrypts each org's sealing private key
+// at rest, and when nil secrets are disabled: ENC[...] values are dispatched
+// as-is and never open.
 type Config struct {
-	// AgentToken, when non-empty, is the shared secret an agent must present in
-	// its register and heartbeat messages before it is admitted to the fleet.
-	AgentToken string
-
-	// ConvergeOnSync converges an org's online agents after a git sync that
-	// changed anything, so a merged change rolls out immediately.
-	// CONVERGE_ON_SYNC=false disables it; the drift check then applies changes.
-	ConvergeOnSync bool
-
-	// RetentionDays, when > 0 (RETENTION_DAYS), prunes task/job/orchestration-run
-	// history older than that many days on an hourly sweep. 0 keeps everything.
-	RetentionDays int
-
-	// DriftInterval is how often the drift check re-applies desired state to
-	// every online agent (DRIFT_INTERVAL, seconds). 0 turns the drift check off
-	// entirely, leaving converges to git sync, reactors and schedules:
-	// self-healing then only happens when one of those fires.
-	DriftInterval time.Duration
-
-	// SSH is the controlplane's identity for agentless hosts. When it is unset,
-	// ssh_host inventory is not dispatched to.
-	SSH sshexec.Config
-
-	// ApplierBinaryPath (KONFIG_APPLIER_BINARY) is the agent binary copied to an
-	// ssh_host to converge it agentlessly. Empty disables ssh converge (ping and
-	// command still work); the host must match the binary's OS and architecture.
+	AgentToken        string
+	ConvergeOnSync    bool
+	RetentionDays     int
+	DriftInterval     time.Duration
+	SSH               sshexec.Config
 	ApplierBinaryPath string
-
-	// MasterKey (KONFIG_MASTER_KEY, base64 32 bytes) encrypts each org's sealing
-	// private key at rest. When nil, secrets are disabled: ENC[...] values are
-	// dispatched as-is and never open.
-	MasterKey []byte
+	MasterKey         []byte
 }
 
 // Configure applies a deployment's configuration. Call it before
@@ -284,15 +256,20 @@ func (cp *Controlplane) jobForTrigger(organisationId uuid.UUID, function, trigge
 // AGENT_TOKEN admits it as unassigned, and an empty global token with no
 // database disables the check (the development default). That fallback is what
 // keeps an agent too old to enrol converging instead of dropping off the fleet.
+//
+// The outcome is counted here rather than at each refusal path, so a new one
+// cannot be added without being counted: a refused agent is the shape an
+// impersonation attempt takes, and it produces no HTTP status to alert on.
 func (cp *Controlplane) authorizeAgent(agentId string, payload map[string]interface{}) (uuid.UUID, bool) {
 	organisationId, authorized := cp.decideAgentAuth(agentId, payload)
-	// Counted here rather than at each return below, so a new refusal path cannot
-	// be added without being counted. A refused agent is the shape an
-	// impersonation attempt takes, and it produces no HTTP status to alert on.
 	cp.metrics.observeAgentAuth(authorized)
 	return organisationId, authorized
 }
 
+// decideAgentAuth resolves an agent's organisation and whether it is admitted,
+// in the order authorizeAgent describes. The global-token fallback compares in
+// constant time: the comparison is against a shared secret, and `==` on a
+// secret is the kind of thing that is correct until the secret changes shape.
 func (cp *Controlplane) decideAgentAuth(agentId string, payload map[string]interface{}) (uuid.UUID, bool) {
 
 	token, _ := payload["token"].(string)
@@ -319,8 +296,6 @@ func (cp *Controlplane) decideAgentAuth(agentId string, payload map[string]inter
 		return uuid.Nil, true
 	}
 
-	// Constant time: the comparison is against a shared secret, and `==` on a
-	// secret is the kind of thing that is correct until the secret changes shape.
 	return uuid.Nil, subtle.ConstantTimeCompare([]byte(token), []byte(cp.config.AgentToken)) == 1
 }
 
@@ -381,8 +356,6 @@ func (cp *Controlplane) Start(port string) error {
 	router := cp.buildRouter()
 
 	slog.Info("controlplane starting", slog.String("port", port))
-	// instrument outermost, so it counts a request the CORS layer answers itself
-	// and one that matches no route at all.
 	return http.ListenAndServe(":"+port, cp.instrument(router, corsMiddleware(router)))
 }
 
@@ -390,6 +363,29 @@ func (cp *Controlplane) Start(port string) error {
 // agent/task routes and the org/teams/users/invitations routes are guarded by
 // the JWT middleware; the OAuth endpoints, invitation preview/accept, and the
 // health check stay public. Without authentication every route is open.
+//
+// Public alongside /health are the Prometheus scrape target, the build identity
+// an operator checks mid-rollout - which also lets a console notice it is
+// talking to a controlplane older than the one it was built against - and the
+// sign-in methods this deployment offers, registered in every mode because it
+// is read before a session exists, so the login page offers what actually works
+// here instead of a GitHub button on a stack with no OAuth app. Basic login is
+// registered only when configured (BASIC_AUTH_USER/PASSWORD), invitations are
+// addressed by token, and the git-source webhook URL carries the org's webhook
+// secret as a capability URL so a forge push can trigger a sync without one.
+//
+// Several groups are deliberately read-only. The audit log is appended on the
+// request path and pruned by retention, so it has no write or delete route.
+// Profiles, values and modules, and likewise reactors, orchestrations, schedules
+// and ssh inventory, are managed as code in a git source (konfig.hcl) and
+// reconciled by the controlplane: listing is enough to inspect what synced and
+// the repo is the detail view, though running an orchestration stays an API
+// action, being a trigger rather than a definition. Agent identities read
+// org-scoped while approving and revoking are manager-only, since approving an
+// agent admits it to the organisation's rendered state. A plan sits beside the
+// git source rather than under it because it reads a ref and writes nothing:
+// the point is to run it on a branch that has not been synced and never will be
+// until it merges.
 func (cp *Controlplane) buildRouter() *mux.Router {
 
 	router := mux.NewRouter()
@@ -398,18 +394,10 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 		w.WriteHeader(http.StatusOK)
 	}).Methods("GET")
 
-	// Prometheus scrape target (public, like /health).
 	router.HandleFunc("/metrics", cp.metricsHandler).Methods("GET")
 
-	// Build identity (public, like /health): what an operator checks mid-rollout,
-	// and what lets a console notice it is talking to a controlplane older than
-	// the one it was built against.
 	router.HandleFunc("/version", cp.versionHandler).Methods("GET")
 
-	// Which sign-in methods this deployment offers. Public and registered in
-	// every mode (it is read before a session exists), so the login page offers
-	// what actually works here instead of a GitHub button on a stack that has no
-	// OAuth app configured.
 	router.HandleFunc("/authentication/methods", cp.authenticationMethods).Methods("GET")
 
 	if cp.authDB == nil {
@@ -420,25 +408,19 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	db := cp.authDB
 	cfg := cp.authConfig
 
-	// Public authentication endpoints (no session required).
 	router.HandleFunc("/authentication/github", handlers.GithubLogin(cfg)).Methods("GET")
 	router.HandleFunc("/authentication/github/callback", handlers.GithubCallback(cfg, db)).Methods("GET")
 	router.HandleFunc("/authentication/logout", handlers.Logout()).Methods("POST")
 
-	// Username/password login, only when configured (BASIC_AUTH_USER/PASSWORD).
 	if cfg.BasicAuthUser != "" && cfg.BasicAuthPassword != "" {
 		router.HandleFunc("/authentication/login", handlers.BasicLogin(cfg, db)).Methods("POST")
 	}
 
-	// Public invitation endpoints, addressed by token.
 	router.HandleFunc("/invitations/{token}", handlers.GetInvitation(db)).Methods("GET")
 	router.HandleFunc("/invitations/{token}/accept", handlers.AcceptInvitation(cfg, db)).Methods("POST")
 
-	// Public git-source webhook: the URL carries the org's webhook secret
-	// (a capability URL), so a forge push can trigger a sync without a session.
 	router.HandleFunc("/git-source/webhook/{secret}", cp.gitsync.WebhookHandler).Methods("POST")
 
-	// Protected routes: everything below requires a valid session.
 	protected := router.NewRoute().Subrouter()
 	protected.Use(middlewares.AuthenticationMiddleware(cfg))
 
@@ -451,8 +433,6 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/organisation/members/{user_id}", handlers.UpdateMemberRole(db)).Methods("PATCH")
 	protected.HandleFunc("/organisation/members/{user_id}", handlers.RemoveMember(db)).Methods("DELETE")
 
-	// Read-only: entries are appended by the controlplane on the request path and
-	// pruned by retention. There is deliberately no write or delete route.
 	protected.HandleFunc("/audit", handlers.ListAudit(db)).Methods("GET")
 
 	protected.HandleFunc("/teams", handlers.ListTeams(db)).Methods("GET")
@@ -468,9 +448,6 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/invitations", handlers.CreateInvitation(db)).Methods("POST")
 	protected.HandleFunc("/invitations/{invitation_id}", handlers.RevokeInvitation(db)).Methods("DELETE")
 
-	// Agent identities: who has enrolled, who is waiting, and revoking one so a
-	// host must enrol again. Read is org-scoped; the two writes are manager-only,
-	// since approving an agent admits it to the organisation's rendered state.
 	protected.HandleFunc("/agents/enrolments", cp.listEnrolments).Methods("GET")
 	protected.HandleFunc("/agents/{id}/enrolment", cp.acceptEnrolment).Methods("POST")
 	protected.HandleFunc("/agents/{id}/enrolment", cp.revokeEnrolment).Methods("DELETE")
@@ -478,9 +455,6 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/agents/{id}/teams", handlers.GetAgentTeams(db)).Methods("GET")
 	protected.HandleFunc("/agents/{id}/teams", handlers.SetAgentTeams(db)).Methods("PUT")
 
-	// Profiles, values, and modules are read-only over the API: they are managed
-	// as code in a git source (konfig.hcl) and reconciled by the controlplane.
-	// Listing is enough to inspect what synced; the git repo is the detail view.
 	protected.HandleFunc("/profiles", handlers.ListProfiles(db)).Methods("GET")
 	protected.HandleFunc("/profiles/{id}/converge", cp.convergeProfile).Methods("POST")
 	protected.HandleFunc("/profiles/{id}/test", cp.testProfile).Methods("POST")
@@ -496,17 +470,10 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/git-source", handlers.PutGitSource(db)).Methods("PUT")
 	protected.HandleFunc("/git-source", handlers.DeleteGitSource(db)).Methods("DELETE")
 	protected.HandleFunc("/git-source/sync", cp.gitsync.SyncNowHandler).Methods("POST")
-	// A plan reads a ref and writes nothing, which is why it sits beside the git
-	// source rather than under it: the point is to run it on a branch that has
-	// not been synced and never will be until it merges.
 	protected.HandleFunc("/plan", cp.planRef).Methods("POST")
 	protected.HandleFunc("/git-source/github/install", cp.gitsync.GithubAppInstallHandler).Methods("GET")
 	protected.HandleFunc("/git-source/github/setup", cp.gitsync.GithubAppSetupHandler).Methods("GET")
 
-	// Reactors, orchestrations, and schedules are read-only over the API: they
-	// are declared in the git source's konfig.hcl and reconciled on sync, like
-	// profiles. Running an orchestration remains an API action (a trigger, not
-	// a definition).
 	protected.HandleFunc("/reactors", handlers.ListReactors(db)).Methods("GET")
 	protected.HandleFunc("/reactors/{id}", handlers.GetReactor(db)).Methods("GET")
 
@@ -519,7 +486,6 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/schedules", handlers.ListSchedules(db)).Methods("GET")
 	protected.HandleFunc("/schedules/{id}", handlers.GetSchedule(db)).Methods("GET")
 
-	// SSH inventory, declared in konfig.hcl and reconciled on sync (read-only).
 	protected.HandleFunc("/ssh-hosts", handlers.ListSSHHosts(db)).Methods("GET")
 
 	protected.HandleFunc("/organisation/agent-token", handlers.GetAgentToken(db)).Methods("GET")
@@ -531,6 +497,9 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 }
 
 // registerAgentRoutes registers the agent and task API routes on the given router.
+// Both inventory routes are reads: the first is the installed-package list a
+// `query packages` collected, the second a relay of what advisory data says
+// about it, which changes nothing (see inventory.go).
 func (cp *Controlplane) registerAgentRoutes(router *mux.Router) {
 
 	router.HandleFunc("/agents", cp.listAgents).Methods("GET")
@@ -544,9 +513,6 @@ func (cp *Controlplane) registerAgentRoutes(router *mux.Router) {
 	router.HandleFunc("/agents/{id}/test", cp.testAgent).Methods("POST")
 	router.HandleFunc("/agents/{id}/state", cp.getAgentState).Methods("GET")
 	router.HandleFunc("/agents/{id}/profiles", cp.getAgentProfiles).Methods("GET")
-	// The installed-package inventory a `query packages` collected, and what
-	// advisory data says about the fleet's. Reads, both of them: the second is a
-	// relay of somebody else's opinion and changes nothing (see inventory.go).
 	router.HandleFunc("/agents/{id}/inventory", cp.listInventory).Methods("GET")
 	router.HandleFunc("/vulnerabilities", cp.vulnerabilities).Methods("GET")
 	router.HandleFunc("/tasks/{id}", cp.getTask).Methods("GET")
@@ -560,10 +526,13 @@ func (cp *Controlplane) registerAgentRoutes(router *mux.Router) {
 }
 
 // corsMiddleware allows the browser client to call the API from another origin.
+// Cookie-based auth needs a concrete origin rather than "*", plus credentials,
+// so the caller's Origin is echoed when present. Authorization is allowed
+// because the browser's username/password sign-in is HTTP Basic: without it the
+// preflight fails and the console has no way in on a deployment with no GitHub
+// OAuth app.
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Cookie-based auth requires a concrete origin (not "*") plus credentials,
-		// so echo the caller's Origin when present.
 		origin := r.Header.Get("Origin")
 		if origin == "" {
 			origin = "*"
@@ -571,9 +540,6 @@ func corsMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		// Authorization is needed for the browser's username/password sign-in,
-		// which is HTTP Basic: without it the preflight fails and the console has
-		// no way in on a deployment with no GitHub OAuth app.
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
 		if r.Method == http.MethodOptions {
@@ -585,6 +551,9 @@ func corsMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// watchAgentLiveness marks agents offline once they stop heartbeating. An
+// offline event is emitted for each agent about to flip before the bulk mark,
+// so the events name the agents that went away.
 func (cp *Controlplane) watchAgentLiveness() {
 
 	ticker := time.NewTicker(livenessCheckInterval)
@@ -593,8 +562,6 @@ func (cp *Controlplane) watchAgentLiveness() {
 	for range ticker.C {
 		cutoff := time.Now().Add(-agentOfflineAfter)
 
-		// Emit an offline event for each agent about to flip, before the bulk
-		// mark, so the events name the agents that went away.
 		if agents, err := cp.storage.ListAgents(); err == nil {
 			for _, agent := range agents {
 				if agent.Status == types.AgentStatusOnline && agent.LastSeen.Before(cutoff) {
@@ -612,6 +579,8 @@ func (cp *Controlplane) watchAgentLiveness() {
 
 // watchTaskTimeouts periodically fails tasks that have been dispatched but never
 // reported a result: typically because the target agent went away.
+// Such an agent is otherwise invisible in an outcome count, the task having no
+// result to be counted from.
 func (cp *Controlplane) watchTaskTimeouts() {
 
 	ticker := time.NewTicker(taskTimeoutCheckInterval)
@@ -627,8 +596,6 @@ func (cp *Controlplane) watchTaskTimeouts() {
 		}
 		if failed > 0 {
 			slog.Info("failed timed-out tasks", slog.Int("count", failed))
-			// An agent that stopped answering mid-task is invisible in an outcome
-			// count: the task has no result to be counted from.
 			cp.metrics.observeTimeout(failed)
 		}
 	}
@@ -653,9 +620,11 @@ func orgToken(orgId uuid.UUID) string {
 // queued behind one acknowledgement each. The queue is bounded and drops rather
 // than blocks, because backpressure on a notification stream must never become
 // backpressure on ingest.
+// With no message bus (unit tests) there is nothing to publish to, and a fleet
+// event is never worth a panic; a full queue means the stream is behind by a
+// whole buffer, and dropping is the honest failure, the alternative being to
+// hold up the fleet's ingest to deliver a notification.
 func (cp *Controlplane) emitEvent(category, name, agentId string, orgId uuid.UUID, data map[string]interface{}) {
-	// Events are best-effort: with no message bus (unit tests) there is nothing
-	// to publish to, and a fleet event is never worth a panic.
 	if cp.messageBus == nil {
 		return
 	}
@@ -671,8 +640,6 @@ func (cp *Controlplane) emitEvent(category, name, agentId string, orgId uuid.UUI
 	select {
 	case cp.events <- event:
 	default:
-		// The stream is behind by a whole buffer. Dropping is the honest failure:
-		// the alternative is holding up the fleet's ingest to deliver a notification.
 		slog.Warn("event queue full, dropping event", slog.String("category", category), slog.String("event", name))
 	}
 }
@@ -742,6 +709,10 @@ func (cp *Controlplane) handleAgentEvent(message *types.Message) {
 	cp.emitEvent("beacon", name, message.AgentId, organisationId, data)
 }
 
+// handleAgentRegistration records an agent that has (re)connected and re-issues
+// its desired state. The dispatch is fast: a reconnect with unchanged state is
+// a no-op the agent can skip, and the drift check catches anything that changed
+// while it was gone.
 func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
 
 	payload, ok := message.Payload.(map[string]interface{})
@@ -776,12 +747,16 @@ func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
 
 	cp.emitEvent("agent", "registered", agent.Id, organisationId, map[string]interface{}{"name": name, "facts": agent.Facts})
 
-	// A registration means the agent (re)connected: re-issue its desired state.
-	// Fast: a reconnect with unchanged state is a no-op the agent can skip; the
-	// drift check catches anything that changed while it was gone.
 	cp.converge(agent.Id, dispatchFast)
 }
 
+// handleHeartbeat refreshes the agent record. It reconverges only when the
+// agent is new or its facts or organisation changed, so re-labelling an agent
+// re-targets it promptly without dispatching on every 10-second beat. That
+// dispatch is fast because it fires either on a facts or org change, where the
+// state differs and the agent full-passes anyway, or on the controlplane
+// rediscovering a still-running agent after its own restart, where the state is
+// identical and the agent skips, avoiding a fleet-wide check storm.
 func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 
 	payload, ok := message.Payload.(map[string]interface{})
@@ -808,9 +783,6 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 		OrganisationId: organisationId,
 	}
 
-	// A heartbeat refreshes the agent record. Reconverge only when it is new or
-	// its facts/organisation changed, so re-labelling an agent re-targets it
-	// promptly without dispatching on every 10-second beat.
 	existing, err := cp.storage.GetAgent(message.AgentId)
 	changed := err != nil || !factsEqual(existing.Facts, facts) || existing.OrganisationId != organisationId
 	cameOnline := err != nil || existing.Status != types.AgentStatusOnline
@@ -826,10 +798,6 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 	}
 
 	if changed {
-		// Fast: this fires on a facts/org change (state differs → the agent
-		// full-passes anyway) or on the controlplane rediscovering a still-running
-		// agent after its own restart (state identical → the agent skips, avoiding
-		// a fleet-wide check storm).
 		cp.converge(agent.Id, dispatchFast)
 	}
 }
@@ -916,28 +884,28 @@ func (cp *Controlplane) convergeForJob(agentId string, mode dispatchMode, jobId 
 // between them (a watch restarting a service). The mode selects how much is sent
 // (see dispatchMode). It returns the created task, or nil when there is nothing
 // to send or dispatch failed.
+// konfig:// sources are resolved up front so the state tracked as the baseline
+// carries source_hash, making a changed artifact read as a changed resource in
+// the next partial diff; dispatchStateRun resolves again, which is idempotent
+// and a no-op when there are no sources. The baseline is recorded before the
+// early return, because a converge whose only change is a removal has nothing
+// to send and is exactly the one that must be recorded. A partial dispatch
+// sends only what changed since the last dispatch plus its requisite closure,
+// falling through to the full state when there is no baseline: a first
+// dispatch, or one after a restart.
 func (cp *Controlplane) dispatchDesiredState(agentId string, state types.DesiredState, mode dispatchMode, jobId, sourceSha string) []*types.Task {
 
-	// Resolve konfig:// sources up front so the state we track as the baseline
-	// carries source_hash: a changed artifact then reads as a changed resource
-	// in the next partial diff. (dispatchStateRun resolves again; it is idempotent
-	// and a no-op when there are no sources.)
 	cp.resolveFileSources(agentId, &state)
 
 	previous, hadPrevious := cp.dispatched.get(agentId)
 	cp.dispatched.set(agentId, state)
 
-	// Before the early return below, because a converge whose only change is a
-	// removal has nothing to send and is exactly the one that must be recorded.
 	if hadPrevious {
 		cp.updateOrphanLedger(agentId, previous, state)
 	}
 
 	toSend := state
 	if mode == dispatchPartial && hadPrevious {
-		// Only the resources that changed since the last dispatch, plus their
-		// requisite closure. With no baseline (first dispatch, or after a restart)
-		// we fall through and send the full state.
 		toSend = targeting.PartialState(previous, state)
 	}
 
@@ -958,6 +926,12 @@ func (cp *Controlplane) dispatchDesiredState(agentId string, state types.Desired
 // test is true the agent reports what would change without writing anything.
 // When fast is true the agent may skip the check pass if the state is unchanged
 // since its last clean converge. jobId, when non-empty, links the task to a job.
+// The commit this state was rendered from rides on the task, so the answer
+// recorded when the agent reports success is the commit that converge actually
+// proved. Read at result time from the organisation instead, a sync landing in
+// between would credit the host with a commit it never applied, and "synced" is
+// the one direction this must never be wrong in. It is empty for a dry run and
+// for a per-agent apply, neither of which comes from a commit.
 func (cp *Controlplane) dispatchStateRun(agentId, jobId string, state types.DesiredState, test, fast bool, sourceSha string) (*types.Task, error) {
 
 	cp.resolveFileSources(agentId, &state)
@@ -967,12 +941,6 @@ func (cp *Controlplane) dispatchStateRun(agentId, jobId string, state types.Desi
 		"test":  test,
 		"fast":  fast,
 	}
-	// The commit this state was rendered from, carried on the task so the answer
-	// recorded when the agent reports success is the commit that converge
-	// actually proved. Read at result time from the organisation instead, a sync
-	// landing in between would credit the host with a commit it never applied -
-	// and "synced" is the one direction this must never be wrong in. Empty for a
-	// dry run and for a per-agent apply, neither of which comes from a commit.
 	if sourceSha != "" {
 		payload["source_sha"] = sourceSha
 	}
@@ -985,6 +953,10 @@ func (cp *Controlplane) dispatchStateRun(agentId, jobId string, state types.Desi
 // over NATS. A file whose source cannot be resolved is dropped with a log
 // rather than applied with empty content. Sources need auth mode (the store is
 // org-scoped); without it, sourced files are dropped.
+// A render file is templated with the agent's variables and inlined, so the
+// rendered bytes are not the stored artifact and cannot be referenced by the
+// store hash. Everything else is referenced by hash, so the agent fetches and
+// caches it and an unchanged converge transfers nothing over the wire.
 func (cp *Controlplane) resolveFileSources(agentId string, state *types.DesiredState) {
 
 	hasSource := false
@@ -1004,7 +976,7 @@ func (cp *Controlplane) resolveFileSources(agentId string, state *types.DesiredS
 		organisationId = agent.OrganisationId
 	}
 
-	var vars map[string]any // built lazily on the first render file
+	var vars map[string]any
 	resolved := make([]types.File, 0, len(state.Files))
 	for _, file := range state.Files {
 		if file.Source == "" {
@@ -1029,9 +1001,6 @@ func (cp *Controlplane) resolveFileSources(agentId string, state *types.DesiredS
 			continue
 		}
 
-		// A render file is templated with the agent's variables and inlined: the
-		// rendered bytes are not the stored artifact, so it cannot be referenced by
-		// the store hash.
 		if file.Render {
 			if vars == nil {
 				vars = cp.render.Vars(agent, true)
@@ -1048,8 +1017,6 @@ func (cp *Controlplane) resolveFileSources(agentId string, state *types.DesiredS
 			continue
 		}
 
-		// Reference the content by hash so the agent fetches and caches it, and
-		// an unchanged converge transfers nothing over the wire.
 		file.SourceHash = artifact.Hash
 		file.Content = ""
 		resolved = append(resolved, file)
@@ -1119,6 +1086,23 @@ func (cp *Controlplane) handleTaskAck(message *types.Message) {
 	cp.storage.UpdateTask(task)
 }
 
+// handleTaskResult records what an agent reported back.
+//
+// The result and the error are independent: a converge that fails partially has
+// both, and storing only one used to leave the console a failure with no
+// detail. The status comes from whether there was an error and the report is
+// kept either way, scrubbed - structured as well as flat, since a resource's
+// diff can carry a rendered secret exactly as its prose can.
+//
+// A `query packages` result is the fleet's package inventory and this is the
+// only place it is written, recorded after the task is stored so a failure here
+// loses the inventory rather than the task. The commit a host is at is answered
+// only by a successful converge and only from the sha the task carried: a
+// failed converge proves nothing about a commit, and one carrying no sha (a dry
+// run, a per-agent apply) leaves the previous answer alone rather than claiming
+// the host is nowhere. Metrics accumulate as results arrive so a /metrics
+// scrape never walks the task table, timing dispatch to result - the number an
+// operator actually waits on, rather than the agent's own apply time.
 func (cp *Controlplane) handleTaskResult(message *types.Message) {
 
 	payload, ok := message.Payload.(map[string]interface{})
@@ -1133,10 +1117,6 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 		return
 	}
 
-	// The result and the error are independent: a converge that fails partially
-	// has both, and storing only one used to leave the console a failure with no
-	// detail. The status comes from whether there was an error; the report is
-	// kept either way.
 	if result, ok := payload["result"].(string); ok && result != "" {
 		task.Result = cp.secrets.Scrub(task.AgentId, result)
 	}
@@ -1149,8 +1129,6 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 		task.Status = types.TaskStatusCompleted
 	}
 
-	// The structured report, scrubbed like the text: a resource's diff can carry
-	// a rendered secret exactly as its prose can.
 	if report, ok := payload["report"]; ok && report != nil {
 		if encoded, err := json.Marshal(report); err == nil {
 			task.Report = json.RawMessage(cp.secrets.Scrub(task.AgentId, string(encoded)))
@@ -1171,9 +1149,6 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 			"job_id": task.JobId, "status": status, "result": task.Result, "error": task.Error,
 		})
 	}
-	// A `query packages` result is the fleet's package inventory, and this is the
-	// only place it is written. Recorded after the task is stored, so a failure
-	// here loses the inventory rather than the task.
 	cp.recordInventory(task, orgId)
 
 	if task.TaskType == "state" {
@@ -1181,11 +1156,6 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 			"status": status, "result": task.Result, "error": task.Error,
 		})
 
-		// Which commit this host is actually at, answered by the converge that
-		// proved it. Only on success, and only from the sha the task carried: a
-		// failed converge proves nothing about a commit, and a converge that
-		// carried no sha (a dry run, a per-agent apply) leaves the previous answer
-		// alone rather than claiming the host is nowhere.
 		if task.Status == types.TaskStatusCompleted {
 			if sha, ok := task.Payload["source_sha"].(string); ok && sha != "" {
 				if err := cp.storage.RecordConvergedSha(task.AgentId, sha); err != nil {
@@ -1195,9 +1165,6 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 			}
 		}
 
-		// Accumulated as results arrive, so a /metrics scrape never walks the task
-		// table. The duration is dispatch to result: the number an operator
-		// actually waits on, rather than the agent's own apply time.
 		var structured *types.StateReport
 		if len(task.Report) > 0 {
 			var decoded types.StateReport
@@ -1249,6 +1216,17 @@ func (cp *Controlplane) createTask(w http.ResponseWriter, r *http.Request) {
 	handlers.JSON(w, http.StatusOK, task)
 }
 
+// applyConfig pushes an operator-supplied document to one agent.
+//
+// The template context is the agent's own facts overlaid with any
+// operator-supplied vars passed as a JSON object in the ?vars= query parameter,
+// value-style, and operator vars win on a name clash. Only the changed
+// requisite closure is sent, with no sha: a per-agent apply is configuration
+// arriving outside the repository, so it leaves the commit this host is
+// credited with where it was rather than claiming a new one. That also makes it
+// exactly the kind of out-of-band change an operator later needs to account
+// for, so the apply is audited - its shape only, never the document, which can
+// carry a rendered secret.
 func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 
 	vars := mux.Vars(r)
@@ -1269,9 +1247,6 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The template context is the agent's own facts, overlaid with any
-	// operator-supplied vars passed as a JSON object in the ?vars= query
-	// parameter (value-style); operator vars win on a name clash.
 	templateVars := cp.render.Vars(agent, true)
 
 	operatorVars, err := parseOperatorVars(r.URL.Query().Get("vars"))
@@ -1295,15 +1270,8 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A manual apply pushes new config: send only the changed requisite closure.
-	// No sha: a per-agent apply is configuration arriving outside the repository,
-	// so it leaves the commit this host is credited with where it was rather than
-	// claiming a new one.
 	tasks := cp.dispatchDesiredState(agentId, state, dispatchPartial, "", "")
 
-	// An apply is config arriving outside the git path, so it is exactly the kind
-	// of out-of-band change an operator later needs to account for. The document
-	// itself is not stored - it can carry a rendered secret - only its shape.
 	cp.auditor().Request(r, types.AuditAgentApply, agentId, types.AuditSuccess,
 		map[string]interface{}{"bytes": len(document), "tasks": len(tasks)})
 
@@ -1340,6 +1308,11 @@ func (cp *Controlplane) getAgent(w http.ResponseWriter, r *http.Request) {
 	handlers.JSON(w, http.StatusOK, agent)
 }
 
+// deleteAgent deregisters a host and drops what konfig held about it. The
+// orphan ledger is derived from the dispatch baseline, so it goes with it: a
+// deregistered host holds nothing konfig has an opinion about any more. The
+// inventory goes too, since leaving it behind would keep a decommissioned host
+// in every advisory answer, and that answer is a list of hosts to act on.
 func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 
 	vars := mux.Vars(r)
@@ -1364,16 +1337,11 @@ func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cp.dispatched.forget(agentId)
-	// The orphan ledger is derived from that baseline, so it goes with it: a
-	// deregistered host holds nothing konfig has an opinion about any more.
 	if cp.authDB != nil {
 		if err := queries.DeleteOrphans(cp.authDB, agentId); err != nil {
 			slog.Error("clearing the orphan ledger failed", slog.String("agent_id", agentId), slog.Any("error", err))
 		}
 	}
-	// The inventory goes with the agent. Leaving it behind would keep a
-	// decommissioned host in every advisory answer, and the answer is a list of
-	// hosts to act on.
 	if cp.authDB != nil {
 		if err := queries.DeleteInventory(cp.authDB, agentId); err != nil {
 			slog.Error("forgetting the package inventory for a deregistered agent failed",
@@ -1413,6 +1381,23 @@ func (cp *Controlplane) getSealingKey(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// getAgentState answers with the effective state an agent converges to:
+// matched profiles merged with the per-agent override, not just the manually
+// applied layer. The merged state and its attribution are derived from the same
+// layers, which keeps them in sync, and reveal is false, so the API returns
+// sealed ENC[...] markers and never plaintext.
+//
+// The response carries a resource-id to source map so the UI can show where
+// each resource comes from, always as an object and never null, and empty
+// resource lists serialise as [] because the client expects arrays. The outcome
+// of the last converge is joined in per resource, so the page shows what
+// actually applied rather than only what should. Orphans - what this host still
+// holds that nothing declares any more - are read here rather than behind a
+// route of their own: they belong beside the state they are the negative of,
+// and the page asking what a host is supposed to hold is the page that has to
+// answer what is left over. Both shas are returned, so the page comparing them
+// never has to fetch the git source separately and cannot compare against a
+// different organisation's.
 func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 
 	vars := mux.Vars(r)
@@ -1423,14 +1408,9 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The effective state the agent converges to: matched profiles merged with
-	// the per-agent override, not just the manually-applied layer. Deriving the
-	// merged state and its attribution from the same layers keeps them in sync.
-	// reveal=false: the API returns sealed ENC[...] markers, never plaintext.
 	sources := cp.render.Ordered(agent, false)
 	state := render.Merge(sources)
 
-	// The client expects arrays, so serialise empty (nil) resource lists as [].
 	if state.Files == nil {
 		state.Files = []types.File{}
 	}
@@ -1476,14 +1456,8 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 
 	provenance := render.Provenance(sources)
 
-	// Join in the outcome of the last converge, per resource, so the UI can show
-	// what actually applied and what did not, not just what should be.
 	outcomes, convergedAt := cp.latestConvergeOutcomes(agentId, provenance)
 
-	// What this host still holds that nothing declares any more. Read here rather
-	// than behind a route of its own: it belongs beside the state it is the
-	// negative of, and the page that asks "what is this host supposed to hold"
-	// is the page that has to answer "and what is left over".
 	orphans := []types.OrphanedResource{}
 	if cp.authDB != nil {
 		if recorded, err := queries.ListOrphans(cp.authDB, agentId); err == nil {
@@ -1493,8 +1467,6 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Emit the merged state plus a resource-id → source map so the UI can show
-	// where each resource comes from. `sources` is always an object, never null.
 	response := struct {
 		types.DesiredState
 		Sources      map[string]types.ResourceSource `json:"sources"`
@@ -1505,9 +1477,7 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 		SourceSha    string                          `json:"source_sha,omitempty"`
 	}{
 		DesiredState: state, Sources: provenance, Outcomes: outcomes, ConvergedAt: convergedAt,
-		Orphans: orphans,
-		// Both shas, so the page comparing them never has to fetch the git source
-		// separately and cannot compare against a different organisation's.
+		Orphans:      orphans,
 		ConvergedSha: agent.ConvergedSha,
 		SourceSha:    cp.render.SourceSha(agent.OrganisationId),
 	}
@@ -1520,6 +1490,10 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 // skipped. It returns an empty map (and nil time) when the agent has not
 // converged yet. Only ids in known are kept, so the report's summary and beacon
 // lines are ignored.
+// Same reasoning as the fleet summary: a fast-path converge carries no
+// per-resource lines because the agent found the state it received identical to
+// the one it last converged clean, so every resource in it is unchanged - a
+// great deal more useful to show than the empty state tab this used to render.
 func (cp *Controlplane) latestConvergeOutcomes(agentId string, known map[string]types.ResourceSource) (map[string]string, *time.Time) {
 
 	tasks, err := cp.storage.RecentStateTasks(agentId, stateTaskWindow)
@@ -1533,11 +1507,6 @@ func (cp *Controlplane) latestConvergeOutcomes(agentId string, known map[string]
 	}
 	convergedAt := newest.CreatedAt
 
-	// Same reasoning as the fleet summary: a fast-path converge carries no
-	// per-resource lines because the agent found the state it received identical
-	// to the one it last converged clean. Every resource in that state is
-	// therefore unchanged, which is a great deal more useful to show than the
-	// empty state tab this used to render.
 	if counted == nil {
 		outcomes := make(map[string]string, len(known))
 		for id := range known {
@@ -1565,25 +1534,11 @@ func stateTaskReport(task *types.Task) string {
 // bound that keeps this from degenerating into "read the whole task history".
 const stateTaskWindow = 10
 
-// latestConverge picks two things out of a window of one agent's state tasks
-// (newest first): the most recent converge of any kind, which is when the agent
-// last confirmed its state, and the most recent one that reported per-resource
-// lines, which is where the counts come from.
-//
-// They are usually different tasks, and treating them as one is what made a
-// healthy fleet read as "not converged". A reconnect or heartbeat re-dispatch of
-// a state the agent already converged clean takes the fast path: it hashes the
-// state, finds it identical, skips the check pass, and reports "no-op" with no
-// resource lines. On an idle fleet those are almost every converge, so a window
-// of ten could hold nothing else, the old helper returned nil, and the console
-// had no summary to show for an agent that was converging perfectly every ten
-// seconds.
-//
-// A dry run is skipped entirely: `konfig test` reports what *would* change, and
-// counting it would describe a fleet nobody applied.
+// latestConverge picks, from a newest-first window of an agent's tasks, the most
+// recent converge and the most recent one that actually reported resource lines.
 func latestConverge(tasks []*types.Task) (newest *types.Task, counted *types.Task, tally convergeTally) {
 
-	for _, task := range tasks { // newest first
+	for _, task := range tasks {
 		if task.TaskType != "state" {
 			continue
 		}
@@ -1655,6 +1610,21 @@ func convergeCounts(report string) convergeTally {
 //
 // One bounded query for the whole fleet: this used to read each agent's whole
 // task history separately, so a dashboard load was N reads of N histories.
+// The window is read across the deployment in one query, so the tenant filter
+// is applied here rather than pushed into the storage layer: without it the
+// summary handed back other organisations' agent ids with their converge
+// counts. Rows are grouped in arrival order, so each agent's window stays
+// newest-first. changed and managed are reported separately rather than as one
+// "applied", because on a steady fleet every converge is all-managed and a
+// console that only knows the sum has to describe a run that did nothing as
+// work. A fast-path converge reports no resource lines, so its counts come from
+// the state konfig last dispatched to that agent - the fast path is only taken
+// when the agent hashed that exact state and found it already applied, which
+// makes every resource in it managed, and without this an idle fleet reported
+// "not converged" while converging every ten seconds. The time comes from the
+// newest converge of any kind, since that is when the agent last confirmed its
+// state, and the counts from the newest one that reported any, since a no-op
+// has none to give.
 func (cp *Controlplane) agentsConvergeSummary(w http.ResponseWriter, r *http.Request) {
 
 	tasks, err := cp.storage.RecentStateTasks("", stateTaskWindow)
@@ -1663,17 +1633,12 @@ func (cp *Controlplane) agentsConvergeSummary(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// The window is read across the deployment in one query (see phase 15's
-	// lateral join), so the tenant filter is applied here rather than pushed into
-	// the storage layer: without it the summary handed back other organisations'
-	// agent ids with their converge counts.
 	visible, enforce, err := cp.visibleAgentIds(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	// Grouped in arrival order, so each agent's window stays newest-first.
 	windows := map[string][]*types.Task{}
 	for _, task := range tasks {
 		if enforce && !visible[task.AgentId] {
@@ -1682,9 +1647,6 @@ func (cp *Controlplane) agentsConvergeSummary(w http.ResponseWriter, r *http.Req
 		windows[task.AgentId] = append(windows[task.AgentId], task)
 	}
 
-	// changed and managed are reported separately rather than as one "applied":
-	// on a steady fleet every converge is all-managed, and a console that only
-	// knows the sum has to describe a run that did nothing as work.
 	type summary struct {
 		Changed     int        `json:"changed"`
 		Managed     int        `json:"managed"`
@@ -1698,20 +1660,12 @@ func (cp *Controlplane) agentsConvergeSummary(w http.ResponseWriter, r *http.Req
 			continue
 		}
 
-		// A fast-path converge reports no resource lines, so the counts come from
-		// the state konfig last dispatched to this agent: the fast path is only
-		// taken when the agent hashed that exact state and found it already
-		// applied, which makes every resource in it managed. Without this an idle
-		// fleet reported "not converged" while converging every ten seconds.
 		if counted == nil {
 			if dispatched, ok := cp.dispatched.get(agentId); ok {
 				tally.managed = len(dispatched.ResourceIds())
 			}
 		}
 
-		// The time comes from the newest converge of any kind, since that is when
-		// the agent last confirmed its state; the counts come from the newest one
-		// that reported any, since a no-op has none to give.
 		convergedAt := newest.CreatedAt
 		out[agentId] = summary{
 			Changed:     tally.changed,
@@ -1840,6 +1794,12 @@ func (cp *Controlplane) listTeamAgents(w http.ResponseWriter, r *http.Request) {
 // convergeProfile reconverges every online agent in the caller's organisation
 // that the profile currently matches, so a just-edited profile takes effect
 // immediately rather than at the next drift tick.
+// It is manager-only, like the other write paths: a profile converge pushes
+// configuration to every online agent the profile matches, so it is a
+// fleet-wide change and a manager's to make - a member could previously
+// converge a whole tier while being refused a file-store upload. The dispatch
+// is partial, since a profile converge propagates a config change, and the
+// full drift check remains the backstop.
 func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) {
 
 	organisationId := middlewares.GetOrganisationIdentifier(r.Context())
@@ -1850,11 +1810,6 @@ func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// The role gate phase 11 put on the other write paths, which this one was
-	// missed from: a profile converge pushes configuration to every online agent
-	// the profile matches, so it is a fleet-wide change and a manager's to make.
-	// A `member` could previously converge a whole tier while being refused a
-	// file-store upload.
 	if !cp.auditor().RequireManager(w, r, types.AuditProfileConverge, profileId.String()) {
 		return
 	}
@@ -1883,8 +1838,6 @@ func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 
-		// A profile converge propagates a config change: send only the changed
-		// requisite closure. The drift check (full) remains the drift backstop.
 		cp.converge(agent.Id, dispatchPartial)
 		converged++
 	}
@@ -1969,6 +1922,9 @@ func (cp *Controlplane) listLatestStateTasks(w http.ResponseWriter, r *http.Requ
 	handlers.JSON(w, http.StatusOK, tasks)
 }
 
+// listAgentTasks answers one agent's task history, paged rather than truncated:
+// ?page= and ?limit=, with the total in the envelope, so "the newest 500 of
+// 9,000" is distinguishable from "all 47".
 func (cp *Controlplane) listAgentTasks(w http.ResponseWriter, r *http.Request) {
 
 	vars := mux.Vars(r)
@@ -1978,8 +1934,6 @@ func (cp *Controlplane) listAgentTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Paged rather than truncated: ?page= and ?limit=, and the envelope carries
-	// the total, so "the newest 500 of 9,000" is distinguishable from "all 47".
 	paging := handlers.ParsePagination(r, storage.MaxTasksByAgent, storage.MaxTasksByAgent)
 
 	tasks, total, err := cp.storage.ListTasksByAgent(agentId, paging.Limit, paging.Offset())
@@ -1994,9 +1948,12 @@ func (cp *Controlplane) listAgentTasks(w http.ResponseWriter, r *http.Request) {
 // dispatchTask stores a new task and publishes it to the agent; the task is
 // marked failed immediately when publishing does not succeed. jobId, when
 // non-empty, links the task to a fleet job.
+// A task is stored pending, meaning dispatched, and the agent's start ack flips
+// it to running. A publish that fails produces no converge and therefore no
+// converge outcome, so it is counted here: without its own counter the work
+// simply never appears anywhere.
 func (cp *Controlplane) dispatchTask(agentId, jobId, taskType string, payload map[string]interface{}) (*types.Task, error) {
 
-	// pending means dispatched; the agent's start ack flips it to running.
 	task := &types.Task{
 		Id:        uuid.New().String(),
 		AgentId:   agentId,
@@ -2018,8 +1975,6 @@ func (cp *Controlplane) dispatchTask(agentId, jobId, taskType string, payload ma
 	}
 
 	err := cp.messageBus.PublishToAgent(agentId, message)
-	// A publish that fails produces no converge and therefore no converge
-	// outcome: without its own counter the work simply never appears anywhere.
 	cp.metrics.observeDispatch(taskType, err)
 	if err != nil {
 		task.Status = types.TaskStatusFailed
@@ -2031,6 +1986,9 @@ func (cp *Controlplane) dispatchTask(agentId, jobId, taskType string, payload ma
 	return task, nil
 }
 
+// getTask answers one task. A task's tenant is its target's: the result and
+// payload it carries are that host's rendered state, so it is exactly as
+// sensitive as the state route.
 func (cp *Controlplane) getTask(w http.ResponseWriter, r *http.Request) {
 
 	vars := mux.Vars(r)
@@ -2042,8 +2000,6 @@ func (cp *Controlplane) getTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A task's tenant is its target's: the result and payload it carries are that
-	// host's rendered state, so it is exactly as sensitive as the state route.
 	if !cp.taskInCallerOrg(w, r, task) {
 		return
 	}
@@ -2056,6 +2012,14 @@ func (cp *Controlplane) getTask(w http.ResponseWriter, r *http.Request) {
 // names match the vocabulary the UI uses (command, package, service, converge).
 // "converge" is not handled here: it re-runs the agent's own computed desired
 // state, so the run handler special-cases it.
+// query is the one read-only function - it answers a question and changes
+// nothing, which is why it is the only one a `member` can run (see
+// requireManager's call site on /run: a query is a read of the fleet, not a
+// change to it). For reboot, `required = true` reboots only a host that says it
+// needs to, asked of the host at that moment rather than read off the
+// `reboot_required` fact, which is on an hour-long cache and so the wrong
+// freshness for a decision taken seconds after an upgrade (see
+// internal/agent/reboot.go).
 func resolveFunction(function string, args map[string]interface{}) (string, map[string]interface{}, error) {
 
 	switch function {
@@ -2070,9 +2034,6 @@ func resolveFunction(function string, args map[string]interface{}) (string, map[
 		return "shell", map[string]interface{}{"command": command}, nil
 
 	case "query":
-		// The one read-only function: it answers a question and changes nothing,
-		// which is why it is the only one a `member` can run (see requireManager's
-		// call site on /run - a query is a read of the fleet, not a change to it).
 		kind, _ := args["query"].(string)
 		if kind == "" {
 			return "", nil, fmt.Errorf("query requires a query argument (disk, memory, load, uptime, interfaces, packages)")
@@ -2113,10 +2074,6 @@ func resolveFunction(function string, args map[string]interface{}) (string, map[
 		return "file_read", map[string]interface{}{"path": path}, nil
 
 	case "reboot":
-		// `required = true` reboots only a host that says it needs to, asked of the
-		// host at that moment rather than read off the `reboot_required` fact, which
-		// is on an hour-long cache - the wrong freshness for a decision taken
-		// seconds after an upgrade. See internal/agent/reboot.go.
 		required, _ := args["required"].(bool)
 		return "reboot", map[string]interface{}{"required": required}, nil
 
@@ -2130,6 +2087,23 @@ func resolveFunction(function string, args map[string]interface{}) (string, map[
 // the job, the online agents, a dispatch closure, and the batch size. Both the
 // /run handler and the orchestration engine build on it, so a step and a manual
 // run fan out through exactly the same path.
+// Matching agents are split into online, which are dispatched to, and offline,
+// which are reported as unreachable and have their failure recorded up front so
+// the job reports it without waiting on an agent that will never answer. The
+// target count is fixed here, so completion is judged against every matched
+// agent rather than only the tasks dispatched so far, and an explicit id list
+// narrows the match rather than replacing it, so --agent and --fact compose:
+// naming three hosts and a role targets the intersection, never a wider set
+// than either alone.
+//
+// Agentless hosts from the ssh inventory participate too: the same selector
+// matches them, ping and command run over SSH, and package, service, file and
+// query run through the applier this controlplane already pushes to converge
+// them. What an ssh host cannot serve it sits out rather than failing (see
+// sshfleet.Runnable), so "one config tree, two transports" holds for ad-hoc
+// execution the way it holds for converge. Both transports carry the resolved
+// task type and payload rather than the function and its args, going through
+// resolveFunction once, so a default it applies cannot differ by transport.
 func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Selector, agentIds []string, function string, args map[string]interface{}, batch string, trigger string) (*types.Job, []*types.Agent, func(*types.Agent) (string, error), int, error) {
 
 	converge := function == "converge"
@@ -2149,12 +2123,6 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 		return nil, nil, nil, 0, err
 	}
 
-	// Split matching agents into online (dispatch) and offline (reported as
-	// unreachable). The target count is fixed here so the job's completion is
-	// judged against every matched agent, not just the tasks dispatched so far.
-	// An explicit id list narrows the match rather than replacing it, so
-	// --agent and --fact compose: naming three hosts and a role targets the
-	// intersection, never a wider set than either alone.
 	named := map[string]bool{}
 	for _, id := range agentIds {
 		named[id] = true
@@ -2184,12 +2152,6 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 		return nil, nil, nil, 0, err
 	}
 
-	// Agentless hosts (ssh inventory) participate in remote execution: the same
-	// selector matches them, and ping/command run over SSH while package, service,
-	// file and query run through the applier this controlplane already pushes to
-	// converge them. What an ssh host cannot serve it sits out rather than failing
-	// (see sshfleet.Runnable), so "one config tree, two transports" holds for
-	// ad-hoc execution the way it holds for converge.
 	sshHosts := cp.ssh.Matching(organisationId, selector, function)
 
 	job := &types.Job{
@@ -2210,15 +2172,10 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 		if converge {
 			go cp.ssh.Converge(host, job.Id, organisationId)
 		} else {
-			// The resolved task type and payload, not the function and its args:
-			// both transports go through resolveFunction once, so a default it
-			// applies cannot differ by transport.
 			go cp.ssh.Run(host, job.Id, organisationId, taskType, payload)
 		}
 	}
 
-	// Record an offline agent's failure up front so the job reports it without
-	// waiting on an agent that will never answer.
 	offlineTaskType := "state"
 	if !converge {
 		offlineTaskType = taskType
@@ -2251,19 +2208,28 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 // run fans a function out over NATS to every online agent whose facts match the
 // selector, recording the dispatch as a job so results can be aggregated. When
 // authentication is on the fan-out is scoped to the caller's organisation.
+// The caller is authorised before the body is read, so a member's fleet-wide
+// command is rejected without konfig parsing what they asked for, and the
+// rejection is audited too: an attempt to run something against the fleet is
+// the interesting event, not only a successful one. Agents narrows the fan-out
+// to named ids on top of the selector, which matches facts, so "these three
+// hosts" was previously inexpressible without a fact that happened to single
+// them out.
+//
+// The audit record is written before dispatch, so a fan-out that kills the
+// controlplane mid-wave still leaves a record that it was asked for; the
+// arguments are deliberately not stored, since a command line can carry a
+// secret and the log is readable by anyone who can read the organisation. A
+// batched run rolls out wave by wave in the background, so the request returns
+// the job immediately.
 func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 
-	// Authorised before the body is read: a member's fleet-wide command is
-	// rejected without konfig parsing what they asked for.
 	if !cp.auditor().RequireManager(w, r, types.AuditRunFunction, "fleet") {
 		return
 	}
 
 	var request struct {
-		Selector types.Selector `json:"selector"`
-		// Agents narrows the fan-out to these ids, on top of the selector. The
-		// selector language matches facts, so "these three hosts" was previously
-		// inexpressible without a fact that happened to single them out.
+		Selector types.Selector         `json:"selector"`
 		Agents   []string               `json:"agents"`
 		Function string                 `json:"function"`
 		Args     map[string]interface{} `json:"args"`
@@ -2283,8 +2249,6 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 
 	job, online, dispatch, batchSize, err := cp.prepareJob(organisationId, request.Selector, request.Agents, request.Function, request.Args, request.Batch, "")
 	if err != nil {
-		// A rejected fan-out is worth recording too: an attempt to run something
-		// against the fleet is the interesting event, not only a successful one.
 		cp.auditor().Request(r, audit.ActionFor(request.Function), audit.SelectorSummary(request.Selector),
 			types.AuditFailure, map[string]interface{}{"function": request.Function, "error": err.Error()})
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -2296,10 +2260,6 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 		dispatched = append(dispatched, agent.Id)
 	}
 
-	// Recorded before dispatch, so a fan-out that kills the controlplane mid-wave
-	// still leaves a record that it was asked for. The arguments are deliberately
-	// not stored: a command line can carry a secret, and the log is readable by
-	// anyone who can read the organisation.
 	cp.auditor().Request(r, audit.ActionFor(request.Function), audit.SelectorSummary(request.Selector),
 		types.AuditSuccess, map[string]interface{}{
 			"function": request.Function,
@@ -2316,8 +2276,6 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		// Rolling fan-out: dispatch a wave, wait for it to return, then the next.
-		// Runs in the background so the request returns the job immediately.
 		go cp.runBatched(job.Id, online, batchSize, dispatch, nil)
 	}
 
@@ -2382,21 +2340,30 @@ func parseBatch(spec string, total int) (int, error) {
 // service behind it.
 type gate func(wave []*types.Agent, since time.Time) error
 
+// runBatched dispatches a fan-out in rolling waves, waiting for each to return
+// before starting the next.
+//
+// The cancellation entry is cleared on a deferred call so the early return on
+// cancellation clears it too; otherwise a cancelled id stays in the map for the
+// life of the process, which is a slow leak and, worse, a stale "cancelled" for
+// anything reading it later. Cancellation is checked between waves, which is
+// where it is useful and the only place it is honest: a wave already dispatched
+// is running on those hosts and konfig cannot recall it. Rolling out in batches
+// is precisely what an operator does when they expect to be able to stop, and
+// waves 2 through 10 of a wrong command used to land regardless.
+//
+// The health gate sits between a wave returning and the next being dispatched,
+// the only place it means anything: a wave that returned is not a wave that is
+// healthy, and the point is not to touch the next slice of a service until this
+// one is back. `since` is now rather than when the wave started, so a host that
+// has answered its task and is about to go down cannot satisfy the gate on the
+// heartbeat it sent a moment ago.
 func (cp *Controlplane) runBatched(jobId string, agents []*types.Agent, size int, dispatch func(*types.Agent) (string, error), passes gate) error {
 
-	// Deferred, so the early return on cancellation clears it too: otherwise a
-	// cancelled id stays in the map for the life of the process, which is a slow
-	// leak and, worse, a stale "cancelled" for anything that reads it later.
 	defer cp.forgetCancellation(jobId)
 
 	for start := 0; start < len(agents); start += size {
 
-		// Cancellation is checked between waves, which is exactly where it is
-		// useful and the only place it is honest: a wave already dispatched is
-		// running on those hosts and konfig cannot recall it. Rolling out in
-		// batches is precisely what an operator does when they expect to be able
-		// to stop, and waves 2 through 10 of a wrong command used to land
-		// regardless.
 		if cp.jobCancelled(jobId) {
 			slog.Info("batch job cancelled between waves",
 				slog.String("job_id", jobId), slog.Int("dispatched", start), slog.Int("targets", len(agents)))
@@ -2422,13 +2389,6 @@ func (cp *Controlplane) runBatched(jobId string, agents []*types.Agent, size int
 
 		cp.waitForTasks(taskIds, batchWaveTimeout)
 
-		// The gate goes here, between the wave returning and the next one being
-		// dispatched, because that is the only place it means anything: a wave that
-		// returned is not a wave that is healthy, and the whole point is to not
-		// touch the next slice of a service until this one is back. `since` is now
-		// rather than when the wave started, so a host that has answered its task
-		// and is about to go down cannot satisfy the gate on the heartbeat it sent
-		// a moment ago.
 		if passes == nil {
 			continue
 		}
@@ -2476,6 +2436,9 @@ func (cp *Controlplane) forgetCancellation(jobId string) {
 // operator turns one bad converge into four hundred more. The rerun is a new
 // job, not a mutation of the old one: the failed run stays in history as it
 // happened, which is the point of having history.
+// It targets by id rather than by the original selector: the fleet may have
+// changed since, and a rerun that picked up hosts the first run never touched
+// would not be a rerun.
 func (cp *Controlplane) rerunJob(w http.ResponseWriter, r *http.Request) {
 
 	jobId := mux.Vars(r)["id"]
@@ -2511,9 +2474,6 @@ func (cp *Controlplane) rerunJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Targeted by id rather than by the original selector: the fleet may have
-	// changed since, and a rerun that picked up hosts the first run never
-	// touched would not be a rerun.
 	rerun, online, dispatch, batchSize, err := cp.prepareJob(
 		job.OrganisationId, types.Selector{}, failed, job.Function, job.Args, "",
 		"rerun of "+jobId)
@@ -2545,6 +2505,7 @@ func (cp *Controlplane) rerunJob(w http.ResponseWriter, r *http.Request) {
 // could and could not stop, rather than "cancelled": the waves already
 // dispatched are running on those hosts, and saying otherwise would be a lie an
 // operator acts on.
+// It is named plainly, because konfig cannot recall work already on a host.
 func (cp *Controlplane) cancelJobHandler(w http.ResponseWriter, r *http.Request) {
 
 	jobId := mux.Vars(r)["id"]
@@ -2575,9 +2536,8 @@ func (cp *Controlplane) cancelJobHandler(w http.ResponseWriter, r *http.Request)
 		map[string]interface{}{"cancelled": true, "already_dispatched": dispatched})
 
 	handlers.JSON(w, http.StatusOK, map[string]interface{}{
-		"job_id": jobId,
-		"status": "cancelling",
-		// Named plainly: konfig cannot recall work already on a host.
+		"job_id":             jobId,
+		"status":             "cancelling",
 		"already_dispatched": dispatched,
 		"note":               "waves not yet dispatched are cancelled; agents already sent this job will still run it",
 	})
@@ -2665,6 +2625,9 @@ func (cp *Controlplane) buildJobReport(job *types.Job) (jobReport, error) {
 	return report, nil
 }
 
+// getJob answers one job. A job missing from the caller's organisation is a 404
+// rather than a 403, as with agents: a job id is a uuid, and confirming one
+// exists in another tenant is the only thing a 403 would add.
 func (cp *Controlplane) getJob(w http.ResponseWriter, r *http.Request) {
 
 	job, err := cp.storage.GetJob(mux.Vars(r)["id"])
@@ -2673,8 +2636,6 @@ func (cp *Controlplane) getJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 404 rather than 403, as with agents: a job id is a uuid, and confirming one
-	// exists in another tenant is the only thing 403 would add.
 	if !cp.jobInCallerOrg(r, job) {
 		http.Error(w, "job not found", http.StatusNotFound)
 		return
@@ -2790,6 +2751,22 @@ func historyLimit(r *http.Request) int {
 	return n
 }
 
+// streamEvents tails an organisation's fleet events over SSE.
+//
+// The subscription is made before any response is written, so a subscription
+// failure returns a clean error status rather than a half-open event stream,
+// and a buffered channel bridges the NATS callback goroutine to this request
+// goroutine, the only one that writes the response. A slow client drops events
+// past the buffer, since a tail need not be lossless; switch to a per-client
+// JetStream consumer if replay is ever needed.
+//
+// ?history=N replays the last N stored events, oldest first, before the live
+// tail, so the events page opens with context - live-only clients such as the
+// CLI omit it, and it is a no-op without JetStream. A tiny window between the
+// history and the live subscription may drop or repeat an event, which a tail
+// tolerates. Nothing sets a named SSE event: the category and name live in the
+// payload, so the default "message" event reaches both a browser EventSource
+// and the CLI, which reads data: lines.
 func (cp *Controlplane) streamEvents(w http.ResponseWriter, r *http.Request) {
 
 	flusher, ok := w.(http.Flusher)
@@ -2804,12 +2781,6 @@ func (cp *Controlplane) streamEvents(w http.ResponseWriter, r *http.Request) {
 		pattern = fmt.Sprintf("events.%s.>", organisationId.String())
 	}
 
-	// Subscribe before writing any response, so a subscription failure returns a
-	// clean error status rather than a half-open event stream.
-	// A buffered channel bridges the NATS callback goroutine to this request
-	// goroutine, which is the only one that writes the response.
-	// note: a slow client drops events past the buffer; a tail need not be
-	// lossless. Switch to a per-client JetStream consumer if replay is needed.
 	events := make(chan *types.Event, 64)
 	unsubscribe, err := cp.messageBus.SubscribeEvents(pattern, func(event *types.Event) {
 		select {
@@ -2830,11 +2801,6 @@ func (cp *Controlplane) streamEvents(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, ": ok\n\n")
 	flusher.Flush()
 
-	// Optional replay: ?history=N sends the last N stored events (oldest first)
-	// before the live tail, so the events page opens with context. Live-only
-	// clients (the CLI) omit it. History needs JetStream; without it this is a
-	// no-op. A tiny window between history and the live subscription may drop or
-	// repeat an event, which a tail tolerates.
 	if history := historyLimit(r); history > 0 {
 		if past, err := cp.messageBus.ReplayEvents(pattern, history); err != nil {
 			slog.Error("events replay failed", slog.Any("error", err))
@@ -2855,9 +2821,6 @@ func (cp *Controlplane) streamEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case event := <-events:
-			// No named SSE event: the category/name live in the payload, so the
-			// default "message" event reaches both a browser EventSource and the
-			// CLI (which reads data: lines).
 			data, _ := json.Marshal(event)
 			fmt.Fprintf(w, "data: %s\n\n", data)
 			flusher.Flush()
@@ -2868,12 +2831,19 @@ func (cp *Controlplane) streamEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// listJobs answers a page of fleet jobs.
+//
+// Scoping and filtering happen in the query: filtering a page after reading it
+// returns short pages and a total that describes something the caller cannot
+// see. Outcomes come from one aggregate for the whole page, where the list used
+// to build a report per job with its own task query - a fleet on a five-minute
+// schedule makes 288 jobs a day, so a month of history was 8,601 round trips
+// for one page. The per-agent rows stay the detail endpoint's job: a list
+// carrying every agent's result would be the N+1 in another shape.
 func (cp *Controlplane) listJobs(w http.ResponseWriter, r *http.Request) {
 
 	paging := handlers.ParsePagination(r, storage.MaxJobs, storage.MaxJobs)
 
-	// Scoped and filtered in the query. Filtering a page after reading it returns
-	// short pages and a total that describes something the caller cannot see.
 	organisationId, _ := cp.scoped(r)
 	jobs, total, err := cp.storage.ListJobs(storage.ListJobsParams{
 		OrganisationId: organisationId,
@@ -2887,9 +2857,6 @@ func (cp *Controlplane) listJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// One aggregate for the whole page. The list used to build a report per job,
-	// each with its own task query: a fleet on a five-minute schedule makes 288
-	// jobs a day, so a month of history was 8,601 round trips for one page.
 	ids := make([]string, 0, len(jobs))
 	for _, job := range jobs {
 		ids = append(ids, job.Id)
@@ -2904,9 +2871,7 @@ func (cp *Controlplane) listJobs(w http.ResponseWriter, r *http.Request) {
 	for _, job := range jobs {
 		summary := summaries[job.Id]
 		reports = append(reports, jobReport{
-			Job: job,
-			// The per-agent rows are the detail endpoint's job: a list that
-			// carried every agent's result would be the N+1 in another shape.
+			Job:      job,
 			Agents:   nil,
 			Returned: summary.Returned,
 			Total:    job.Targets,
@@ -2933,6 +2898,21 @@ func newLogger(level string) *slog.Logger {
 // It returns rather than calling os.Exit so the deferred Close calls below
 // actually run: os.Exit skips deferred calls, so the old shape leaked the
 // postgres pool and the NATS connection on every error path after they opened.
+// A database is required. There used to be a fallback to an in-memory store and
+// it only half worked: agents, tasks and jobs lived in memory while profiles,
+// values, teams, audit and everything else went through pkg/queries against a
+// database that was not there, so authentication was off, the git source could
+// not sync, and nothing could be rendered - the mode could not converge a host,
+// which is the one thing konfig is for. Failing here says that in one line
+// instead of at the first converge, and authentication is unconditional for the
+// same reason: it read as a choice but the alternative was that mode.
+//
+// Every choice the deployment makes is read in one place, having previously
+// been seven assignments poked into the controlplane after construction, which
+// made their required order - all of them before EnableAuthentication, which
+// builds the subsystems that read them - something you could only learn by
+// getting it wrong. DRIFT_INTERVAL (seconds) tunes the drift-check cadence and
+// 0 disables it.
 func Run() int {
 
 	slog.SetDefault(newLogger(os.Getenv("LOG_LEVEL")))
@@ -2947,13 +2927,6 @@ func Run() int {
 		port = defaultPort
 	}
 
-	// A database is required. There used to be a fallback to an in-memory store,
-	// and it only half worked: agents, tasks and jobs lived in memory while
-	// profiles, values, teams, audit and everything else went through pkg/queries
-	// against a database that was not there. Authentication was off, the git
-	// source could not sync, and no configuration could be rendered - so the mode
-	// could not converge a host, which is the one thing konfig is for. Failing
-	// here says that in one line instead of at the first converge.
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
 		slog.Error("DATABASE_URL is required (postgres); see compose.yaml for a local one")
@@ -2983,11 +2956,6 @@ func Run() int {
 		slog.Info("secrets disabled (set KONFIG_MASTER_KEY to enable sealed values)")
 	}
 
-	// Every choice this deployment makes, read in one place. It used to be seven
-	// assignments poked into the controlplane after construction, which made the
-	// order they had to happen in - all of them before EnableAuthentication,
-	// which builds the subsystems that read them - something you could only
-	// learn by getting it wrong.
 	deployment := Config{
 		AgentToken:     os.Getenv("AGENT_TOKEN"),
 		ConvergeOnSync: os.Getenv("CONVERGE_ON_SYNC") != "false",
@@ -3002,7 +2970,6 @@ func Run() int {
 	if days, err := strconv.Atoi(os.Getenv("RETENTION_DAYS")); err == nil {
 		deployment.RetentionDays = days
 	}
-	// DRIFT_INTERVAL (seconds) tunes the drift-check cadence; 0 disables it.
 	if secs, err := strconv.Atoi(os.Getenv("DRIFT_INTERVAL")); err == nil {
 		deployment.DriftInterval = time.Duration(secs) * time.Second
 	}
@@ -3010,9 +2977,6 @@ func Run() int {
 	controlplane := NewControlplane(store, messageBus)
 	controlplane.Configure(deployment)
 
-	// Always on now. It used to be conditional on postgres, which read as a
-	// choice but was not one: the alternative was the in-memory mode that could
-	// not render configuration anyway.
 	config := loadAuthConfig()
 	if err := checkAuthConfig(config); err != nil {
 		slog.Error("refusing to start with this authentication configuration", slog.Any("error", err))

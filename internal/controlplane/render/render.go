@@ -137,6 +137,8 @@ func (r *Renderer) MatchedProfileStates(agent *types.Agent, reveal bool) []Sourc
 // would drift from the real converge - the same reason the console's selector
 // mirror is pinned to `pkg/targeting` by a shared fixture. The controlplane's
 // own path passes the database; a plan passes a parsed manifest.
+// Included modules are expanded first and the profile's own document is applied
+// last, so it can override what a module produced.
 func ProfileStates(
 	agent *types.Agent,
 	profiles []types.Profile,
@@ -150,8 +152,6 @@ func ProfileStates(
 			continue
 		}
 
-		// Included modules are expanded first; the profile's own document is
-		// applied last so it can override what a module produced.
 		for _, include := range profile.Includes {
 			state, moduleId, err := renderInclude(include, vars, moduleByName)
 			if err != nil {

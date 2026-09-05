@@ -99,6 +99,9 @@ type cached struct {
 
 // New reads the configuration and returns a client. A disabled one is returned
 // when the switch is not set, which is the default.
+// The client carries its own bounds rather than using http.DefaultClient, which
+// has none: an advisory service that accepts a connection and then says nothing
+// would otherwise hold a request forever.
 func New() *Client {
 
 	endpoint := strings.TrimRight(strings.TrimSpace(os.Getenv(endpointEnv)), "/")
@@ -109,9 +112,6 @@ func New() *Client {
 	return &Client{
 		endpoint: endpoint,
 		enabled:  truthy(os.Getenv(enabledEnv)),
-		// A client with its own bounds rather than http.DefaultClient, which has
-		// none: an advisory service that accepts a connection and then says nothing
-		// would otherwise hold a request forever.
 		http: &http.Client{
 			Timeout: requestTimeout,
 			Transport: &http.Transport{
@@ -152,6 +152,9 @@ func (c *Client) Source() string {
 // single package that could not be looked up is absent from the map rather than
 // reported as clean, and the caller's coverage numbers are what make that
 // visible.
+// Every advisory named by any package is resolved once: the same DSA affects
+// every host running the same base image, and fetching its summary per host
+// would be the same request a thousand times.
 func (c *Client) Lookup(ctx context.Context, packages []types.InstalledPackage) (map[string][]types.Vulnerability, error) {
 
 	if !c.Enabled() {
@@ -171,9 +174,6 @@ func (c *Client) Lookup(ctx context.Context, packages []types.InstalledPackage) 
 		}
 	}
 
-	// Every advisory named by any package, resolved once: the same DSA affects
-	// every host running the same base image, and fetching its summary per host
-	// would be the same request a thousand times.
 	unique := map[string]bool{}
 	for _, advisories := range ids {
 		for _, id := range advisories {
@@ -251,6 +251,10 @@ type osvQuery struct {
 }
 
 // fetchBatches asks the service about every package, in batches.
+// It expects one result per query, in order. A response of a different length is
+// a service konfig cannot line up with its own request, and pairing them anyway
+// would attribute one package's advisories to another - the exact wrong answer
+// this whole package is arranged to avoid.
 func (c *Client) fetchBatches(ctx context.Context, packages []types.InstalledPackage) (map[string][]string, error) {
 
 	found := map[string][]string{}
@@ -263,10 +267,6 @@ func (c *Client) fetchBatches(ctx context.Context, packages []types.InstalledPac
 		if err != nil {
 			return nil, err
 		}
-		// One result per query, in order. A response of a different length is a
-		// service konfig cannot line up with its own request, and pairing them
-		// anyway would attribute one package's advisories to another - the exact
-		// wrong answer this whole package is arranged to avoid.
 		if len(results) != len(batch) {
 			return nil, fmt.Errorf("advisory service returned %d results for %d packages", len(results), len(batch))
 		}
@@ -337,6 +337,8 @@ func (c *Client) queryBatch(ctx context.Context, batch []types.InstalledPackage)
 // A failure here is not fatal: an advisory whose summary could not be fetched is
 // still an advisory that matched, and reporting the match with only its id is far
 // better than dropping it because its prose was unavailable.
+// The id alone still identifies the advisory, which is what a reader searches
+// for.
 func (c *Client) resolveDetails(ctx context.Context, ids map[string]bool) {
 
 	for id := range ids {
@@ -349,8 +351,6 @@ func (c *Client) resolveDetails(ctx context.Context, ids map[string]bool) {
 
 		detail, err := c.fetchDetail(ctx, id)
 		if err != nil {
-			// The id alone still identifies the advisory, which is what a reader
-			// searches for.
 			detail = types.Vulnerability{Id: id}
 		}
 

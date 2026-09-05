@@ -11,6 +11,11 @@ import (
 // to the merge, the partial diff, the plan and the id list at once - which is
 // exactly the class of silent under-reporting the registry exists to end, so it
 // must fail here rather than in production.
+//
+// Beacons are deliberately outside the registry: they carry no id, take no part
+// in the requisite graph, and the agent replaces them wholesale. The registry is
+// keyed by block type rather than by Go field name, so the link back to a field
+// is the id a resource of that kind reports.
 func TestEveryResourceKindIsRegistered(t *testing.T) {
 
 	registered := map[string]bool{}
@@ -22,8 +27,6 @@ func TestEveryResourceKindIsRegistered(t *testing.T) {
 	for i := 0; i < state.NumField(); i++ {
 		field := state.Field(i)
 
-		// Beacons are deliberately outside the registry: they carry no id, take no
-		// part in the requisite graph, and the agent replaces them wholesale.
 		if field.Name == "Beacons" {
 			continue
 		}
@@ -31,8 +34,6 @@ func TestEveryResourceKindIsRegistered(t *testing.T) {
 			t.Fatalf("DesiredState.%s is not a slice; the registry assumes every kind is one", field.Name)
 		}
 
-		// The registry is keyed by block type, not by Go field name, so the link
-		// back is the id a resource of this kind reports.
 		element := reflect.New(field.Type.Elem()).Interface()
 		resource, ok := element.(Resource)
 		if !ok {

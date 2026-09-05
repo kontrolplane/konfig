@@ -19,6 +19,12 @@ import (
 // Nothing here deletes anything on a host. A resource kind has no universal
 // inverse (see targeting.Orphaned), so what an orphan gets is an entry an
 // operator can read and act on.
+// The overwhelmingly common case is a drift converge dispatching the state it
+// dispatched last time: both sets are empty and the ledger costs no queries at
+// all, which is what lets this sit in the dispatch path of every converge in the
+// fleet. Additions are recorded before the clear, so a resource that left and
+// returned inside one converge - a rename that changed nothing else - does not
+// linger on the ledger until the next config change.
 func (cp *Controlplane) updateOrphanLedger(agentId string, previous, state types.DesiredState) {
 
 	if cp.authDB == nil {
@@ -28,17 +34,10 @@ func (cp *Controlplane) updateOrphanLedger(agentId string, previous, state types
 	orphaned := targeting.Orphaned(previous, state)
 	redeclared := targeting.Redeclared(previous, state)
 
-	// The overwhelmingly common case: a drift converge dispatching the state it
-	// dispatched last time. Both sets are empty and the ledger costs no queries
-	// at all, which is what lets this sit in the dispatch path of every converge
-	// in the fleet.
 	if len(orphaned) == 0 && len(redeclared) == 0 {
 		return
 	}
 
-	// Recorded before the clear, so a resource that left and returned inside one
-	// converge - a rename that changed nothing else - does not linger on the
-	// ledger until the next config change.
 	if len(orphaned) > 0 {
 		if err := queries.RecordOrphans(cp.authDB, agentId, orphaned); err != nil {
 			slog.Error("recording orphaned resources failed",

@@ -69,14 +69,14 @@ func (d *dispatchTracker) get(agentId string) (types.DesiredState, bool) {
 }
 
 // set records what was just dispatched.
+// It persists so the diff survives a restart, best effort: a write failure only
+// costs a full converge next time, so it must never block a dispatch.
 func (d *dispatchTracker) set(agentId string, state types.DesiredState) {
 
 	d.mu.Lock()
 	d.states[agentId] = state
 	d.mu.Unlock()
 
-	// Persist so the diff survives a restart. Best effort: a write failure only
-	// costs a full converge next time, so it must never block a dispatch.
 	if d.db != nil {
 		if err := queries.SaveDispatchedState(d.db, agentId, state); err != nil {
 			slog.Error("persisting dispatched state for agent failed", slog.String("agent_id", agentId), slog.Any("error", err))

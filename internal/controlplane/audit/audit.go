@@ -67,6 +67,9 @@ func (a Recorder) Record(args queries.RecordAuditParams) {
 // Request records an action attributed to the caller of r. Used on the
 // fleet-mutating routes, where the question after an incident is which person
 // aimed which function at which hosts.
+// An authenticated route always carries a user claim, but it is guarded anyway
+// so a route later moved outside the middleware records as system rather than
+// silently attributing to the nil user.
 func (a Recorder) Request(r *http.Request, action, target string, outcome types.AuditOutcome, detail map[string]interface{}) {
 
 	if a.db == nil {
@@ -78,9 +81,6 @@ func (a Recorder) Request(r *http.Request, action, target string, outcome types.
 		return
 	}
 
-	// An authenticated route always carries a user claim; guard anyway so a route
-	// that is later moved outside the middleware records as system rather than
-	// silently attributing to the nil user.
 	kind := types.ActorSystem
 	var actorId *uuid.UUID
 	if id := middlewares.GetUserIdentifier(r.Context()); id != uuid.Nil {
@@ -132,10 +132,12 @@ func (a Recorder) Machine(organisationId uuid.UUID, kind types.ActorKind, label,
 // same path `pkg/handlers.requireManager` takes. That is deliberate: a role
 // revoked in the console then applies to the next request, instead of when the
 // holder's token happens to expire.
+// Authentication is off without a database, where there is no user to have a
+// role and every route is open by design (see checkAuthConfig). A refusal is
+// recorded as denied, which the audit log keeps distinct from failed: a rejected
+// attempt at a fleet-wide command is the more interesting entry.
 func (a Recorder) RequireManager(w http.ResponseWriter, r *http.Request, action, target string) bool {
 
-	// Authentication is off without a database, where there is no user to have a role
-	// and every route is open by design (see checkAuthConfig).
 	if a.db == nil {
 		return true
 	}
@@ -147,8 +149,6 @@ func (a Recorder) RequireManager(w http.ResponseWriter, r *http.Request, action,
 	}
 
 	if !types.IsOrgManager(user.Role) {
-		// Recorded as denied, which the audit log keeps distinct from failed: a
-		// rejected attempt at a fleet-wide command is the more interesting entry.
 		a.Request(r, action, target, types.AuditDenied, map[string]interface{}{"role": user.Role})
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return false

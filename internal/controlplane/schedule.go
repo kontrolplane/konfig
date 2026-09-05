@@ -23,6 +23,15 @@ const (
 
 // watchSchedules fires each schedule whose cron expression matches the current
 // minute. Cron matching uses the controlplane's local time.
+// An unparseable cron is logged rather than published as a schedule.failed
+// event: it never matches, so it would repeat on every sweep for as long as the
+// manifest is broken, and validation is the place that catches it. The fire time
+// is recorded before dispatching, so a concurrent sweep or a restart does not
+// fire the same occurrence twice, and stored in UTC to match the rest of the
+// schema's TIMESTAMP columns - otherwise the read-back skews by the host offset
+// and dedup misfires. The write is the claim: whoever updates the row fires and
+// everyone else steps aside, without which two sweeps overlapping a restart
+// could both read a due schedule and both dispatch it.
 func (cp *Controlplane) watchSchedules() {
 
 	ticker := time.NewTicker(scheduleCheckInterval)
@@ -38,9 +47,6 @@ func (cp *Controlplane) watchSchedules() {
 		}
 
 		for _, schedule := range schedules {
-			// Logged, not published as a schedule.failed event: an unparseable cron
-			// never matches, so it would repeat on every sweep for as long as the
-			// manifest is broken. Validation is the place that catches this.
 			parsed, err := cron.Parse(schedule.Cron)
 			if err != nil {
 				slog.Error("schedule has an invalid cron", slog.String("schedule", schedule.Name), slog.String("cron", schedule.Cron), slog.Any("error", err))
@@ -53,13 +59,6 @@ func (cp *Controlplane) watchSchedules() {
 				continue
 			}
 
-			// Record the fire time before dispatching so a concurrent sweep (or a
-			// restart) does not fire the same occurrence twice. Stored in UTC to
-			// match the rest of the schema's TIMESTAMP columns; otherwise the
-			// read-back skews by the host offset and dedup misfires.
-			// The write is the claim: whoever updates the row fires, everyone else
-			// steps aside. Without that, two sweeps overlapping a restart could both
-			// read a due schedule and both dispatch it.
 			claimed, err := queries.TouchScheduleLastRun(cp.authDB, schedule.Id, now.UTC())
 			if err != nil {
 				slog.Error("recording schedule last run failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
@@ -76,6 +75,12 @@ func (cp *Controlplane) watchSchedules() {
 
 // fireSchedule runs a schedule's target: an orchestration run, or a fleet
 // function fan-out (which, with function "converge", is a scheduled state apply).
+// It is attributed to the schedule, since cron is the actor and an entry saying
+// "system" would lose which rule it was. The event is published once the job
+// exists, so it carries the job id tying the fire to its per-agent results
+// rather than only announcing intent, and it records the selector and target
+// count but not the args - the same rule the request-path fan-out follows, for
+// the same reason.
 func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 
 	slog.Info("schedule firing", slog.String("schedule", schedule.Name), slog.Any("kind", schedule.Kind))
@@ -104,8 +109,6 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 		data["orchestration"] = orchestration.Name
 		data["run_id"] = run.Id.String()
 		cp.emitEvent("schedule", "fired", "", schedule.OrganisationId, data)
-		// Attributed to the schedule: cron is the actor here, and an entry saying
-		// "system" would lose which rule it was.
 		cp.auditor().Machine(schedule.OrganisationId, types.ActorSchedule, "schedule "+schedule.Name,
 			types.AuditOrchestrateRun, orchestration.Name,
 			map[string]interface{}{"run_id": run.Id.String(), "cron": schedule.Cron})
@@ -117,15 +120,11 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 			cp.emitScheduleFailed(schedule, err)
 			return
 		}
-		// Published once the job exists, so the event carries the job id that ties
-		// the fire to its per-agent results rather than only announcing intent.
 		data := scheduleEventData(schedule)
 		data["function"] = schedule.Target.Function
 		data["job_id"] = job.Id
 		data["targets"] = job.Targets
 		cp.emitEvent("schedule", "fired", "", schedule.OrganisationId, data)
-		// The selector and the target count, not the args: the same rule the
-		// request-path fan-out follows, for the same reason.
 		cp.auditor().Machine(schedule.OrganisationId, types.ActorSchedule, "schedule "+schedule.Name,
 			audit.ActionFor(schedule.Target.Function), audit.SelectorSummary(schedule.Target.Selector),
 			map[string]interface{}{"function": schedule.Target.Function, "job_id": job.Id, "targets": job.Targets})

@@ -20,6 +20,13 @@ import (
 // ConvergeOrganisation dispatches a partial converge to every online agent in
 // the organisation. Partial dispatch diffs against the last dispatched state, so
 // agents whose effective state did not change receive nothing.
+// The agentless half runs too. An ssh_host is declared by the same profiles and
+// targeted by the same selectors as an agent, so a sync that changed its
+// configuration has to reach it: before this, a merged pull request converged
+// the agents within seconds and left the inventory hosts on their previous state
+// until somebody ran a converge by hand. It runs in the background, because an
+// ssh converge dials, gathers facts and runs a remote applier, and the sync that
+// triggered it should not wait on the whole inventory.
 func (cp *Controlplane) ConvergeOrganisation(organisationId uuid.UUID) {
 
 	agents, err := cp.storage.ListAgents()
@@ -35,13 +42,6 @@ func (cp *Controlplane) ConvergeOrganisation(organisationId uuid.UUID) {
 		cp.converge(agent.Id, dispatchPartial)
 	}
 
-	// The agentless half. An ssh_host is declared by the same profiles and
-	// targeted by the same selectors as an agent, so a sync that changed its
-	// configuration has to reach it too - before this, a merged pull request
-	// converged the agents within seconds and left the inventory hosts on their
-	// previous state until somebody ran a converge by hand. In the background,
-	// because an ssh converge dials, gathers facts and runs a remote applier, and
-	// the sync that triggered it should not wait on the whole inventory.
 	go cp.convergeOrganisationSSH(organisationId)
 }
 

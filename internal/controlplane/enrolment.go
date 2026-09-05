@@ -64,10 +64,10 @@ func newCredential() (string, error) {
 // are indistinguishable from here, so it takes an operator revoking the identity
 // to resolve. A matching key is answered with a fresh credential, which is what
 // makes a rebuilt-but-same-key host recoverable and a rotation possible.
+// The outcome is classified from the reply rather than counted at each return:
+// this path has eight exits, and a ninth would otherwise be added silently.
 func (cp *Controlplane) handleEnrolment(request *types.EnrolRequest) *types.EnrolReply {
 	reply := cp.decideEnrolment(request)
-	// Classified from the reply rather than counted at each return below: this
-	// function has eight exits and a ninth would otherwise be added silently.
 	cp.metrics.observeEnrolment(enrolmentOutcome(reply))
 	return reply
 }
@@ -86,12 +86,33 @@ func enrolmentOutcome(reply *types.EnrolReply) string {
 	}
 }
 
+// decideEnrolment answers one enrolment request.
+//
+// In memory mode there are no organisations, no identities and nothing to enrol
+// into, so the agent falls back to its configured token, which is what it did
+// before any of this existed. A rejection is deliberately vague: a caller
+// probing tokens learns only that this one did not work. An id already enrolled
+// under a different key is the impersonation case, and the whole reason
+// identity exists. The same key means the same host, so the credential is
+// re-issued: a rebuilt host that kept its key, or an agent whose credential
+// file was lost, recovers without an operator, and without the org token
+// becoming a way in for anyone else.
+//
+// A new agent is not necessarily a new host. The keypair is generated on first
+// boot, so two agent ids presenting the same public key means a golden image,
+// snapshot or clone captured /etc/konfig before the agent ever ran. Nothing in
+// the schema objects - agent_id is the primary key and public_key carries no
+// constraint - so a whole fleet can enrol sharing one private key, which is
+// exactly the property per-agent identity exists to provide and, shared,
+// silently does not: revoking one host would leave every other host holding its
+// key. It is reported rather than refused, deliberately. A fleet already built
+// this way is enrolled and working, and refusing here would cut those hosts off
+// the next time any of them lost a credential, turning a latent weakness into
+// an outage. This makes it visible - in the log, the audit trail and a metric -
+// and leaves the decision to revoke with the operator.
 func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.EnrolReply {
 
 	if cp.authDB == nil {
-		// Memory mode: no organisations, no identities, nothing to enrol into.
-		// The agent falls back to its configured token, which is what it did
-		// before any of this existed.
 		return &types.EnrolReply{Error: "enrolment requires a controlplane with a database"}
 	}
 
@@ -101,8 +122,6 @@ func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.Enro
 
 	organisationId, err := queries.OrganisationByAgentToken(cp.authDB, request.Token)
 	if err != nil || organisationId == uuid.Nil {
-		// Deliberately vague: a caller probing tokens learns only that this one
-		// did not work.
 		slog.Warn("refusing enrolment: unrecognised token", slog.String("agent_id", request.AgentId))
 		return &types.EnrolReply{Error: "enrolment token not recognised"}
 	}
@@ -110,7 +129,6 @@ func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.Enro
 	existing, err := queries.GetAgentIdentity(cp.authDB, request.AgentId)
 	switch {
 	case err == nil && existing.PublicKey != request.PublicKey:
-		// The impersonation case, and the whole reason identity exists.
 		slog.Warn("refusing enrolment: agent id already enrolled with a different key",
 			slog.String("agent_id", request.AgentId),
 			slog.String("organisation_id", existing.OrganisationId.String()))
@@ -120,9 +138,6 @@ func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.Enro
 		return &types.EnrolReply{Error: "agent id is already enrolled with a different key; revoke it first"}
 
 	case err == nil:
-		// Same key, so the same host: re-issue. A rebuilt host that kept its key,
-		// or an agent whose credential file was lost, recovers without an
-		// operator - and without the org token becoming a way in for anyone else.
 		if existing.Status == types.EnrolmentPending {
 			return &types.EnrolReply{Status: types.EnrolmentPending}
 		}
@@ -142,21 +157,6 @@ func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.Enro
 		return &types.EnrolReply{Error: "could not read the agent identity"}
 	}
 
-	// A new agent - but not necessarily a new *host*.
-	//
-	// The keypair is generated on first boot, so two agent ids presenting the
-	// same public key means a golden image, snapshot or clone captured
-	// /etc/konfig before the agent ever ran. Nothing in the schema objects:
-	// agent_id is the primary key and public_key carries no constraint, so a
-	// whole fleet can enrol sharing one private key - which is exactly the
-	// property per-agent identity exists to provide and, shared, silently does
-	// not. Revoking one host would leave every other host holding its key.
-	//
-	// Reported rather than refused, deliberately. A fleet already built this way
-	// is enrolled and working; refusing here would cut those hosts off the next
-	// time any of them lost a credential, turning a latent weakness into an
-	// outage. This makes it visible - named in the log, in the audit trail and
-	// in a metric - and leaves the decision to revoke with the operator.
 	cp.reportSharedKey(organisationId, request)
 
 	status := types.EnrolmentAccepted

@@ -96,6 +96,12 @@ func NewEngine(db *sql.DB, recorder audit.Recorder, fleet Fleet) *Engine {
 
 // Handle fires every reactor in the event's organisation whose pattern matches
 // the event. It is the subscriber for the whole event stream.
+// A reactor firing is itself fleet activity worth seeing: without the emitted
+// event an automated action is invisible on the stream the reactor engine reads,
+// and "what restarted traefik forty times last week" has no answer. It is never
+// emitted for a reactor-category trigger, because a reactor declared with no
+// category matches everything, so it would match its own fired event and loop at
+// bus speed - and a webhook action carries no cooldown to slow it.
 func (e *Engine) Handle(event *types.Event) {
 
 	if e.db == nil || event.OrgId == "" {
@@ -114,13 +120,6 @@ func (e *Engine) Handle(event *types.Event) {
 	}
 
 	for _, reactor := range reactors {
-		// A reactor firing is itself fleet activity worth seeing: without this, an
-		// automated action is invisible on the stream the reactor engine reads, and
-		// "what restarted traefik forty times last week" has no answer.
-		//
-		// Never emitted for a reactor-category trigger. A reactor declared with no
-		// category matches everything, so it would match its own fired event and
-		// loop at bus speed - and a webhook action carries no cooldown to slow it.
 		if event.Category != "reactor" {
 			e.fleet.EmitEvent("reactor", "fired", event.AgentId, organisationId, map[string]interface{}{
 				"reactor":          reactor.Name,
@@ -136,6 +135,14 @@ func (e *Engine) Handle(event *types.Event) {
 }
 
 // Fire runs a matched reactor's action against the agent the event names.
+// Automated work is the least likely to be remembered afterwards, so it is the
+// most worth attributing: an incident review asks what converged this host at
+// 03:00, and the answer is a rule and the event that tripped it, not a person.
+// The work gets a job of its own so an automated fleet action is discoverable in
+// /jobs like an operator's - before this it dispatched with an empty job id, and
+// forty converged hosts left forty loose task rows with no record that one rule
+// caused them. The audit entry names the function and never its args, which can
+// carry a command line.
 func (e *Engine) Fire(reactor types.Reactor, event *types.Event) {
 
 	switch reactor.Action {
@@ -144,17 +151,9 @@ func (e *Engine) Fire(reactor types.Reactor, event *types.Event) {
 			return
 		}
 		slog.Info("reactor converging agent", slog.String("reactor", reactor.Name), slog.String("agent_id", event.AgentId), slog.String("category", event.Category), slog.String("event", event.Name))
-		// Automated work is the work least likely to be remembered afterwards, so
-		// it is the work most worth attributing: an incident review asks what
-		// converged this host at 03:00, and the answer is a rule and the event
-		// that tripped it, not a person.
 		e.audit.Machine(reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
 			types.AuditAgentConverge, event.AgentId,
 			map[string]interface{}{"category": event.Category, "event": event.Name})
-		// A reactor's work gets a job of its own, so an automated fleet action is
-		// discoverable in /jobs like an operator's. Before this it dispatched with
-		// an empty job id: forty converged hosts left forty loose task rows and no
-		// record that one rule caused them.
 		jobId := e.fleet.JobForTrigger(reactor.OrganisationId, "converge", "reactor "+reactor.Name, event.AgentId)
 		e.fleet.ConvergeForJob(event.AgentId, jobId)
 
@@ -163,7 +162,6 @@ func (e *Engine) Fire(reactor types.Reactor, event *types.Event) {
 			return
 		}
 		slog.Info("reactor running function", slog.String("reactor", reactor.Name), slog.String("function", reactor.Function), slog.String("agent_id", event.AgentId))
-		// The function, never its args: a reactor's args can carry a command line.
 		e.audit.Machine(reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
 			audit.ActionFor(reactor.Function), event.AgentId,
 			map[string]interface{}{"function": reactor.Function, "category": event.Category, "event": event.Name})
@@ -204,6 +202,10 @@ func (e *Engine) Allow(reactorId, agentId string) bool {
 // never checked. The status is read now, a failure is retried with backoff, and
 // the body is signed when a secret is configured, so a receiver can tell an
 // event from konfig apart from anything else that can reach its URL.
+// The HMAC is over the exact bytes sent, so a receiver verifies the payload it
+// got rather than a re-serialisation of it. A 4xx is the sink rejecting this
+// event and retrying would send it the same thing again, so only 5xx and
+// transport failures are worth another attempt.
 func (e *Engine) PostWebhook(reactor types.Reactor, event *types.Event) {
 
 	data, err := json.Marshal(event)
@@ -225,8 +227,6 @@ func (e *Engine) PostWebhook(reactor types.Reactor, event *types.Event) {
 			return
 		}
 		request.Header.Set("Content-Type", "application/json")
-		// HMAC over the exact bytes sent, so a receiver verifies the payload it
-		// got rather than a re-serialisation of it.
 		if secret := os.Getenv(SignatureEnv); secret != "" {
 			mac := hmac.New(sha256.New, []byte(secret))
 			mac.Write(data)
@@ -246,8 +246,6 @@ func (e *Engine) PostWebhook(reactor types.Reactor, event *types.Event) {
 		if status < 400 {
 			return
 		}
-		// 4xx is the sink rejecting this event: retrying sends it the same thing
-		// again, so only 5xx and transport failures are worth another attempt.
 		if status < 500 {
 			slog.Error("reactor webhook rejected",
 				slog.String("reactor", reactor.Name), slog.Int("status", status))

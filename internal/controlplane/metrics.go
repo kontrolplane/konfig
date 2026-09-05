@@ -214,6 +214,9 @@ type metrics struct {
 	gitSyncs      *counters
 }
 
+// newMetrics builds the accumulators. The security-relevant outcomes are seeded
+// so an alert has a series to read from the first scrape rather than from the
+// first time something goes wrong (see counters.seed).
 func newMetrics() *metrics {
 	m := &metrics{
 		resources:        map[types.Verdict]uint64{},
@@ -229,9 +232,6 @@ func newMetrics() *metrics {
 		gitSyncs:         newCounters(),
 	}
 
-	// The security-relevant outcomes are seeded so an alert has a series to read
-	// from the first scrape, rather than from the first time something goes
-	// wrong. See counters.seed.
 	m.agentAuth.seed(`result="accepted"`, `result="refused"`)
 	m.enrolments.seed(`result="enrolled"`, `result="pending"`, `result="refused"`)
 	m.gitSyncs.seed(`result="success"`, `result="failure"`)
@@ -361,6 +361,8 @@ func (m *metrics) observeGitSync(err error) {
 }
 
 // write renders the accumulated numbers.
+// The order is fixed, so a diff of two scrapes is a diff of values rather than
+// of order.
 func (m *metrics) write(out *strings.Builder) {
 
 	m.mu.Lock()
@@ -399,7 +401,6 @@ func (m *metrics) write(out *strings.Builder) {
 	m.jobTargets.write(out, "konfig_job_targets_total")
 
 	metric(out, "konfig_converge_resources_total", "counter", "Resources converged since start, by outcome.")
-	// Fixed order, so a diff of two scrapes is a diff of values rather than of order.
 	for _, verdict := range []types.Verdict{types.VerdictChanged, types.VerdictFailed, types.VerdictSkipped, types.VerdictUnchanged} {
 		fmt.Fprintf(out, "konfig_converge_resources_total{outcome=%q} %d\n", verdict, m.resources[verdict])
 	}
@@ -481,11 +482,12 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 // here, by asking the router to match without serving - `mux.CurrentRoute`
 // reads a value the router puts on the request it passes *inward*, which this
 // layer never sees.
+// The scrape does not measure itself: it would be the most frequent route in
+// every deployment and says nothing about the fleet. A handler that returned
+// without writing anything is recorded as the 200 net/http sends.
 func (cp *Controlplane) instrument(router *mux.Router, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 
-		// The scrape must not measure itself: it would be the most frequent
-		// route in every deployment and says nothing about the fleet.
 		if r.URL.Path == "/metrics" {
 			next.ServeHTTP(w, r)
 			return
@@ -501,7 +503,6 @@ func (cp *Controlplane) instrument(router *mux.Router, next http.Handler) http.H
 
 		status := recorder.status
 		if status == 0 {
-			// A handler that returned without writing anything: net/http sends 200.
 			status = http.StatusOK
 		}
 		cp.metrics.observeRequest(r.Method, routeTemplate(router, r), status, time.Since(started))
@@ -550,6 +551,9 @@ const agentCountTTL = 10 * time.Second
 // agent's status changes without this process doing anything, so it has to be
 // read. Everything else here is counted at the moment it occurs, which is why a
 // scrape never walks a table.
+// The last known counts are served rather than zeros: a scrape reporting a
+// fleet of nothing because one query failed would fire every fleet-size alert
+// at once.
 func (m *metrics) agentCounts(list func() ([]*types.Agent, error)) map[string]int {
 
 	m.agentCountMu.Lock()
@@ -562,9 +566,6 @@ func (m *metrics) agentCounts(list func() ([]*types.Agent, error)) map[string]in
 	counts := map[string]int{"online": 0, "offline": 0, "unreachable": 0}
 	agents, err := list()
 	if err != nil {
-		// Serve the last known counts rather than zeros: a scrape reporting a
-		// fleet of nothing because one query failed would fire every
-		// fleet-size alert at once.
 		if m.agentCount != nil {
 			return m.agentCount
 		}
@@ -579,6 +580,17 @@ func (m *metrics) agentCounts(list func() ([]*types.Agent, error)) map[string]in
 	return counts
 }
 
+// metricsHandler serves the Prometheus exposition.
+//
+// Build info is the conventional info-gauge, always 1 and carrying the labels: a
+// fleet mid-rollout is deliberately running two versions, and a metric that
+// cannot say which one it came from cannot be compared across the rollout. The
+// bus is included because an agent whose connection keeps dropping looks
+// exactly like a quiet fleet from every other number here, and the database
+// because its exhaustion is the other thing invisible until requests start
+// queueing. Git sync age and errors come from columns that already exist, and a
+// source that stopped syncing is a fleet quietly running last week's
+// configuration.
 func (cp *Controlplane) metricsHandler(w http.ResponseWriter, r *http.Request) {
 
 	out := &strings.Builder{}
@@ -586,9 +598,6 @@ func (cp *Controlplane) metricsHandler(w http.ResponseWriter, r *http.Request) {
 	metric(out, "konfig_up", "gauge", "1 when the controlplane is serving.")
 	fmt.Fprintln(out, "konfig_up 1")
 
-	// Build info as the conventional info-gauge: always 1, carrying the labels.
-	// A fleet mid-rollout is deliberately running two versions, and a metric that
-	// cannot say which one it came from cannot be compared across the rollout.
 	build := version.Current()
 	metric(out, "konfig_build_info", "gauge", "Build information; always 1.")
 	fmt.Fprintf(out, "konfig_build_info{version=%q,commit=%q,go=%q} 1\n", build.Version, build.Commit, build.Go)
@@ -606,16 +615,12 @@ func (cp *Controlplane) metricsHandler(w http.ResponseWriter, r *http.Request) {
 
 	cp.metrics.write(out)
 
-	// The bus. An agent whose connection keeps dropping looks exactly like a
-	// quiet fleet from every other number here.
 	connected, reconnects := cp.messageBus.Stats()
 	metric(out, "konfig_nats_connected", "gauge", "1 when the controlplane's NATS connection is up.")
 	fmt.Fprintf(out, "konfig_nats_connected %d\n", boolGauge(connected))
 	metric(out, "konfig_nats_reconnects_total", "counter", "NATS reconnections since start.")
 	fmt.Fprintf(out, "konfig_nats_reconnects_total %d\n", reconnects)
 
-	// The database, which is the other thing whose exhaustion is invisible until
-	// requests start queueing.
 	if cp.authDB != nil {
 		stats := cp.authDB.Stats()
 		metric(out, "konfig_db_connections", "gauge", "Database connections by state.")
@@ -624,8 +629,6 @@ func (cp *Controlplane) metricsHandler(w http.ResponseWriter, r *http.Request) {
 		metric(out, "konfig_db_wait_total", "counter", "Times a query waited for a free connection.")
 		fmt.Fprintf(out, "konfig_db_wait_total %d\n", stats.WaitCount)
 
-		// Git sync age and errors: the columns already exist, and a source that
-		// stopped syncing is a fleet quietly running last week's configuration.
 		cp.writeGitSourceMetrics(out)
 	}
 

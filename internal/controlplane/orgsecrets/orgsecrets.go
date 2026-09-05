@@ -97,6 +97,8 @@ func (r *Resolver) PublicKey(organisationId uuid.UUID) ([]byte, error) {
 // drift converge for every agent holding a secret, so an entry each would bury
 // the failures, and the request that caused the dispatch is already audited as
 // agent.apply, agent.converge or run.command.
+// The key name and the reason are recorded; the marker itself is not, since a
+// file:// path is a filesystem layout and an env:// name is a hint.
 func (r *Resolver) Reveal(agent *types.Agent, merged map[string]string) {
 
 	var public, private []byte
@@ -118,9 +120,6 @@ func (r *Resolver) Reveal(agent *types.Agent, merged map[string]string) {
 
 		if err != nil {
 			slog.Error("resolving secret value failed", slog.String("value_key", key), slog.String("agent_id", agent.Id), slog.Any("error", err))
-			// The key name and the reason are recorded; the marker itself is not,
-			// since a file:// path is a filesystem layout and an env:// name is a
-			// hint.
 			r.audit.Record(queries.RecordAuditParams{
 				OrganisationId: agent.OrganisationId,
 				ActorKind:      types.ActorSystem,
@@ -146,6 +145,8 @@ func (r *Resolver) Reveal(agent *types.Agent, merged map[string]string) {
 var errNotASecret = fmt.Errorf("not a secret")
 
 // open resolves one value, or returns errNotASecret when it is a literal.
+// Environment lookups are allow-listed: the config repo choosing which of the
+// controlplane's own variables to read is exfiltration, not integration.
 func (r *Resolver) open(item string, public, private []byte) (string, error) {
 
 	switch {
@@ -157,8 +158,6 @@ func (r *Resolver) open(item string, public, private []byte) (string, error) {
 
 	case strings.HasPrefix(item, "env://"):
 		name := strings.TrimPrefix(item, "env://")
-		// Allow-listed: the config repo choosing which of the controlplane's own
-		// variables to read is exfiltration, not integration.
 		if err := envValueAllowed(name, secretEnvAllowList()); err != nil {
 			return "", err
 		}

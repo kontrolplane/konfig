@@ -2,27 +2,21 @@ package types
 
 // The resource-kind registry.
 //
-// Adding a resource kind used to be a change in eight places that were
-// mechanically identical and could each be forgotten in silence: the id list,
-// the emptiness check, the merge, the partial-converge diff in both directions,
-// the plan diff, and the reference scanner's list of block types. None of them
-// did anything kind-specific - they projected a slice, keyed it, or filtered it
-// - and every one of them was a full switch over fourteen kinds written out by
-// hand. A kind missing from `Merge` silently vanished when two profiles both
-// matched; a kind missing from the partial diff was never re-dispatched after a
-// config change. Neither failed anything: they under-reported.
+// Adding a kind used to mean editing eight mechanically identical call sites -
+// the id list, the emptiness check, the merge, the partial-converge diff in
+// both directions, the plan diff, the reference scanner - each a hand-written
+// switch over every kind that could be forgotten in silence. A kind missing
+// from Merge vanished when two profiles both matched; one missing from the
+// partial diff was never re-dispatched after a config change. Neither failed
+// anything: they under-reported. A kind now registers once here and each of
+// those call sites became a loop over Kinds, while what genuinely differs per
+// kind - the HCL block, the agent's applier, the validation rules - stays where
+// it belongs and is named by a compiler error when it is missing.
 //
-// A kind registers once, here, and every one of those call sites became a loop
-// over `Kinds`. What genuinely differs per kind - the HCL block, the applier on
-// the agent, the validation rules - stays where it belongs and is named by a
-// compiler error when it is missing, which is the opposite of what the old
-// projection code did.
-//
-// Beacons are deliberately *not* registered. They are agent-side watchers the
-// agent replaces wholesale from what it receives, they carry no requisites and
-// take no part in the requisite graph, and they have no `Id()`. Registering them
-// would mean every consumer of Kinds re-learning to exclude them, which is more
-// special-casing than the one field they cost today.
+// Beacons are deliberately not registered: they are agent-side watchers the
+// agent replaces wholesale, they carry no requisites and take no part in the
+// requisite graph, and they have no Id(). Registering them would mean every
+// consumer of Kinds re-learning to exclude them.
 
 // Resource is what every registered resource kind satisfies. Both methods come
 // for free: Id() is declared per kind, and Reqs() is promoted from the embedded
@@ -38,26 +32,21 @@ type Resource interface {
 func (r Requisites) Reqs() Requisites { return r }
 
 // Kind is one resource kind, reduced to the operations the kind-agnostic code
-// needs. The closures are built from a typed registration, so the assertion back
-// to the concrete type happens once, here, rather than at every call site.
+// needs. The closures are built from a typed registration, so the assertion
+// back to the concrete type happens once, here, rather than at every call site.
+//
+// Name is the block type a document declares and the prefix of a requisite id
+// ("file", "kernel_module"). Len counts them; List returns them boxed for the
+// consumers that only read Id/Reqs; Filter writes those whose id passes keep
+// into dst, leaving the kind nil when none do; Merge flattens the kind across
+// states into dst, keeping the last value for each merge key and preserving
+// first-seen order, so a later state wins.
 type Kind struct {
-	// Name is the block type a document declares and the prefix of a requisite
-	// id: "file", "kernel_module". `Name + "." + resource name` is the id.
-	Name string
-
-	// Len reports how many resources of this kind the state holds.
-	Len func(*DesiredState) int
-
-	// List returns them boxed, for the consumers that only read Id/Reqs.
-	List func(*DesiredState) []Resource
-
-	// Filter writes the resources of this kind whose id passes keep into dst,
-	// leaving the kind nil when none do.
+	Name   string
+	Len    func(*DesiredState) int
+	List   func(*DesiredState) []Resource
 	Filter func(src, dst *DesiredState, keep func(id string) bool)
-
-	// Merge flattens this kind across states into dst, keeping the last value for
-	// each merge key and preserving first-seen order, so a later state wins.
-	Merge func(states []DesiredState, dst *DesiredState)
+	Merge  func(states []DesiredState, dst *DesiredState)
 }
 
 // Kinds is every registered resource kind, in the order a state reports them.
@@ -120,8 +109,8 @@ func register[T Resource](name string, field func(*DesiredState) *[]T, key func(
 	})
 }
 
-// The registrations. This list is the answer to "what resource kinds are there",
-// and its order is the order a state reports them in.
+// The registrations: the answer to "what resource kinds are there", in the
+// order a state reports them.
 func init() {
 	register("file", func(s *DesiredState) *[]File { return &s.Files }, func(f File) string { return f.Path })
 	register("package", func(s *DesiredState) *[]Package { return &s.Packages }, func(p Package) string { return p.Name })

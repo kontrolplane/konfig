@@ -81,7 +81,7 @@ func TestRunStateTestModeDoesNotWrite(t *testing.T) {
 		t.Fatalf("test-mode run should not fail: %v", err)
 	}
 	if !strings.Contains(report.Text, "would change") {
-		t.Errorf("report = %q, want it to mention 'would change'", report)
+		t.Errorf("report = %q, want it to mention 'would change'", report.Text)
 	}
 }
 
@@ -114,7 +114,7 @@ func TestApplyStateFastPathSkipsUnchangedState(t *testing.T) {
 		t.Fatalf("fast converge: %v", err)
 	}
 	if !strings.Contains(report.Text, "no-op") {
-		t.Errorf("fast converge report = %q, want a no-op", report)
+		t.Errorf("fast converge report = %q, want a no-op", report.Text)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Error("fast path should have skipped, but the directory was recreated")

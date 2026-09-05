@@ -31,6 +31,10 @@ import (
 // quietly for any query that is not `packages`: the alternative is the result
 // handler knowing which query kinds mean something, which is exactly the sort of
 // switch that gets forgotten when a kind is added.
+// An empty inventory is never stored. The agent already refuses to report one,
+// erring instead, so an empty list here is a truncated or mis-parsed report,
+// and replacing a real inventory with it would turn a host with two thousand
+// packages into a host with nothing to patch.
 func (cp *Controlplane) recordInventory(task *types.Task, organisationId uuid.UUID) {
 
 	if cp.authDB == nil || task.TaskType != "query" || len(task.Report) == 0 {
@@ -45,10 +49,6 @@ func (cp *Controlplane) recordInventory(task *types.Task, organisationId uuid.UU
 		return
 	}
 	if len(report.Rows) == 0 {
-		// An empty inventory is never stored. The agent already refuses to report
-		// one (it errors instead), so an empty list here is a truncated or
-		// mis-parsed report, and replacing a real inventory with it would turn a
-		// host with two thousand packages into a host with nothing to patch.
 		return
 	}
 
@@ -92,11 +92,12 @@ const patchDisabledMessage = "the patch feature is not enabled on this controlpl
 // that the feature is off.
 func (cp *Controlplane) patchEnabled() bool { return cp.advisories.Enabled() }
 
+// listInventory answers one agent's collected package inventory. Whether the
+// feature is on is checked before the agent is looked up: that is not a fact
+// about this agent, and answering it first keeps a disabled deployment from
+// confirming which agent ids exist.
 func (cp *Controlplane) listInventory(w http.ResponseWriter, r *http.Request) {
 
-	// Before the agent is looked up: whether the feature is on is not a fact
-	// about this agent, and answering it first keeps a disabled deployment from
-	// confirming which agent ids exist.
 	if !cp.patchEnabled() {
 		http.Error(w, patchDisabledMessage, http.StatusNotFound)
 		return
@@ -128,11 +129,25 @@ func (cp *Controlplane) listInventory(w http.ResponseWriter, r *http.Request) {
 // things read as "no vulnerabilities" and only one of them is good news: lookup
 // not configured, no inventory collected yet, and a fleet with nothing known
 // against it. The report says which.
+// Without authentication the scope is uuid.Nil with scoping off, so every agent
+// is visible and the coverage numbers cover the whole fleet.
+//
+// A disabled feature is answered before anything is counted: what this owes a
+// reader who cannot open it is the reason, not fleet numbers they have no page
+// to read them on - and still as a report rather than an empty list, for the
+// reason the whole type exists, since an empty list reads as a clean fleet.
+// Coverage comes before findings, because "nine of a thousand hosts have ever
+// reported an inventory" is the single most important sentence on the page and
+// is true independently of what the advisory service goes on to say. A lookup
+// that failed is reported as a failure on the report rather than as an HTTP
+// error: the coverage numbers are still worth showing, and a page that renders
+// nothing teaches the reader nothing about why.
+//
+// A single advisory can be requested by id, which is the question an operator
+// actually arrives with - are we affected by CVE-2024-1234 - matched against
+// the aliases too, because a CVE number is rarely the advisory's own id.
 func (cp *Controlplane) vulnerabilities(w http.ResponseWriter, r *http.Request) {
 
-	// uuid.Nil with scoping off, which is what a deployment without
-	// authentication runs as: every agent is visible and the coverage numbers
-	// cover the whole fleet.
 	organisationId, scoped := cp.scoped(r)
 
 	report := types.VulnerabilityReport{
@@ -141,19 +156,12 @@ func (cp *Controlplane) vulnerabilities(w http.ResponseWriter, r *http.Request) 
 		Vulnerabilities: []types.Vulnerability{},
 	}
 
-	// Off is answered before anything is counted. What this owes a reader who
-	// cannot open the feature is the reason, not fleet numbers they have no page
-	// to read them on. Still a report rather than an empty list, for the reason
-	// the whole type exists: an empty list reads as a clean fleet.
 	if !report.Enabled {
 		report.Error = "advisory lookup is not configured, so this is not a statement about the fleet"
 		handlers.JSON(w, http.StatusOK, report)
 		return
 	}
 
-	// Coverage before findings: "nine of a thousand hosts have ever reported an
-	// inventory" is the single most important sentence on the page, and it is true
-	// independently of what the advisory service goes on to say.
 	if cp.authDB != nil {
 		hosts, oldest, err := queries.InventoryCoverage(cp.authDB, organisationId)
 		if err == nil {
@@ -184,9 +192,6 @@ func (cp *Controlplane) vulnerabilities(w http.ResponseWriter, r *http.Request) 
 
 	matched, err := cp.advisories.Lookup(r.Context(), packages)
 	if err != nil {
-		// A lookup that failed is reported as a failure on the report rather than
-		// as an HTTP error: the coverage numbers above are still worth showing, and
-		// a page that renders nothing teaches the reader nothing about why.
 		report.Error = err.Error()
 		handlers.JSON(w, http.StatusOK, report)
 		return
@@ -194,9 +199,6 @@ func (cp *Controlplane) vulnerabilities(w http.ResponseWriter, r *http.Request) 
 
 	report.Vulnerabilities = cp.attachHosts(organisationId, packages, matched)
 
-	// A single advisory can be requested by id, which is the question an operator
-	// actually arrives with: "are we affected by CVE-2024-1234". Matched against
-	// the aliases too, because a CVE number is rarely the advisory's own id.
 	if wanted := strings.TrimSpace(r.URL.Query().Get("id")); wanted != "" {
 		report.Vulnerabilities = filterByIdentifier(report.Vulnerabilities, wanted)
 	}
@@ -206,6 +208,10 @@ func (cp *Controlplane) vulnerabilities(w http.ResponseWriter, r *http.Request) 
 
 // attachHosts turns the per-package advisory map into rows an operator reads:
 // one per (advisory, package version), carrying the hosts that hold it.
+// An advisory left with no hosts means the inventory moved between the two
+// reads, and is dropped: it would be a row an operator cannot act on. The order
+// is most-affected first, then by advisory id, so it is stable across reads
+// rather than following whatever the map iteration did.
 func (cp *Controlplane) attachHosts(organisationId uuid.UUID, packages []types.InstalledPackage, matched map[string][]types.Vulnerability) []types.Vulnerability {
 
 	rows := []types.Vulnerability{}
@@ -223,8 +229,6 @@ func (cp *Controlplane) attachHosts(organisationId uuid.UUID, packages []types.I
 			continue
 		}
 		if len(agents) == 0 {
-			// The inventory moved between the two reads. Reporting an advisory with
-			// no hosts would be a row an operator cannot act on.
 			continue
 		}
 
@@ -237,8 +241,6 @@ func (cp *Controlplane) attachHosts(organisationId uuid.UUID, packages []types.I
 		}
 	}
 
-	// Most-affected first, then by advisory id so the order is stable across
-	// reads rather than following whatever the map iteration did.
 	sort.SliceStable(rows, func(left, right int) bool {
 		if len(rows[left].Agents) != len(rows[right].Agents) {
 			return len(rows[left].Agents) > len(rows[right].Agents)

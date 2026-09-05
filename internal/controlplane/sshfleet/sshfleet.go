@@ -146,14 +146,14 @@ func needsApplier(function string) bool {
 // but only when the function is SSH-runnable and SSH is configured. Otherwise it
 // returns nothing, so ssh hosts silently sit out functions they cannot serve
 // rather than reporting spurious failures.
+// Anything that runs the applier needs the binary to copy to the host; without
+// it, ssh hosts sit out those functions rather than failing them.
 func (r *Runner) Matching(organisationId uuid.UUID, selector types.Selector, function string) []types.SSHHost {
 
 	if r.db == nil || organisationId == uuid.Nil || !Runnable(function) || !r.config.Enabled() {
 		return nil
 	}
 
-	// Anything that runs the applier needs the binary to copy to the host;
-	// without it, ssh hosts sit out those functions rather than failing them.
 	if needsApplier(function) && r.applierBinary == "" {
 		return nil
 	}
@@ -182,6 +182,11 @@ func (r *Runner) Matching(organisationId uuid.UUID, selector types.Selector, fun
 // its arguments, so both transports go through the controlplane's one mapping
 // from a function to what a host actually does. Resolving it again here is how the
 // two would come to disagree about a default.
+// ping is a no-op that succeeds exactly when the connection does. Output is
+// scrubbed, which it was not before: a `command` an operator ran over ssh that
+// echoed a secret put the plaintext in the task record, the database and the
+// event stream, while the converge path beside it had been scrubbing all along.
+// Both transports and every function now get the same treatment.
 func (r *Runner) Run(host types.SSHHost, jobId string, organisationId uuid.UUID, taskType string, payload map[string]interface{}) {
 
 	task := r.startTask(host, jobId, taskType)
@@ -192,7 +197,6 @@ func (r *Runner) Run(host types.SSHHost, jobId string, organisationId uuid.UUID,
 
 	switch taskType {
 	case "ping":
-		// A no-op that succeeds exactly when the connection does.
 		result, err = sshexec.Run(r.config, host, "true")
 	case "shell":
 		command, _ := payload["command"].(string)
@@ -201,10 +205,6 @@ func (r *Runner) Run(host types.SSHHost, jobId string, organisationId uuid.UUID,
 		result, report, err = r.applyTask(host, taskType, payload)
 	}
 
-	// Scrubbed, which it was not before: a `command` an operator ran over ssh
-	// that echoed a secret put the plaintext in the task record, the database and
-	// the event stream, while the converge path beside it had been scrubbing all
-	// along. Same treatment for both transports and every function.
 	task.Result = r.fleet.Scrub(task.AgentId, strings.TrimRight(result, "\n"))
 	if len(report) > 0 {
 		task.Report = json.RawMessage(r.fleet.Scrub(task.AgentId, string(report)))
@@ -226,6 +226,10 @@ func (r *Runner) Run(host types.SSHHost, jobId string, organisationId uuid.UUID,
 // a service name, a path - but it is the file a future function with an argument
 // worth hiding would carry, and a converge's own pushed state is 0600 for exactly
 // that reason.
+// The applier exits non-zero on a failed task and still prints the outcome, so
+// the output is decoded either way and the error inside it is what is reported:
+// ssh's "process exited with status 1" says nothing an operator can act on, and
+// the applier's own message says everything.
 func (r *Runner) applyTask(host types.SSHHost, taskType string, payload map[string]interface{}) (string, json.RawMessage, error) {
 
 	client, err := sshexec.Dial(r.config, host)
@@ -247,10 +251,6 @@ func (r *Runner) applyTask(host types.SSHHost, taskType string, payload map[stri
 	}
 	defer client.Run("rm -f " + remoteTaskPath)
 
-	// The applier exits non-zero on a failed task and still prints the outcome, so
-	// the output is decoded either way and the error inside it is what is
-	// reported: ssh's "process exited with status 1" says nothing an operator can
-	// act on, and the applier's own message says everything.
 	output, runErr := client.Run(fmt.Sprintf("%s task %s", remoteApplierPath, remoteTaskPath))
 
 	var outcome struct {
@@ -319,6 +319,9 @@ func (r *Runner) finishTask(task *types.Task, jobId string, organisationId uuid.
 // converge dials the host, gathers its facts to refine targeting, renders its
 // desired state, and applies it with the pushed applier over a single
 // connection.
+// Facts are gathered on first connect: the host's reported os, arch and distro
+// refine the operator-declared facts, which carry role and environment, so the
+// same selectors that target agents target this host on what it actually is.
 func (r *Runner) converge(host types.SSHHost, organisationId uuid.UUID) (string, error) {
 
 	client, err := sshexec.Dial(r.config, host)
@@ -331,9 +334,6 @@ func (r *Runner) converge(host types.SSHHost, organisationId uuid.UUID) (string,
 		return "", err
 	}
 
-	// Facts on first connect: the host's reported os/arch/distro refine the
-	// operator-declared facts (which carry role/environment), so the same
-	// selectors that target agents target this host on what it actually is.
 	facts := host.Facts
 	if reported, err := client.Run(remoteApplierPath + " facts"); err == nil {
 		facts = MergeFacts(host.Facts, reported)

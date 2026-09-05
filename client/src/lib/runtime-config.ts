@@ -36,8 +36,7 @@ export function runtimeConfig(): RuntimeConfig {
   if (cached) return cached
 
   const injected = (globalThis as unknown as Record<string, unknown>)[WINDOW_KEY] as
-    | Partial<RuntimeConfig>
-    | undefined
+    Partial<RuntimeConfig> | undefined
 
   cached = {
     apiUrl: injected?.apiUrl || import.meta.env.VITE_API_URL || DEFAULT_API_URL,

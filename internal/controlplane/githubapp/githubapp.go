@@ -284,6 +284,7 @@ func RedactToken(text, token string) string {
 // githubRepoPath returns the "owner/name" of a GitHub repository url, or empty
 // when the url is not one. The .git suffix is optional in a clone url and is not
 // part of the API path.
+// A path with more segments is not a repository url.
 func RepoPath(repo string) string {
 
 	for _, prefix := range []string{"https://github.com/", "http://github.com/", "git@github.com:"} {
@@ -296,7 +297,6 @@ func RepoPath(repo string) string {
 		if !found || owner == "" || name == "" {
 			return ""
 		}
-		// A path with more segments is not a repository url.
 		if strings.Contains(name, "/") {
 			return ""
 		}
@@ -328,12 +328,16 @@ func RepoPath(repo string) string {
 // the repository. A 404 is the interesting answer - GitHub returns it rather than
 // 403 for a repository a credential cannot see, precisely so a token cannot be
 // used to enumerate private repositories.
+// Another forge, or a url konfig cannot parse, is refused: an installation is a
+// GitHub concept, so there is nothing here it could legitimately be for. A rate
+// limit or an outage is not a refusal either - failing closed is still right,
+// since binding an installation konfig could not verify is what this exists to
+// prevent, but the message must not tell an operator their installation is wrong
+// when konfig simply could not ask.
 func (a *App) InstallationCanRead(installationId int64, repo string) error {
 
 	path := RepoPath(repo)
 	if path == "" {
-		// Another forge, or a url konfig cannot parse. An installation is a GitHub
-		// concept, so there is nothing here it could legitimately be for.
 		return fmt.Errorf("a github app installation cannot be bound to %q, which is not a github repository", repo)
 	}
 
@@ -361,10 +365,6 @@ func (a *App) InstallationCanRead(installationId int64, repo string) error {
 	case http.StatusNotFound, http.StatusForbidden:
 		return fmt.Errorf("that github app installation does not have access to %s: install the app on the account that owns it, and grant it that repository", path)
 	default:
-		// A rate limit or an outage is not a refusal. Failing closed here is still
-		// right - binding an installation konfig could not verify is the thing this
-		// exists to prevent - but the message must not tell an operator their
-		// installation is wrong when konfig simply could not ask.
 		return fmt.Errorf("could not verify that installation's access to %s (github answered %s); try again", path, response.Status)
 	}
 }

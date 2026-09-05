@@ -6,53 +6,46 @@ import (
 	"github.com/google/uuid"
 )
 
-// Step is one stage of an orchestration: a function fanned out to the agents a
-// selector matches, optionally in rolling batches, and optionally gated behind
-// earlier steps. It reuses the same execution vocabulary as `konfig run`.
+// Step is one stage of an orchestration: a Function (ping, command, package,
+// service, file, converge or reboot) fanned out to the agents Selector matches,
+// optionally in rolling Batch waves ("25%", "5"), and optionally gated behind
+// the earlier steps named in Require. It reuses the same execution vocabulary
+// as `konfig run`. Wait is the health gate applied after each wave.
 type Step struct {
 	Name              string                 `json:"name"`
 	Selector          Selector               `json:"selector"`
-	Function          string                 `json:"function"` // ping|command|package|service|file|converge|reboot
+	Function          string                 `json:"function"`
 	Args              map[string]interface{} `json:"args,omitempty"`
-	Batch             string                 `json:"batch,omitempty"`   // e.g. "25%" or "5"
-	Require           []string               `json:"require,omitempty"` // step names that must succeed first
+	Batch             string                 `json:"batch,omitempty"`
+	Require           []string               `json:"require,omitempty"`
 	ContinueOnFailure bool                   `json:"continue_on_failure,omitempty"`
-	// Wait is the health gate: after each wave, the engine waits for the hosts it
-	// just touched to be healthy again before taking the next one.
-	Wait *Wait `json:"wait,omitempty"`
+	Wait              *Wait                  `json:"wait,omitempty"`
 }
 
-// Wait is a step's health gate.
+// Wait is a step's health gate: after each wave the engine holds until the
+// hosts it just touched are healthy again.
 //
-// It is the piece that makes coordinated patching possible, and the piece a
-// per-host patch tool structurally cannot have. `batch = "25%"` already stops a
-// fleet from taking an action all at once, but a batch that returns is not a
-// batch that is *healthy*: a wave of hosts that took a reboot has answered its
-// task and then gone away, and dispatching the next wave on the strength of that
-// answer is how every replica of a service ends up down in the same minute. The
-// gate holds the run until the wave is back and converging, so the availability
-// promise is about the service rather than about the dispatch.
+// It is what makes coordinated patching possible and what a per-host patch tool
+// structurally cannot have. A batch already stops a fleet acting all at once,
+// but a batch that returns is not a batch that is healthy: a wave that took a
+// reboot has answered its task and then gone away, and dispatching the next
+// wave on the strength of that answer is how every replica ends up down in the
+// same minute.
 //
-// A timeout is a failure of the step, not a shrug: hosts that never came back are
-// exactly what an operator has to know about before the run continues.
+// For is "online" (the agent is connected and has been heard from since the
+// wave ran, so a host that never went down passes at once) or "converged"
+// (online, and its most recent converge since the wave finished had no failed
+// resource) - the green a patched host must reach before its peers are touched.
+// Timeout bounds the wait as a duration ("15m"), empty taking the engine's
+// default; expiry fails the step rather than shrugging, since hosts that never
+// came back are exactly what an operator has to know about.
 type Wait struct {
-	// For is what counts as healthy:
-	//
-	//   online     - the agent is connected again and has been heard from since
-	//                the wave ran. A host that never went down passes at once.
-	//   converged  - online, and its most recent converge since the wave finished
-	//                completed without a failed resource. This is "green", and it
-	//                is what a patched host has to reach before the next batch of
-	//                its peers is touched.
-	For string `json:"for"`
-	// Timeout bounds the wait, as a duration ("15m"). Empty takes the engine's
-	// default; a wave that does not come back inside it fails the step.
+	For     string `json:"for"`
 	Timeout string `json:"timeout,omitempty"`
 }
 
-// What a gate can wait for. Two, and deliberately only two: a longer list of
-// health notions would each need a definition of "green" that konfig can
-// actually observe, and konfig observes exactly these.
+// What a gate can wait for. Deliberately only two: any further notion of health
+// would need a definition of "green" konfig can actually observe.
 const (
 	WaitForOnline    = "online"
 	WaitForConverged = "converged"

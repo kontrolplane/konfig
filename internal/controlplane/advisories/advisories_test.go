@@ -88,10 +88,11 @@ func TestTheSwitchOnlyAcceptsAffirmatives(t *testing.T) {
 // pairing it anyway would attribute one package's advisories to another - a
 // confidently wrong verdict about which hosts are exposed, which is the worst
 // failure this package can have.
+//
+// Two packages asked about, one result returned.
 func TestAMisalignedResponseIsRefused(t *testing.T) {
 
 	client, _ := enabled(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Two packages asked about, one result returned.
 		json.NewEncoder(w).Encode(map[string]any{
 			"results": []map[string]any{{"vulns": []map[string]string{{"id": "DSA-1"}}}},
 		})
@@ -111,6 +112,12 @@ func TestAMisalignedResponseIsRefused(t *testing.T) {
 
 // The happy path, and that each package gets its own advisories rather than the
 // union of everybody's.
+//
+// curl: nothing known, which is an answer. A package with nothing known
+// against it is absent rather than present with an empty list, so a caller
+// cannot render it as a row. The detail lookup is what makes a row
+// readable: an id alone tells an operator nothing they can triage. The
+// alias is what an operator actually has in hand - a CVE number, not a DSA.
 func TestEachPackageGetsItsOwnAdvisories(t *testing.T) {
 
 	client, _ := enabled(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -126,7 +133,6 @@ func TestEachPackageGetsItsOwnAdvisories(t *testing.T) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"results": []map[string]any{
 			{"vulns": []map[string]string{{"id": "DSA-1"}}},
-			{}, // curl: nothing known, which is an answer.
 		}})
 	}))
 
@@ -141,19 +147,14 @@ func TestEachPackageGetsItsOwnAdvisories(t *testing.T) {
 	if len(matched[Key(openssl)]) != 1 {
 		t.Fatalf("openssl matched %v", matched[Key(openssl)])
 	}
-	// A package with nothing known against it is absent rather than present with
-	// an empty list, so a caller cannot render it as a row.
 	if _, present := matched[Key(curl)]; present {
 		t.Errorf("curl, with no advisories, produced a row: %v", matched[Key(curl)])
 	}
 
-	// The detail lookup is what makes a row readable: an id alone tells an
-	// operator nothing they can triage.
 	advisory := matched[Key(openssl)][0]
 	if advisory.Summary == "" || advisory.Severity != "HIGH" {
 		t.Errorf("the advisory carries no detail: %+v", advisory)
 	}
-	// The alias is what an operator actually has in hand - a CVE number, not a DSA.
 	if len(advisory.Aliases) != 1 || advisory.Aliases[0] != "CVE-2024-0001" {
 		t.Errorf("the CVE alias was lost: %+v", advisory)
 	}
@@ -187,6 +188,10 @@ func TestAnAdvisoryWithNoDetailIsStillReported(t *testing.T) {
 // A thousand hosts running one base image are one question. Asking it per host,
 // or re-asking on every page load, would be a self-inflicted denial of service
 // against somebody else's free service.
+//
+// Both the matched and the clean package must be cached: caching only the
+// matches would re-ask about every clean package on every read, which on a
+// real fleet is nearly all of them.
 func TestAnAnswerIsCachedIncludingACleanOne(t *testing.T) {
 
 	var mutex sync.Mutex
@@ -229,9 +234,6 @@ func TestAnAnswerIsCachedIncludingACleanOne(t *testing.T) {
 	mutex.Lock()
 	defer mutex.Unlock()
 	if batches != 1 {
-		// Both the matched and the clean package must be cached: caching only the
-		// matches would re-ask about every clean package on every read, which on a
-		// real fleet is nearly all of them.
 		t.Errorf("%d batch requests for the same packages, want 1", batches)
 	}
 }
