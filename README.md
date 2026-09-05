@@ -17,25 +17,29 @@ You pick which machines an operation runs on by the **facts** they report, such 
 Here is a config that installs Traefik, writes its config file, and keeps the service running:
 
 ```hcl
-package "traefik" { 
-  name    = "traefik"
-  version = "v3.7.13" 
-  ensure  = "present" 
+// pinned, so an upgrade somebody applied by hand is drift
+package "traefik" {
+  version = "v3.7.13"
+  ensure  = "present"
 }
 
-// content from the org file store
+// content from the org file store, converged with its mode and ownership
 file "traefik_config" {
-  path     = "/etc/traefik/traefik.yml"
-  source   = "konfig://traefik.yml"
-  require  = [
+  path   = "/etc/traefik/traefik.yml"
+  source = "konfig://traefik.yml"
+  mode   = "0644"
+  owner  = "root"
+  group  = "root"
+  require = [
     package.traefik
   ]
 }
 
-// restart when the config changes
+// restart when the config changes, and come back after a reboot
 service "traefik" {
-  ensure = "running"
-  watch  = [
+  ensure  = "running"
+  enabled = true
+  watch = [
     file.traefik_config
   ]
 }
