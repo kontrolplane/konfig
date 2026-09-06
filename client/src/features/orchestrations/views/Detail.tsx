@@ -63,7 +63,7 @@ function StepRow({
     <li className="flex gap-3">
       {/* The rail: the step's number, and the line to the step that follows it. */}
       <div className="flex flex-col items-center">
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-medium tabular-nums text-muted-foreground">
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-2xs font-medium tabular-nums text-muted-foreground">
           {index + 1}
         </span>
         {!last && <span aria-hidden className="mt-1 w-px flex-1 bg-border" />}

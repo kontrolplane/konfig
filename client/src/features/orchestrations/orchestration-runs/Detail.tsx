@@ -78,7 +78,7 @@ function StepRow({ step, index }: { step: StepResult; index: number }) {
             params={{ jobId: step.job_id }}
             className="underline decoration-border underline-offset-4 hover:decoration-foreground"
           >
-            job <code className="break-all text-[11px]">{step.job_id}</code>
+            job <code className="break-all text-2xs">{step.job_id}</code>
           </Link>
         </p>
       )}

@@ -47,7 +47,7 @@ export function ConfirmDialog({
       <DialogContent className="p-0 sm:max-w-md">
         <DialogHeader className="px-6 pb-4 pt-6 text-left">
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription className="mt-2 text-[13px]">{description}</DialogDescription>
+          <DialogDescription className="mt-2 text-ui">{description}</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col-reverse gap-2 border-t border-border bg-muted/30 px-6 py-4 sm:flex-row sm:justify-end">
           <DialogClose asChild>

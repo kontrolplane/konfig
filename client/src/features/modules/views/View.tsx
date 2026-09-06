@@ -123,7 +123,7 @@ export function View() {
               return (
                 <RowLink key={m.id} to="/modules/$moduleId" params={{ moduleId: m.id }}>
                   <RowName to="/modules/$moduleId" params={{ moduleId: m.id }}>
-                    <span className="font-mono text-[13px]">{m.name}</span>
+                    <span className="font-mono text-ui">{m.name}</span>
                   </RowName>
                   {/* A module with no parameters is a fixed bundle, not a gap in
                       the data, so it reads as a dash like the other columns

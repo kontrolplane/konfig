@@ -143,7 +143,7 @@ export function LoginForm({ className, ...props }: ComponentProps<'div'>) {
           )}
         </CardContent>
       </Card>
-      <p className="px-6 text-left text-[13px] leading-relaxed text-muted-foreground [&_a]:underline">
+      <p className="px-6 text-left text-ui leading-relaxed text-muted-foreground [&_a]:underline">
         by continuing, you agree to our <a href="/legal/terms">terms of service</a> and{' '}
         <a href="/legal/privacy">privacy policy</a>.
       </p>

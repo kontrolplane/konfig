@@ -15,7 +15,7 @@ export function KeyValueGrid({ entries }: { entries: { label: string; value: str
             <dt className="shrink-0 text-xs text-muted-foreground" title={entry.label}>
               {entry.label}
             </dt>
-            <dd className="truncate font-mono text-[13px]" title={entry.value}>
+            <dd className="truncate font-mono text-ui" title={entry.value}>
               {entry.value}
             </dd>
           </div>

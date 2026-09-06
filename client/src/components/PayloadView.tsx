@@ -44,7 +44,7 @@ function Body({ body, language, label }: { body: string; language?: CodeLanguage
           // A payload can hold twenty of these buttons, so the accessible name
           // says which resource this one belongs to.
           aria-label={`${open ? 'hide' : 'show'} ${label}, ${lines.length} lines`}
-          className="flex items-center gap-1 rounded-sm text-[11px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex items-center gap-1 rounded-sm text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Chevron aria-hidden className="size-3" />
           {open ? 'hide' : 'show'} {label}
@@ -54,7 +54,7 @@ function Body({ body, language, label }: { body: string; language?: CodeLanguage
         </button>
       )}
       {open && (
-        <pre className="mt-1.5 overflow-x-auto rounded-md bg-muted/50 px-2.5 py-2 font-mono text-[11px] leading-relaxed ring-1 ring-foreground/10">
+        <pre className="mt-1.5 overflow-x-auto rounded-md bg-muted/50 px-2.5 py-2 font-mono text-2xs leading-relaxed ring-1 ring-foreground/10">
           {language ? (
             <code className={`language-${language}`} dangerouslySetInnerHTML={{ __html: html }} />
           ) : (
@@ -76,13 +76,11 @@ function ResourceRow({ row }: { row: StateRow }) {
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
         <code className="break-all text-xs">{row.name}</code>
         {row.detail && (
-          <span className="break-all font-mono text-[11px] text-muted-foreground">
-            {row.detail}
-          </span>
+          <span className="break-all font-mono text-2xs text-muted-foreground">{row.detail}</span>
         )}
       </div>
       {row.badges.length > 0 && (
-        <div className="break-words font-mono text-[11px] text-muted-foreground">
+        <div className="break-words font-mono text-2xs text-muted-foreground">
           {row.badges.join('  ·  ')}
         </div>
       )}
@@ -104,7 +102,7 @@ const INLINE_VALUE_CHARS = 60
 // event's data. Scalars sit beside the name, text and nested values get a block.
 function Field({ name, value }: { name: string; value: unknown }) {
   const label = (
-    <dt className="shrink-0 break-all font-mono text-[11px] text-muted-foreground">{name}</dt>
+    <dt className="shrink-0 break-all font-mono text-2xs text-muted-foreground">{name}</dt>
   )
 
   if (value === null || value === undefined) {
@@ -214,7 +212,7 @@ export function PayloadView({
       )}
     >
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-muted/40 px-3 py-2">
-        <span className="truncate text-[11px] text-muted-foreground">{summary}</span>
+        <span className="truncate text-2xs text-muted-foreground">{summary}</span>
         <div className="flex shrink-0 items-center gap-3">
           <button
             type="button"
@@ -224,7 +222,7 @@ export function PayloadView({
               setCopied(true)
               setTimeout(() => setCopied(false), 1400)
             }}
-            className="flex items-center gap-1 rounded-sm text-[11px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex items-center gap-1 rounded-sm text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             {copied ? (
               <CheckIcon aria-hidden className="size-3" />
@@ -240,7 +238,7 @@ export function PayloadView({
             aria-pressed={raw}
             onClick={() => setRaw((r) => !r)}
             className={cn(
-              'rounded-sm text-[11px] outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
+              'rounded-sm text-2xs outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
               raw ? 'text-foreground' : 'text-muted-foreground',
             )}
           >
@@ -251,7 +249,7 @@ export function PayloadView({
 
       <div className="min-h-0 flex-1 overflow-auto">
         {raw ? (
-          <pre className="overflow-x-auto px-3 py-2.5 font-mono text-[11px] leading-relaxed">
+          <pre className="overflow-x-auto px-3 py-2.5 font-mono text-2xs leading-relaxed">
             <code className="language-json" dangerouslySetInnerHTML={{ __html: jsonHtml }} />
           </pre>
         ) : keys.length === 0 ? (
@@ -271,7 +269,7 @@ export function PayloadView({
                   ({ icon: Icon, label, rows }) =>
                     rows.length > 0 && (
                       <section key={label} className="border-b border-border last:border-b-0">
-                        <h4 className="flex items-center gap-1.5 bg-muted/30 px-3 py-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                        <h4 className="flex items-center gap-1.5 bg-muted/30 px-3 py-1.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
                           <Icon aria-hidden className="size-3.5" /> {label}
                           <span className="tabular-nums text-muted-foreground/60">
                             {rows.length}

@@ -116,7 +116,7 @@ function FleetConvergence({ summaries }: { summaries: Record<string, ConvergeSum
   return (
     <Card className="mb-4 p-4">
       <div className="mb-2.5 flex items-baseline justify-between gap-3">
-        <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <h2 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
           fleet convergence
         </h2>
         <span className="text-xs tabular-nums text-muted-foreground">

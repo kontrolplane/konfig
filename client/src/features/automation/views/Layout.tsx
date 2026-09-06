@@ -223,7 +223,7 @@ export function Layout() {
       {/* The open section's mechanism, in the same shape its detail pages use. */}
       <div className="mb-6 rounded-xl border border-dashed border-border bg-muted/20 p-4">
         <Flow stages={active.stages} />
-        <p className="mt-3 max-w-3xl text-[13px] leading-relaxed text-muted-foreground">
+        <p className="mt-3 max-w-3xl text-ui leading-relaxed text-muted-foreground">
           {active.detail}{' '}
           <Link
             to="/documentation"

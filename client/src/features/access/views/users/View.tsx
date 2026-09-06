@@ -131,9 +131,7 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
 
   return (
     <div className="space-y-6">
-      <p className="text-[13px] text-muted-foreground">
-        people in your organisation and their access.
-      </p>
+      <p className="text-ui text-muted-foreground">people in your organisation and their access.</p>
 
       {manager && (
         <SettingsSection

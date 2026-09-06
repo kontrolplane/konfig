@@ -104,7 +104,7 @@ export function Layout() {
               onClick={() => copyToClipboard(agent.id, 'agent id copied')}
               className="inline-flex items-center gap-1.5 align-middle hover:text-foreground"
             >
-              <code className="text-[13px]">{agent.id}</code>
+              <code className="text-ui">{agent.id}</code>
               <Copy aria-hidden className="size-3 shrink-0" />
               {/* The id itself is the button's visible label, so name the action
                   for screen readers that would otherwise just hear the id. */}

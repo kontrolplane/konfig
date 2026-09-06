@@ -63,7 +63,7 @@ export function View() {
 
   return (
     <div>
-      <p className="mb-3 max-w-3xl text-[13px] text-muted-foreground">
+      <p className="mb-3 max-w-3xl text-ui text-muted-foreground">
         the packages this host reported installed, from its last <code>query packages</code>. it is
         a collected answer rather than a live one: run{' '}
         <code>konfig run --agent {agentId} query packages</code> to refresh it, or put it on a

@@ -133,7 +133,7 @@ function RowSection({ icon: Icon, label, rows }: Section) {
   if (rows.length === 0) return null
   return (
     <section className="space-y-3">
-      <h3 className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+      <h3 className="flex items-center gap-2 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
         <Icon aria-hidden className="size-4" /> {label}
         <span className="tabular-nums text-muted-foreground/60">{rows.length}</span>
       </h3>
@@ -246,7 +246,7 @@ function Orphans({ orphans }: { orphans: OrphanedResource[] }) {
             <Badge variant="secondary" className="font-mono font-normal">
               {orphan.kind}
             </Badge>
-            <code className="min-w-0 truncate text-[13px]">{orphan.id}</code>
+            <code className="min-w-0 truncate text-ui">{orphan.id}</code>
             {orphan.orphaned_at && (
               <span className="ml-auto whitespace-nowrap text-xs text-muted-foreground">
                 undeclared since <DateTooltip date={orphan.orphaned_at} />
@@ -279,7 +279,7 @@ function SyncedAt({ state }: { state: DesiredState }) {
   return (
     <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
       <GitCommitHorizontal aria-hidden className="size-3.5 shrink-0" />
-      converged at <code className="text-[12px] text-foreground">{converged.slice(0, 7)}</code>
+      converged at <code className="text-xs text-foreground">{converged.slice(0, 7)}</code>
       {behind && (
         <Badge variant="warning" title={`the source is at ${source}`}>
           behind {source?.slice(0, 7)}
@@ -409,7 +409,7 @@ export function View() {
       <Card className="mb-6 gap-0 divide-y divide-border p-0">
         {(profileEntries.length > 0 || hasManual) && (
           <div className="space-y-2 px-4 py-3">
-            <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
               inherited from
             </h3>
             <ul className="flex flex-wrap items-center gap-2">

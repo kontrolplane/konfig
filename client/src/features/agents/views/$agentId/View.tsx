@@ -185,20 +185,20 @@ export function View() {
                 onClick={() => copyToClipboard(agent.id, 'agent id copied')}
                 className="inline-flex max-w-full items-center gap-1.5 text-muted-foreground hover:text-foreground"
               >
-                <code className="break-all text-[13px]">{agent.id}</code>
+                <code className="break-all text-ui">{agent.id}</code>
                 <Copy aria-hidden className="size-3 shrink-0" />
               </button>
             </DetailRow>
             {facts.hostname && (
               <DetailRow label="hostname">
-                <span className="break-all font-mono text-[13px]">{facts.hostname}</span>
+                <span className="break-all font-mono text-ui">{facts.hostname}</span>
               </DetailRow>
             )}
             {/* An agent can report several addresses as one comma-separated fact,
                   so this value has to be free to wrap rather than widen the card. */}
             {facts.ip && (
               <DetailRow label="ip address">
-                <span className="break-all font-mono text-[13px]">{facts.ip}</span>
+                <span className="break-all font-mono text-ui">{facts.ip}</span>
               </DetailRow>
             )}
           </DetailCard>

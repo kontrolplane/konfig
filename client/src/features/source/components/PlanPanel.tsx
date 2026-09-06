@@ -42,7 +42,7 @@ export function PlanPanel({ branch }: { branch: string }) {
   return (
     <DetailSection label="plan a ref">
       <Card className="gap-0 space-y-4 p-4">
-        <p className="text-[13px] text-muted-foreground">
+        <p className="text-ui text-muted-foreground">
           what a branch, tag or commit would change across the fleet. nothing is dispatched and no
           agent is contacted; resource names are reported, never their contents.
         </p>
@@ -77,7 +77,7 @@ export function PlanPanel({ branch }: { branch: string }) {
             <p className="flex items-center gap-2 text-sm font-medium text-destructive">
               <AlertTriangle aria-hidden className="size-4 shrink-0" /> could not plan this ref
             </p>
-            <p className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-destructive/90">
+            <p className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-destructive/90">
               {plan.error instanceof Error ? plan.error.message : 'the request failed'}
             </p>
           </div>
@@ -108,7 +108,7 @@ function PlanResult({ report }: { report: PlanReport }) {
       </p>
 
       {clean && (
-        <p className="text-[13px] text-muted-foreground">
+        <p className="text-ui text-muted-foreground">
           every agent is already converged to this ref.
         </p>
       )}
@@ -123,13 +123,13 @@ function PlanResult({ report }: { report: PlanReport }) {
           {/* An agent whose state would not render is a finding, not an
               omission: this ref would fail to converge on this host. */}
           {agent.error ? (
-            <p className="mt-2 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-destructive/90">
+            <p className="mt-2 whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-destructive/90">
               {agent.error}
             </p>
           ) : (
             <ul className="mt-2 space-y-0.5">
               {orderedChanges(agent).map((change) => (
-                <li key={change.id} className="font-mono text-[11px] text-muted-foreground">
+                <li key={change.id} className="font-mono text-2xs text-muted-foreground">
                   <span
                     aria-hidden
                     className={
@@ -148,7 +148,7 @@ function PlanResult({ report }: { report: PlanReport }) {
                 </li>
               ))}
               {agent.unchanged > 0 && (
-                <li className="pt-1 text-[11px] text-muted-foreground/60">
+                <li className="pt-1 text-2xs text-muted-foreground/60">
                   {agent.unchanged} unchanged
                 </li>
               )}

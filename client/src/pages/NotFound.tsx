@@ -15,7 +15,7 @@ export function NotFound() {
         {/* A bookmark or shared link to a config object that a merged PR has
             since deleted lands here, so name that cause too: otherwise the
             operator assumes they mistyped and goes looking for the wrong fault. */}
-        <p className="text-[13px] text-muted-foreground">
+        <p className="text-ui text-muted-foreground">
           the page you're looking for doesn't exist or has moved. a link to a config object that has
           since been removed from the git source lands here too.
         </p>

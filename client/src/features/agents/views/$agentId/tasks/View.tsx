@@ -83,7 +83,7 @@ function Outcome({ task }: { task: Task }) {
 function Block({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="space-y-2.5">
-      <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+      <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
         {label}
       </h3>
       {children}
@@ -192,7 +192,7 @@ const convergeConfig = {
 function ConvergeChart({ points }: { points: ConvergePoint[] }) {
   return (
     <div className="mb-6 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
-      <h2 className="mb-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+      <h2 className="mb-3 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
         converge history
       </h2>
       <ChartContainer config={convergeConfig} className="h-40 w-full">
@@ -297,7 +297,7 @@ export function View() {
     <>
       {converges.length >= 2 && <ConvergeChart points={converges} />}
       <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <h2 className="flex items-center gap-2 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
           task history
           {all.length > 0 && (
             <span className="tabular-nums text-muted-foreground/60">{all.length}</span>

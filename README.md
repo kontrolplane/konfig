@@ -6,15 +6,15 @@
   </h1>
 </p>
 
-`konfig` manages configuration and runs commands across fleets of machines. You declare the state you want, and konfig makes each machine match it. You can also run a command on many machines at once.
+`konfig` manages configuration and runs commands across fleets of machines. you declare the state you want, and konfig makes each machine match it. you can also run a command on many machines at once.
 
 ---
 
-konfig has three parts. The **controlplane** is the central server, the brain that stores what you want and talks to agents. An **agent** is a small program on each managed machine. It connects out to the controlplane and does the work. **nats** is the message bus between them.
+konfig has three parts. the **controlplane** is the central server, the brain that stores what you want and talks to agents. an **agent** is a small program on each managed machine. it connects out to the controlplane and does the work. **nats** is the message bus between them.
 
-You pick which machines an operation runs on by the **facts** they report, such as their hostname, OS, or a role you assign. There is no inventory file to keep in sync. Every fleet operation fans out over nats in parallel, and re-running a config that is already applied is nearly free.
+you pick which machines an operation runs on by the **facts** they report, such as their hostname, os, or a role you assign. there is no inventory file to keep in sync. every fleet operation fans out over nats in parallel, and re-running a config that is already applied is nearly free.
 
-Here is a config that installs traefik, writes its config file, and keeps the service running:
+here is a config that installs traefik, writes its config file, and keeps the service running:
 
 ```hcl
 // pinned, so an upgrade somebody applied by hand is drift
@@ -45,33 +45,33 @@ service "traefik" {
 }
 ```
 
-Applying this config **converges** each machine: konfig installs what is missing and fixes anything that has drifted from the desired state. Converging is safe to repeat as often as you like.
+applying this config **converges** each machine: konfig installs what is missing and fixes anything that has drifted from the desired state. converging is safe to repeat as often as you like.
 
 ## highlights
 
-konfig converges sixteen kinds of resource: `file`, `package`, `service`, `command`, `user`, `group`, `cron`, `git`, `archive`, `sysctl`, `mount`, `kernel_module`, `line_in_file`, `block_in_file`, `pkgrepo`, and `systemd_unit`. Each one is checked before it is touched, so a converge that finds nothing to do costs almost nothing. A `package` can pin a `version` and a `service` can say whether it starts at boot, which means an upgrade somebody applied by hand and a unit somebody disabled are both drift, and both are corrected on the next run. `require`, `watch`, `on_changes`, and `on_fail` order the run and drive what follows a change, like restarting a service when its config file moves, or rolling back when one fails. Guards - `creates`, `unless`, and `only_if` - sit on every kind rather than only on `command`, and a satisfied guard is an unchanged no-op rather than a skip.
+konfig converges sixteen kinds of resource: `file`, `package`, `service`, `command`, `user`, `group`, `cron`, `git`, `archive`, `sysctl`, `mount`, `kernel_module`, `line_in_file`, `block_in_file`, `pkgrepo`, and `systemd_unit`. each one is checked before it is touched, so a converge that finds nothing to do costs almost nothing. a `package` can pin a `version` and a `service` can say whether it starts at boot, which means an upgrade somebody applied by hand and a unit somebody disabled are both drift, and both are corrected on the next run. `require`, `watch`, `on_changes`, and `on_fail` order the run and drive what follows a change, like restarting a service when its config file moves, or rolling back when one fails. guards - `creates`, `unless`, and `only_if` - sit on every kind rather than only on `command`, and a satisfied guard is an unchanged no-op rather than a skip.
 
-Config lives in git and nowhere else. An org points at a repository, and one `konfig.hcl` declares its profiles, values, and modules alongside its reactors, orchestrations, schedules, and ssh inventory; the controlplane reconciles the org to match on every sync. None of it can be written over the API or the console, so there is no second source of truth to drift from: delete a block and the object goes with it. Which hosts a profile applies to is decided by the facts they report rather than by a list you keep, so a machine picks up the right config by existing. Values keep shared data out of the documents that use it, and modules make a bundle of config reusable with parameters.
+config lives in git and nowhere else. an org points at a repository, and one `konfig.hcl` declares its profiles, values, and modules alongside its reactors, orchestrations, schedules, and ssh inventory; the controlplane reconciles the org to match on every sync. none of it can be written over the api or the console, so there is no second source of truth to drift from: delete a block and the object goes with it. which hosts a profile applies to is decided by the facts they report rather than by a list you keep, so a machine picks up the right config by existing. values keep shared data out of the documents that use it, and modules make a bundle of config reusable with parameters.
 
-Because git is the source of truth, a change can be reviewed before it lands. `konfig plan --ref my-branch` clones the branch, renders what every host would get through the same code path a converge uses, and reports the difference against what each one was actually last sent - one line per resource, per host, dispatching nothing. It exits non-zero when the branch would change something, so a pull request either says "no config drift" and proves it or waits for somebody to read the plan. The report names resources and never their contents, which is what makes it safe to paste into a pull request even when a change touches a sealed value.
+because git is the source of truth, a change can be reviewed before it lands. `konfig plan --ref my-branch` clones the branch, renders what every host would get through the same code path a converge uses, and reports the difference against what each one was actually last sent - one line per resource, per host, dispatching nothing. it exits non-zero when the branch would change something, so a pull request either says "no config drift" and proves it or waits for somebody to read the plan. the report names resources and never their contents, which is what makes it safe to paste into a pull request even when a change touches a sealed value.
 
-Anything you can declare, you can also run right now. `konfig run --fact role=edge command '...'` reaches the fleet over nats, streaming each result as it lands and rolling out in batches if you ask it to. Across 1000 agents the first result arrives in about 20 ms and the job finishes in about 130 ms, roughly 20 ms more than the same run across 100. Machines that cannot run an agent are reached over SSH and join the same fan-out.
+anything you can declare, you can also run right now. `konfig run --fact role=edge command '...'` reaches the fleet over nats, streaming each result as it lands and rolling out in batches if you ask it to. across 1000 agents the first result arrives in about 20 ms and the job finishes in about 130 ms, roughly 20 ms more than the same run across 100. machines that cannot run an agent are reached over ssh and join the same fan-out.
 
-The fleet can also act on its own. A beacon watches one condition on a host and emits an event when it changes; a reactor turns that event into a converge, a function call, or a webhook, with no human in the loop. `demonstration/` kills traefik on a real host and watches konfig put it back in about a second. For work that has to happen in order across different tiers, an orchestration runs its steps in sequence ("migrate the database, then rolling-restart the web tier"), gated on each other and batched, and a schedule fires one on a cron.
+the fleet can also act on its own. a beacon watches one condition on a host and emits an event when it changes; a reactor turns that event into a converge, a function call, or a webhook, with no human in the loop. `demonstration/` kills traefik on a real host and watches konfig put it back in about a second. for work that has to happen in order across different tiers, an orchestration runs its steps in sequence ("migrate the database, then rolling-restart the web tier"), gated on each other and batched, and a schedule fires one on a cron.
 
-Every fleet action leaves a record. `konfig jobs` lists every fan-out and what triggered it, whether that was a person, a schedule, a reactor, or an orchestration step, and one that is still rolling out can be cancelled before its next wave or re-run against only the hosts that failed it. `konfig audit` answers who did what to which hosts, keeping a refusal distinct from a failure, because a rejected attempt at a fleet-wide command is the more interesting entry. Each agent enrols with a keypair it generates on first boot and is issued a credential of its own, so the organisation's enrolment token stops being a way to speak as any host in the fleet, and revoking one machine no longer means rotating every other.
+every fleet action leaves a record. `konfig jobs` lists every fan-out and what triggered it, whether that was a person, a schedule, a reactor, or an orchestration step, and one that is still rolling out can be cancelled before its next wave or re-run against only the hosts that failed it. `konfig audit` answers who did what to which hosts, keeping a refusal distinct from a failure, because a rejected attempt at a fleet-wide command is the more interesting entry. each agent enrols with a keypair it generates on first boot and is issued a credential of its own, so the organisation's enrolment token stops being a way to speak as any host in the fleet, and revoking one machine no longer means rotating every other.
 
-Secrets can live in the same repository as everything else. `konfig seal` encrypts a value to the org's public key and prints an `ENC[...]` string that is safe to commit; the controlplane opens it only while rendering a host's state, never over the API, and scrubs it from the reports that come back. `env://` and `file://` references reach a secret manager you already run, limited to what the deployment allows.
+secrets can live in the same repository as everything else. `konfig seal` encrypts a value to the org's public key and prints an `ENC[...]` string that is safe to commit; the controlplane opens it only while rendering a host's state, never over the api, and scrubs it from the reports that come back. `env://` and `file://` references reach a secret manager you already run, limited to what the deployment allows.
 
-konfig reports exposure without pretending to audit. `konfig run query packages` collects what each host actually has installed, and `konfig vulnerabilities` matches that inventory against advisory data, always beside its own coverage - an answer over nine of a thousand hosts is not a statement about the fleet, and it says so rather than reading as a clean one. The whole feature is off unless a deployment turns it on, because asking sends the fleet's package names and versions to a third party. A config repo also checks itself: `konfig validate` and `konfig fmt` run with no controlplane at all, and the bundled github action runs both, plans the pull request, and comments the result, while `/metrics` is prometheus exposition for the controlplane and the fleet.
+konfig reports exposure without pretending to audit. `konfig run query packages` collects what each host actually has installed, and `konfig vulnerabilities` matches that inventory against advisory data, always beside its own coverage - an answer over nine of a thousand hosts is not a statement about the fleet, and it says so rather than reading as a clean one. the whole feature is off unless a deployment turns it on, because asking sends the fleet's package names and versions to a third party. a config repo also checks itself: `konfig validate` and `konfig fmt` run with no controlplane at all, and the bundled github action runs both, plans the pull request, and comments the result, while `/metrics` is prometheus exposition for the controlplane and the fleet.
 
-The agent stays small and quiet: about 7.5 MB on disk, 10 MB resident, one outbound nats connection and no listening port, so a managed machine needs no inbound firewall rule. Re-applying config it already matches costs around 20 µs instead of 800, and every command it runs has a deadline, so a package manager waiting on a lock cannot quietly take a host out of the fleet. You drive all of it from a CLI, an HTTP API, or a web console that shows what each host is running, where every resource came from, and what changed the last time it converged.
+the agent stays small and quiet: about 7.5 MB on disk, 10 MB resident, one outbound nats connection and no listening port, so a managed machine needs no inbound firewall rule. re-applying config it already matches costs around 20 µs instead of 800, and every command it runs has a deadline, so a package manager waiting on a lock cannot quietly take a host out of the fleet. you drive all of it from a cli, an http api, or a web console that shows what each host is running, where every resource came from, and what changed the last time it converged.
 
 ## quickstart
 
 `make stack.up` brings up the controlplane, an agent, nats, postgres and the
-web client, seeded with an example organisation. The health endpoint answers
-`200 OK`, and the web UI signs in as `admin` / `admin`.
+web client, seeded with an example organisation. the health endpoint answers
+`200 OK`, and the web ui signs in as `admin` / `admin`.
 
 ```sh
 make stack.up
@@ -79,7 +79,7 @@ curl localhost:10720/health
 open http://localhost:5173
 ```
 
-The CLI talks to the same API. It defaults to `:8080`, so point it at the port
+the cli talks to the same api. it defaults to `:8080`, so point it at the port
 compose publishes and sign in once - the token is saved for you.
 
 ```sh
@@ -87,7 +87,7 @@ export KONFIG_ENDPOINT=http://localhost:10720
 konfig login --user admin --password admin
 ```
 
-From there: list who is enrolled, push a config document to one agent, or run a
+from there: list who is enrolled, push a config document to one agent, or run a
 command across the fleet.
 
 ```sh
@@ -96,12 +96,12 @@ konfig apply -f config.hcl --agent <agent-id>
 konfig run --fact role=edge command 'systemctl reload traefik'
 ```
 
-Everything the CLI does is an HTTP call, so that apply is also
+everything the cli does is an http call, so that apply is also
 `curl -X POST "localhost:10720/agents/<agent-id>/apply" --data-binary @config.hcl`.
 
 ### on a real host
 
-Take a `.deb` or `.rpm` from the
+take a `.deb` or `.rpm` from the
 [latest release](https://github.com/kontrolplane/konfig/releases/latest) - `apt`
 on debian and ubuntu, `dnf` on rhel, fedora and rocky - or use the one-liner in
 `install.sh` where a package manager is not what you have.
@@ -111,20 +111,20 @@ apt install ./konfig-agent_<version>_amd64.deb
 dnf install ./konfig-agent-<version>-1.x86_64.rpm
 ```
 
-The package installs the binary, a systemd unit, and an empty `agent.env` at
-`0600`. It does not start the agent, because an agent with no enrolment details
+the package installs the binary, a systemd unit, and an empty `agent.env` at
+`0600`. it does not start the agent, because an agent with no enrolment details
 can only fail: put those in `/etc/konfig/agent.env` first, then start it.
 
 ```sh
 systemctl enable --now konfig-agent
 ```
 
-Upgrading is `package "konfig-agent" { version = "..." }` - the one binary
+upgrading is `package "konfig-agent" { version = "..." }` - the one binary
 konfig could not previously manage was its own.
 
 ## architecture
 
-konfig is two go binaries: the **controlplane** and the **agent**. nats connects them, postgresql stores the controlplane's data, and a react web client sits on top. Each agent holds a single outbound nats connection, so managed machines need no inbound ports.
+konfig is two go binaries: the **controlplane** and the **agent**. nats connects them, postgresql stores the controlplane's data, and a react web client sits on top. each agent holds a single outbound nats connection, so managed machines need no inbound ports.
 
 ```mermaid
 flowchart LR
@@ -144,11 +144,11 @@ flowchart LR
 
 ## project status
 
-konfig is pre-1.0 and under active development. Interfaces may still change between releases.
+konfig is pre-1.0 and under active development. interfaces may still change between releases.
 
 ## contributing
 
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md). For security issues, follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
+contributions are welcome. see [CONTRIBUTING.md](CONTRIBUTING.md) and our [code of conduct](CODE_OF_CONDUCT.md). for security issues, follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
 
 ## license
 

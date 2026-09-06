@@ -32,7 +32,7 @@ function Callout({
       )}
     >
       <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-      <div className="text-[13px] leading-relaxed text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[12px] [&_code]:text-foreground [&_strong]:font-semibold [&_strong]:text-foreground">
+      <div className="text-ui leading-relaxed text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs [&_code]:text-foreground [&_strong]:font-semibold [&_strong]:text-foreground">
         {children}
       </div>
     </div>
@@ -49,7 +49,7 @@ function StatusRow({ status, children }: { status: AgentStatus; children: ReactN
       <dt className="w-28 shrink-0">
         <StatusBadge status={status} />
       </dt>
-      <dd className="text-[13px] leading-relaxed text-muted-foreground">{children}</dd>
+      <dd className="text-ui leading-relaxed text-muted-foreground">{children}</dd>
     </div>
   )
 }
@@ -1276,7 +1276,7 @@ export function View() {
                   // it is not colour and weight alone.
                   aria-current={activeId === s.id ? 'location' : undefined}
                   className={cn(
-                    'block border-l-2 py-1.5 pl-4 text-[13px] transition-colors',
+                    'block border-l-2 py-1.5 pl-4 text-ui transition-colors',
                     activeId === s.id
                       ? 'border-foreground font-medium text-foreground'
                       : 'border-border/60 text-muted-foreground hover:border-foreground/40 hover:text-foreground',
@@ -1321,7 +1321,7 @@ export function View() {
           <div className="mt-12 border-t border-border pt-6">
             <a
               href="#getting-started"
-              className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground"
+              className="inline-flex items-center gap-1.5 font-mono text-2xs font-medium uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground"
             >
               <ArrowUpIcon aria-hidden className="size-3.5" />
               back to top

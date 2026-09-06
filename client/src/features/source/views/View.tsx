@@ -333,7 +333,7 @@ export function View() {
             {/* Git writes its failures over several lines ("remote: …" then
                 "fatal: …"): keep them as written and wrap rather than overflow,
                 because this text is what the operator pastes into a ticket. */}
-            <p className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-destructive/90">
+            <p className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-destructive/90">
               {gitSource.last_error}
             </p>
             {looksLikeAuthError(gitSource.last_error) && gitSource.github_installation_id === 0 && (
@@ -436,7 +436,7 @@ export function View() {
         <p className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
           <span>
             konfig clones the repo on each sync and reconciles what{' '}
-            <code className="text-[11px]">konfig.hcl</code> declares.
+            <code className="text-2xs">konfig.hcl</code> declares.
           </span>
           <Link
             to="/documentation"

@@ -17,7 +17,7 @@ export function SettingsSection({
     <div className="overflow-hidden rounded-xl border border-border bg-card/50">
       <div className="px-6 py-4">
         <h3 className="text-[15px] font-semibold text-foreground">{title}</h3>
-        {description && <p className="mt-2 text-[13px] text-muted-foreground">{description}</p>}
+        {description && <p className="mt-2 text-ui text-muted-foreground">{description}</p>}
       </div>
       <div className="border-t border-border" />
       <div className="px-6 py-4">{children}</div>

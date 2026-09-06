@@ -94,7 +94,7 @@ export function FlowPanel({
     <div className={cn('rounded-xl border border-dashed border-border bg-muted/20 p-4', className)}>
       <Flow stages={stages} />
       {children && (
-        <div className="mt-3 max-w-3xl text-[13px] leading-relaxed text-muted-foreground">
+        <div className="mt-3 max-w-3xl text-ui leading-relaxed text-muted-foreground">
           {children}
         </div>
       )}

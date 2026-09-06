@@ -165,7 +165,7 @@ function DiffView({ resource, lines }: { resource: string; lines: DiffLine[] }) 
         // accessible name names the resource, and spells out the counts that
         // read as bare "+3 -1" on screen.
         aria-label={`${open ? 'hide' : 'show'} diff for ${resource}, ${added} added, ${removed} removed`}
-        className="flex items-center gap-1 rounded-sm text-[11px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex items-center gap-1 rounded-sm text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Chevron aria-hidden className="size-3" />
         {open ? 'hide diff' : 'show diff'}
@@ -182,7 +182,7 @@ function DiffView({ resource, lines }: { resource: string; lines: DiffLine[] }) 
           {/* w-max keeps every line on one row; min-w-full makes the tints span
               the full width of the box rather than stopping at the longest
               line. */}
-          <div className="w-max min-w-full py-1 font-mono text-[11px] leading-relaxed">
+          <div className="w-max min-w-full py-1 font-mono text-2xs leading-relaxed">
             {lines.map((line, i) => (
               <div key={i} className={cn('whitespace-pre px-2', DIFF_TINT[line.kind])}>
                 {line.text}
@@ -282,7 +282,7 @@ export function StateReport({
                 {row.detail && (
                   <div
                     className={cn(
-                      'break-words font-mono text-[11px]',
+                      'break-words font-mono text-2xs',
                       row.variant === 'error' ? 'text-destructive' : 'text-muted-foreground',
                     )}
                   >

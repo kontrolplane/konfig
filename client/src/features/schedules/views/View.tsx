@@ -41,7 +41,7 @@ function When({ cron }: { cron: string }) {
   return (
     <span className="flex flex-col gap-0.5">
       <span className="text-sm">{described}</span>
-      <code className="text-[11px] text-muted-foreground">{cron}</code>
+      <code className="text-2xs text-muted-foreground">{cron}</code>
     </span>
   )
 }

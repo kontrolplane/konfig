@@ -103,7 +103,7 @@ export function View() {
 
   return (
     <div className="space-y-6">
-      <p className="text-[13px] text-muted-foreground">your profile and identity details.</p>
+      <p className="text-ui text-muted-foreground">your profile and identity details.</p>
 
       <SettingsSection
         title="picture"
@@ -228,7 +228,7 @@ export function View() {
             <Button
               type="submit"
               size="sm"
-              className="h-9 text-[13px]"
+              className="h-9 text-ui"
               disabled={updateProfile.isPending}
             >
               update

@@ -47,7 +47,7 @@ function StepFlow({ orchestration }: { orchestration: Orchestration }) {
       {names.map((name, i) => (
         <span key={name} className="flex min-w-0 items-center gap-1.5">
           {i > 0 && <span className="shrink-0 text-muted-foreground/50">&rarr;</span>}
-          <code className="min-w-0 truncate rounded bg-muted/60 px-1.5 py-0.5 text-[11px]">
+          <code className="min-w-0 truncate rounded bg-muted/60 px-1.5 py-0.5 text-2xs">
             {name}
           </code>
         </span>

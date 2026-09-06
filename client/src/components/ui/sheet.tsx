@@ -75,7 +75,7 @@ function SheetContent({
             >
               <XIcon
               />
-              <span className="sr-only">Close</span>
+              <span className="sr-only">close</span>
             </Button>
           </SheetPrimitive.Close>
         )}

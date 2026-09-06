@@ -171,9 +171,7 @@ function DataRow({
               <TooltipContent>{marker.label}</TooltipContent>
             </Tooltip>
           )}
-          <code
-            className={`break-all font-mono text-[13px] ${marker ? 'text-muted-foreground' : ''}`}
-          >
+          <code className={`break-all font-mono text-ui ${marker ? 'text-muted-foreground' : ''}`}>
             {entry.value}
           </code>
           <button

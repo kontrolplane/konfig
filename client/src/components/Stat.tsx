@@ -56,7 +56,9 @@ export function Stat({
       )}
     >
       <div className="flex items-center justify-between">
-        <span className="text-[11px] uppercase tracking-wider text-muted-foreground">{label}</span>
+        <span className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+          {label}
+        </span>
         <span className={cn('text-muted-foreground', alert && 'text-destructive')}>{icon}</span>
       </div>
       <div

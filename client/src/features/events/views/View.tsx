@@ -196,7 +196,7 @@ function EventDetail({ event }: { event: FleetEvent }) {
         <div className="space-y-2.5">
           {/* h3: the dialog's own title is the h2 above, so the two column
               labels nest under it rather than skipping a level. */}
-          <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+          <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
             {headline ? 'report' : failed ? 'error' : 'result'}
           </h3>
           {isReport && body ? (
@@ -221,7 +221,7 @@ function EventDetail({ event }: { event: FleetEvent }) {
         </div>
 
         <div className="space-y-2.5">
-          <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+          <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
             payload
           </h3>
           {/* An event's data carries the whole converge report in one field, so

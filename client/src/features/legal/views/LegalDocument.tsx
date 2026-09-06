@@ -23,20 +23,20 @@ export function LegalContent({ doc }: { doc: LegalDoc }) {
     <div className="space-y-8">
       <header className="space-y-2 border-b border-border pb-6">
         <h1 className="text-xl font-semibold">{doc.title}</h1>
-        <p className="text-[13px] text-muted-foreground">effective {doc.effectiveDate}</p>
+        <p className="text-ui text-muted-foreground">effective {doc.effectiveDate}</p>
       </header>
 
       {/* Placeholder notice: this is boilerplate pending review by counsel, not
           binding legal text. Remove once real terms are in place. */}
       <div className="flex gap-3 rounded-lg border border-border bg-muted/40 px-4 py-3">
         <FileWarningIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-        <p className="text-[13px] leading-relaxed text-muted-foreground">
+        <p className="text-ui leading-relaxed text-muted-foreground">
           this is placeholder copy pending legal review and is not a binding agreement. replace it
           with text approved by counsel before launch.
         </p>
       </div>
 
-      <div className="max-w-2xl space-y-3 text-[13px] leading-relaxed text-muted-foreground">
+      <div className="max-w-2xl space-y-3 text-ui leading-relaxed text-muted-foreground">
         {doc.intro}
       </div>
 
@@ -44,7 +44,7 @@ export function LegalContent({ doc }: { doc: LegalDoc }) {
         {doc.sections.map((s) => (
           <section key={s.id} id={s.id} className="space-y-3">
             <h2 className="text-[15px] font-semibold text-foreground">{s.title}</h2>
-            <div className="space-y-3 text-[13px] leading-relaxed text-muted-foreground [&_a]:underline [&_strong]:font-medium [&_strong]:text-foreground [&_ul]:list-disc [&_ul]:space-y-1 [&_ul]:pl-5">
+            <div className="space-y-3 text-ui leading-relaxed text-muted-foreground [&_a]:underline [&_strong]:font-medium [&_strong]:text-foreground [&_ul]:list-disc [&_ul]:space-y-1 [&_ul]:pl-5">
               {s.body}
             </div>
           </section>
@@ -61,7 +61,7 @@ export function PublicLegalPage({ doc }: { doc: LegalDoc }) {
     <div className="mx-auto min-h-svh max-w-2xl px-6 py-12">
       <Link
         to="/login"
-        className="mb-6 inline-flex items-center gap-1.5 text-[13px] text-muted-foreground transition-colors hover:text-foreground"
+        className="mb-6 inline-flex items-center gap-1.5 text-ui text-muted-foreground transition-colors hover:text-foreground"
       >
         <ArrowLeftIcon className="size-3.5" />
         back to sign in

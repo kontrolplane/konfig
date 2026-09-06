@@ -31,7 +31,7 @@ export function MemberAvatar({
   return (
     <Avatar className={cn('size-8 shrink-0 rounded-lg', className)}>
       <AvatarImage src={avatar || undefined} alt="" />
-      <AvatarFallback className="rounded-lg bg-muted text-[11px] font-medium text-muted-foreground">
+      <AvatarFallback className="rounded-lg bg-muted text-2xs font-medium text-muted-foreground">
         {initials}
       </AvatarFallback>
     </Avatar>

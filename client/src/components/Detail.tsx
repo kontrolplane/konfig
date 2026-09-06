@@ -98,7 +98,7 @@ export function DetailSection({
   return (
     <section className="min-w-0 space-y-3">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+        <h2 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
           {label}
         </h2>
         {action}

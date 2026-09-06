@@ -209,12 +209,12 @@ export function View() {
                   for the new org and every org-scoped cache is dropped, so name
                   what the operator stops seeing rather than just the org they
                   leave. */}
-              <p className="text-[13px] leading-relaxed text-muted-foreground">
+              <p className="text-ui leading-relaxed text-muted-foreground">
                 accepting moves your account into {organisation}. you leave the organisation you are
                 in now, and the agents, config and events you can see change with it.
               </p>
               {addressedElsewhere && (
-                <p className="text-[13px] leading-relaxed break-words text-muted-foreground">
+                <p className="text-ui leading-relaxed break-words text-muted-foreground">
                   this invitation was sent to{' '}
                   <span className="text-foreground">{invitation.email}</span>, and you are signed in
                   as <span className="text-foreground">{account.email}</span>.

@@ -27,9 +27,7 @@ export function PageHeader({
       </div>
       {/* Capped measure: prose past ~90 characters a line is hard to track back
           to the next line, and these pages are as wide as the window. */}
-      {description && (
-        <p className="mt-1 max-w-3xl text-[13px] text-muted-foreground">{description}</p>
-      )}
+      {description && <p className="mt-1 max-w-3xl text-ui text-muted-foreground">{description}</p>}
     </div>
   )
 }
