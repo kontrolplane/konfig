@@ -68,7 +68,12 @@ export function RowLink({
   // that control; otherwise the row would hijack them.
   function onClick(event: MouseEvent<HTMLTableRowElement>) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-    if ((event.target as HTMLElement).closest('a,button,input,[role="menuitem"]')) return
+    const control = (event.target as HTMLElement).closest('a,button,input,[role="menuitem"]')
+    // A hint trigger marked passthrough is not a control the row should defer
+    // to: it wraps the row's own content (see HintTooltip), so treating it as
+    // one would make the widest cell in the row the one place a click does
+    // nothing.
+    if (control && !control.hasAttribute('data-hint-passthrough')) return
     navigate({ to, params } as never)
   }
 
@@ -96,7 +101,7 @@ export function RowName({
       <Link
         to={to}
         params={params}
-        className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+        className="focus-ring rounded-sm underline-offset-4 hover:underline"
       >
         {children}
       </Link>
@@ -141,30 +146,66 @@ export function ListLoading({ colSpan, rows = 3 }: { colSpan: number; rows?: num
   )
 }
 
-// The first-run empty state: what this list is, and how something gets into it.
-export function ListEmpty({
-  colSpan,
+// The icon-circle/title/hint block, on its own so it is not table-only. Five
+// pages rendered a copy of this: three inside a TableCell (which is what
+// ListEmpty wraps), and two on a bare Card - the agent list, which is cards
+// rather than a table, and the agent state tab. The two copies outside the
+// table had drifted to a different design (a p-3 circle and a size-6 icon
+// against this size-10/size-5 one), so the same state was two shapes depending
+// on which page an operator was standing on.
+//
+// `tone` is why a failed fetch can share the layout without sharing the
+// reading: an error gets the destructive circle, so it is not mistaken for the
+// thing it is the opposite of.
+export function EmptyState({
   icon: Icon,
   title,
   hint,
+  tone = 'default',
+}: {
+  icon: ComponentType<{ className?: string }>
+  title: string
+  hint: ReactNode
+  tone?: 'default' | 'error'
+}) {
+  return (
+    <div className="mx-auto flex max-w-sm flex-col items-center gap-3 text-center">
+      <div
+        className={cn(
+          'flex size-10 items-center justify-center rounded-full',
+          tone === 'error'
+            ? 'bg-destructive/10 text-destructive'
+            : 'bg-muted text-muted-foreground',
+        )}
+      >
+        <Icon aria-hidden className="size-5" />
+      </div>
+      <div className="space-y-1">
+        <p className="font-medium">{title}</p>
+        <p className="text-sm text-muted-foreground">{hint}</p>
+      </div>
+    </div>
+  )
+}
+
+// The first-run empty state: what this list is, and how something gets into it.
+export function ListEmpty({
+  colSpan,
+  icon,
+  title,
+  hint,
+  tone,
 }: {
   colSpan: number
   icon: ComponentType<{ className?: string }>
   title: string
   hint: ReactNode
+  tone?: 'default' | 'error'
 }) {
   return (
     <TableRow className="hover:bg-transparent">
       <TableCell colSpan={colSpan} className="whitespace-normal py-12">
-        <div className="mx-auto flex max-w-sm flex-col items-center gap-3 text-center">
-          <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-            <Icon aria-hidden className="size-5" />
-          </div>
-          <div className="space-y-1">
-            <p className="font-medium">{title}</p>
-            <p className="text-sm text-muted-foreground">{hint}</p>
-          </div>
-        </div>
+        <EmptyState icon={icon} title={title} hint={hint} tone={tone} />
       </TableCell>
     </TableRow>
   )
@@ -175,8 +216,31 @@ export function ListEmpty({
 export function ListNoMatches({ colSpan, label }: { colSpan: number; label: string }) {
   return (
     <TableRow className="hover:bg-transparent">
-      <TableCell colSpan={colSpan} className="py-10 text-center text-sm text-muted-foreground">
+      <TableCell
+        colSpan={colSpan}
+        className="whitespace-normal py-10 text-center text-sm text-muted-foreground"
+      >
         no {label} match your search.
+      </TableCell>
+    </TableRow>
+  )
+}
+
+// The state a failed fetch owns, and the reason it is not ListEmpty: an empty
+// list sends an operator to their konfig.hcl, an error sends them to the
+// controlplane. Seven pages hand-rolled this row in four different wordings,
+// two of them missing `whitespace-normal` - so on a narrow window the message
+// was pinned to one line and forced the table to scroll sideways to read it.
+//
+// `subject` is the plural noun this list holds ("reactors", "files").
+export function ListError({ colSpan, subject }: { colSpan: number; subject: string }) {
+  return (
+    <TableRow className="hover:bg-transparent">
+      <TableCell
+        colSpan={colSpan}
+        className="whitespace-normal py-10 text-center text-sm text-muted-foreground"
+      >
+        {subject} could not be loaded; the request to the controlplane failed.
       </TableCell>
     </TableRow>
   )
@@ -188,21 +252,28 @@ export function InventoryRow({
   to,
   label,
   count,
+  loading,
   icon: Icon,
 }: {
   to: LinkProps['to']
   label: string
   count?: number
+  // Without this a controlplane that is down renders the same em dash as one
+  // that is mid-fetch, and the source page's inventory reads as "nothing is
+  // declared" rather than "we could not ask".
+  loading?: boolean
   icon: ComponentType<{ className?: string }>
 }) {
   return (
     <Link
       to={to}
-      className="group flex items-center gap-3 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="focus-ring-inset group flex items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
     >
       <Icon className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 truncate">{label}</span>
-      <span className="ml-auto tabular-nums text-muted-foreground">{count ?? '—'}</span>
+      <span className="ml-auto tabular-nums text-muted-foreground">
+        {loading ? <Skeleton className="h-4 w-6" /> : (count ?? '—')}
+      </span>
       <ChevronRight
         aria-hidden
         className="size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground"

@@ -207,7 +207,7 @@ function Summary({ text }: { text: string }) {
   return (
     <div
       className={cn(
-        'border-b border-border bg-muted/40 px-4 py-2.5 text-xs',
+        'border-b border-border bg-muted/40 px-4 py-2.5 text-ui',
         quiet ? 'text-muted-foreground' : 'font-medium',
       )}
       title={quiet ? text : undefined}
@@ -254,7 +254,7 @@ export function StateReport({
           second one: the counts say a resource failed, this says the run did,
           and stacking them keeps the report one object on the page. */}
       {headline && (
-        <p className="border-b border-destructive/30 bg-destructive/10 px-4 py-2.5 text-xs font-medium text-destructive">
+        <p className="border-b border-destructive/30 bg-destructive/10 px-4 py-2.5 text-ui font-medium text-destructive">
           {headline}
         </p>
       )}
@@ -263,7 +263,7 @@ export function StateReport({
         // A run can finish having touched nothing an operator would recognise as
         // a resource, and an empty bordered box looks like the console dropped
         // the report.
-        <p className="px-4 py-3 text-xs text-muted-foreground">
+        <p className="px-4 py-3 text-ui text-muted-foreground">
           no per-resource lines in this report
         </p>
       ) : (
@@ -274,7 +274,7 @@ export function StateReport({
                 {/* break-all on the id and items-start so a long rendered path
                     wraps inside the row instead of pushing the badge out. */}
                 <div className="flex items-start justify-between gap-3">
-                  <code className="min-w-0 break-all text-xs">{row.resource}</code>
+                  <code className="min-w-0 break-all text-ui">{row.resource}</code>
                   <Badge variant={row.variant} title={row.label} className="max-w-[50%]">
                     {row.label}
                   </Badge>
@@ -296,7 +296,7 @@ export function StateReport({
                 )}
               </li>
             ) : (
-              <li key={i} className="break-words px-4 py-2.5 text-xs text-muted-foreground">
+              <li key={i} className="break-words px-4 py-2.5 text-ui text-muted-foreground">
                 {row.note}
               </li>
             ),

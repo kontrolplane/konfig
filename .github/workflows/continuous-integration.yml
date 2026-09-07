@@ -409,6 +409,8 @@ jobs:
             dockerfile: ./cmd/controlplane/Dockerfile
           - component: agent
             dockerfile: ./cmd/agent/Dockerfile
+          - component: console
+            dockerfile: ./cmd/console/Dockerfile
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3

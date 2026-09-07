@@ -6,9 +6,8 @@ import { InfoIcon, ShieldCheckIcon } from 'lucide-react'
 import { vulnerabilitiesQuery } from '../queries'
 import { cveOf, severityRank } from '../posture'
 import { DateTooltip } from '@/components/DateTooltip'
-import { ListCard, ListLoading } from '@/components/List'
+import { ListCard, ListLoading, ListSearch } from '@/components/List'
 import { Badge } from '@/components/ui/badge'
-import { Input } from '@/components/ui/input'
 import {
   Table,
   TableBody,
@@ -81,6 +80,10 @@ export function Vulnerabilities() {
     )
   })
 
+  // Hosts the answer below does not cover, named once so the copy can agree with
+  // itself about singular and plural.
+  const uncovered = report ? report.total_hosts - report.inventoried_hosts : 0
+
   const note = (() => {
     if (isError) {
       return 'the request for advisory data failed, so this is not a statement about the fleet’s exposure.'
@@ -106,45 +109,46 @@ export function Vulnerabilities() {
 
   return (
     <div className="mb-4">
-      <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-baseline gap-2">
-          <h2 className="text-sm font-medium">known advisories</h2>
-          {report?.enabled && (
-            <span className="text-xs tabular-nums text-muted-foreground">
-              {report.inventoried_hosts} of {report.total_hosts} host(s) inventoried
-              {report.oldest_collected && (
-                <>
-                  , oldest <DateTooltip date={report.oldest_collected} />
-                </>
-              )}
-            </span>
-          )}
-        </div>
-        {all.length > 0 && (
-          <Input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="search by CVE, advisory, or package"
-            className="h-8 sm:max-w-xs"
-            aria-label="search advisories"
-          />
+      <div className="mb-3 flex flex-wrap items-baseline gap-2">
+        <h2 className="text-sm font-medium">known advisories</h2>
+        {report?.enabled && (
+          <span className="text-ui tabular-nums text-muted-foreground">
+            {report.inventoried_hosts} of {report.total_hosts}{' '}
+            {report.total_hosts === 1 ? 'host' : 'hosts'} inventoried
+            {report.oldest_collected && (
+              <>
+                , oldest <DateTooltip date={report.oldest_collected} />
+              </>
+            )}
+          </span>
         )}
       </div>
+
+      {/* ListSearch rather than a bare Input: this and the host search sit on the
+          same page, and two filter boxes a few hundred pixels apart with
+          different chrome read as two different controls. */}
+      {all.length > 0 && (
+        <ListSearch
+          value={search}
+          onChange={setSearch}
+          placeholder="search by CVE, advisory, or package"
+        />
+      )}
 
       {/* The coverage warning above the card rather than inside it: it qualifies
           everything below, and a fleet where half the hosts never reported is a
           fleet whose answer is half an answer. */}
       {report?.enabled && report.inventoried_hosts < report.total_hosts && (
-        <p className="mb-2 text-xs text-warning">
-          {report.total_hosts - report.inventoried_hosts} host(s) have no inventory and are not
-          covered below.
+        <p className="mb-2 text-ui text-warning">
+          {uncovered} {uncovered === 1 ? 'host has' : 'hosts have'} no inventory and{' '}
+          {uncovered === 1 ? 'is' : 'are'} not covered below.
         </p>
       )}
 
       <ListCard>
         <Table>
           <TableHeader>
-            <TableRow className="hover:bg-transparent">
+            <TableRow className="border-b border-border hover:bg-transparent">
               <TableHead>advisory</TableHead>
               <TableHead>severity</TableHead>
               <TableHead>package</TableHead>
@@ -165,17 +169,17 @@ export function Vulnerabilities() {
                         an operator has in hand, a DSA is what the database calls
                         it. */}
                     {cveOf(row.aliases) && cveOf(row.aliases) !== row.id && (
-                      <div className="text-xs text-muted-foreground">{cveOf(row.aliases)}</div>
+                      <div className="text-ui text-muted-foreground">{cveOf(row.aliases)}</div>
                     )}
                     {row.summary && (
-                      <div className="mt-0.5 text-xs text-muted-foreground">{row.summary}</div>
+                      <div className="mt-0.5 text-ui text-muted-foreground">{row.summary}</div>
                     )}
                   </TableCell>
                   <TableCell>
                     <SeverityBadge severity={row.severity ?? ''} />
                   </TableCell>
                   <TableCell className="whitespace-nowrap">{row.package}</TableCell>
-                  <TableCell className="whitespace-nowrap font-mono text-xs">
+                  <TableCell className="whitespace-nowrap font-mono text-ui">
                     {row.version}
                   </TableCell>
                   <TableCell className="whitespace-normal">
@@ -187,7 +191,7 @@ export function Vulnerabilities() {
                           key={agent}
                           to="/agents/$agentId"
                           params={{ agentId: agent }}
-                          className="text-xs underline underline-offset-4 hover:text-foreground"
+                          className="text-ui underline underline-offset-4 hover:text-foreground"
                         >
                           {agent}
                         </Link>
@@ -200,7 +204,7 @@ export function Vulnerabilities() {
         </Table>
       </ListCard>
 
-      <p className="mt-1.5 flex items-start gap-1.5 text-xs text-muted-foreground">
+      <p className="mt-1.5 flex items-start gap-1.5 text-ui text-muted-foreground">
         <ShieldCheckIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
         {/* The roadmap's own position, on the page rather than only in a comment:
             konfig reports exposure, it does not audit. */}

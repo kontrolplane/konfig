@@ -9,6 +9,7 @@ import { DateTooltip } from '@/components/DateTooltip'
 import {
   ListCard,
   ListEmpty,
+  ListError,
   ListLoading,
   ListNoMatches,
   ListSearch,
@@ -17,7 +18,7 @@ import {
   RowLink,
   RowName,
 } from '@/components/List'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { HintTooltip } from '@/components/HintTooltip'
 import {
   Table,
   TableBody,
@@ -90,17 +91,11 @@ export function View() {
             {isLoading && <ListLoading colSpan={COLUMNS} />}
 
             {/* A failed fetch is not an empty repo: saying "no modules yet" here
-                would tell an operator their config vanished. */}
-            {isError && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell
-                  colSpan={COLUMNS}
-                  className="whitespace-normal py-10 text-center text-sm text-muted-foreground"
-                >
-                  modules could not be loaded.
-                </TableCell>
-              </TableRow>
-            )}
+                would tell an operator their config vanished. Naming the
+                controlplane is the point of separating the two, and the old copy
+                stopped at "could not be loaded" - which says which page failed but
+                not where to go. */}
+            {isError && <ListError colSpan={COLUMNS} subject="modules" />}
 
             {!isLoading && !isError && all.length === 0 && (
               <ListEmpty
@@ -123,7 +118,10 @@ export function View() {
               return (
                 <RowLink key={m.id} to="/modules/$moduleId" params={{ moduleId: m.id }}>
                   <RowName to="/modules/$moduleId" params={{ moduleId: m.id }}>
-                    <span className="font-mono text-ui">{m.name}</span>
+                    {/* mono because a module id is one, but no size step of its
+                        own: the sibling lists let the name inherit the table's
+                        text-sm, and this was the only page a shade off. */}
+                    <span className="font-mono">{m.name}</span>
                   </RowName>
                   {/* A module with no parameters is a fixed bundle, not a gap in
                       the data, so it reads as a dash like the other columns
@@ -132,7 +130,7 @@ export function View() {
                     {params.length === 0 ? (
                       <span className="text-muted-foreground/40">—</span>
                     ) : (
-                      <code className="text-xs text-muted-foreground" title={names}>
+                      <code className="text-ui text-muted-foreground" title={names}>
                         {names}
                       </code>
                     )}
@@ -144,19 +142,12 @@ export function View() {
                     {!profiles ? (
                       <span className="text-muted-foreground/40">—</span>
                     ) : used === 0 ? (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span
-                            tabIndex={0}
-                            className="text-foreground/70 underline decoration-dotted"
-                          >
-                            0
-                          </span>
-                        </TooltipTrigger>
-                        <TooltipContent>
-                          no profile includes this module, so nothing it declares reaches an agent
-                        </TooltipContent>
-                      </Tooltip>
+                      <HintTooltip
+                        hint="no profile includes this module, so nothing it declares reaches an agent"
+                        className="text-foreground/70"
+                      >
+                        0
+                      </HintTooltip>
                     ) : (
                       used
                     )}

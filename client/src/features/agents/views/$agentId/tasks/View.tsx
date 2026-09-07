@@ -1,25 +1,20 @@
 import { useMemo, useState, type MouseEvent } from 'react'
 import { AlertTriangle, EyeOff, ListChecks } from 'lucide-react'
-import { CartesianGrid, Line, LineChart, XAxis, YAxis } from 'recharts'
 import { cn, relativeTime } from '@/lib/utils'
 import { isNoopTask, parseConvergeSummary, taskOutcome } from '@/features/agents/converge'
-import {
-  ChartContainer,
-  ChartLegend,
-  ChartLegendContent,
-  ChartTooltip,
-  ChartTooltipContent,
-  type ChartConfig,
-} from '@/components/ui/chart'
+import { ConvergeTimeline, type ConvergeMark } from '@/components/ConvergeTimeline'
 import type { Task } from '@/lib/api/types'
 import { DateTooltip } from '@/components/DateTooltip'
+import { HintTooltip } from '@/components/HintTooltip'
+import { ListCard, ListEmpty, ListLoading } from '@/components/List'
 import { Pagination } from '@/components/Pagination'
 import { PayloadView } from '@/components/PayloadView'
 import { StatusBadge } from '@/components/StatusBadge'
 import { StateReport } from '@/features/agents/components/StateReport'
 import { Button } from '@/components/ui/button'
-import { Skeleton } from '@/components/ui/skeleton'
+import { Card } from '@/components/ui/card'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { labelClass } from '@/components/typography'
 import {
   Dialog,
   DialogContent,
@@ -60,21 +55,24 @@ function Outcome({ task }: { task: Task }) {
   const lines = body.split('\n').filter((l) => l.trim() !== '')
   const preview = lines.slice(0, 10)
   const more = lines.length - preview.length
+  // HintTooltip rather than a `tabIndex={0}` span: a focusable span has no role,
+  // so a screen reader announced the truncated line and nothing about it, and it
+  // added a tab stop per row inside a row that is itself clickable. Its button
+  // is also what List.tsx's row-click guard already skips, so opening the report
+  // stays the job of the type cell's own control.
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span
-          tabIndex={0}
-          className={cn('block max-w-md truncate', task.error && 'text-destructive')}
-        >
-          {display}
+    <HintTooltip
+      underline={false}
+      className={cn('block max-w-md truncate', task.error && 'text-destructive')}
+      hint={
+        <span className="block max-w-sm whitespace-pre-wrap break-words">
+          {preview.join('\n')}
+          {more > 0 && `\n… +${more} more; open the task for the full report`}
         </span>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-sm whitespace-pre-wrap break-words">
-        {preview.join('\n')}
-        {more > 0 && `\n… +${more} more; open the task for the full report`}
-      </TooltipContent>
-    </Tooltip>
+      }
+    >
+      {display}
+    </HintTooltip>
   )
 }
 
@@ -83,9 +81,7 @@ function Outcome({ task }: { task: Task }) {
 function Block({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="space-y-2.5">
-      <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-        {label}
-      </h3>
+      <h3 className={labelClass}>{label}</h3>
       {children}
     </div>
   )
@@ -107,7 +103,7 @@ function TaskDetail({ task }: { task: Task }) {
           <StatusBadge status={task.status} />
         </DialogTitle>
         <DialogDescription>
-          <code className="text-xs">{task.id}</code> &middot; created{' '}
+          <code className="text-ui">{task.id}</code> &middot; created{' '}
           <DateTooltip date={task.created_at} />
         </DialogDescription>
       </DialogHeader>
@@ -127,7 +123,7 @@ function TaskDetail({ task }: { task: Task }) {
           ) : (
             <pre
               className={cn(
-                'max-h-[28rem] overflow-auto rounded-lg border p-4 font-mono text-xs leading-relaxed',
+                'max-h-[28rem] overflow-auto rounded-lg border p-4 font-mono text-ui leading-relaxed',
                 failed
                   ? 'border-destructive/30 bg-destructive/10 text-destructive'
                   : 'border-border bg-muted/40',
@@ -154,87 +150,45 @@ function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void 
   )
 }
 
-type ConvergePoint = { time: string; unchanged: number; changed: number; failed: number }
-
 // Per-converge resource counts pulled from each state task's report summary line
 // ("summary: N changed, M failed, K unchanged", emitted by cmd/agent/state.go).
-// Oldest-first and capped so the chart stays legible; command tasks carry no
+// Oldest-first and capped so the timeline stays legible; command tasks carry no
 // summary and are skipped.
 //
 // A skipped resource is a consequence of a failure, and the failure is already
-// a line on this chart, so the three outcomes stay three lines.
-function buildConverges(tasks: Task[]): ConvergePoint[] {
-  const points: ConvergePoint[] = []
+// the mark's outcome, so skipped rides along in the read-out rather than
+// becoming a fourth kind of mark.
+function buildConverges(tasks: Task[], agent: string): ConvergeMark[] {
+  const marks: ConvergeMark[] = []
   for (const t of tasks) {
     if (t.task_type !== 'state') continue
     const summary = parseConvergeSummary(t.result || t.error || '')
     if (!summary) continue
-    points.push({
+    marks.push({
+      id: t.id,
+      agent,
       time: t.created_at,
       unchanged: summary.unchanged,
       changed: summary.changed,
       failed: summary.failed,
+      skipped: summary.skipped,
     })
-    if (points.length >= 30) break
+    if (marks.length >= 30) break
   }
-  return points.reverse()
+  return marks.reverse()
 }
 
-const convergeConfig = {
-  unchanged: { label: 'unchanged', theme: { light: '#16a34a', dark: '#22c55e' } },
-  changed: { label: 'changed', theme: { light: '#2563eb', dark: '#3b82f6' } },
-  failed: { label: 'failed', color: 'var(--destructive)' },
-} satisfies ChartConfig
-
-// A step line per outcome across an agent's recent converges: unchanged (green),
-// changed (blue), and failed (red) resource counts over time, on a shared count
-// y-axis so the totals read at a glance.
-function ConvergeChart({ points }: { points: ConvergePoint[] }) {
+// One agent's converges on a real time axis. The single lane is the same
+// component the dashboard lays the whole fleet out in, so the two read as one
+// view of the same thing at two zoom levels - and the gaps between marks say
+// how regularly this host is actually reporting, which the count-per-converge
+// line chart this replaces could not show at all.
+function ConvergeChart({ marks }: { marks: ConvergeMark[] }) {
   return (
-    <div className="mb-6 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
-      <h2 className="mb-3 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-        converge history
-      </h2>
-      <ChartContainer config={convergeConfig} className="h-40 w-full">
-        <LineChart data={points} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
-          <CartesianGrid vertical={false} />
-          <XAxis dataKey="time" hide />
-          <YAxis width={28} tickLine={false} axisLine={false} allowDecimals={false} />
-          <ChartTooltip
-            content={
-              <ChartTooltipContent
-                labelFormatter={(_, payload) => {
-                  const t = payload?.[0]?.payload?.time as string | undefined
-                  return t ? relativeTime(t) : ''
-                }}
-              />
-            }
-          />
-          <Line
-            type="step"
-            dataKey="unchanged"
-            stroke="var(--color-unchanged)"
-            strokeWidth={2}
-            dot={false}
-          />
-          <Line
-            type="step"
-            dataKey="changed"
-            stroke="var(--color-changed)"
-            strokeWidth={2}
-            dot={false}
-          />
-          <Line
-            type="step"
-            dataKey="failed"
-            stroke="var(--color-failed)"
-            strokeWidth={2}
-            dot={false}
-          />
-          <ChartLegend content={<ChartLegendContent />} />
-        </LineChart>
-      </ChartContainer>
-    </div>
+    <Card className="mb-6 p-4">
+      <h2 className={cn(labelClass, 'mb-3')}>converge activity</h2>
+      <ConvergeTimeline marks={marks} showLaneLabels={false} />
+    </Card>
   )
 }
 
@@ -254,9 +208,10 @@ const PAGE_SIZE = 15
 // ?? []` would hand them a fresh array on every render while the query is
 // pending. The endpoint serves the newest page of an append-only history, and a
 // host converging for a month has far more behind it, so a view showing 500 rows
-// as though they were all of them would be lying by omission. The chart
-// deliberately stays over every task, because the unchanged line is the healthy
-// baseline and dropping it would make a quiet fleet look idle. The poll keeps
+// as though they were all of them would be lying by omission. The timeline
+// deliberately stays over every task rather than the filtered rows, because an
+// unchanged converge is the healthy baseline and dropping those marks would make
+// a quiet fleet look idle - and would hide the reporting gaps. The poll keeps
 // the last good history on screen through a blip, so only a failure with nothing
 // cached is reported as one: otherwise a stale-but-real history would be
 // replaced by an error the operator can do nothing with.
@@ -268,7 +223,7 @@ export function View() {
 
   const history = useMemo(() => tasks?.items ?? [], [tasks])
   const truncated = (tasks?.total ?? 0) > history.length
-  const converges = useMemo(() => buildConverges(history), [history])
+  const converges = useMemo(() => buildConverges(history, 'this agent'), [history])
 
   const unchangedCount = useMemo(() => history.filter(isNoopTask).length, [history])
   const all = useMemo(
@@ -295,9 +250,9 @@ export function View() {
 
   return (
     <>
-      {converges.length >= 2 && <ConvergeChart points={converges} />}
+      {converges.length > 0 && <ConvergeChart marks={converges} />}
       <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 className="flex items-center gap-2 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+        <h2 className={cn(labelClass, 'flex items-center gap-2')}>
           task history
           {all.length > 0 && (
             <span className="tabular-nums text-muted-foreground/60">{all.length}</span>
@@ -305,28 +260,40 @@ export function View() {
         </h2>
         {/* Only offered once there is something to hide. */}
         {unchangedCount > 0 && (
-          <Button
-            variant={hideUnchanged ? 'secondary' : 'ghost'}
-            size="sm"
-            className="h-7 gap-1.5 px-2.5 text-xs"
-            aria-pressed={hideUnchanged}
-            onClick={() => {
-              setHideUnchanged((on) => !on)
-              setPage(0)
-            }}
-            title={
-              hideUnchanged
+          // The explanation goes through the console's own Tooltip rather than a
+          // native `title`, which is mouse-only, cannot be styled, and is the
+          // one hint on the page that ignores the disable-tooltips preference.
+          // The size overrides are gone with it: `sm` already is h-7/px-2.5, so
+          // re-specifying every dimension the variant owns meant a change to the
+          // scale would stop here.
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant={hideUnchanged ? 'secondary' : 'ghost'}
+                size="sm"
+                aria-pressed={hideUnchanged}
+                onClick={() => {
+                  setHideUnchanged((on) => !on)
+                  setPage(0)
+                }}
+              >
+                <EyeOff aria-hidden />
+                hide unchanged
+                <span className="tabular-nums text-muted-foreground">{unchangedCount}</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {hideUnchanged
                 ? 'show the converges that changed nothing'
-                : 'hide the converges that changed nothing and failed nothing'
-            }
-          >
-            <EyeOff aria-hidden className="size-3.5" />
-            hide unchanged
-            <span className="tabular-nums text-muted-foreground">{unchangedCount}</span>
-          </Button>
+                : 'hide the converges that changed nothing and failed nothing'}
+            </TooltipContent>
+          </Tooltip>
         )}
       </div>
-      <div className="overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
+      {/* ListCard, not a hand-written `rounded-xl bg-card ring-1
+          ring-foreground/10`: that is the same surface spelled out again, and
+          spelling it out is how a table stops matching the cards beside it. */}
+      <ListCard className="overflow-hidden">
         <Table>
           <TableHeader>
             <TableRow className="border-b border-border hover:bg-transparent">
@@ -337,58 +304,35 @@ export function View() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading &&
-              Array.from({ length: 3 }).map((_, i) => (
-                <TableRow key={i} className="hover:bg-transparent">
-                  <TableCell colSpan={4}>
-                    <Skeleton className="h-5 w-full" />
-                  </TableCell>
-                </TableRow>
-              ))}
+            {/* The shared list states. All three were hand-rolled copies of
+                these blocks; the two richer messages this tab does need - a
+                filter that hid everything, and a history that is genuinely
+                empty - are ListEmpty's own props, and the failed fetch is the
+                same block with `tone="error"` so it cannot be mistaken for the
+                empty history it is the opposite of. */}
+            {isLoading && <ListLoading colSpan={4} />}
 
             {!isLoading && loadFailed && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={4} className="whitespace-normal py-12">
-                  <div className="mx-auto flex max-w-md flex-col items-center gap-3 text-center">
-                    <div className="flex size-10 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-                      <AlertTriangle aria-hidden className="size-5" />
-                    </div>
-                    <div className="space-y-1">
-                      <p className="font-medium">could not load task history</p>
-                      <p className="text-sm text-muted-foreground">
-                        the request for this agent's tasks failed. it keeps retrying every few
-                        seconds, so the history appears as soon as the control plane answers.
-                      </p>
-                    </div>
-                  </div>
-                </TableCell>
-              </TableRow>
+              <ListEmpty
+                colSpan={4}
+                tone="error"
+                icon={AlertTriangle}
+                title="could not load task history"
+                hint="the request for this agent's tasks failed. it keeps retrying every few seconds, so the history appears as soon as the control plane answers."
+              />
             )}
 
             {!isLoading && !loadFailed && all.length === 0 && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={4} className="whitespace-normal py-12">
-                  <div className="mx-auto flex max-w-md flex-col items-center gap-3 text-center">
-                    <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                      {allHidden ? (
-                        <EyeOff aria-hidden className="size-5" />
-                      ) : (
-                        <ListChecks aria-hidden className="size-5" />
-                      )}
-                    </div>
-                    <div className="space-y-1">
-                      <p className="font-medium">
-                        {allHidden ? 'every run here was unchanged' : 'no tasks yet'}
-                      </p>
-                      <p className="text-sm text-muted-foreground">
-                        {allHidden
-                          ? `all ${history.length} tasks in this agent's history converged with nothing to change. turn off "hide unchanged" to see them.`
-                          : 'tasks appear here when this agent converges or runs a command.'}
-                      </p>
-                    </div>
-                  </div>
-                </TableCell>
-              </TableRow>
+              <ListEmpty
+                colSpan={4}
+                icon={allHidden ? EyeOff : ListChecks}
+                title={allHidden ? 'every run here was unchanged' : 'no tasks yet'}
+                hint={
+                  allHidden
+                    ? `all ${history.length} tasks in this agent's history converged with nothing to change. turn off "hide unchanged" to see them.`
+                    : 'tasks appear here when this agent converges or runs a command.'
+                }
+              />
             )}
 
             {pageTasks.map((t) => (
@@ -405,9 +349,9 @@ export function View() {
                     type="button"
                     onClick={() => setSelected(t)}
                     aria-label={`open ${t.task_type} task from ${relativeTime(t.created_at)}`}
-                    className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                    className="focus-ring rounded-sm underline-offset-4 hover:underline"
                   >
-                    <code className="text-xs">{t.task_type}</code>
+                    <code className="text-ui">{t.task_type}</code>
                   </button>
                 </TableCell>
                 <TableCell className="py-2.5">
@@ -420,7 +364,7 @@ export function View() {
             ))}
           </TableBody>
         </Table>
-      </div>
+      </ListCard>
 
       {/* The shared pager, so this history reads and behaves like every other
           paged list and its prev/next carry accessible names. */}
@@ -430,7 +374,7 @@ export function View() {
           reads as the beginning of the host's history rather than as the edge of
           one page of it. */}
       {truncated && (
-        <p className="mt-2 text-xs text-muted-foreground">
+        <p className="mt-2 text-ui text-muted-foreground">
           showing the newest {history.length} of {tasks?.total} tasks recorded for this agent
         </p>
       )}

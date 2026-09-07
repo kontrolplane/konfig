@@ -8,14 +8,42 @@
 
 @layer base {
   body {
-    text-transform: lowercase;
     @apply bg-background text-foreground;
+  }
+  /* Lowercase is a brand-voice decision, so it applies to the console's own
+     chrome - headings, labels, nav, table headers, the words we wrote.
+     Deliberately not `body`: everything else on these pages is data somebody
+     else owns. A person's name off the JWT, an error string from the api, a
+     file size unit, a hostname - lowercasing those does not restyle the
+     console, it misreports what the console was told ("Levi van Noort" became
+     "levi van noort", "1.5 KB" became "1.5 kb"). Rendering data faithfully
+     outranks the voice. `data-verbatim` is the escape hatch for a value that
+     lands inside chrome and must keep its own casing. */
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6,
+  nav,
+  button,
+  [data-slot='label'],
+  [data-slot='badge'],
+  [data-slot='sidebar-group-label'],
+  [data-slot='select-label'],
+  [data-slot='table-head'],
+  [data-slot='card-title'],
+  [data-slot='dialog-title'],
+  [data-slot='tooltip-content'] {
+    text-transform: lowercase;
   }
   code,
   pre,
   input,
   textarea,
-  select {
+  select,
+  [data-verbatim],
+  [data-verbatim] * {
     text-transform: none;
   }
   h1,
@@ -35,19 +63,38 @@
   samp {
     font-family: var(--font-mono);
   }
+  /* Semantic, so selection inverts with the theme. The raw neutral-200/900 it
+     used to carry are static palette values and stayed light-on-light when the
+     console was dark. */
   ::selection {
-    background-color: var(--color-neutral-200);
-    color: var(--color-neutral-900);
+    background-color: var(--accent);
+    color: var(--accent-foreground);
   }
   * {
     @apply border-border outline-ring/50;
   }
   html {
     @apply font-sans;
+    /* The interface was designed while being read at 90% browser zoom, and it
+       reads better there: the type scale, the 4px spacing step and the card
+       padding all sit a touch large at a 16px root. Every one of those is
+       expressed in rem - Tailwind's --spacing is 0.25rem and the named --text-*
+       steps are rem - so moving the root reproduces that density exactly,
+       without retuning a single component or reopening the typography pass.
+       Deliberately not `zoom: 0.9`: hairlines, rings and the 1px table borders
+       are px and should stay crisp at 1px rather than resolving to 0.9. The one
+       behavioural difference from real browser zoom is that breakpoints don't
+       shift - rem in a media query always resolves against the initial 16px -
+       which is the more predictable of the two behaviours. */
+    font-size: 90%;
   }
 }
 
 :root {
+  /* Tells the browser which way to paint the UI it owns and we cannot style:
+     scrollbars, the autofill background on the login form, the caret, native
+     select popups. Without it those stayed light over the dark surface. */
+  color-scheme: light;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
@@ -68,10 +115,22 @@
      for a raw green-600 or amber-500 and hand-writing its own dark variant. A
      fleet tool's whole job is reporting outcomes, so those three deserve tokens:
      healthy, needs-attention, and in-flight. Chroma is kept near --destructive's
-     so a row of badges reads as one family rather than a traffic light. */
-  --success: oklch(0.596 0.145 163.225);
-  --warning: oklch(0.681 0.162 75.834);
-  --info: oklch(0.588 0.166 254.624);
+     so a row of badges reads as one family rather than a traffic light.
+
+     Lightness is set by contrast, not by eye. These are used as *foreground* -
+     `text-warning` on a `bg-warning/10` tint, per the badge variants - so each
+     has to clear 4.5:1 against --background. The values they replace were
+     picked to look right and measured 2.93:1 (warning), 3.67:1 (success) and
+     4.18:1 (info): the pills reporting whether the fleet was healthy were the
+     least readable text on the page, and warning sat below even the 3:1 floor
+     for non-text. The dark set below was already fine at 8.7-10.2:1.
+
+     Landed at ~5.2:1 each rather than scraping 4.5: the three stay level with
+     one another, so the family still reads as one set rather than a traffic
+     light, and there is headroom for the /10 tint they sit on. */
+  --success: oklch(0.51 0.14 163.225);
+  --warning: oklch(0.54 0.14 75.834);
+  --info: oklch(0.52 0.17 254.624);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
@@ -92,6 +151,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
@@ -169,16 +229,33 @@
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
+  /* Registered so the editor-pane surface is `bg-code` / `border-code-border`
+     like every other surface, instead of every call site reaching for
+     bg-[var(--code)] arbitrary-value syntax. */
+  --color-code: var(--code);
+  --color-code-border: var(--code-border);
   /* Two steps the interface leans on that the default scale does not carry: an
      11px label and the 13px used for dense ui text. Written as text-[11px] and
      text-[13px] they set a font-size and no line-height, so 45 of the 65 places
      that reached for them inherited whatever leading the parent happened to
      have, and the rest hand-patched it with a leading-* class. Named here, they
      bring their own. */
-  --text-2xs: 0.6875rem;
-  --text-2xs--line-height: calc(1 / 0.6875);
-  --text-ui: 0.8125rem;
-  --text-ui--line-height: calc(1.125 / 0.8125);
+  /* The floor is set against the *rendered* size, not the nominal one. html is
+     at 90% (see the note above), so a rem here resolves against 14.4px, and the
+     steps as originally written landed at 9.9px (2xs) and 10.8px (xs) - below
+     any practical legibility floor, and almost always spent on uppercase,
+     letter-spaced, muted label text, which is the least legible combination
+     available. 45 places use 2xs.
+     Retuned so the small end of the ladder stays monotonic and nothing renders
+     under ~11.4px: 2xs 11.4 / xs 11.7 / ui 12.3 / sm 12.6. Keeping the 90% root
+     rather than unwinding it means the density of every other component - the
+     4px spacing step, card padding, the rest of the scale - is untouched. */
+  --text-2xs: 0.79rem;
+  --text-2xs--line-height: calc(1.1 / 0.79);
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: calc(1.125 / 0.8125);
+  --text-ui: 0.855rem;
+  --text-ui--line-height: calc(1.175 / 0.855);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -270,6 +347,38 @@ code[class*='language-'] {
   --code-border: oklch(1 0 0 / 8%);
 }
 
+/* An inline link inside running prose - the flow diagrams' captions, a detail
+   card's value. It was typed out 14 times across ConfigFlow, FleetFlow and
+   Flow, with Detail and the login form each carrying a slightly different
+   variant of the same idea, so "a link in a sentence" had three appearances
+   depending on where the sentence was. */
+@utility prose-link {
+  @apply underline underline-offset-4 hover:text-foreground;
+}
+
+/* One focus ring for the whole console. The ui/ primitives carried
+   `focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50`
+   while every hand-built interactive element - a list row link, a payload
+   toggle, a flow node - carried `focus-visible:ring-2 focus-visible:ring-ring`,
+   so tabbing down a list page visibly changed ring weight and opacity between
+   the search input and the row beneath it. Named here so both sides can say
+   `focus-ring` and neither has to re-type the triple. */
+@utility focus-ring {
+  outline: none;
+  &:focus-visible {
+    @apply border-ring ring-3 ring-ring/50;
+  }
+}
+
+/* The inset variant, for something that fills its container edge to edge (an
+   inventory row, a table row link) where an outset ring would be clipped. */
+@utility focus-ring-inset {
+  outline: none;
+  &:focus-visible {
+    @apply ring-3 ring-inset ring-ring/50;
+  }
+}
+
 @layer base {
   html {
     scroll-behavior: smooth;
@@ -277,6 +386,16 @@ code[class*='language-'] {
   @media (prefers-reduced-motion: reduce) {
     html {
       scroll-behavior: auto;
+    }
+    /* Slowed rather than stopped. A spinner is feedback, not decoration - it is
+       often the only sign that a converge or a git sync is still running - so
+       removing it outright would take information away. Dropping it to a
+       four-second turn keeps the affordance without the fast rotation that the
+       preference is actually asking us to stop. Applied here rather than as
+       motion-reduce:* at each call site, because it should hold for every
+       spinner the console ever grows. */
+    .animate-spin {
+      animation-duration: 4s;
     }
   }
   pre {

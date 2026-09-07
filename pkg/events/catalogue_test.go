@@ -190,3 +190,137 @@ func TestConsoleCatalogueMatches(t *testing.T) {
 		t.Errorf("%s is out of date with events.Functions: %s", path, regenerate)
 	}
 }
+
+// An event name that lives in more than one category has to name all of them.
+// `fired` is both a schedule firing and a reactor firing, and the error message
+// that suggests where the reader meant to look is only useful if it does not
+// stop at the first hit - "did you mean schedule.fired" on somebody who wrote
+// `reactor.fierd` sends them to the wrong document.
+//
+// The order is not asserted: CategoriesOf walks a map, so it is whatever Go's
+// iteration gives that run. That is fine for an error message and would not be
+// for anything else, which is why this checks membership rather than a slice.
+func TestCategoriesOfAnEventInSeveralCategories(t *testing.T) {
+
+	shared := map[string]map[string]bool{}
+	for category, events := range Categories {
+		for _, event := range events {
+			if shared[event] == nil {
+				shared[event] = map[string]bool{}
+			}
+			shared[event][category] = true
+		}
+	}
+
+	for event, categories := range shared {
+		if len(categories) < 2 {
+			continue
+		}
+
+		t.Run(event, func(t *testing.T) {
+			found := map[string]bool{}
+			for _, category := range CategoriesOf(event) {
+				found[category] = true
+			}
+			for category := range categories {
+				if !found[category] {
+					t.Errorf("%q is carried by %q and CategoriesOf did not name it: an operator "+
+						"who misspelt the event is pointed at the wrong category", event, category)
+				}
+			}
+			if len(found) != len(categories) {
+				t.Errorf("CategoriesOf(%q) = %v, want exactly %v", event, found, categories)
+			}
+		})
+	}
+}
+
+// The catalogue is a closed set, so the lookups have to agree with each other
+// for every entry in it rather than for the handful a hand-written case names.
+// A category listed with no events, or an event that KnownEvent refuses in its
+// own category, would each make `konfig validate` reject a pattern the bus
+// really does publish - which is the failure that is hardest to argue with,
+// because the operator is right and the tool is wrong.
+func TestTheCatalogueAgreesWithItself(t *testing.T) {
+
+	for category, events := range Categories {
+		t.Run(category, func(t *testing.T) {
+
+			if !KnownCategory(category) {
+				t.Fatalf("%q is in Categories and KnownCategory refuses it", category)
+			}
+			if len(events) == 0 {
+				t.Error("carries no events, so a reactor on the bare category matches nothing " +
+					"and one on any event in it is refused")
+			}
+			if !reflect.DeepEqual(EventsIn(category), events) {
+				t.Errorf("EventsIn = %v, want %v", EventsIn(category), events)
+			}
+
+			// the bare category is a wildcard over its own events.
+			if !KnownEvent(category, "") {
+				t.Error("a reactor on the bare category is refused")
+			}
+
+			seen := map[string]bool{}
+			for _, event := range events {
+				if seen[event] {
+					t.Errorf("%q is listed twice", event)
+				}
+				seen[event] = true
+
+				if !KnownEvent(category, event) {
+					t.Errorf("%q is listed in this category and KnownEvent refuses the pair", event)
+				}
+				// and with no category, since an operator may write the event alone.
+				if !KnownEvent("", event) {
+					t.Errorf("%q is in the catalogue and KnownEvent refuses it without a category", event)
+				}
+			}
+		})
+	}
+
+	// an unknown category is refused whether or not it is paired with an event
+	// that exists elsewhere: `typo.registered` must not be accepted because
+	// `agent.registered` is real.
+	if KnownCategory("typo") || KnownEvent("typo", "") || KnownEvent("typo", "registered") {
+		t.Error("an unknown category was accepted")
+	}
+
+	// and an unknown event inside a real category, which is the disk_low case.
+	if KnownEvent("beacon", "disk_low") {
+		t.Error("an event the beacon does not emit was accepted in its category")
+	}
+}
+
+// A function name is what a reactor's `run` action and an orchestration step
+// both dispatch on, so the list is a closed set the same way the events are. The
+// read-only one is called out in the package comment as the thing that makes
+// `query` different from the rest, and losing it from the list would silently
+// make a read-only step undispatchable.
+func TestFunctionsAndBeaconTypesAreDistinct(t *testing.T) {
+
+	for name, values := range map[string][]string{"Functions": Functions, "BeaconTypes": BeaconTypes} {
+		seen := map[string]bool{}
+		for _, value := range values {
+			if value == "" {
+				t.Errorf("%s carries an empty name", name)
+			}
+			if seen[value] {
+				t.Errorf("%s lists %q twice", name, value)
+			}
+			seen[value] = true
+		}
+	}
+
+	if !contains(Functions, "query") {
+		t.Error("the read-only `query` function is not in the list, so a step or a reactor " +
+			"naming it cannot be dispatched")
+	}
+	for _, beacon := range BeaconTypes {
+		if !contains([]string{"file", "service", "disk"}, beacon) {
+			t.Errorf("beacon type %q has no events in the beacon category; a `beacon` resource "+
+				"of this type watches something nothing can react to", beacon)
+		}
+	}
+}

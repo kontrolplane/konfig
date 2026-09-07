@@ -11,9 +11,11 @@ import {
   unknownFunction,
 } from '@/features/reactors/reactor'
 import { DateTooltip } from '@/components/DateTooltip'
+import { HintTooltip } from '@/components/HintTooltip'
 import {
   ListCard,
   ListEmpty,
+  ListError,
   ListLoading,
   ListNoMatches,
   ListSearch,
@@ -47,17 +49,25 @@ function DeadMark({ reactor }: { reactor: Reactor }) {
   const reason = deadPatternReason(reactor) ?? unknownFunction(reactor)
   if (!reason) return null
 
+  // The hint goes through HintTooltip rather than a native `title`: this is the
+  // most important mark in the table, and `title` arrives after a browser-owned
+  // delay, cannot be styled, is unreachable by keyboard, and ignores the console's
+  // disable-tooltips preference. The sr-only sentence stays, so the warning is
+  // never colour alone.
   return (
-    <span title={reason} className="inline-flex shrink-0 items-center text-destructive">
+    <HintTooltip
+      hint={`never fires: ${reason}`}
+      underline={false}
+      className="inline-flex shrink-0 items-center text-destructive"
+    >
       <AlertTriangle aria-hidden className="size-3.5" />
-      <span className="sr-only">never fires: {reason}</span>
-    </span>
+    </HintTooltip>
   )
 }
 
 function Pattern({ reactor }: { reactor: Reactor }) {
   return (
-    <code className="text-xs">
+    <code className="text-ui">
       {reactor.category || <span className="text-muted-foreground">any</span>}
       <span className="text-muted-foreground/50">.</span>
       {reactor.event || <span className="text-muted-foreground">any</span>}
@@ -77,13 +87,13 @@ function Effect({ reactor }: { reactor: Reactor }) {
         {reactor.action}
       </Badge>
       {target ? (
-        <code className="min-w-0 truncate text-xs text-muted-foreground" title={target}>
+        <code className="min-w-0 truncate text-ui text-muted-foreground" title={target}>
           {target}
         </code>
       ) : (
         // A converge names no target of its own: it re-applies the desired state
         // of whichever agent the matched event came from.
-        <span className="min-w-0 truncate text-xs text-muted-foreground">
+        <span className="min-w-0 truncate text-ui text-muted-foreground">
           {actsOnNoAgent(reactor) ? 'no agent to act on' : "the event's agent"}
         </span>
       )}
@@ -133,16 +143,7 @@ export function View() {
             {/* A failed fetch is not an empty rule set: "no reactors yet" would
                 send an operator to their konfig.hcl instead of to the
                 controlplane they cannot reach. */}
-            {!isLoading && isError && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell
-                  colSpan={COLUMNS}
-                  className="whitespace-normal py-10 text-center text-sm text-muted-foreground"
-                >
-                  reactors could not be loaded; the request to the controlplane failed.
-                </TableCell>
-              </TableRow>
-            )}
+            {!isLoading && isError && <ListError colSpan={COLUMNS} subject="reactors" />}
 
             {!isLoading && !isError && all.length === 0 && (
               <ListEmpty

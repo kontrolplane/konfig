@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, Braces } from 'lucide-react'
+import { Braces } from 'lucide-react'
 import { valuesQuery } from '@/features/values/queries'
 import { agentsQuery } from '@/features/agents/queries'
 import { selectorSummary } from '@/lib/selector'
@@ -11,6 +11,7 @@ import { DateTooltip } from '@/components/DateTooltip'
 import {
   ListCard,
   ListEmpty,
+  ListError,
   ListLoading,
   ListNoMatches,
   ListSearch,
@@ -19,7 +20,7 @@ import {
   RowLink,
   RowName,
 } from '@/components/List'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { HintTooltip } from '@/components/HintTooltip'
 import {
   Table,
   TableBody,
@@ -95,15 +96,12 @@ export function View() {
 
             {/* A failed fetch is not an empty fleet: saying "no values yet" here
                 would read as "your config declares none", sending the operator to
-                the git repo instead of to the controlplane. */}
-            {isError && (
-              <ListEmpty
-                colSpan={COLUMNS}
-                icon={AlertTriangle}
-                title="could not load values"
-                hint="the request to the controlplane failed; reload to try again."
-              />
-            )}
+                the git repo instead of to the controlplane.
+                ListError rather than ListEmpty with the icon swapped: the icon
+                circle, the centred measure and the deep padding are the shape the
+                rest of the console uses for "nothing here yet", so an outage was
+                dressed as a first run. */}
+            {isError && <ListError colSpan={COLUMNS} subject="values" />}
 
             {!isLoading && !isError && all.length === 0 && (
               <ListEmpty
@@ -135,32 +133,31 @@ export function View() {
                       <span className="text-muted-foreground/40">—</span>
                     ) : (
                       <span className="flex items-baseline gap-1.5">
-                        <code className="text-xs text-muted-foreground">
+                        <code className="text-ui text-muted-foreground">
                           {keys.slice(0, KEY_PREVIEW).join(', ')}
                         </code>
+                        {/* A real button, not a focusable span: inside a RowLink
+                            the row's click guard skips a,button,input, so the old
+                            span made "+2" navigate to the value instead of just
+                            showing the rest of the keys. */}
                         {keys.length > KEY_PREVIEW && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span
-                                tabIndex={0}
-                                className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground/60 underline decoration-dotted"
-                              >
-                                +{keys.length - KEY_PREVIEW}
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent className="break-words">
-                              <span className="font-mono text-xs">
+                          <HintTooltip
+                            hint={
+                              <span className="break-words font-mono text-ui">
                                 {keys.slice(KEY_PREVIEW).join(', ')}
                               </span>
-                            </TooltipContent>
-                          </Tooltip>
+                            }
+                            className="shrink-0 whitespace-nowrap text-ui tabular-nums text-muted-foreground/60"
+                          >
+                            +{keys.length - KEY_PREVIEW}
+                          </HintTooltip>
                         )}
                       </span>
                     )}
                   </TableCell>
                   <RowFill>
                     <code
-                      className="text-xs text-muted-foreground"
+                      className="text-ui text-muted-foreground"
                       title={selectorSummary(v.selector)}
                     >
                       {selectorSummary(v.selector)}
@@ -172,19 +169,12 @@ export function View() {
                     {!fleetKnown ? (
                       <span className="text-muted-foreground/40">—</span>
                     ) : matched.length === 0 ? (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span
-                            tabIndex={0}
-                            className="text-foreground/70 underline decoration-dotted"
-                          >
-                            0
-                          </span>
-                        </TooltipTrigger>
-                        <TooltipContent>
-                          no agent matches this selector, so these keys reach no machine
-                        </TooltipContent>
-                      </Tooltip>
+                      <HintTooltip
+                        hint="no agent matches this selector, so these keys reach no machine"
+                        className="text-foreground/70"
+                      >
+                        0
+                      </HintTooltip>
                     ) : (
                       matched.length
                     )}
@@ -198,18 +188,17 @@ export function View() {
                     {overridden.length === 0 ? (
                       <span className="text-muted-foreground/40">—</span>
                     ) : (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span tabIndex={0} className="underline decoration-dotted">
-                            {overridden.length}
+                      <HintTooltip
+                        hint={
+                          <span className="break-words">
+                            <span className="font-mono text-ui">{overridden.join(', ')}</span>{' '}
+                            {overridden.length === 1 ? 'is' : 'are'} overridden on an agent this set
+                            matches
                           </span>
-                        </TooltipTrigger>
-                        <TooltipContent className="break-words">
-                          <span className="font-mono text-xs">{overridden.join(', ')}</span>{' '}
-                          {overridden.length === 1 ? 'is' : 'are'} overridden on an agent this set
-                          matches
-                        </TooltipContent>
-                      </Tooltip>
+                        }
+                      >
+                        {overridden.length}
+                      </HintTooltip>
                     )}
                   </TableCell>
                   <TableCell className="text-muted-foreground">

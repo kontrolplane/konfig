@@ -19,7 +19,7 @@ function BuildRow({ label, version, commit }: { label: string; version: string; 
       <span className="text-sm">{label}</span>
       <span className="text-right">
         <code className="text-sm">{version}</code>
-        <span className="ml-2 font-mono text-xs text-muted-foreground">{commit}</span>
+        <span className="ml-2 font-mono text-ui text-muted-foreground">{commit}</span>
       </span>
     </div>
   )
@@ -96,8 +96,8 @@ export function BuildSkewBanner() {
     <div className="mb-4 flex items-center gap-2.5 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-sm">
       <AlertTriangleIcon aria-hidden className="size-4 shrink-0 text-warning" />
       <span className="text-muted-foreground">
-        this console was built against <code className="text-xs">{verdict.console}</code> and the
-        controlplane reports <code className="text-xs">{verdict.controlplane}</code>. some fields
+        this console was built against <code className="text-ui">{verdict.console}</code> and the
+        controlplane reports <code className="text-ui">{verdict.controlplane}</code>. some fields
         may render empty until whichever is behind is redeployed.
       </span>
     </div>

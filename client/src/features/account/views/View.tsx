@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
+import { toast } from 'sonner'
 import { Check } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { User } from '@/lib/api/types'
@@ -11,17 +12,29 @@ import { useAuth } from '@/lib/auth'
 import { userQuery, userKeys } from '@/features/account/queries'
 import { fileToAvatarDataUrl, readableTextColor } from '@/lib/image'
 import { cn } from '@/lib/utils'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
+import {
+  Form,
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { RoleBadge } from '@/features/access/components/RoleBadge'
+import { PageHeader } from '@/components/PageHeader'
 import { SettingsSection } from '@/components/SettingsSection'
+import { UserAvatar } from '@/components/UserAvatar'
 
+// Bounded rather than bare `z.string()`. The schema used to constrain nothing,
+// so zod never produced a message and there was nothing for a resolver to
+// reject: the form was validated in name only. 64 is what the controlplane
+// stores; trimming keeps a name of spaces from reading as a name.
 const profileSchema = z.object({
-  first_name: z.string(),
-  last_name: z.string(),
+  first_name: z.string().trim().max(64, 'keep this to 64 characters or fewer'),
+  last_name: z.string().trim().max(64, 'keep this to 64 characters or fewer'),
 })
 type ProfileValues = z.infer<typeof profileSchema>
 
@@ -62,68 +75,86 @@ export function View() {
     queryClient.setQueryData(userKeys.current, updated)
     refresh()
   }
+  // Every save is confirmed. The only signal a write had landed used to be the
+  // name changing in the sidebar - off-screen from the form, and nothing at all
+  // for a picture or a background - so a successful update was indistinguishable
+  // from a click that did nothing. The access page already toasts on every
+  // mutation; this page now reads the same.
   const updateProfile = useMutation({
     mutationFn: (params: ProfileValues) => api.user.update(params),
-    onSuccess: onSaved,
+    onSuccess: (updated) => {
+      onSaved(updated)
+      // Reset from the saved values so the form is clean again and submit locks
+      // until something actually changes.
+      form.reset({ first_name: updated.first_name, last_name: updated.last_name })
+      toast.success('profile updated')
+    },
   })
   const updateAvatar = useMutation({
     mutationFn: (avatar: string) => api.user.update({ avatar }),
-    onSuccess: onSaved,
+    onSuccess: (updated, avatar) => {
+      onSaved(updated)
+      toast.success(avatar ? 'picture updated' : 'picture removed')
+    },
   })
   const updateColor = useMutation({
     mutationFn: (avatar_color: string) => api.user.update({ avatar_color }),
-    onSuccess: onSaved,
+    onSuccess: (updated, color) => {
+      onSaved(updated)
+      toast.success(color ? 'background updated' : 'background reset')
+    },
   })
+
+  // A file the browser cannot decode is reported, not swallowed. `accept` is a
+  // filter on the picker, not a guarantee: createImageBitmap rejects on a
+  // truncated or unsupported image, and the old empty catch turned that into an
+  // operator picking a file and watching absolutely nothing happen.
+  const [pictureReadError, setPictureReadError] = useState('')
 
   async function onPickFile(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     e.target.value = '' // allow re-picking the same file
     if (!file) return
+    setPictureReadError('')
     try {
       updateAvatar.mutate(await fileToAvatarDataUrl(file))
     } catch {
-      // unreadable image; ignore (input is already restricted to image/*)
+      setPictureReadError('that image could not be read. try a png or jpeg.')
     }
   }
 
   const fullName = [user?.first_name, user?.last_name].filter(Boolean).join(' ')
-  const initials = (
-    fullName
-      ? fullName
-          .split(/\s+/)
-          .map((p) => p[0])
-          .join('')
-      : (user?.email ?? account?.email ?? '?').slice(0, 2)
-  )
-    .slice(0, 2)
-    .toUpperCase()
   const memberSince = user ? new Date(user.created_at).toLocaleDateString() : ''
-  const pictureError = updateAvatar.error ?? updateColor.error
+  const mutationError = updateAvatar.error ?? updateColor.error
+  const pictureError =
+    pictureReadError ||
+    (mutationError
+      ? mutationError instanceof Error
+        ? mutationError.message
+        : 'could not update your picture'
+      : '')
   const role = user?.role ?? account?.role
 
   return (
     <div className="space-y-6">
-      <p className="text-ui text-muted-foreground">your profile and identity details.</p>
+      {/* /account was one of the only shell pages with no h1 at all: it rendered
+          PageHeader's description line without its heading, so the page had a
+          lead paragraph and nothing naming it. */}
+      <PageHeader title="account" description="your profile and identity details." />
 
       <SettingsSection
         title="picture"
         description="upload a square image, or pick a black or white background for your initials."
       >
         <div className="flex flex-wrap items-center gap-5">
-          <Avatar
-            className="size-20 shrink-0 rounded-lg"
-            style={color ? { backgroundColor: color } : undefined}
-          >
-            <AvatarImage src={user?.avatar || undefined} alt="" />
-            <AvatarFallback
-              className={cn('rounded-lg text-lg', color && 'border border-border')}
-              style={
-                color ? { backgroundColor: color, color: readableTextColor(color) } : undefined
-              }
-            >
-              {initials}
-            </AvatarFallback>
-          </Avatar>
+          <UserAvatar
+            name={fullName}
+            email={user?.email ?? account?.email}
+            avatar={user?.avatar}
+            color={color}
+            className="size-20"
+            fallbackClassName="text-lg"
+          />
 
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -157,7 +188,7 @@ export function View() {
             </div>
 
             <div className="space-y-2">
-              <span id="avatar-background" className="block text-xs text-muted-foreground">
+              <span id="avatar-background" className="block text-ui text-muted-foreground">
                 background
               </span>
               <div
@@ -215,46 +246,71 @@ export function View() {
             role="alert"
             className="mt-4 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
           >
-            {pictureError instanceof Error ? pictureError.message : 'could not update your picture'}
+            {pictureError}
           </p>
         )}
       </SettingsSection>
 
-      <form onSubmit={form.handleSubmit((values) => updateProfile.mutate(values))}>
-        <SettingsSection
-          title="profile"
-          description="your name as it appears across konfig."
-          footer={
-            <Button
-              type="submit"
-              size="sm"
-              className="h-9 text-ui"
-              disabled={updateProfile.isPending}
-            >
-              update
-            </Button>
-          }
-        >
-          {updateProfile.isError && (
-            <p
-              role="alert"
-              className="mb-4 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
-            >
-              {updateProfile.error instanceof Error ? updateProfile.error.message : 'update failed'}
-            </p>
-          )}
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="first_name">first name</Label>
-              <Input id="first_name" {...form.register('first_name')} />
+      <Form {...form}>
+        <form onSubmit={form.handleSubmit((values) => updateProfile.mutate(values))}>
+          <SettingsSection
+            title="profile"
+            description="your name as it appears across konfig."
+            footer={
+              // `lg` rather than `sm` overridden back up to h-9: the old pair
+              // fought the cva variant to land on a height the scale already
+              // had a name for. Submit stays locked until something changes, so
+              // the button cannot post a no-op update the page then confirms.
+              <Button
+                type="submit"
+                size="lg"
+                disabled={updateProfile.isPending || !form.formState.isDirty}
+              >
+                {updateProfile.isPending ? 'updating…' : 'update'}
+              </Button>
+            }
+          >
+            {updateProfile.isError && (
+              <p
+                role="alert"
+                className="mb-4 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
+              >
+                {updateProfile.error instanceof Error
+                  ? updateProfile.error.message
+                  : 'update failed'}
+              </p>
+            )}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField
+                control={form.control}
+                name="first_name"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>first name</FormLabel>
+                    <FormControl>
+                      <Input autoComplete="given-name" {...field} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="last_name"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>last name</FormLabel>
+                    <FormControl>
+                      <Input autoComplete="family-name" {...field} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="last_name">last name</Label>
-              <Input id="last_name" {...form.register('last_name')} />
-            </div>
-          </div>
-        </SettingsSection>
-      </form>
+          </SettingsSection>
+        </form>
+      </Form>
 
       <SettingsSection title="details" description="read-only details from your github identity.">
         {/* A failed fetch is not a blank identity: without this the rows below
@@ -272,7 +328,7 @@ export function View() {
           </div>
           <div className="flex justify-between gap-4">
             <dt className="text-muted-foreground">organisation</dt>
-            <dd className="min-w-0 truncate font-mono text-xs">{account?.organisation_id}</dd>
+            <dd className="min-w-0 truncate font-mono text-ui">{account?.organisation_id}</dd>
           </div>
           {role && (
             <div className="flex items-center justify-between gap-4">

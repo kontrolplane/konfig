@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { agentsMatching, matchesSelector, requirementSummary, selectorSummary } from './selector'
+import {
+  agentsMatching,
+  matchesSelector,
+  requirementPredicate,
+  requirementSummary,
+  selectorSummary,
+  summariseAgents,
+} from './selector'
 import type { Agent, Requirement, Selector } from './api/types'
 
 // This file is a mirror of pkg/targeting.Matches, and a mirror that drifts is
@@ -133,5 +140,66 @@ describe('summaries', () => {
         ),
       ),
     ).toBe('role equals web, env exists')
+  })
+})
+
+// The two exports the block above does not reach. Both are display-only, and
+// both are the sort of thing a view quietly depends on the exact shape of.
+describe('the remaining summaries', () => {
+  // Used by the views that already show the fact in a column of its own, so it
+  // is deliberately the predicate alone - a row reading "role | equals web"
+  // rather than "role | role equals web".
+  it('states a predicate without repeating the fact', () => {
+    expect(requirementPredicate({ fact: 'role', operator: 'equals', value: 'web' })).toBe(
+      'equals web',
+    )
+    expect(requirementPredicate({ fact: 'role', operator: 'exists' })).toBe('exists')
+    expect(requirementPredicate({ fact: 'role', operator: 'in', values: ['a', 'b'] })).toBe(
+      'in a|b',
+    )
+  })
+
+  // A requirement whose value never arrived must not render a dangling operator
+  // with a trailing space; and `in` with no values is still `in`, not a crash on
+  // an undefined array.
+  it('does not trail an operator with a missing value', () => {
+    expect(requirementPredicate({ fact: 'role', operator: 'equals' })).toBe('equals')
+    expect(requirementPredicate({ fact: 'role', operator: 'in' })).toBe('in ')
+  })
+
+  // Names while they are few enough to be worth reading, a count past that: a
+  // selector landing on forty agents should not paste forty hostnames into a
+  // sentence.
+  it('names a small match and counts a large one', () => {
+    const fleet = [agent('web-01', {}), agent('web-02', {}), agent('web-03', {})]
+
+    expect(summariseAgents([])).toBe('')
+    expect(summariseAgents(fleet.slice(0, 1))).toBe('web-01')
+    expect(summariseAgents(fleet.slice(0, 2))).toBe('web-01 and web-02')
+    expect(summariseAgents(fleet)).toBe('3 agents')
+  })
+
+  // The wire disagrees with the generated type, and this is where it bit.
+  //
+  // `Selector.requirements` is declared `Requirement[]`, but a nil slice in Go
+  // marshals to `null` - and a selector with no requirements is the "matches
+  // every agent" case, which is the most common selector there is. So the
+  // cheapest selector to write produced the payload that threw a TypeError off
+  // `.length` and `.every`. SelectorCard already carried a `?? []` guard, which
+  // is how we know the shape reaches the client; these two did not.
+  //
+  // Cast because the type says this cannot happen. That is the point: the test
+  // exists precisely because the type is not true of the wire yet.
+  it('survives a selector whose requirements arrived as null', () => {
+    const nullish = { requirements: null } as unknown as Selector
+
+    expect(() => selectorSummary(nullish)).not.toThrow()
+    expect(selectorSummary(nullish)).toBe('all agents')
+
+    // An absent requirement list asks for nothing, and a selector that asks for
+    // nothing matches everything - the same answer an empty list gives.
+    expect(matchesSelector(nullish, {})).toBe(true)
+    expect(matchesSelector(nullish, { role: 'web' })).toBe(true)
+    expect(matchesSelector({ requirements: [] }, { role: 'web' })).toBe(true)
   })
 })

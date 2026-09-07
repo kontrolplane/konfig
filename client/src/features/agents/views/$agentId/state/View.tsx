@@ -5,6 +5,7 @@ import {
   CircleMinus,
   CircleSlash,
   CircleX,
+  ChevronRight,
   FileText,
   GitCommitHorizontal,
   Layers,
@@ -14,10 +15,12 @@ import {
 } from 'lucide-react'
 import { type ComponentProps, type ReactNode, useMemo } from 'react'
 import { Badge } from '@/components/ui/badge'
-import { Card, CardContent } from '@/components/ui/card'
+import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { DateTooltip } from '@/components/DateTooltip'
+import { EmptyState } from '@/components/List'
+import { HintTooltip } from '@/components/HintTooltip'
+import { labelClass } from '@/components/typography'
 import { cn } from '@/lib/utils'
 import type {
   DesiredState,
@@ -80,18 +83,23 @@ function SourcePill({ source }: { source?: ResourceSource }) {
   if (!source) return null
 
   if (source.origin === 'module') {
+    // HintTooltip rather than a focusable Badge: a `tabIndex` span has no role,
+    // so the tab stop announced the module name and nothing about why it is a
+    // tab stop, and the hint was lost entirely with tooltips switched off.
     return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Badge variant="outline" className="font-normal" tabIndex={0}>
-            <Puzzle aria-hidden />
-            {source.module_name}
-          </Badge>
-        </TooltipTrigger>
-        <TooltipContent>
-          module, included by profile <span className="font-medium">{source.profile_name}</span>
-        </TooltipContent>
-      </Tooltip>
+      <HintTooltip
+        underline={false}
+        hint={
+          <>
+            module, included by profile <span className="font-medium">{source.profile_name}</span>
+          </>
+        }
+      >
+        <Badge variant="outline" className="font-normal">
+          <Puzzle aria-hidden />
+          {source.module_name}
+        </Badge>
+      </HintTooltip>
     )
   }
 
@@ -115,17 +123,36 @@ function SourcePill({ source }: { source?: ResourceSource }) {
 // A row's code body. Its own component so the tokeniser runs once per body
 // rather than on every render: the state query polls while the tab is open, and
 // a file resource's body is a whole rendered config file.
+// Collapsed by default, because a body is a whole rendered config file and a
+// host with a dozen managed files rendered a page metres long: the list of what
+// this agent holds - which is what the tab is for - could not be scanned without
+// scrolling through the contents of every file in it. The line count is on the
+// summary so the size of what is behind it is known before opening.
+//
+// A native `details` rather than a Collapsible: it is a real disclosure for
+// assistive tech and the keyboard without any state, and browser find-in-page
+// can still reach a closed body in the browsers that support it.
 function RowBody({ body, language }: { body: string; language?: CodeLanguage }) {
   const html = useMemo(() => (language ? highlightCode(body) : ''), [body, language])
+  const lines = useMemo(() => body.split('\n').length, [body])
 
   return (
-    <pre className="col-span-full overflow-x-auto border-t border-border bg-muted/30 px-4 py-3 font-mono text-xs">
-      {language ? (
-        <code className={`language-${language}`} dangerouslySetInnerHTML={{ __html: html }} />
-      ) : (
-        body
-      )}
-    </pre>
+    <details className="group col-span-full border-t border-border bg-muted/30">
+      <summary className="focus-ring flex cursor-pointer list-none items-center gap-1.5 px-4 py-2 text-ui text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+        <ChevronRight
+          aria-hidden
+          className="size-3.5 shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none"
+        />
+        {lines} {lines === 1 ? 'line' : 'lines'}
+      </summary>
+      <pre className="overflow-x-auto px-4 pb-3 font-mono text-ui">
+        {language ? (
+          <code className={`language-${language}`} dangerouslySetInnerHTML={{ __html: html }} />
+        ) : (
+          body
+        )}
+      </pre>
+    </details>
   )
 }
 
@@ -133,7 +160,7 @@ function RowSection({ icon: Icon, label, rows }: Section) {
   if (rows.length === 0) return null
   return (
     <section className="space-y-3">
-      <h3 className="flex items-center gap-2 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+      <h3 className={cn(labelClass, 'flex items-center gap-2')}>
         <Icon aria-hidden className="size-4" /> {label}
         <span className="tabular-nums text-muted-foreground/60">{rows.length}</span>
       </h3>
@@ -162,7 +189,7 @@ function RowSection({ icon: Icon, label, rows }: Section) {
                     </span>
                   )}
                   {row.badges.length > 0 && (
-                    <span className="break-words font-mono text-xs text-muted-foreground">
+                    <span className="break-words font-mono text-ui text-muted-foreground">
                       {row.badges.join('  ·  ')}
                     </span>
                   )}
@@ -189,26 +216,26 @@ function RowSection({ icon: Icon, label, rows }: Section) {
 
 // The whole-card message the tab shows when it has no state to lay out: none
 // applied yet, or a fetch that failed.
+//
+// The block inside was a third design for this - a p-3 circle around a size-6
+// icon, against the size-10/size-5 one every list page renders - so the same
+// state was two shapes depending on which tab an operator was standing on. It
+// is the shared EmptyState now, and `tone` is what keeps a failed fetch from
+// reading as an agent with nothing applied.
 function Notice({
-  icon: Icon,
+  icon,
   title,
+  tone,
   children,
 }: {
   icon: LucideIcon
   title: string
+  tone?: 'default' | 'error'
   children: ReactNode
 }) {
   return (
-    <Card>
-      <CardContent className="flex flex-col items-center justify-center gap-4 py-16 text-center">
-        <div className="rounded-full bg-muted p-3 text-muted-foreground">
-          <Icon aria-hidden className="size-6" />
-        </div>
-        <div className="space-y-1">
-          <p className="text-sm font-medium text-foreground">{title}</p>
-          <p className="text-sm text-muted-foreground">{children}</p>
-        </div>
-      </CardContent>
+    <Card className="py-16">
+      <EmptyState icon={icon} title={title} hint={children} tone={tone} />
     </Card>
   )
 }
@@ -236,7 +263,7 @@ function Orphans({ orphans }: { orphans: OrphanedResource[] }) {
         <Badge variant="secondary" className="tabular-nums">
           {orphans.length}
         </Badge>
-        <p className="ml-auto hidden text-xs text-muted-foreground sm:block">
+        <p className="ml-auto hidden text-ui text-muted-foreground sm:block">
           still on this host; nothing in the config repo asks for them
         </p>
       </div>
@@ -248,7 +275,7 @@ function Orphans({ orphans }: { orphans: OrphanedResource[] }) {
             </Badge>
             <code className="min-w-0 truncate text-ui">{orphan.id}</code>
             {orphan.orphaned_at && (
-              <span className="ml-auto whitespace-nowrap text-xs text-muted-foreground">
+              <span className="ml-auto whitespace-nowrap text-ui text-muted-foreground">
                 undeclared since <DateTooltip date={orphan.orphaned_at} />
               </span>
             )}
@@ -271,19 +298,23 @@ function SyncedAt({ state }: { state: DesiredState }) {
   const source = state.source_sha
 
   if (!converged) {
-    return <span className="text-xs text-muted-foreground">no commit reported</span>
+    return <span className="text-ui text-muted-foreground">no commit reported</span>
   }
 
   const behind = Boolean(source) && source !== converged
 
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+    <span className="inline-flex items-center gap-1.5 text-ui text-muted-foreground">
       <GitCommitHorizontal aria-hidden className="size-3.5 shrink-0" />
-      converged at <code className="text-xs text-foreground">{converged.slice(0, 7)}</code>
+      converged at <code className="text-ui text-foreground">{converged.slice(0, 7)}</code>
+      {/* Through the console's own tooltip, like SourcePill three components up:
+          the native `title` this replaces was mouse-only, unreachable by
+          keyboard, and the one hint on the tab that ignored the
+          disable-tooltips preference. */}
       {behind && (
-        <Badge variant="warning" title={`the source is at ${source}`}>
-          behind {source?.slice(0, 7)}
-        </Badge>
+        <HintTooltip underline={false} hint={`the source is at ${source}`}>
+          <Badge variant="warning">behind {source?.slice(0, 7)}</Badge>
+        </HintTooltip>
       )}
     </span>
   )
@@ -312,9 +343,14 @@ export function View() {
   const { data: state, isLoading, isError } = useAgentState()
 
   const header = (
+    // The house section label, which is what every other heading on this tab
+    // uses. As `text-sm font-medium` it was styled *less* prominently than the
+    // subsection headings nested under it, so the page's outline read upside
+    // down; the description was a size below the console's body text for no
+    // reason of its own.
     <div className="mb-4 space-y-1">
-      <h2 className="text-sm font-medium text-muted-foreground">desired state</h2>
-      <p className="text-xs text-muted-foreground">
+      <h2 className={labelClass}>desired state</h2>
+      <p className="text-ui text-muted-foreground">
         the merged result of every profile matching this agent plus its manual apply, rendered with
         matched values. the agent reconverges to exactly this on a schedule, so nothing changes once
         it matches.
@@ -339,7 +375,7 @@ export function View() {
     return (
       <div>
         {header}
-        <Notice icon={AlertTriangle} title="could not load the desired state">
+        <Notice tone="error" icon={AlertTriangle} title="could not load the desired state">
           the request to the control plane failed. refresh from the header to try again.
         </Notice>
       </div>
@@ -409,9 +445,7 @@ export function View() {
       <Card className="mb-6 gap-0 divide-y divide-border p-0">
         {(profileEntries.length > 0 || hasManual) && (
           <div className="space-y-2 px-4 py-3">
-            <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-              inherited from
-            </h3>
+            <h3 className={labelClass}>inherited from</h3>
             <ul className="flex flex-wrap items-center gap-2">
               {profileEntries.map(([name, modules]) => (
                 <li
@@ -422,11 +456,11 @@ export function View() {
                   <span className="break-all text-sm font-medium">{name}</span>
                   {modules.size > 0 && (
                     <>
-                      <span className="text-xs text-muted-foreground">includes</span>
+                      <span className="text-ui text-muted-foreground">includes</span>
                       {[...modules].map((module) => (
                         <span
                           key={module}
-                          className="flex min-w-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs"
+                          className="flex min-w-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-ui"
                         >
                           <Puzzle aria-hidden className="size-3 shrink-0" />
                           <span className="break-all">{module}</span>
@@ -448,11 +482,11 @@ export function View() {
 
         <div className="flex flex-wrap items-center gap-2 px-4 py-3">
           {state.converged_at ? (
-            <span className="text-xs text-muted-foreground">
+            <span className="text-ui text-muted-foreground">
               last converged <DateTooltip date={state.converged_at} className="text-foreground" />
             </span>
           ) : (
-            <span className="text-xs text-muted-foreground">not converged yet</span>
+            <span className="text-ui text-muted-foreground">not converged yet</span>
           )}
           <span className="text-muted-foreground/40">&middot;</span>
           <SyncedAt state={state} />

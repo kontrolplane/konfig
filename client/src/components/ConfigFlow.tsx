@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
-import { BookOpen, Braces, FileBracesCorner, Layers, Package, Server } from 'lucide-react'
+import { Braces, FileBracesCorner, Layers, Package, Server } from 'lucide-react'
 import { FlowPanel, type FlowStage } from '@/components/Flow'
 
 // The configuration model, drawn from whichever of its three objects you are
@@ -28,14 +28,14 @@ const chains: Record<ConfigSubject, { stages: FlowStage[]; detail: ReactNode }> 
         a profile is a config document plus a selector: every agent whose facts match gets it, and
         the matches are merged lowest priority first, so a later profile wins a resource an earlier
         one also declares. what it renders comes from three places: its own document, the{' '}
-        <Link to="/modules" className="underline underline-offset-4 hover:text-foreground">
+        <Link to="/modules" className="prose-link">
           modules
         </Link>{' '}
-        it includes (as <code className="text-xs">params.&lt;name&gt;</code>), and the{' '}
-        <Link to="/values" className="underline underline-offset-4 hover:text-foreground">
+        it includes (as <code className="text-ui">params.&lt;name&gt;</code>), and the{' '}
+        <Link to="/values" className="prose-link">
           values
         </Link>{' '}
-        that match the same agent (as <code className="text-xs">value.&lt;key&gt;</code>).
+        that match the same agent (as <code className="text-ui">value.&lt;key&gt;</code>).
       </>
     ),
   },
@@ -58,13 +58,13 @@ const chains: Record<ConfigSubject, { stages: FlowStage[]; detail: ReactNode }> 
     detail: (
       <>
         a value set is targeted exactly like a{' '}
-        <Link to="/profiles" className="underline underline-offset-4 hover:text-foreground">
+        <Link to="/profiles" className="prose-link">
           profile
         </Link>
         , but instead of resources it carries data. every set matching an agent is merged, highest
-        priority last, and what comes out is what <code className="text-xs">value.&lt;key&gt;</code>{' '}
+        priority last, and what comes out is what <code className="text-ui">value.&lt;key&gt;</code>{' '}
         resolves to in that agent&apos;s profile and{' '}
-        <Link to="/modules" className="underline underline-offset-4 hover:text-foreground">
+        <Link to="/modules" className="prose-link">
           module
         </Link>{' '}
         documents. keeping the data out of the documents is what stops the same string being
@@ -82,14 +82,14 @@ const chains: Record<ConfigSubject, { stages: FlowStage[]; detail: ReactNode }> 
     detail: (
       <>
         a module is config written once and reused: a parameterised document a{' '}
-        <Link to="/profiles" className="underline underline-offset-4 hover:text-foreground">
+        <Link to="/profiles" className="prose-link">
           profile
         </Link>{' '}
         includes with args. it renders with the agent&apos;s facts, its{' '}
-        <Link to="/values" className="underline underline-offset-4 hover:text-foreground">
+        <Link to="/values" className="prose-link">
           values
         </Link>
-        , and a <code className="text-xs">params.&lt;name&gt;</code> map of those args. an included
+        , and a <code className="text-ui">params.&lt;name&gt;</code> map of those args. an included
         module expands before the profile&apos;s own document, so the profile can override what the
         module produced. a module nothing includes reaches no agent at all.
       </>
@@ -101,18 +101,8 @@ export function ConfigFlow({ subject, className }: { subject: ConfigSubject; cla
   const chain = chains[subject]
 
   return (
-    <FlowPanel stages={chain.stages} className={className}>
-      <p>
-        {chain.detail}{' '}
-        <Link
-          to="/documentation"
-          hash="targeting"
-          className="inline-flex items-center gap-1 whitespace-nowrap underline underline-offset-4 hover:text-foreground"
-        >
-          <BookOpen aria-hidden className="size-3.5" />
-          documentation
-        </Link>
-      </p>
+    <FlowPanel stages={chain.stages} docs="targeting" className={className}>
+      <p>{chain.detail}</p>
     </FlowPanel>
   )
 }

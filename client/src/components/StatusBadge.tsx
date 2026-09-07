@@ -1,6 +1,7 @@
-import type { AgentStatus, TaskStatus } from '@/lib/api/types'
+import type { AgentStatus, OrchestrationRunStatus, StepStatus, TaskStatus } from '@/lib/api/types'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 // The tinted outcome variants are one design that differs only by hue, so the
 // set reads as a family, and they carry the --success / --warning / --info
@@ -33,6 +34,48 @@ export function StatusBadge({ status }: { status: AgentStatus | TaskStatus }) {
   return <Badge variant={variant[status]}>{status}</Badge>
 }
 
+// Run and step outcomes, keyed by their generated unions for the same reason
+// the map above is: a status added in pkg/types fails the build here rather
+// than falling through to the solid default pill, which means nothing.
+//
+// These lived inline on the orchestrations page, the orchestration-runs page
+// and the events feed - three copies of one mapping, two of which reached for
+// `destructive` where the third used `error`. The two render near-identically
+// today, which is exactly what made the drift invisible: retune either variant
+// and half the console's failures change colour. One map, one answer.
+const runVariant: Record<OrchestrationRunStatus, StatusVariant> = {
+  running: 'info',
+  succeeded: 'success',
+  failed: 'error',
+}
+
+export function RunStatusBadge({ status }: { status: OrchestrationRunStatus }) {
+  return <Badge variant={runVariant[status]}>{status}</Badge>
+}
+
+const stepVariant: Record<StepStatus, StatusVariant> = {
+  pending: 'secondary',
+  running: 'info',
+  succeeded: 'success',
+  failed: 'error',
+  skipped: 'secondary',
+}
+
+export function StepStatusBadge({ status }: { status: StepStatus }) {
+  return <Badge variant={stepVariant[status]}>{status}</Badge>
+}
+
+// The same mapping for a status that arrived as a free-form string off the
+// wire (the event stream), where the typed badges cannot be used. Falls back to
+// neutral rather than to the solid default pill.
+export function outcomeVariant(status: string, failed: boolean): StatusVariant {
+  if (failed) return 'error'
+  if (status === 'running') return 'info'
+  if (status === 'pending' || status === 'skipped') return 'secondary'
+  if (status === 'succeeded' || status === 'completed') return 'success'
+  return 'secondary'
+}
+
 // The leading status light: a small dot with a soft ring, read at a glance in
 // place of a text badge, which is what an agent list wants when the name is the
 // thing being scanned and liveness is the qualifier on it.
@@ -53,11 +96,23 @@ const dot: Record<AgentStatus, string> = {
 // the status is stated for assistive technology and on hover, and the dot
 // itself stays out of the accessibility tree rather than being read as an
 // unlabelled graphic.
+//
+// The hover copy goes through the console's own Tooltip rather than a native
+// `title`: `title` is unreachable by keyboard, arrives after a browser-owned
+// delay, cannot be styled, and - the reason it matters here - bypasses the
+// disable-tooltips preference that ui/tooltip.tsx implements for every other
+// hint in the app. The sr-only text stays regardless, so the status is still
+// announced when tooltips are switched off.
 export function StatusDot({ status, className }: { status: AgentStatus; className?: string }) {
   return (
-    <span className={cn('inline-flex shrink-0 items-center', className)} title={status}>
-      <span aria-hidden className={cn('size-2.5 rounded-full ring-4', dot[status])} />
-      <span className="sr-only">{status}</span>
-    </span>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className={cn('inline-flex shrink-0 items-center', className)}>
+          <span aria-hidden className={cn('size-2.5 rounded-full ring-4', dot[status])} />
+          <span className="sr-only">{status}</span>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{status}</TooltipContent>
+    </Tooltip>
   )
 }

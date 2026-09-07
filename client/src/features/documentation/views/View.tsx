@@ -4,6 +4,9 @@ import { ArrowUpIcon, InfoIcon, Link2Icon, ShieldCheckIcon, type LucideIcon } fr
 import type { AgentStatus } from '@/lib/api/types'
 import { StatusBadge } from '@/components/StatusBadge'
 import { CodeBlock } from '@/components/CodeBlock'
+import { PageHeader } from '@/components/PageHeader'
+import { Prose } from '@/components/Prose'
+import { labelClass } from '@/components/typography'
 import { cn } from '@/lib/utils'
 
 // Static end-user documentation. Sections are data so the table of contents and
@@ -32,9 +35,10 @@ function Callout({
       )}
     >
       <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-      <div className="text-ui leading-relaxed text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs [&_code]:text-foreground [&_strong]:font-semibold [&_strong]:text-foreground">
-        {children}
-      </div>
+      {/* The third copy of the code-chip/strong chain this page carried. Muted
+          and one step smaller than the body it interrupts, because a callout is
+          an aside: everything else about how it reads comes from Prose. */}
+      <Prose className="max-w-none text-ui leading-relaxed text-muted-foreground">{children}</Prose>
     </div>
   )
 }
@@ -1249,15 +1253,18 @@ export function View() {
 
   return (
     <div className="pb-4">
+      {/* PageHeader rather than a scale of its own. The title here was
+          text-[32px] against the text-xl every other page's title sits at, under
+          a border nothing else has, so the reference read as a different product
+          - and an arbitrary px size ships no line-height, which is exactly what
+          the named --text-* steps exist to carry. The rule stays, because it does
+          separate the reference from the chrome above it. */}
       <header className="border-b border-border pb-8">
-        <h1 className="mt-3 text-[32px] font-semibold leading-none tracking-tight text-foreground">
-          documentation
-        </h1>
-        <p className="mt-4 max-w-2xl text-[15px] leading-7 text-muted-foreground">
-          how to declare, apply, and target machine configuration with konfig: from a first converge
-          through resources and profiles to secrets, the config repo, fleet automation, and who is
-          allowed to do what.
-        </p>
+        <PageHeader
+          title="documentation"
+          className="mb-0"
+          description="how to declare, apply, and target machine configuration with konfig: from a first converge through resources and profiles to secrets, the config repo, fleet automation, and who is allowed to do what."
+        />
       </header>
 
       <div className="mt-10 flex flex-col gap-12 lg:flex-row lg:items-start">
@@ -1302,7 +1309,7 @@ export function View() {
                   handing the reader a link to quote. */}
               <h2
                 id={`${s.id}-heading`}
-                className="mb-4 text-[22px] font-semibold tracking-tight text-foreground"
+                className="mb-4 text-lg font-semibold tracking-tight text-foreground"
               >
                 <a href={`#${s.id}`} className="group inline-flex w-fit items-center gap-2">
                   {s.title}
@@ -1312,16 +1319,25 @@ export function View() {
                   />
                 </a>
               </h2>
-              <div className="space-y-4 text-sm leading-7 text-muted-foreground [&_a]:font-medium [&_a]:text-foreground [&_a]:underline [&_a]:decoration-border [&_a]:underline-offset-4 hover:[&_a]:decoration-foreground [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[12.5px] [&_:not(pre)>code]:text-foreground [&_li]:relative [&_li]:pl-5 [&_li]:before:absolute [&_li]:before:left-0.5 [&_li]:before:top-[0.7em] [&_li]:before:size-[5px] [&_li]:before:rounded-full [&_li]:before:bg-muted-foreground/60 [&_strong]:font-semibold [&_strong]:text-foreground [&_ul]:space-y-2.5 [&_ul]:pl-0">
-                {s.body}
-              </div>
+              {/* Prose rather than the ~500-character variant chain this used to
+                  be. Two things it changes beyond the deduplication: h3 is
+                  styled, so "consuming the stream yourself" is a subheading
+                  again rather than a paragraph in disguise, and the body is
+                  primary text - a reference document is the one surface that is
+                  nothing but reading, and it was set in the console's secondary
+                  colour throughout.
+ */}
+              <Prose className="space-y-4 leading-7">{s.body}</Prose>
             </section>
           ))}
 
           <div className="mt-12 border-t border-border pt-6">
             <a
               href="#getting-started"
-              className="inline-flex items-center gap-1.5 font-mono text-2xs font-medium uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground"
+              className={cn(
+                labelClass,
+                'inline-flex items-center gap-1.5 font-mono transition-colors hover:text-foreground',
+              )}
             >
               <ArrowUpIcon aria-hidden className="size-3.5" />
               back to top

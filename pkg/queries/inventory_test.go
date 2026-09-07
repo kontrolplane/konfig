@@ -1,11 +1,11 @@
 package queries
 
 import (
+	"database/sql"
 	"testing"
 
 	"github.com/google/uuid"
 
-	"github.com/kontrolplane/konfig/internal/testdb"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -19,12 +19,47 @@ func debian(name, version string) types.InstalledPackage {
 	return types.InstalledPackage{Ecosystem: "Debian:12", Package: name, Version: version}
 }
 
+// fleet registers an organisation and the hosts a test is about to collect an
+// inventory from, and returns the organisation's id.
+//
+// These tests used to invent a uuid and write an inventory for a host that was
+// never registered. Migration 0019 gave agent_inventory foreign keys onto agents
+// and organisations, so that fixture is now refused on insert - which is the
+// point of the constraint: an inventory attributing packages to a host nothing
+// knows about is a row no exposure answer can ever be checked against.
+//
+// The database is each test's own throwaway schema rather than the shared one
+// testdb.Open hands out. Host ids are the primary key of a global agents table,
+// and these fixtures name hosts like "web-01" - which was harmless while nothing
+// registered them, and is a collision with every other package seeding a fleet
+// now that they have to exist.
+func fleet(t *testing.T, db *sql.DB, hosts ...string) uuid.UUID {
+	t.Helper()
+
+	var org uuid.UUID
+	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ($1) RETURNING id`, t.Name()).Scan(&org); err != nil {
+		t.Fatalf("registering an organisation: %v", err)
+	}
+
+	for _, host := range hosts {
+		_, err := db.Exec(
+			`INSERT INTO agents (id, name, status, last_seen, organisation_id) VALUES ($1, $1, 'online', now(), $2)`,
+			host, org,
+		)
+		if err != nil {
+			t.Fatalf("registering agent %q: %v", host, err)
+		}
+	}
+
+	return org
+}
+
 // TestReplacingAnInventoryDropsWhatIsGone replaces an inventory for a host that
 // removed nano and upgraded openssl, and checks nothing stale survives.
 func TestReplacingAnInventoryDropsWhatIsGone(t *testing.T) {
 
-	db := testdb.Open(t)
-	org := uuid.New()
+	db := testDB(t, "konfig_queries_inventory_replace_test")
+	org := fleet(t, db, "web-01")
 
 	if err := ReplaceInventory(db, "web-01", org, []types.InstalledPackage{
 		debian("openssl", "3.0.11-1"),
@@ -63,8 +98,8 @@ func TestReplacingAnInventoryDropsWhatIsGone(t *testing.T) {
 // primary key that could not express that would silently drop one.
 func TestOneNameCanHoldTwoVersions(t *testing.T) {
 
-	db := testdb.Open(t)
-	org := uuid.New()
+	db := testDB(t, "konfig_queries_inventory_multiarch_test")
+	org := fleet(t, db, "multi-01")
 
 	if err := ReplaceInventory(db, "multi-01", org, []types.InstalledPackage{
 		debian("libc6", "2.36-9+deb12u4"),
@@ -92,8 +127,8 @@ func TestOneNameCanHoldTwoVersions(t *testing.T) {
 // row actionable rather than a name.
 func TestDistinctPackagesAsksOneQuestionPerVersion(t *testing.T) {
 
-	db := testdb.Open(t)
-	org := uuid.New()
+	db := testDB(t, "konfig_queries_inventory_distinct_test")
+	org := fleet(t, db, "web-01", "web-02", "web-03")
 
 	for _, host := range []string{"web-01", "web-02", "web-03"} {
 		if err := ReplaceInventory(db, host, org, []types.InstalledPackage{
@@ -144,8 +179,8 @@ func TestDistinctPackagesAsksOneQuestionPerVersion(t *testing.T) {
 // first.
 func TestAPackageWithNoEcosystemIsNotAsked(t *testing.T) {
 
-	db := testdb.Open(t)
-	org := uuid.New()
+	db := testDB(t, "konfig_queries_inventory_ecosystem_test")
+	org := fleet(t, db, "gentoo-01")
 
 	if err := ReplaceInventory(db, "gentoo-01", org, []types.InstalledPackage{
 		{Ecosystem: "", Package: "openssl", Version: "3.0.11"},
@@ -173,8 +208,8 @@ func TestAPackageWithNoEcosystemIsNotAsked(t *testing.T) {
 // every other scoped read follows.
 func TestInventoryIsScopedToItsOrganisation(t *testing.T) {
 
-	db := testdb.Open(t)
-	ours, theirs := uuid.New(), uuid.New()
+	db := testDB(t, "konfig_queries_inventory_scope_test")
+	ours, theirs := fleet(t, db, "ours-01"), fleet(t, db, "theirs-01")
 
 	if err := ReplaceInventory(db, "ours-01", ours, []types.InstalledPackage{debian("openssl", "3.0.11-1")}); err != nil {
 		t.Fatal(err)
@@ -197,8 +232,8 @@ func TestInventoryIsScopedToItsOrganisation(t *testing.T) {
 // statement about the whole fleet.
 func TestCoverageCountsHostsThatHaveReported(t *testing.T) {
 
-	db := testdb.Open(t)
-	org := uuid.New()
+	db := testDB(t, "konfig_queries_inventory_coverage_test")
+	org := fleet(t, db, "web-01", "web-02")
 
 	hosts, _, err := InventoryCoverage(db, org)
 	if err != nil {
@@ -231,8 +266,8 @@ func TestCoverageCountsHostsThatHaveReported(t *testing.T) {
 // it is dropped rather than stored as a row that means nothing.
 func TestIncompleteRowsAreNotStored(t *testing.T) {
 
-	db := testdb.Open(t)
-	org := uuid.New()
+	db := testDB(t, "konfig_queries_inventory_incomplete_test")
+	org := fleet(t, db, "odd-01")
 
 	if err := ReplaceInventory(db, "odd-01", org, []types.InstalledPackage{
 		{Ecosystem: "Debian:12", Package: "", Version: "1.0"},

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useForm, Controller } from 'react-hook-form'
+import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { toast } from 'sonner'
@@ -12,6 +12,14 @@ import { invitationKeys, invitationsQuery } from '@/features/access/invitations'
 import { userQuery } from '@/features/account/queries'
 import { copyToClipboard } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import {
+  Form,
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -25,6 +33,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { ListSearch } from '@/components/List'
+import { PageHeader } from '@/components/PageHeader'
 import { SettingsSection } from '@/components/SettingsSection'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { MemberAvatar } from '@/features/access/components/MemberAvatar'
@@ -61,7 +70,19 @@ const inviteSchema = z.object({
 })
 type InviteValues = z.infer<typeof inviteSchema>
 
-export function View({ extra }: { extra?: ReactNode } = {}) {
+// /access/users and /access/organisation both render this view; only the extra
+// token card differs. They used to be indistinguishable on screen - same lead
+// paragraph, no heading, and the breadcrumb as the sole clue to which of the two
+// you were on - so each route now names itself.
+export function View({
+  extra,
+  title = 'users',
+  description = 'people in your organisation and their access.',
+}: {
+  extra?: ReactNode
+  title?: string
+  description?: string
+} = {}) {
   const queryClient = useQueryClient()
   const { data: me } = useQuery(userQuery())
   const manager = isManager(me?.role)
@@ -75,6 +96,12 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
 
   const [link, setLink] = useState('')
   const [query, setQuery] = useState('')
+  // Promoting somebody to owner hands them the ability to remove everyone else,
+  // this account included - as consequential as the removal that has always been
+  // gated by a dialog, and it used to happen on a single click of a select. The
+  // confirmation is opened by a value change rather than a trigger, which is
+  // what ConfirmDialog's controlled mode is for.
+  const [promotion, setPromotion] = useState<{ id: string; name: string } | null>(null)
 
   const inviteForm = useForm<InviteValues>({
     resolver: zodResolver(inviteSchema),
@@ -131,56 +158,64 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
 
   return (
     <div className="space-y-6">
-      <p className="text-ui text-muted-foreground">people in your organisation and their access.</p>
+      <PageHeader title={title} description={description} />
 
       {manager && (
         <SettingsSection
           title="invite"
           description="invited people join this organisation when they open the link."
         >
-          <form
-            className="flex flex-wrap items-start gap-2"
-            onSubmit={inviteForm.handleSubmit((values) => createInvite.mutate(values))}
-          >
-            <div className="min-w-[180px] flex-1 space-y-1.5">
-              <Label htmlFor="invite_email">email</Label>
-              <Input
-                id="invite_email"
-                type="email"
-                placeholder="person@example.com"
-                {...inviteForm.register('email')}
+          <Form {...inviteForm}>
+            {/* items-end, so the button sits on the baseline of the controls
+                rather than being pushed there with a hand-tuned mt-6. */}
+            <form
+              className="flex flex-wrap items-end gap-2"
+              onSubmit={inviteForm.handleSubmit((values) => createInvite.mutate(values))}
+            >
+              <FormField
+                control={inviteForm.control}
+                name="email"
+                render={({ field }) => (
+                  <FormItem className="min-w-48 flex-1">
+                    <FormLabel>email</FormLabel>
+                    <FormControl>
+                      <Input type="email" placeholder="person@example.com" {...field} />
+                    </FormControl>
+                    {/* Was a loose <p> beside an Input that carried neither
+                        aria-invalid nor aria-describedby: the console's only
+                        field error, and a screen reader heard none of it. */}
+                    <FormMessage />
+                  </FormItem>
+                )}
               />
-              {inviteForm.formState.errors.email && (
-                <p className="text-xs text-destructive">
-                  {inviteForm.formState.errors.email.message}
-                </p>
-              )}
-            </div>
-            <div className="w-32 space-y-1.5">
-              <Label htmlFor="invite_role">role</Label>
-              <Controller
+              <FormField
                 control={inviteForm.control}
                 name="role"
                 render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
-                    <SelectTrigger id="invite_role" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {ROLES.map((r) => (
-                        <SelectItem key={r} value={r}>
-                          {r}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <FormItem className="w-32">
+                    <FormLabel>role</FormLabel>
+                    <Select value={field.value} onValueChange={field.onChange}>
+                      <FormControl>
+                        <SelectTrigger className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        {ROLES.map((r) => (
+                          <SelectItem key={r} value={r}>
+                            {r}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </FormItem>
                 )}
               />
-            </div>
-            <Button type="submit" className="mt-6" disabled={createInvite.isPending}>
-              invite
-            </Button>
-          </form>
+              <Button type="submit" size="sm" disabled={createInvite.isPending}>
+                {createInvite.isPending ? 'inviting…' : 'invite'}
+              </Button>
+            </form>
+          </Form>
           {link && (
             <div className="mt-3 space-y-1.5">
               <Label htmlFor="invite_link">invite link</Label>
@@ -189,7 +224,7 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
                   id="invite_link"
                   readOnly
                   value={link}
-                  className="font-mono text-xs"
+                  className="font-mono text-ui"
                   onFocus={(e) => e.target.select()}
                 />
                 <Button
@@ -209,7 +244,7 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
                   here rather than left to be discovered - the link is a
                   credential, and an operator handing one over should know what
                   it can do. */}
-              <p className="text-xs text-muted-foreground">
+              <p className="text-ui text-muted-foreground">
                 konfig sends no email. the link <strong>is</strong> the invitation: hand it over
                 yourself, on whatever you already trust. it works once, expires in seven days, and
                 revoking it stops it immediately.
@@ -276,18 +311,28 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="truncate text-sm font-medium">{nameOf}</span>
-                        {isSelf && <span className="text-xs text-muted-foreground">you</span>}
+                        {isSelf && <span className="text-ui text-muted-foreground">you</span>}
                       </div>
-                      <div className="truncate text-xs text-muted-foreground">{m.email}</div>
+                      <div className="truncate text-ui text-muted-foreground">{m.email}</div>
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     {editable ? (
                       <Select
                         value={m.role}
+                        // Locked while a role write is in flight: the select was
+                        // live throughout, so a fast operator could queue two
+                        // conflicting writes against the same row and the last
+                        // one to land won.
+                        disabled={changeRole.isPending}
                         onValueChange={(v) => {
                           const role = toRole(v)
-                          if (role) changeRole.mutate({ id: m.user_id, role })
+                          if (!role) return
+                          if (role === 'owner') {
+                            setPromotion({ id: m.user_id, name: nameOf })
+                            return
+                          }
+                          changeRole.mutate({ id: m.user_id, role })
                         }}
                       >
                         <SelectTrigger className="h-8 w-28" aria-label={`role for ${nameOf}`}>
@@ -389,7 +434,7 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
                       <MemberAvatar email={inv.email} />
                       <div className="min-w-0">
                         <div className="truncate text-sm font-medium">{inv.email}</div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-ui text-muted-foreground">
                           <RoleBadge role={inv.role} />
                           {inv.team_name && <span>· {inv.team_name}</span>}
                           {expired ? (
@@ -448,6 +493,23 @@ export function View({ extra }: { extra?: ReactNode } = {}) {
           )}
         </SettingsSection>
       )}
+
+      <ConfirmDialog
+        open={!!promotion}
+        onOpenChange={(open) => !open && setPromotion(null)}
+        title="make owner"
+        description={
+          <>
+            make <strong>{promotion?.name}</strong> an owner? owners can change anyone's role and
+            remove any member, including you.
+          </>
+        }
+        confirmLabel="make owner"
+        onConfirm={() => {
+          if (!promotion) return
+          changeRole.mutate({ id: promotion.id, role: 'owner' })
+        }}
+      />
 
       {extra}
     </div>

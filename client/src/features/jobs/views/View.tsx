@@ -2,13 +2,16 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Zap } from 'lucide-react'
 import type { Job } from '@/lib/api/types'
+import { api } from '@/lib/api'
 import { jobsQuery } from '@/features/jobs/queries'
 import { PageHeader } from '@/components/PageHeader'
+import { FleetFlow } from '@/components/FleetFlow'
 import { DateTooltip } from '@/components/DateTooltip'
 import { Pagination } from '@/components/Pagination'
 import {
   ListCard,
   ListEmpty,
+  ListError,
   ListLoading,
   RowChevron,
   RowFill,
@@ -27,22 +30,37 @@ import {
 
 const COLUMNS = 6
 
+// The same page length the audit log uses. Two paginated read-only logs that
+// disagree on how many rows a page holds make the pager feel like a different
+// control on each. The controlplane's own default for /jobs is MaxJobs (500),
+// which is a cap rather than a page, so the length is stated here; jobsQuery
+// does not take a limit yet, so the queryFn is overridden rather than the shared
+// factory being widened for one call site.
+const LIMIT = 25
+
 // How a job's completion reads.
 //
 // A job that returned everything it targeted is "complete" whether or not
 // individual agents failed: the fan-out finished, and which agents failed is the
 // detail below rather than the headline. Conflating the two would make a run
 // where one host of forty failed look like a run that never finished.
-function completion(job: Job): { label: string; variant: 'default' | 'secondary' | 'destructive' } {
+// The variants stay inside the outcome family the rest of the console uses.
+// `default` is the solid primary pill, so an in-flight job used to be the
+// loudest thing on the page - louder than a failure - and `destructive` sat
+// outside the family every other failure badge belongs to.
+function completion(job: Job): { label: string; variant: 'error' | 'secondary' | 'info' } {
   const failed = job.agents?.filter((agent) => agent.status === 'failed').length ?? 0
-  if (failed > 0) return { label: `${failed} failed`, variant: 'destructive' }
+  if (failed > 0) return { label: `${failed} failed`, variant: 'error' }
   if (job.complete) return { label: 'complete', variant: 'secondary' }
-  return { label: `${job.returned}/${job.total}`, variant: 'default' }
+  return { label: `${job.returned}/${job.total}`, variant: 'info' }
 }
 
 export function View() {
   const [page, setPage] = useState(0)
-  const { data, isLoading, isError } = useQuery(jobsQuery(page + 1))
+  const { data, isLoading, isError } = useQuery({
+    ...jobsQuery(page + 1),
+    queryFn: () => api.jobs.list({ page: page + 1, limit: LIMIT }),
+  })
 
   const jobs = data?.items ?? []
   const total = data?.total ?? 0
@@ -54,12 +72,14 @@ export function View() {
         count={total}
         description={
           <>
-            every fleet fan-out and what came back: a <code className="text-xs">konfig run</code>, a
+            every fleet fan-out and what came back: a <code className="text-ui">konfig run</code>, a
             schedule firing, a reactor answering a beacon, an orchestration step. read-only history,
             not configuration.
           </>
         }
       />
+
+      <FleetFlow subject="jobs" className="mb-6" />
 
       <ListCard>
         <Table>
@@ -76,16 +96,7 @@ export function View() {
           <TableBody>
             {isLoading && <ListLoading colSpan={COLUMNS} />}
 
-            {isError && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell
-                  colSpan={COLUMNS}
-                  className="whitespace-normal py-10 text-center text-sm text-muted-foreground"
-                >
-                  jobs could not be loaded; the request to the controlplane failed.
-                </TableCell>
-              </TableRow>
-            )}
+            {!isLoading && isError && <ListError colSpan={COLUMNS} subject="jobs" />}
 
             {!isLoading && !isError && jobs.length === 0 && (
               <ListEmpty
@@ -117,7 +128,10 @@ export function View() {
                     {job.targets}
                   </TableCell>
                   <TableCell>
-                    <Badge variant={status.variant} className="font-normal tabular-nums">
+                    {/* No `font-normal`: it fought the badge primitive's own
+                        font-medium and made job badges lighter than every other
+                        badge of the same shape. */}
+                    <Badge variant={status.variant} className="tabular-nums">
                       {status.label}
                     </Badge>
                   </TableCell>
@@ -132,7 +146,7 @@ export function View() {
         </Table>
       </ListCard>
 
-      <Pagination page={page} limit={data?.limit ?? 20} total={total} onPageChange={setPage} />
+      <Pagination page={page} limit={data?.limit ?? LIMIT} total={total} onPageChange={setPage} />
     </div>
   )
 }

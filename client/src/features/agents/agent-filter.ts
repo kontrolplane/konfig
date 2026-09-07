@@ -12,15 +12,50 @@ import type { Agent, AgentStatus } from '@/lib/api/types'
 // rendering, and so the query string stays one grammar rather than one per
 // caller.
 
+// The status filters offered, which are the three statuses plus one compound.
+//
+// "not reporting" is offline and unreachable together, because that is the
+// question an operator actually asks: the difference between a host that said
+// goodbye and one that stopped answering matters when you get to it, not when
+// you are counting what is wrong. The dashboard headline counts exactly this
+// set, and a tile that counts something and then links to a list showing
+// everything makes the reader do the filtering again by hand.
+export type AgentStatusFilter = AgentStatus | 'not reporting' | 'behind config' | 'all'
+
+export const NOT_REPORTING: AgentStatusFilter = 'not reporting'
+
+// Hosts still running an older commit than the one the source has synced.
+//
+// Not a status - it says nothing about whether the host is answering - but it
+// belongs in the same control because it answers the same shape of question:
+// which agents do I need to go and look at. A host that has reported no commit
+// is neither behind nor current and is excluded from both, the rule the agent
+// state page already follows: empty means "not known", never "synced".
+export const BEHIND_CONFIG: AgentStatusFilter = 'behind config'
+
+export function isBehind(agent: Agent, sourceSha: string | undefined): boolean {
+  if (!agent.converged_sha || !sourceSha) return false
+  return agent.converged_sha !== sourceSha
+}
+
 export interface AgentFilter {
   // Free text, matched against name and id.
   query: string
-  status: AgentStatus | 'all'
+  status: AgentStatusFilter
 }
 
 // matches reports whether an agent satisfies every part of the filter.
-export function matches(agent: Agent, filter: AgentFilter): boolean {
-  if (filter.status !== 'all' && agent.status !== filter.status) return false
+//
+// sourceSha is only consulted by the drift filter, and is optional so every
+// other caller stays a two-argument call: without it "behind config" matches
+// nothing, which is the honest answer when the commit to compare against is
+// unknown rather than a list of everything.
+export function matches(agent: Agent, filter: AgentFilter, sourceSha?: string): boolean {
+  if (filter.status === NOT_REPORTING) {
+    if (agent.status === 'online') return false
+  } else if (filter.status === BEHIND_CONFIG) {
+    if (!isBehind(agent, sourceSha)) return false
+  } else if (filter.status !== 'all' && agent.status !== filter.status) return false
 
   const query = filter.query.trim().toLowerCase()
   if (query) {
@@ -46,6 +81,12 @@ export function fromSearchParams(search: { q?: string; status?: string }): Agent
   }
 }
 
-function isStatus(value: string | undefined): value is AgentStatus {
-  return value === 'online' || value === 'offline' || value === 'unreachable'
+function isStatus(value: string | undefined): value is AgentStatusFilter {
+  return (
+    value === 'online' ||
+    value === 'offline' ||
+    value === 'unreachable' ||
+    value === NOT_REPORTING ||
+    value === BEHIND_CONFIG
+  )
 }

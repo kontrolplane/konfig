@@ -1,6 +1,6 @@
 import type { ComponentType, ReactNode } from 'react'
 import { Link, type LinkProps } from '@tanstack/react-router'
-import { ArrowRight } from 'lucide-react'
+import { ArrowRight, BookOpen } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 // A mechanism strip: what triggers a piece of automation, what decides, and what
@@ -34,7 +34,7 @@ export function Flow({ stages, className }: { stages: FlowStage[]; className?: s
   return (
     // An ordered list: the sequence is the meaning, and the arrows between the
     // stages are decoration a screen reader should not have to read out.
-    <ol className={cn('flex flex-wrap items-center gap-x-1.5 gap-y-2 text-xs', className)}>
+    <ol className={cn('flex flex-wrap items-center gap-x-1.5 gap-y-2 text-ui', className)}>
       {stages.map((stage, i) => {
         const body = (
           <>
@@ -55,8 +55,7 @@ export function Flow({ stages, className }: { stages: FlowStage[]; className?: s
           stage.subject
             ? 'border-foreground/20 bg-muted/60 font-medium'
             : 'border-border/60 bg-muted/20',
-          stage.to &&
-            'outline-none transition-colors hover:border-foreground/20 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring',
+          stage.to && 'focus-ring transition-colors hover:border-foreground/20 hover:bg-muted/60',
         )
 
         return (
@@ -81,21 +80,50 @@ export function Flow({ stages, className }: { stages: FlowStage[]; className?: s
 // The panel a Flow sits in: the chain, then the prose that says what the chain
 // means and where the fine print lives. Dashed rather than solid so it reads as
 // explanation rather than as another card of data.
+//
+// `docs` is the id of the documentation section that carries the fine print. It
+// lives here rather than at each call site because every one of these panels
+// wants the same trailing link, and six hand-written copies of an anchor into
+// the docs page is six chances for one of them to point at a section that has
+// since been renamed.
 export function FlowPanel({
   stages,
   children,
+  docs,
   className,
 }: {
   stages: FlowStage[]
   children?: ReactNode
+  docs?: string
   className?: string
 }) {
   return (
     <div className={cn('rounded-xl border border-dashed border-border bg-muted/20 p-4', className)}>
       <Flow stages={stages} />
-      {children && (
-        <div className="mt-3 max-w-3xl text-ui leading-relaxed text-muted-foreground">
+      {(children || docs) && (
+        // Deliberately uncapped: the prose runs the full width of the panel so
+        // the dashed box does not frame a paragraph that stops half way across
+        // it. That buys a long line on a wide monitor, which is the trade taken
+        // here knowingly.
+        <div className="mt-3 text-ui leading-relaxed text-muted-foreground">
           {children}
+          {docs && (
+            // The reference sits on its own line against the right edge rather
+            // than trailing the last sentence: at full width the end of the
+            // prose lands somewhere different on every page, so an inline link
+            // had no consistent place to be looked for. Pinned to the corner it
+            // is in the same spot on all of them.
+            <div className="mt-2 flex justify-end">
+              <Link
+                to="/documentation"
+                hash={docs}
+                className="prose-link inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <BookOpen aria-hidden className="size-3.5" />
+                documentation
+              </Link>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -4,6 +4,7 @@ import type { DesiredState } from '@/lib/api/types'
 import { buildStateSections, countStateResources, type StateRow } from '@/features/agents/state'
 import { highlightCode, type CodeLanguage } from '@/lib/highlight'
 import { cn } from '@/lib/utils'
+import { labelClass } from '@/components/typography'
 
 // A dispatched payload, read as what it is rather than as a JSON dump.
 //
@@ -44,7 +45,7 @@ function Body({ body, language, label }: { body: string; language?: CodeLanguage
           // A payload can hold twenty of these buttons, so the accessible name
           // says which resource this one belongs to.
           aria-label={`${open ? 'hide' : 'show'} ${label}, ${lines.length} lines`}
-          className="flex items-center gap-1 rounded-sm text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="focus-ring flex items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground"
         >
           <Chevron aria-hidden className="size-3" />
           {open ? 'hide' : 'show'} {label}
@@ -74,7 +75,7 @@ function ResourceRow({ row }: { row: StateRow }) {
       {/* break-all so a templated path under a deep prefix wraps inside the row
           rather than widening the pane. */}
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <code className="break-all text-xs">{row.name}</code>
+        <code className="break-all text-ui">{row.name}</code>
         {row.detail && (
           <span className="break-all font-mono text-2xs text-muted-foreground">{row.detail}</span>
         )}
@@ -109,7 +110,7 @@ function Field({ name, value }: { name: string; value: unknown }) {
     return (
       <div className="flex items-baseline justify-between gap-3 px-3 py-2">
         {label}
-        <dd className="font-mono text-xs text-muted-foreground">null</dd>
+        <dd className="font-mono text-ui text-muted-foreground">null</dd>
       </div>
     )
   }
@@ -120,7 +121,7 @@ function Field({ name, value }: { name: string; value: unknown }) {
       return (
         <div className="flex items-baseline justify-between gap-3 px-3 py-2">
           {label}
-          <dd className="break-all font-mono text-xs">{value === '' ? '""' : value}</dd>
+          <dd className="break-all font-mono text-ui">{value === '' ? '""' : value}</dd>
         </div>
       )
     }
@@ -148,7 +149,7 @@ function Field({ name, value }: { name: string; value: unknown }) {
   return (
     <div className="flex items-baseline justify-between gap-3 px-3 py-2">
       {label}
-      <dd className="break-all font-mono text-xs">{String(value)}</dd>
+      <dd className="break-all font-mono text-ui">{String(value)}</dd>
     </div>
   )
 }
@@ -222,7 +223,7 @@ export function PayloadView({
               setCopied(true)
               setTimeout(() => setCopied(false), 1400)
             }}
-            className="flex items-center gap-1 rounded-sm text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="focus-ring flex items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground"
           >
             {copied ? (
               <CheckIcon aria-hidden className="size-3" />
@@ -238,7 +239,7 @@ export function PayloadView({
             aria-pressed={raw}
             onClick={() => setRaw((r) => !r)}
             className={cn(
-              'rounded-sm text-2xs outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
+              'focus-ring rounded-sm text-2xs transition-colors hover:text-foreground',
               raw ? 'text-foreground' : 'text-muted-foreground',
             )}
           >
@@ -253,7 +254,7 @@ export function PayloadView({
             <code className="language-json" dangerouslySetInnerHTML={{ __html: jsonHtml }} />
           </pre>
         ) : keys.length === 0 ? (
-          <p className="px-3 py-2.5 text-xs text-muted-foreground">no payload</p>
+          <p className="px-3 py-2.5 text-ui text-muted-foreground">no payload</p>
         ) : (
           <>
             {state && (
@@ -261,7 +262,7 @@ export function PayloadView({
                 {sections.every((s) => s.rows.length === 0) && (
                   // A converge of an empty state is a real dispatch, and an empty
                   // pane would read as the console having dropped the payload.
-                  <p className="px-3 py-2.5 text-xs text-muted-foreground">
+                  <p className="px-3 py-2.5 text-ui text-muted-foreground">
                     this state declares no resources
                   </p>
                 )}
@@ -269,11 +270,14 @@ export function PayloadView({
                   ({ icon: Icon, label, rows }) =>
                     rows.length > 0 && (
                       <section key={label} className="border-b border-border last:border-b-0">
-                        <h4 className="flex items-center gap-1.5 bg-muted/30 px-3 py-1.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                        <h4
+                          className={cn(
+                            labelClass,
+                            'flex items-center gap-1.5 bg-muted/30 px-3 py-1.5',
+                          )}
+                        >
                           <Icon aria-hidden className="size-3.5" /> {label}
-                          <span className="tabular-nums text-muted-foreground/60">
-                            {rows.length}
-                          </span>
+                          <span className="tabular-nums text-muted-foreground">{rows.length}</span>
                         </h4>
                         <ul className="divide-y divide-border">
                           {rows.map((row) => (

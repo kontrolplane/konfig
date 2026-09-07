@@ -83,15 +83,15 @@ function StepRow({
 
           <dl className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-sm">
             <div className="flex min-w-0 items-baseline gap-2">
-              <dt className="text-xs text-muted-foreground">runs</dt>
+              <dt className="text-ui text-muted-foreground">runs</dt>
               <dd className="min-w-0">
-                <code className="break-all text-xs">{step.function}</code>
+                <code className="break-all text-ui">{step.function}</code>
               </dd>
             </div>
             <div className="flex min-w-0 items-baseline gap-2">
-              <dt className="text-xs text-muted-foreground">on</dt>
+              <dt className="text-ui text-muted-foreground">on</dt>
               <dd className="min-w-0">
-                <code className="break-all text-xs text-muted-foreground">
+                <code className="break-all text-ui text-muted-foreground">
                   {selectorSummary(step.selector)}
                 </code>
               </dd>
@@ -101,14 +101,14 @@ function StepRow({
                 count of the fleet this step reaches right now. */}
             {known && (
               <div className="flex min-w-0 items-baseline gap-2">
-                <dt className="text-xs text-muted-foreground">matches</dt>
+                <dt className="text-ui text-muted-foreground">matches</dt>
                 <dd className="min-w-0">
                   {matched.length === 0 ? (
                     <Badge variant="warning">
                       <AlertTriangle aria-hidden />0 agents
                     </Badge>
                   ) : (
-                    <span className="text-xs tabular-nums text-muted-foreground">
+                    <span className="text-ui tabular-nums text-muted-foreground">
                       {matched.length} agent{matched.length === 1 ? '' : 's'}
                     </span>
                   )}
@@ -120,12 +120,12 @@ function StepRow({
                 rather than one badge, which would clip a long chain. */}
             {requires.length > 0 && (
               <div className="flex min-w-0 items-baseline gap-2">
-                <dt className="text-xs text-muted-foreground">only after</dt>
+                <dt className="text-ui text-muted-foreground">only after</dt>
                 <dd className="min-w-0">
                   <ul className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                     {requires.map((name) => (
                       <li key={name} className="min-w-0">
-                        <code className="break-all text-xs">{name}</code>
+                        <code className="break-all text-ui">{name}</code>
                       </li>
                     ))}
                   </ul>
@@ -199,7 +199,7 @@ function OrchestrationDetail({
               {schedules.length === 0 ? (
                 <DetailEmpty>
                   no schedule fires this: it runs when the cli asks, with{' '}
-                  <code className="whitespace-nowrap text-xs">
+                  <code className="whitespace-nowrap text-ui">
                     konfig orchestrations run {orchestration.name}
                   </code>
                   .
@@ -220,7 +220,7 @@ function OrchestrationDetail({
                           className="size-4 shrink-0 text-muted-foreground"
                         />
                         <span className="min-w-0 truncate">{schedule.name}</span>
-                        <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground">
+                        <span className="ml-auto min-w-0 truncate text-ui text-muted-foreground">
                           {described ?? schedule.cron}
                         </span>
                         <ChevronRight
@@ -240,7 +240,7 @@ function OrchestrationDetail({
                 runs.length > 0 && (
                   <Link
                     to="/orchestration-runs"
-                    className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                    className="text-ui text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                   >
                     all runs
                   </Link>
@@ -261,7 +261,7 @@ function OrchestrationDetail({
                       className="group flex items-center gap-3 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     >
                       <Badge variant={statusVariant(run.status)}>{run.status}</Badge>
-                      <span className="ml-auto text-xs text-muted-foreground">
+                      <span className="ml-auto text-ui text-muted-foreground">
                         <DateTooltip date={run.created_at} />
                       </span>
                       <ChevronRight
@@ -274,7 +274,7 @@ function OrchestrationDetail({
               )}
             </DetailSection>
 
-            <p className="text-xs text-muted-foreground">
+            <p className="text-ui text-muted-foreground">
               created <DateTooltip date={orchestration.created_at} /> &middot; updated{' '}
               <DateTooltip date={orchestration.updated_at} />
             </p>

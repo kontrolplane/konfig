@@ -6,6 +6,7 @@ import { Card } from '@/components/ui/card'
 import { CodeBlock } from '@/components/CodeBlock'
 import type { CodeLanguage } from '@/lib/highlight'
 import { Skeleton } from '@/components/ui/skeleton'
+import { labelClass } from '@/components/typography'
 
 // Shared building blocks for the config detail pages (modules, profiles, values,
 // reactors, orchestrations, schedules). They mirror the agent detail pages: a
@@ -21,6 +22,7 @@ export function DetailPage({
   badges,
   meta,
   actions,
+  loading = false,
   children,
 }: {
   backTo: LinkProps['to']
@@ -31,6 +33,10 @@ export function DetailPage({
   // dot-separated line under the title. Falsy entries drop out.
   meta?: ReactNode[]
   actions?: ReactNode
+  // Renders the title as a placeholder while the entity loads, so a detail page
+  // keeps its chrome (back link, tabs) instead of swapping the whole page for a
+  // skeleton and shifting everything when the data lands.
+  loading?: boolean
   children: ReactNode
 }) {
   const facts = (meta ?? []).filter(Boolean)
@@ -46,7 +52,19 @@ export function DetailPage({
       </Link>
 
       <div className="mb-1 flex flex-wrap items-center gap-2">
-        <h1 className="min-w-0 truncate text-xl font-semibold">{title}</h1>
+        {/* `loading` rather than letting a caller pass a Skeleton as `title`:
+            the skeleton is a div, and a div inside an h1 is invalid - the
+            heading is phrasing content only. This keeps the h1 in the outline
+            (named for assistive tech) while the visible placeholder sits
+            beside it. */}
+        {loading ? (
+          <>
+            <h1 className="sr-only">loading</h1>
+            <Skeleton className="h-7 w-64" />
+          </>
+        ) : (
+          <h1 className="min-w-0 truncate text-xl font-semibold">{title}</h1>
+        )}
         {badges}
         {actions && <div className="ml-auto flex items-center gap-2">{actions}</div>}
       </div>
@@ -55,7 +73,11 @@ export function DetailPage({
         <div className="mb-6 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
           {facts.map((fact, i) => (
             <Fragment key={i}>
-              {i > 0 && <span className="text-muted-foreground/40">&middot;</span>}
+              {i > 0 && (
+                <span aria-hidden className="text-muted-foreground/40">
+                  &middot;
+                </span>
+              )}
               <span className="inline-flex items-center gap-1.5">{fact}</span>
             </Fragment>
           ))}
@@ -98,9 +120,7 @@ export function DetailSection({
   return (
     <section className="min-w-0 space-y-3">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-          {label}
-        </h2>
+        <h2 className={labelClass}>{label}</h2>
         {action}
       </div>
       {children}
@@ -146,7 +166,7 @@ export function DetailRow({ label, children }: { label: ReactNode; children: Rea
           the Card's overflow, so the label an operator needed was the part that
           disappeared. It wraps now, and the value keeps its own min-w-0. */}
       <dt className="min-w-0 break-words text-muted-foreground">{label}</dt>
-      <dd className="min-w-0 break-words text-right font-medium">{children}</dd>
+      <dd className="min-w-0 break-words text-right">{children}</dd>
     </div>
   )
 }
@@ -183,21 +203,43 @@ export function DetailSkeleton() {
   )
 }
 
+// The card a detail page shows when the fetch failed, as opposed to when the
+// entity genuinely is not there. Every page that only branched on `!entity`
+// told an operator their agent "may have been deregistered" while the real
+// answer was that the controlplane did not answer.
+export function DetailError({ children }: { children?: ReactNode }) {
+  return (
+    <Card className="flex flex-col items-center gap-2 py-16 text-center">
+      <p className="font-medium">{children ?? 'could not load this page'}</p>
+      <p className="text-sm text-muted-foreground">
+        the request to the controlplane failed; it may be unreachable.
+      </p>
+    </Card>
+  )
+}
+
+// `hint` defaults to the git-source reason because that is true of every
+// config object here (a profile, a value, a module is gone because the repo no
+// longer declares it). It is a prop because it is emphatically not true of an
+// agent, which goes missing by being deregistered - and the agent page telling
+// an operator to go look at their repo sends them to the wrong place.
 export function DetailNotFound({
   backTo,
   backLabel,
+  hint = 'it may have been removed from the git source.',
   children,
 }: {
   backTo: LinkProps['to']
   backLabel: string
+  hint?: ReactNode
   children: ReactNode
 }) {
   return (
     <Card className="flex flex-col items-center gap-2 py-16 text-center">
       <p className="font-medium">{children}</p>
       <p className="text-sm text-muted-foreground">
-        it may have been removed from the git source.{' '}
-        <Link to={backTo} className="underline underline-offset-4">
+        {hint}{' '}
+        <Link to={backTo} className="prose-link">
           back to {backLabel}
         </Link>
       </p>

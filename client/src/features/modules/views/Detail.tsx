@@ -89,7 +89,7 @@ function ModuleDetail({
           <Link to="/values" className="underline underline-offset-4 hover:text-foreground">
             values
           </Link>
-          , and the args the include passes as <code className="text-xs">params.&lt;name&gt;</code>,
+          , and the args the include passes as <code className="text-ui">params.&lt;name&gt;</code>,
           and expands before the including profile&apos;s own document, so that profile can override
           anything this declares.
         </p>
@@ -117,7 +117,7 @@ function ModuleDetail({
                       )}
                     >
                       <dt className="min-w-0">
-                        <code className="break-all text-xs text-muted-foreground">{p.name}</code>
+                        <code className="break-all text-ui text-muted-foreground">{p.name}</code>
                       </dt>
                       <dd className="min-w-0 text-right">
                         {p.default == null ? (
@@ -125,7 +125,7 @@ function ModuleDetail({
                             required
                           </Badge>
                         ) : (
-                          <code className="break-all text-xs text-muted-foreground">
+                          <code className="break-all text-ui text-muted-foreground">
                             {/* An empty default is a real declaration ("optional,
                                 and empty unless passed"), so it is written as the
                                 empty string rather than left as a bare "=" with
@@ -146,7 +146,7 @@ function ModuleDetail({
                 known &&
                 usedBy.length > 0 &&
                 reach !== null && (
-                  <span className="text-xs tabular-nums text-muted-foreground">
+                  <span className="text-ui tabular-nums text-muted-foreground">
                     reaches {reach} agent{reach === 1 ? '' : 's'}
                   </span>
                 )
@@ -182,7 +182,7 @@ function ModuleDetail({
               )}
             </DetailSection>
 
-            <p className="text-xs text-muted-foreground">
+            <p className="text-ui text-muted-foreground">
               created <DateTooltip date={module.created_at} /> &middot; updated{' '}
               <DateTooltip date={module.updated_at} />
             </p>

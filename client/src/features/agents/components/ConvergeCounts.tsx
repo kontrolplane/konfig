@@ -1,4 +1,5 @@
 import { CircleCheck, CircleX } from 'lucide-react'
+import { HintTooltip } from '@/components/HintTooltip'
 import { cn } from '@/lib/utils'
 import type { ConvergeSummary } from '@/lib/api/types'
 
@@ -33,7 +34,7 @@ export function ConvergeCounts({
   className?: string
 }) {
   if (!summary) {
-    return <span className={cn('text-xs text-muted-foreground', className)}>not converged</span>
+    return <span className={cn('text-ui text-muted-foreground', className)}>not converged</span>
   }
 
   const changed = summary.changed ?? 0
@@ -42,15 +43,18 @@ export function ConvergeCounts({
 
   if (changed === 0 && notApplied === 0) {
     return (
-      <div
-        className={cn('flex flex-wrap items-center gap-x-1.5 text-xs', className)}
-        title={
-          managed === 0
-            ? 'the last converge found nothing to change'
-            : `unchanged: ${managed} resource${managed === 1 ? '' : 's'} already in the desired state`
-        }
-      >
-        <span className="font-medium text-muted-foreground">unchanged</span>
+      <div className={cn('flex flex-wrap items-center gap-x-1.5 text-ui', className)}>
+        <HintTooltip
+          hint={
+            managed === 0
+              ? 'the last converge found nothing to change'
+              : `unchanged: ${managed} resource${managed === 1 ? '' : 's'} already in the desired state`
+          }
+          underline={false}
+          className="font-medium text-muted-foreground"
+        >
+          unchanged
+        </HintTooltip>
         {managed > 0 && (
           <>
             <span className="text-muted-foreground/60">&middot;</span>
@@ -63,12 +67,12 @@ export function ConvergeCounts({
 
   return (
     <div
-      className={cn('flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-medium', className)}
+      className={cn('flex flex-wrap items-center gap-x-3 gap-y-0.5 text-ui font-medium', className)}
     >
       {/* --success rather than a green-600/green-500 pair: the token already
           carries its own dark value, which is what this had to hand-write. */}
       {changed > 0 && (
-        <span title={`${changed} changed`} className="inline-flex items-center gap-1 text-success">
+        <span className="inline-flex items-center gap-1 text-success">
           <CircleCheck className="size-3.5" />
           {changed} changed
         </span>
@@ -76,18 +80,16 @@ export function ConvergeCounts({
       {/* The managed count keeps its place when something did change, so the
           "changed" number is read against the size of the host, not alone. */}
       {managed > 0 && (
-        <span
-          title={`${managed} already in the desired state`}
+        <HintTooltip
+          hint={`${managed} already in the desired state`}
+          underline={false}
           className="tabular-nums font-normal text-muted-foreground"
         >
           {managed} managed
-        </span>
+        </HintTooltip>
       )}
       {notApplied > 0 && (
-        <span
-          title={`${notApplied} not applied`}
-          className="inline-flex items-center gap-1 text-destructive"
-        >
+        <span className="inline-flex items-center gap-1 text-destructive">
           <CircleX className="size-3.5" />
           {notApplied} not applied
         </span>

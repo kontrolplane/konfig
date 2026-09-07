@@ -20,13 +20,16 @@ import {
   ListEmpty,
   ListLoading,
   ListNoMatches,
+  ListSearch,
   RowChevron,
   RowFill,
   RowLink,
   RowName,
 } from '@/components/List'
+import { HintTooltip } from '@/components/HintTooltip'
 import { NotFound } from '@/pages/NotFound'
 import { PageHeader } from '@/components/PageHeader'
+import { FleetFlow } from '@/components/FleetFlow'
 import { Stat, StatBand } from '@/components/Stat'
 import { StatusDot } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
@@ -61,12 +64,22 @@ const COLUMNS = 7
 // A count that was never reported renders as an em dash, not a zero. The same
 // rule the CSV export follows and for the same reason: a zero here is the console
 // vouching for a host on nobody's behalf.
+//
+// The dash says so out loud rather than through a `title` on a bare span: a
+// `title` is not reliably announced and the span was not focusable, so on the one
+// page whose whole thesis is "not reported is not clean" the cell carrying that
+// distinction was silent to a screen reader. HintTooltip renders a real button
+// and keeps the meaning as sr-only text even for a reader who turned tooltips off.
 function Count({ value, alert }: { value: number | null; alert?: boolean }) {
   if (value === null) {
     return (
-      <span className="text-muted-foreground/60" title="this host does not report the fact">
+      <HintTooltip
+        hint="not reported: this host does not report the fact"
+        underline={false}
+        className="text-muted-foreground/60"
+      >
         —
-      </span>
+      </HintTooltip>
     )
   }
   return (
@@ -92,7 +105,7 @@ function HostRow({ row }: { row: PatchRow }) {
       <TableCell className="text-right tabular-nums">
         <Count value={row.security} alert />
       </TableCell>
-      <TableCell className="whitespace-nowrap text-right text-xs text-muted-foreground">
+      <TableCell className="whitespace-nowrap text-right text-ui text-muted-foreground">
         <DateTooltip date={row.lastSeen} />
       </TableCell>
       <RowChevron />
@@ -103,16 +116,19 @@ function HostRow({ row }: { row: PatchRow }) {
 function HostTable({
   rows,
   loading,
-  grouped,
+  // Whether a search is narrowing the table. It decides which of the two empty
+  // readings applies: "your search excluded everything" is a different fact from
+  // "no agent has enrolled", and only the second says anything about the fleet.
+  filtered,
 }: {
   rows: PatchRow[]
   loading: boolean
-  grouped: boolean
+  filtered: boolean
 }) {
   return (
     <Table>
       <TableHeader>
-        <TableRow className="hover:bg-transparent">
+        <TableRow className="border-b border-border hover:bg-transparent">
           <TableHead className="w-8" />
           <TableHead>host</TableHead>
           <TableHead>posture</TableHead>
@@ -124,10 +140,10 @@ function HostTable({
       </TableHeader>
       <TableBody>
         {loading && <ListLoading colSpan={COLUMNS} />}
-        {!loading && rows.length === 0 && grouped && (
+        {!loading && rows.length === 0 && filtered && (
           <ListNoMatches colSpan={COLUMNS} label="hosts" />
         )}
-        {!loading && rows.length === 0 && !grouped && (
+        {!loading && rows.length === 0 && !filtered && (
           <ListEmpty
             colSpan={COLUMNS}
             icon={ShieldCheckIcon}
@@ -158,12 +174,30 @@ function downloadCSV(rows: PatchRow[]) {
 export function View() {
   const { data, isLoading, isError } = useQuery(agentsQuery())
   const [groupBy, setGroupBy] = useState('')
+  const [search, setSearch] = useState('')
   const patch = usePatchFeature()
 
   const rows = useMemo(() => (data ?? []).map(toRow), [data])
   const counts = useMemo(() => totals(rows), [rows])
   const facts = useMemo(() => groupableFacts(rows), [rows])
-  const groups = useMemo(() => groupRows(rows, groupBy), [rows, groupBy])
+
+  // The search narrows the table only. The stat band and the header count stay
+  // fleet-wide: they are the fleet's posture, and a band that dropped to zero
+  // because somebody typed a hostname would be the same lie as the one a failed
+  // fetch used to tell.
+  const wanted = search.trim().toLowerCase()
+  const visible = useMemo(
+    () => (wanted ? rows.filter((row) => row.name.toLowerCase().includes(wanted)) : rows),
+    [rows, wanted],
+  )
+  const groups = useMemo(() => groupRows(visible, groupBy), [visible, groupBy])
+
+  // On a failed fetch `data` is undefined, so `rows` is empty and `totals([])` is
+  // zeros the whole way across - a band reading "security updates 0 / not
+  // reported 0" sitting directly above a card that says this is not a statement
+  // about anybody's patch level. An em dash is the only honest value, the same
+  // one an unreported cell uses and for the same reason.
+  const stat = (value: number) => (isError ? '—' : value)
 
   if (!patch.resolved) return null
   if (!patch.enabled) return <NotFound />
@@ -191,6 +225,8 @@ export function View() {
         }
       />
 
+      <FleetFlow subject="patch" className="mb-6" />
+
       <div className="mb-4">
         <StatBand cols="grid-cols-2 sm:grid-cols-4">
           {/* The tile counts *hosts*; the sub counts the updates waiting on them,
@@ -199,28 +235,30 @@ export function View() {
               dropped at zero, where it says nothing the headline has not. */}
           <Stat
             label="security updates"
-            value={counts.security}
+            value={stat(counts.security)}
             sub={
-              counts.securityPackages > 0
+              !isError && counts.securityPackages > 0
                 ? `${counts.securityPackages} waiting in total`
                 : undefined
             }
             icon={<ShieldAlertIcon className="size-4" />}
-            alert={counts.security > 0}
+            alert={!isError && counts.security > 0}
             loading={isLoading}
           />
           <Stat
             label="updates pending"
-            value={counts.pending}
+            value={stat(counts.pending)}
             sub={
-              counts.pendingPackages > 0 ? `${counts.pendingPackages} waiting in total` : undefined
+              !isError && counts.pendingPackages > 0
+                ? `${counts.pendingPackages} waiting in total`
+                : undefined
             }
             icon={<PackageIcon className="size-4" />}
             loading={isLoading}
           />
           <Stat
             label="awaiting reboot"
-            value={counts.reboot}
+            value={stat(counts.reboot)}
             sub="a patch applied that is not running yet"
             icon={<RotateCcwIcon className="size-4" />}
             loading={isLoading}
@@ -230,7 +268,7 @@ export function View() {
               counted it as clean would be the one thing this page must not do. */}
           <Stat
             label="not reported"
-            value={counts.unknown}
+            value={stat(counts.unknown)}
             sub="no posture from these hosts, which is not the same as clean"
             icon={<CircleHelpIcon className="size-4" />}
             loading={isLoading}
@@ -247,7 +285,7 @@ export function View() {
         <h2 className="text-sm font-medium">hosts</h2>
         {facts.length > 0 && (
           <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">group by</span>
+            <span className="text-ui text-muted-foreground">group by</span>
             <Select
               value={groupBy || 'none'}
               onValueChange={(value) => setGroupBy(value === 'none' ? '' : value)}
@@ -268,30 +306,49 @@ export function View() {
         )}
       </div>
 
+      {/* This was the one list page in the console with no search, so finding a
+          single host in a fleet-sized table meant the browser's own find. Gated
+          on there being rows, like every other list page: a filter over an empty
+          table is a control with nothing to do. */}
+      {rows.length > 0 && (
+        <ListSearch value={search} onChange={setSearch} placeholder="search hosts by name" />
+      )}
+
       {/* An unreachable control plane must not render as a patched fleet, which
-          is what an empty table would read as here. */}
+          is what an empty table would read as here. Its own wording rather than
+          the shared ListError row: the sentence this page needs is not "we could
+          not load hosts" but that none of what is on screen is a claim about
+          anybody's patch level. */}
       {isError ? (
         <Card className="py-10 text-center text-sm text-muted-foreground">
           could not load the fleet. the request to the control plane failed, so this is not a
           statement about anybody&rsquo;s patch level.
         </Card>
       ) : (
-        groups.map((group) => (
-          <div key={group.key || 'all'} className="mb-4">
-            {group.key && (
-              <div className="mb-1.5 flex items-baseline gap-2">
-                <h3 className="text-sm font-medium">{group.key}</h3>
-                <span className="text-xs tabular-nums text-muted-foreground">
-                  {group.totals.hosts} host(s)
-                  {group.totals.security > 0 && `, ${group.totals.security} with security updates`}
-                </span>
-              </div>
-            )}
-            <ListCard>
-              <HostTable rows={group.rows} loading={isLoading} grouped={groupBy !== ''} />
-            </ListCard>
-          </div>
-        ))
+        // groupRows builds its groups out of the rows it is given, so with a fact
+        // selected and no rows it returns nothing - and this map then emitted no
+        // skeleton, no table and no message at all, leaving a blank page under the
+        // stat band while the fleet loaded. Fall back to the ungrouped shell so the
+        // table is always there to say which of loading, empty and no-matches it is.
+        (groups.length > 0 ? groups : [{ key: '', rows: [] as PatchRow[], totals: counts }]).map(
+          (group) => (
+            <div key={group.key || 'all'} className="mb-4">
+              {group.key && (
+                <div className="mb-1.5 flex items-baseline gap-2">
+                  <h3 className="text-sm font-medium">{group.key}</h3>
+                  <span className="text-ui tabular-nums text-muted-foreground">
+                    {group.totals.hosts} {group.totals.hosts === 1 ? 'host' : 'hosts'}
+                    {group.totals.security > 0 &&
+                      `, ${group.totals.security} with security updates`}
+                  </span>
+                </div>
+              )}
+              <ListCard>
+                <HostTable rows={group.rows} loading={isLoading} filtered={wanted !== ''} />
+              </ListCard>
+            </div>
+          ),
+        )
       )}
     </div>
   )

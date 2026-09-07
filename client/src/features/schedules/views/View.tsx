@@ -7,9 +7,11 @@ import { scheduleTarget } from '@/features/schedules/schedule'
 import { describeCron } from '@/features/schedules/cron'
 import { orchestrationsQuery } from '@/features/orchestrations/queries'
 import { DateTooltip } from '@/components/DateTooltip'
+import { HintTooltip } from '@/components/HintTooltip'
 import {
   ListCard,
   ListEmpty,
+  ListError,
   ListLoading,
   ListNoMatches,
   ListSearch,
@@ -36,7 +38,7 @@ const COLUMNS = 5
 function When({ cron }: { cron: string }) {
   const described = describeCron(cron)
 
-  if (!described) return <code className="text-xs">{cron}</code>
+  if (!described) return <code className="text-ui">{cron}</code>
 
   return (
     <span className="flex flex-col gap-0.5">
@@ -56,12 +58,15 @@ function Fires({ schedule, target }: { schedule: Schedule; target: string }) {
       <Badge variant="secondary" className="shrink-0">
         {schedule.kind === 'orchestration' ? 'orchestration' : 'function'}
       </Badge>
+      {/* The reveal is a HintTooltip rather than a native `title`: `title` is
+          keyboard-unreachable, arrives after a browser-owned delay, and bypasses
+          the console's disable-tooltips preference. */}
       {target ? (
-        <code className="min-w-0 truncate text-xs text-muted-foreground" title={target}>
-          {target}
-        </code>
+        <HintTooltip hint={target} underline={false} className="min-w-0 truncate">
+          <code className="text-ui text-muted-foreground">{target}</code>
+        </HintTooltip>
       ) : (
-        <span className="text-muted-foreground/40">&mdash;</span>
+        <span className="text-muted-foreground/50">&mdash;</span>
       )}
     </span>
   )
@@ -108,16 +113,7 @@ export function View() {
             {/* A failed fetch is not an empty timetable: "no schedules yet" would
                 send an operator to their konfig.hcl instead of to the
                 controlplane they cannot reach. */}
-            {!isLoading && isError && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell
-                  colSpan={COLUMNS}
-                  className="whitespace-normal py-10 text-center text-sm text-muted-foreground"
-                >
-                  schedules could not be loaded; the request to the controlplane failed.
-                </TableCell>
-              </TableRow>
-            )}
+            {!isLoading && isError && <ListError colSpan={COLUMNS} subject="schedules" />}
 
             {!isLoading && !isError && all.length === 0 && (
               <ListEmpty
@@ -157,7 +153,7 @@ export function View() {
                   {schedule.last_run_at ? (
                     <DateTooltip date={schedule.last_run_at} />
                   ) : (
-                    <span className="text-muted-foreground/40">&mdash;</span>
+                    <span className="text-muted-foreground/50">&mdash;</span>
                   )}
                 </TableCell>
                 <RowChevron />

@@ -228,6 +228,33 @@ func scanAgent(row rowScanner) (*types.Agent, error) {
 	return agent, nil
 }
 
+// The payload/state split 0020 introduced, and the result/report overlap 0021
+// settled, expressed once for every read below.
+//
+// A read reassembles the payload the caller wrote: the inline flags, plus the
+// state fetched back through its hash. Doing that in SQL rather than in Go is
+// what keeps the change inside this file - scanTask, the Task type, and every
+// consumer above them still see one payload with a state in it.
+//
+// result is derived the same way: the report's prose when the task carries a
+// report, the stored column when it does not. That is what keeps a command's
+// output intact through a change that only meant to stop duplicating a
+// converge's - a command produces output and no report, so the column is the
+// only place its return value lives.
+const taskPayloadExpression = `CASE WHEN ts.state IS NULL THEN t.payload
+		ELSE t.payload || jsonb_build_object('state', ts.state) END`
+
+const taskResultExpression = `COALESCE(NULLIF(t.report->>'text', ''), t.result)`
+
+const taskStateJoin = `LEFT JOIN task_states ts ON ts.hash = t.state_hash`
+
+// The read column list every task query shares, in the order scanTask expects.
+// LEFT rather than an inner join throughout: a command task references no state,
+// and an inner join would silently drop every one of them from these reads.
+const taskColumns = `t.id, t.agent_id, t.job_id, t.task_type,
+	` + taskPayloadExpression + ` AS payload,
+	t.status, ` + taskResultExpression + ` AS result, t.error, t.report, t.created_at`
+
 const upsertTaskQuery = `
 INSERT INTO tasks (
 	id,
@@ -239,8 +266,9 @@ INSERT INTO tasks (
 	result,
 	error,
 	report,
-	created_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	created_at,
+	state_hash
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ` + taskStateHashExpression + `)
 ON CONFLICT (id) DO UPDATE SET
 	status = EXCLUDED.status,
 	result = EXCLUDED.result,
@@ -248,7 +276,22 @@ ON CONFLICT (id) DO UPDATE SET
 	-- A dispatch writes no report and a result writes one, so an update must not
 	-- blank what the agent sent: keep the existing report when the incoming row
 	-- carries none.
-	report = COALESCE(EXCLUDED.report, tasks.report)`
+	report = COALESCE(EXCLUDED.report, tasks.report),
+	-- Same reasoning for the state: only the dispatch carries one, so a result
+	-- coming back must not drop the reference the dispatch stored.
+	state_hash = COALESCE(EXCLUDED.state_hash, tasks.state_hash)`
+
+// The content address, computed by Postgres over its own canonical rendering of
+// the value so that this and the 0020 backfill agree on a hash for the same
+// document. NULL in, NULL out: a task with no state references none.
+const taskStateHashExpression = `
+	CASE WHEN $11::jsonb IS NULL THEN NULL
+	     ELSE encode(sha256(convert_to($11::jsonb::text, 'UTF8')), 'hex') END`
+
+const upsertTaskStateQuery = `
+INSERT INTO task_states (hash, state)
+VALUES (encode(sha256(convert_to($1::jsonb::text, 'UTF8')), 'hex'), $1::jsonb)
+ON CONFLICT (hash) DO NOTHING`
 
 // CreateTask stores the given task, overwriting any task with the same ID.
 func (p *Postgres) CreateTask(task *types.Task) error {
@@ -260,11 +303,62 @@ func (p *Postgres) UpdateTask(task *types.Task) error {
 	return p.saveTask(task)
 }
 
+// splitTaskState separates a task's desired state from the rest of its payload.
+//
+// The state is the whole weight of a converge dispatch and is identical across
+// every converge dispatching the same configuration, so it is stored once and
+// referenced. What is left - the source_sha, fast and test flags - stays inline,
+// because those are what the dashboard's lateral joins filter on, and pushing
+// them behind a join would make the fleet-wide converge read pay for the
+// deduplication.
+//
+// The hash is not computed here. Go renders JSON as {"a":1} and Postgres renders
+// jsonb as {"a": 1}, so a hash taken on this side would never equal one taken by
+// the 0020 backfill on the same document, and the two would store the same state
+// twice forever. Both sides therefore hash the value Postgres itself canonicalises,
+// which is the only form they can agree on.
+//
+// A task with no state - a command, a legacy row - returns nil, so "nothing to
+// look up" is a NULL reference rather than a hash of nothing.
+func splitTaskState(payload map[string]interface{}) (rest []byte, state []byte, err error) {
+
+	value, ok := payload["state"]
+	if !ok || value == nil {
+		rest, err = json.Marshal(payload)
+		return rest, nil, err
+	}
+
+	state, err = json.Marshal(value)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	without := make(map[string]interface{}, len(payload))
+	for key, item := range payload {
+		if key == "state" {
+			continue
+		}
+		without[key] = item
+	}
+	rest, err = json.Marshal(without)
+	return rest, state, err
+}
+
 func (p *Postgres) saveTask(task *types.Task) error {
 
-	payload, err := json.Marshal(task.Payload)
+	payload, state, err := splitTaskState(task.Payload)
 	if err != nil {
 		return err
+	}
+
+	// Written first and in its own statement: the task's foreign key requires the
+	// state to exist, and ON CONFLICT DO NOTHING makes the common case - the
+	// hundredth converge of an unchanged configuration - touch no rows at all
+	// rather than rewrite the same document.
+	if state != nil {
+		if _, err := p.db.Exec(upsertTaskStateQuery, state); err != nil {
+			return err
+		}
 	}
 
 	_, err = p.db.Exec(upsertTaskQuery,
@@ -278,12 +372,13 @@ func (p *Postgres) saveTask(task *types.Task) error {
 		task.Error,
 		nullableJSON(task.Report),
 		task.CreatedAt,
+		nullableJSON(state),
 	)
 	return err
 }
 
 const getTaskQuery = `
-SELECT id, agent_id, job_id, task_type, payload, status, result, error, report, created_at FROM tasks WHERE id = $1`
+SELECT ` + taskColumns + ` FROM tasks t ` + taskStateJoin + ` WHERE t.id = $1`
 
 // GetTask returns the task with the given ID.
 func (p *Postgres) GetTask(id string) (*types.Task, error) {
@@ -324,8 +419,9 @@ func page(limit, offset, max int) (int, int) {
 }
 
 const listTasksByAgentQuery = `
-SELECT id, agent_id, job_id, task_type, payload, status, result, error, report, created_at
-FROM tasks WHERE agent_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
+SELECT ` + taskColumns + `
+FROM tasks t ` + taskStateJoin + `
+WHERE t.agent_id = $1 ORDER BY t.created_at DESC LIMIT $2 OFFSET $3`
 
 const countTasksByAgentQuery = `SELECT count(*) FROM tasks WHERE agent_id = $1`
 
@@ -349,8 +445,9 @@ func (p *Postgres) ListTasksByAgent(agentId string, limit, offset int) ([]*types
 }
 
 const listTasksByJobQuery = `
-SELECT id, agent_id, job_id, task_type, payload, status, result, error, report, created_at
-FROM tasks WHERE job_id = $1 ORDER BY created_at DESC`
+SELECT ` + taskColumns + `
+FROM tasks t ` + taskStateJoin + `
+WHERE t.job_id = $1 ORDER BY t.created_at DESC`
 
 // ListTasksByJob returns the tasks belonging to the given job, newest first.
 func (p *Postgres) ListTasksByJob(jobId string) ([]*types.Task, error) {
@@ -366,11 +463,11 @@ const latestStateTasksQuery = `
 SELECT latest.id, latest.agent_id, latest.job_id, latest.task_type, latest.payload, latest.status, latest.result, latest.error, latest.report, latest.created_at
 FROM agents
 JOIN LATERAL (
-	SELECT id, agent_id, job_id, task_type, payload, status, result, error, report, created_at
-	FROM tasks
-	WHERE tasks.agent_id = agents.id
-		AND tasks.task_type = 'state'
-	ORDER BY tasks.created_at DESC
+	SELECT ` + taskColumns + `
+	FROM tasks t ` + taskStateJoin + `
+	WHERE t.agent_id = agents.id
+		AND t.task_type = 'state'
+	ORDER BY t.created_at DESC
 	LIMIT 1
 ) AS latest ON true
 ORDER BY latest.agent_id`
@@ -393,26 +490,28 @@ const recentStateTasksQuery = `
 SELECT recent.id, recent.agent_id, recent.job_id, recent.task_type, recent.payload, recent.status, recent.result, recent.error, recent.report, recent.created_at
 FROM agents
 JOIN LATERAL (
-	SELECT id, agent_id, job_id, task_type, payload, status, result, error, report, created_at
-	FROM tasks
-	WHERE tasks.agent_id = agents.id
-		AND tasks.task_type = 'state'
-		AND tasks.payload->>'test' IS DISTINCT FROM 'true'
-	ORDER BY tasks.created_at DESC
+	SELECT ` + taskColumns + `
+	FROM tasks t ` + taskStateJoin + `
+	WHERE t.agent_id = agents.id
+		AND t.task_type = 'state'
+		-- Still read straight off the task row: 0020 left the flags inline
+		-- precisely so this filter never has to reach through the join.
+		AND t.payload->>'test' IS DISTINCT FROM 'true'
+	ORDER BY t.created_at DESC
 	LIMIT $1
 ) AS recent ON true
 ORDER BY recent.agent_id, recent.created_at DESC`
 
 const recentStateTasksByAgentQuery = `
-SELECT id, agent_id, job_id, task_type, payload, status, result, error, report, created_at
-FROM tasks
-WHERE agent_id = $2
-	AND task_type = 'state'
-	AND payload->>'test' IS DISTINCT FROM 'true'
+SELECT ` + taskColumns + `
+FROM tasks t ` + taskStateJoin + `
+WHERE t.agent_id = $2
+	AND t.task_type = 'state'
+	AND t.payload->>'test' IS DISTINCT FROM 'true'
 	-- One primary-key lookup, so the deleted-agent case matches the fleet query
 	-- above (which only sees tasks reachable from an agents row).
 	AND EXISTS (SELECT 1 FROM agents WHERE agents.id = $2)
-ORDER BY created_at DESC
+ORDER BY t.created_at DESC
 LIMIT $1`
 
 // RecentStateTasks returns the most recent applied converge (state) tasks per

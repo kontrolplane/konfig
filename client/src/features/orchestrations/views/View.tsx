@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Workflow } from 'lucide-react'
-import type { Orchestration, OrchestrationRun, OrchestrationRunStatus } from '@/lib/api/types'
+import type { Orchestration, OrchestrationRun } from '@/lib/api/types'
 import { orchestrationRunsQuery, orchestrationsQuery } from '@/features/orchestrations/queries'
 import { DateTooltip } from '@/components/DateTooltip'
+import { RunStatusBadge } from '@/components/StatusBadge'
 import {
   ListCard,
   ListEmpty,
+  ListError,
   ListLoading,
   ListNoMatches,
   ListSearch,
@@ -15,7 +17,6 @@ import {
   RowLink,
   RowName,
 } from '@/components/List'
-import { Badge } from '@/components/ui/badge'
 import {
   Table,
   TableBody,
@@ -27,20 +28,17 @@ import {
 
 const COLUMNS = 5
 
-// The same colour language the runs list and every status badge uses, so an
-// outcome reads the same wherever an operator meets it.
-const statusVariant: Record<OrchestrationRunStatus, 'success' | 'info' | 'error'> = {
-  succeeded: 'success',
-  running: 'info',
-  failed: 'error',
-}
+// The run outcome goes through the shared RunStatusBadge: this page and the
+// runs list each carried a verbatim copy of the same status-to-variant map, so
+// retuning one changed half the console's outcomes and left the other half
+// behind.
 
 // The step order as the chain it is, rather than as one run-on string. Each name
 // is its own chip, so where one step ends and the next begins survives a long
 // chain truncating at the edge of the cell.
 function StepFlow({ orchestration }: { orchestration: Orchestration }) {
   const names = orchestration.steps.map((s) => s.name)
-  if (names.length === 0) return <span className="text-muted-foreground/40">&mdash;</span>
+  if (names.length === 0) return <span className="text-muted-foreground/50">&mdash;</span>
 
   return (
     <span className="flex min-w-0 items-center gap-1.5" title={names.join(' → ')}>
@@ -109,16 +107,7 @@ export function View() {
             {/* A failed fetch must not read as an empty list: an operator would go
                 looking for a missing konfig.hcl declaration instead of an
                 unreachable controlplane. */}
-            {!isLoading && isError && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell
-                  colSpan={COLUMNS}
-                  className="py-10 text-center text-sm text-muted-foreground"
-                >
-                  could not load orchestrations.
-                </TableCell>
-              </TableRow>
-            )}
+            {!isLoading && isError && <ListError colSpan={COLUMNS} subject="orchestrations" />}
 
             {!isLoading && !isError && all.length === 0 && (
               <ListEmpty
@@ -128,9 +117,9 @@ export function View() {
                 hint={
                   <>
                     an orchestration runs steps in order across the fleet. declare one as an{' '}
-                    <code className="text-xs">orchestration</code> block in your config repo&apos;s
+                    <code className="text-ui">orchestration</code> block in your config repo&apos;s
                     konfig.hcl; the controlplane syncs it here, then{' '}
-                    <code className="whitespace-nowrap text-xs">konfig orchestrations run</code> or
+                    <code className="whitespace-nowrap text-ui">konfig orchestrations run</code> or
                     a schedule triggers it.
                   </>
                 }
@@ -161,11 +150,14 @@ export function View() {
                   <TableCell className="text-muted-foreground">
                     {run ? (
                       <span className="flex items-center gap-2">
-                        <Badge variant={statusVariant[run.status]}>{run.status}</Badge>
+                        <RunStatusBadge status={run.status} />
                         <DateTooltip date={run.created_at} />
                       </span>
                     ) : (
-                      <span className="text-xs">never run</span>
+                      // The same absent-value glyph StepFlow uses one column
+                      // over, rather than a sentence at full foreground: a
+                      // workflow that has never run is a blank, not a state.
+                      <span className="text-muted-foreground/50">&mdash;</span>
                     )}
                   </TableCell>
                   <RowChevron />

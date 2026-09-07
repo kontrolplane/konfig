@@ -1,13 +1,17 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { History } from 'lucide-react'
 import type { OrchestrationRun, OrchestrationRunStatus } from '@/lib/api/types'
 import { orchestrationRunsQuery } from '@/features/orchestrations/queries'
 import { PageHeader } from '@/components/PageHeader'
+import { FleetFlow } from '@/components/FleetFlow'
 import { DateTooltip } from '@/components/DateTooltip'
+import { Pagination } from '@/components/Pagination'
+import { RunStatusBadge } from '@/components/StatusBadge'
 import {
   ListCard,
   ListEmpty,
+  ListError,
   ListLoading,
   ListNoMatches,
   ListSearch,
@@ -16,7 +20,6 @@ import {
   RowLink,
   RowName,
 } from '@/components/List'
-import { Badge } from '@/components/ui/badge'
 import {
   Select,
   SelectContent,
@@ -37,16 +40,16 @@ const COLUMNS = 5
 
 const STATUSES: OrchestrationRunStatus[] = ['running', 'succeeded', 'failed']
 
-// The same colour language as StatusBadge uses for agents and tasks, so a
-// failure reads as a failure wherever an operator lands in the console.
-const statusVariant: Record<OrchestrationRunStatus, 'success' | 'info' | 'error'> = {
-  succeeded: 'success',
-  running: 'info',
-  // `error`, not `destructive`: the two render identically, but keeping all three
-  // in the outcome family matches this run's detail page, so a failure does not
-  // change appearance when an operator clicks through from the list.
-  failed: 'error',
-}
+// The status badge is the shared RunStatusBadge: the orchestrations list held a
+// verbatim copy of the same map, so a retune of either changed half the
+// console's outcomes and left the other half behind.
+
+// Runs are append-only history, like jobs and audit, and both of those paginate.
+// api.orchestrations.runs() takes no page parameter, so the slicing is done here
+// rather than on the controlplane: the whole history is already in memory, and
+// the point of the pager is that a fleet with a year of runs does not render a
+// thousand rows into one table.
+const LIMIT = 25
 
 // How far a run got: steps that finished one way or another, over the total.
 function progress(run: OrchestrationRun): string {
@@ -70,6 +73,12 @@ export function View() {
   )
   const hasFilter = query !== '' || status !== 'all'
 
+  const [page, setPage] = useState(0)
+  // Narrowing while on page 4 would otherwise land on a page past the end of the
+  // filtered set, which reads as "no runs" rather than "you are past the end".
+  useEffect(() => setPage(0), [query, status])
+  const paged = useMemo(() => shown.slice(page * LIMIT, (page + 1) * LIMIT), [shown, page])
+
   return (
     <div>
       <PageHeader
@@ -77,6 +86,8 @@ export function View() {
         count={all.length}
         description="every execution of an orchestration, newest first."
       />
+
+      <FleetFlow subject="runs" className="mb-6" />
 
       {all.length > 0 && (
         <ListSearch value={search} onChange={setSearch} placeholder="search runs">
@@ -115,16 +126,7 @@ export function View() {
 
             {/* A controlplane that cannot be reached would otherwise look
                 exactly like a fleet that has never run an orchestration. */}
-            {isError && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell
-                  colSpan={COLUMNS}
-                  className="py-10 text-center text-sm text-muted-foreground"
-                >
-                  could not load runs. the controlplane did not answer.
-                </TableCell>
-              </TableRow>
-            )}
+            {!isLoading && isError && <ListError colSpan={COLUMNS} subject="runs" />}
 
             {!isLoading && !isError && all.length === 0 && (
               <ListEmpty
@@ -139,7 +141,7 @@ export function View() {
               <ListNoMatches colSpan={COLUMNS} label="runs" />
             )}
 
-            {shown.map((run) => (
+            {paged.map((run) => (
               <RowLink key={run.id} to="/orchestration-runs/$runId" params={{ runId: run.id }}>
                 <RowName to="/orchestration-runs/$runId" params={{ runId: run.id }}>
                   {run.name}
@@ -150,7 +152,7 @@ export function View() {
                   </span>
                 </RowFill>
                 <TableCell>
-                  <Badge variant={statusVariant[run.status]}>{run.status}</Badge>
+                  <RunStatusBadge status={run.status} />
                 </TableCell>
                 <TableCell className="text-muted-foreground">
                   <DateTooltip date={run.created_at} />
@@ -161,6 +163,8 @@ export function View() {
           </TableBody>
         </Table>
       </ListCard>
+
+      <Pagination page={page} limit={LIMIT} total={shown.length} onPageChange={setPage} />
     </div>
   )
 }

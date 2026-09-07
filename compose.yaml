@@ -31,6 +31,14 @@ services:
       - PORT=${SERVER_PORT}
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
       - DATABASE_URL=postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@database:5432/${DATABASE_NAME}?sslmode=disable
+      # Task, job, orchestration-run and audit history older than this is pruned
+      # on an hourly sweep. The binary defaults to 0 (keep everything) and stays
+      # that way, because a release that starts deleting an operator's history
+      # because they upgraded is not a default anyone asked for - so the horizon
+      # is set here, where it is visible and theirs to change. Without it an agent
+      # on a 30-minute interval writes ~17,500 task rows a year and nothing ever
+      # removes one.
+      - RETENTION_DAYS=${RETENTION_DAYS:-90}
       # Agents enrol into the organisation that owns this token; the controlplane
       # binds it to the organisation created on first login (see
       # bootstrapAgentToken), so a fresh stack needs no console step. Unset means

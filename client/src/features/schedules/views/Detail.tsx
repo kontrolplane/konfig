@@ -94,13 +94,13 @@ function ScheduleDetail({
             {orchestration.name}
           </Link>
         ) : (
-          <code className="break-all text-xs">{target.orchestration_id ?? '—'}</code>
+          <code className="break-all text-ui">{target.orchestration_id ?? '—'}</code>
         )}{' '}
         orchestration, which records a run
       </>
     ) : (
       <>
-        runs the <code className="text-xs">{target.function || '—'}</code> function on the agents it
+        runs the <code className="text-ui">{target.function || '—'}</code> function on the agents it
         matches
         {known && (
           <>
@@ -121,7 +121,7 @@ function ScheduleDetail({
             </>
           ) : (
             <>
-              fires on <code className="text-xs">{schedule.cron}</code>
+              fires on <code className="text-ui">{schedule.cron}</code>
             </>
           )}
           , matched to the minute in the controlplane&apos;s own local time, and {effect}.
@@ -139,7 +139,7 @@ function ScheduleDetail({
                   className="group flex items-center gap-3 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <span className="min-w-0 truncate font-medium">{orchestration.name}</span>
-                  <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                  <span className="ml-auto shrink-0 text-ui text-muted-foreground">
                     {orchestration.steps.length} step
                     {orchestration.steps.length === 1 ? '' : 's'}
                   </span>
@@ -152,7 +152,7 @@ function ScheduleDetail({
             ) : (
               <DetailCard>
                 <DetailRow label="orchestration">
-                  <code className="break-all text-xs font-normal">
+                  <code className="break-all text-ui font-normal">
                     {schedule.target.orchestration_id ?? '—'}
                   </code>
                 </DetailRow>
@@ -161,11 +161,11 @@ function ScheduleDetail({
           ) : (
             <DetailCard>
               <DetailRow label="function">
-                <code className="break-all text-xs font-normal">{target.function || '—'}</code>
+                <code className="break-all text-ui font-normal">{target.function || '—'}</code>
               </DetailRow>
               {target.batch && (
                 <DetailRow label="batch">
-                  <code className="text-xs font-normal">{target.batch}</code>
+                  <code className="text-ui font-normal">{target.batch}</code>
                 </DetailRow>
               )}
             </DetailCard>
@@ -178,7 +178,7 @@ function ScheduleDetail({
                 comparing this page against konfig.hcl needs the characters, and
                 one asking "does this run tonight?" needs the sentence. */}
             <DetailRow label="cron">
-              <code className="break-all text-xs font-normal">{schedule.cron}</code>
+              <code className="break-all text-ui font-normal">{schedule.cron}</code>
             </DetailRow>
             {described && (
               <DetailRow label="fires">
@@ -205,7 +205,7 @@ function ScheduleDetail({
             label="agents"
             action={
               known && (
-                <span className="text-xs tabular-nums text-muted-foreground">
+                <span className="text-ui tabular-nums text-muted-foreground">
                   {matched.length} of {agents.length}
                 </span>
               )
@@ -223,7 +223,7 @@ function ScheduleDetail({
                 before the token existed this had to borrow --destructive, which
                 overstated it. */}
             {known && matched.length === 0 && (
-              <p className="mt-2 flex items-baseline gap-1.5 text-xs text-warning">
+              <p className="mt-2 flex items-baseline gap-1.5 text-ui text-warning">
                 <AlertTriangle aria-hidden className="size-3 shrink-0 translate-y-0.5" />
                 no agent matches, so each firing runs on nothing
               </p>
@@ -232,7 +232,7 @@ function ScheduleDetail({
                 reads as "matches everything", the riskiest thing to assume of a
                 schedule that fires on its own. */}
             {!known && (
-              <p className="mt-2 text-xs text-muted-foreground">
+              <p className="mt-2 text-ui text-muted-foreground">
                 {fleetFailed
                   ? 'could not load the fleet, so the agents this schedule fires on are unknown.'
                   : 'loading the fleet to work out which agents this schedule fires on…'}
@@ -248,7 +248,7 @@ function ScheduleDetail({
         )}
       </DetailGrid>
 
-      <p className="text-xs text-muted-foreground">
+      <p className="text-ui text-muted-foreground">
         created <DateTooltip date={schedule.created_at} /> &middot; updated{' '}
         <DateTooltip date={schedule.updated_at} />
       </p>
@@ -296,7 +296,7 @@ export function View() {
       title={schedule.name}
       badges={<Badge variant="secondary">{schedule.kind}</Badge>}
       meta={[
-        described ?? <code className="break-all text-xs">{schedule.cron}</code>,
+        described ?? <code className="break-all text-ui">{schedule.cron}</code>,
         schedule.last_run_at ? (
           <>
             last run <DateTooltip date={schedule.last_run_at} />

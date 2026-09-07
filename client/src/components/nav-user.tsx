@@ -1,11 +1,12 @@
+import { useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { CircleUserRoundIcon, EllipsisVerticalIcon, LogOutIcon } from 'lucide-react'
 
 import { useAuth } from '@/lib/auth'
 import { userQuery } from '@/features/account/queries'
-import { readableTextColor } from '@/lib/image'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { UserAvatar } from '@/components/UserAvatar'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,25 +29,31 @@ export function NavUser() {
   const { account, logout } = useAuth()
   const navigate = useNavigate()
   const { data: user } = useQuery({ ...userQuery(), enabled: !!account })
+  const [loggingOut, setLoggingOut] = useState(false)
 
   if (!account) return null
 
   const fullName = [account.first_name, account.last_name].filter(Boolean).join(' ')
   const displayName = fullName || account.email
-  const initials = (
-    fullName
-      ? fullName
-          .split(/\s+/)
-          .map((p) => p[0])
-          .join('')
-      : account.email.slice(0, 2)
-  )
-    .slice(0, 2)
-    .toUpperCase()
 
+  // AuthProvider.logout clears the client cookie in a `finally` but does not
+  // catch: a failing /logout request rethrows, so `navigate` never ran, nothing
+  // was said, and the operator was left sitting in a console whose session had
+  // already been torn out from under them. Navigating regardless is the honest
+  // outcome - the local session is gone either way - and the toast is what tells
+  // them the controlplane may still consider them signed in elsewhere.
   async function handleLogout() {
-    await logout()
-    navigate({ to: '/login' })
+    setLoggingOut(true)
+    try {
+      await logout()
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'could not reach the controlplane to sign out',
+      )
+    } finally {
+      setLoggingOut(false)
+      navigate({ to: '/login' })
+    }
   }
 
   return (
@@ -58,29 +65,19 @@ export function NavUser() {
               size="lg"
               className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
             >
-              <Avatar
-                className="h-8 w-8 rounded-lg"
-                style={user?.avatar_color ? { backgroundColor: user.avatar_color } : undefined}
-              >
-                <AvatarImage src={user?.avatar || undefined} alt="" />
-                <AvatarFallback
-                  className={`rounded-lg${user?.avatar_color ? ' border border-border' : ''}`}
-                  style={
-                    user?.avatar_color
-                      ? {
-                          backgroundColor: user.avatar_color,
-                          color: readableTextColor(user.avatar_color),
-                        }
-                      : undefined
-                  }
-                >
-                  {initials}
-                </AvatarFallback>
-              </Avatar>
-              <div className="grid flex-1 text-left text-sm leading-tight">
+              <UserAvatar
+                name={fullName}
+                email={account.email}
+                avatar={user?.avatar}
+                color={user?.avatar_color}
+              />
+              {/* A name and an address are the person's, not our copy: the
+                  sidebar button is chrome, so without this the shell lowercases
+                  both. */}
+              <div data-verbatim className="grid flex-1 text-left text-sm leading-tight">
                 <span className="truncate font-medium">{displayName}</span>
                 {fullName && (
-                  <span className="truncate text-xs text-muted-foreground">{account.email}</span>
+                  <span className="truncate text-ui text-muted-foreground">{account.email}</span>
                 )}
               </div>
               <EllipsisVerticalIcon className="ml-auto size-4" />
@@ -94,29 +91,16 @@ export function NavUser() {
           >
             <DropdownMenuLabel className="p-0 font-normal">
               <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
-                <Avatar
-                  className="h-8 w-8 rounded-lg"
-                  style={user?.avatar_color ? { backgroundColor: user.avatar_color } : undefined}
-                >
-                  <AvatarImage src={user?.avatar || undefined} alt="" />
-                  <AvatarFallback
-                    className={`rounded-lg${user?.avatar_color ? ' border border-border' : ''}`}
-                    style={
-                      user?.avatar_color
-                        ? {
-                            backgroundColor: user.avatar_color,
-                            color: readableTextColor(user.avatar_color),
-                          }
-                        : undefined
-                    }
-                  >
-                    {initials}
-                  </AvatarFallback>
-                </Avatar>
-                <div className="grid flex-1 text-left text-sm leading-tight">
+                <UserAvatar
+                  name={fullName}
+                  email={account.email}
+                  avatar={user?.avatar}
+                  color={user?.avatar_color}
+                />
+                <div data-verbatim className="grid flex-1 text-left text-sm leading-tight">
                   <span className="truncate font-medium">{displayName}</span>
                   {fullName && (
-                    <span className="truncate text-xs text-muted-foreground">{account.email}</span>
+                    <span className="truncate text-ui text-muted-foreground">{account.email}</span>
                   )}
                 </div>
               </div>
@@ -127,9 +111,9 @@ export function NavUser() {
               account
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={handleLogout}>
+            <DropdownMenuItem disabled={loggingOut} onClick={handleLogout}>
               <LogOutIcon />
-              log out
+              {loggingOut ? 'signing out…' : 'log out'}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

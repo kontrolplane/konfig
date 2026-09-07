@@ -72,7 +72,7 @@ export function SiteHeader() {
                     {to !== undefined && !isCurrent ? (
                       <BreadcrumbLink
                         asChild
-                        className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                        className="focus-ring rounded-sm underline-offset-4 hover:underline"
                       >
                         <Link to={to}>{segment}</Link>
                       </BreadcrumbLink>

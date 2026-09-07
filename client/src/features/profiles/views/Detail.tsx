@@ -53,9 +53,9 @@ function IncludeRow({
   const body = (
     <>
       <div className="flex items-center gap-3">
-        <code className="min-w-0 truncate text-xs font-medium">{include.module}</code>
+        <code className="min-w-0 truncate text-ui font-medium">{include.module}</code>
         {args.length === 0 && (
-          <span className="ml-auto shrink-0 text-xs text-muted-foreground">no args</span>
+          <span className="ml-auto shrink-0 text-ui text-muted-foreground">no args</span>
         )}
         {module && (
           <ChevronRight
@@ -72,10 +72,10 @@ function IncludeRow({
           {args.map(([k, v]) => (
             <div key={k} className="contents">
               <dt>
-                <code className="text-xs text-muted-foreground">{k}</code>
+                <code className="text-ui text-muted-foreground">{k}</code>
               </dt>
               <dd className="min-w-0">
-                <code className="break-words text-xs">{v}</code>
+                <code className="break-words text-ui">{v}</code>
               </dd>
             </div>
           ))}
@@ -84,7 +84,7 @@ function IncludeRow({
       {issues.length > 0 && (
         <ul className="mt-1.5 space-y-1">
           {issues.map((issue) => (
-            <li key={issue.detail} className="flex items-baseline gap-1.5 text-xs text-destructive">
+            <li key={issue.detail} className="flex items-baseline gap-1.5 text-ui text-destructive">
               <AlertTriangle aria-hidden className="size-3 shrink-0 translate-y-0.5" />
               <span>{issue.detail}</span>
             </li>
@@ -186,7 +186,7 @@ function MergeOrder({
         const row = (
           <>
             <div className="flex items-center gap-3">
-              <span className="w-4 shrink-0 text-xs tabular-nums text-muted-foreground">
+              <span className="w-4 shrink-0 text-ui tabular-nums text-muted-foreground">
                 {i + 1}
               </span>
               <span className={cn('min-w-0 flex-1 truncate', current && 'font-medium')}>
@@ -196,7 +196,7 @@ function MergeOrder({
                 priority {other.priority}
               </Badge>
               {current ? (
-                <span className="shrink-0 text-xs text-muted-foreground">this profile</span>
+                <span className="shrink-0 text-ui text-muted-foreground">this profile</span>
               ) : (
                 <ChevronRight
                   aria-hidden
@@ -205,7 +205,7 @@ function MergeOrder({
               )}
             </div>
             {partial && (
-              <p className="mt-0.5 truncate pl-7 text-xs text-muted-foreground/70">
+              <p className="mt-0.5 truncate pl-7 text-ui text-muted-foreground/70">
                 on {summariseAgents(shared)}
               </p>
             )}
@@ -282,8 +282,8 @@ function ProfileDetail({
           <Link to="/values" className="underline underline-offset-4 hover:text-foreground">
             values
           </Link>{' '}
-          matching it as <code className="text-xs">value.&lt;key&gt;</code>, and a{' '}
-          <code className="text-xs">params.&lt;name&gt;</code> map per included{' '}
+          matching it as <code className="text-ui">value.&lt;key&gt;</code>, and a{' '}
+          <code className="text-ui">params.&lt;name&gt;</code> map per included{' '}
           <Link to="/modules" className="underline underline-offset-4 hover:text-foreground">
             module
           </Link>
@@ -305,7 +305,7 @@ function ProfileDetail({
                 // Say why the args are unchecked, rather than silently dropping
                 // the issue markers an operator may have come here to read.
                 modulesFailed && (
-                  <span className="text-right text-xs text-muted-foreground">
+                  <span className="text-right text-ui text-muted-foreground">
                     modules unavailable, so args are unchecked
                   </span>
                 )
@@ -324,7 +324,7 @@ function ProfileDetail({
               label="applies to"
               action={
                 known && (
-                  <span className="text-xs tabular-nums text-muted-foreground">
+                  <span className="text-ui tabular-nums text-muted-foreground">
                     {matched.length} of {agents.length}
                   </span>
                 )
@@ -366,7 +366,7 @@ function ProfileDetail({
               </DetailSection>
             )}
 
-            <p className="text-xs text-muted-foreground">
+            <p className="text-ui text-muted-foreground">
               created <DateTooltip date={profile.created_at} /> &middot; updated{' '}
               <DateTooltip date={profile.updated_at} />
             </p>
@@ -448,7 +448,7 @@ export function View() {
         </>
       }
       meta={[
-        <code className="min-w-0 break-words text-xs">{selectorSummary(profile.selector)}</code>,
+        <code className="min-w-0 break-words text-ui">{selectorSummary(profile.selector)}</code>,
         `${includes.length} module${includes.length === 1 ? '' : 's'}`,
         fleetKnown && `${matched.length} agent${matched.length === 1 ? '' : 's'}`,
         modules != null && issues > 0 && (

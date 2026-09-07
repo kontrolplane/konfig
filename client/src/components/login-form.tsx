@@ -1,10 +1,21 @@
-import { useState, type ComponentProps, type FormEvent } from 'react'
+import type { ComponentProps } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { useForm } from 'react-hook-form'
+import { zodResolver } from '@hookform/resolvers/zod'
+import { z } from 'zod'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Form,
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Logo } from '@/components/Logo'
 import { api } from '@/lib/api'
 
@@ -25,54 +36,78 @@ function useAuthenticationMethods() {
 // page load lands in the app with the session in place; that also resolves the
 // organisation the account belongs to (the fleet lives in one organisation, and
 // the console shows the caller's).
-function PasswordForm() {
-  const [user, setUser] = useState('')
-  const [password, setPassword] = useState('')
-  const [error, setError] = useState('')
-  const [pending, setPending] = useState(false)
+const credentialsSchema = z.object({
+  username: z.string().min(1, 'username is required'),
+  password: z.string().min(1, 'password is required'),
+})
+type CredentialValues = z.infer<typeof credentialsSchema>
 
-  async function submit(event: FormEvent) {
-    event.preventDefault()
-    setPending(true)
-    setError('')
+// Username/password sign-in. The server sets the Authorization cookie, so a full
+// page load lands in the app with the session in place; that also resolves the
+// organisation the account belongs to (the fleet lives in one organisation, and
+// the console shows the caller's).
+//
+// react-hook-form + zod like every other form in the console, rather than the
+// four useStates and hand-rolled `pending` this used to carry - and the Form
+// primitives specifically, because the rejection used to render as a loose <p>
+// with no role and no link to either field: a screen-reader user submitted the
+// only form standing between them and the console and heard nothing at all.
+//
+// The rejection is set on both fields on purpose. The controlplane will not say
+// which half was wrong (and should not), so both are marked invalid, while only
+// the password carries the sentence - one message, two fields that need
+// revisiting.
+function PasswordForm() {
+  const form = useForm<CredentialValues>({
+    resolver: zodResolver(credentialsSchema),
+    defaultValues: { username: '', password: '' },
+    mode: 'onTouched',
+  })
+
+  async function submit(values: CredentialValues) {
     try {
-      await api.authentication.login(user, password)
+      await api.authentication.login(values.username, values.password)
       window.location.assign('/')
     } catch {
-      setError('that username and password did not match')
-      setPending(false)
+      form.setError('username', { message: '' })
+      form.setError('password', { message: 'that username and password did not match' })
     }
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-4">
-      <div className="grid gap-2">
-        <Label htmlFor="username">username</Label>
-        <Input
-          id="username"
-          autoComplete="username"
-          autoFocus
-          required
-          value={user}
-          onChange={(event) => setUser(event.target.value)}
+    <Form {...form}>
+      <form onSubmit={form.handleSubmit(submit)} className="flex flex-col gap-4" noValidate>
+        <FormField
+          control={form.control}
+          name="username"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>username</FormLabel>
+              <FormControl>
+                <Input autoComplete="username" autoFocus {...field} />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
         />
-      </div>
-      <div className="grid gap-2">
-        <Label htmlFor="password">password</Label>
-        <Input
-          id="password"
-          type="password"
-          autoComplete="current-password"
-          required
-          value={password}
-          onChange={(event) => setPassword(event.target.value)}
+        <FormField
+          control={form.control}
+          name="password"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>password</FormLabel>
+              <FormControl>
+                <Input type="password" autoComplete="current-password" {...field} />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
         />
-      </div>
-      {error && <p className="text-sm text-destructive">{error}</p>}
-      <Button type="submit" className="w-full" disabled={pending}>
-        {pending ? 'signing in…' : 'sign in'}
-      </Button>
-    </form>
+        <Button type="submit" className="w-full" disabled={form.formState.isSubmitting}>
+          {form.formState.isSubmitting ? 'signing in…' : 'sign in'}
+        </Button>
+      </form>
+    </Form>
   )
 }
 
@@ -109,7 +144,7 @@ export function LoginForm({ className, ...props }: ComponentProps<'div'>) {
           {methods.basic && <PasswordForm />}
 
           {methods.basic && methods.github && (
-            <div className="flex items-center gap-3 text-xs text-muted-foreground">
+            <div className="flex items-center gap-3 text-ui text-muted-foreground">
               <span className="h-px flex-1 bg-border" />
               or
               <span className="h-px flex-1 bg-border" />
@@ -135,17 +170,17 @@ export function LoginForm({ className, ...props }: ComponentProps<'div'>) {
           {methods.enabled && !methods.basic && !methods.github && (
             <p className="text-sm text-muted-foreground">
               no sign-in method is configured on this controlplane. set{' '}
-              <code className="text-xs">GITHUB_CLIENT_ID</code>/
-              <code className="text-xs">GITHUB_CLIENT_SECRET</code> for github, or{' '}
-              <code className="text-xs">BASIC_AUTH_USER</code>/
-              <code className="text-xs">BASIC_AUTH_PASSWORD</code> for username and password.
+              <code className="text-ui">GITHUB_CLIENT_ID</code>/
+              <code className="text-ui">GITHUB_CLIENT_SECRET</code> for github, or{' '}
+              <code className="text-ui">BASIC_AUTH_USER</code>/
+              <code className="text-ui">BASIC_AUTH_PASSWORD</code> for username and password.
             </p>
           )}
         </CardContent>
       </Card>
       <p className="px-6 text-left text-ui leading-relaxed text-muted-foreground [&_a]:underline">
-        by continuing, you agree to our <a href="/legal/terms">terms of service</a> and{' '}
-        <a href="/legal/privacy">privacy policy</a>.
+        by continuing, you agree to our <Link to="/legal/terms">terms of service</Link> and{' '}
+        <Link to="/legal/privacy">privacy policy</Link>.
       </p>
     </div>
   )

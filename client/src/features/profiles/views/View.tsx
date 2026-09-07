@@ -12,6 +12,7 @@ import { DateTooltip } from '@/components/DateTooltip'
 import {
   ListCard,
   ListEmpty,
+  ListError,
   ListLoading,
   ListNoMatches,
   ListSearch,
@@ -20,8 +21,8 @@ import {
   RowLink,
   RowName,
 } from '@/components/List'
+import { HintTooltip } from '@/components/HintTooltip'
 import { Badge } from '@/components/ui/badge'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   Table,
   TableBody,
@@ -96,17 +97,10 @@ export function View() {
             {isLoading && <ListLoading colSpan={COLUMNS} />}
 
             {/* A failed fetch leaves the list empty too, so say so rather than
-                letting the empty state claim the config repo declares nothing. */}
-            {isError && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell
-                  colSpan={COLUMNS}
-                  className="whitespace-normal py-10 text-center text-sm text-muted-foreground"
-                >
-                  profiles could not be loaded; the controlplane request failed.
-                </TableCell>
-              </TableRow>
-            )}
+                letting the empty state claim the config repo declares nothing.
+                Through the shared row so this page and its siblings word the same
+                failure the same way. */}
+            {isError && <ListError colSpan={COLUMNS} subject="profiles" />}
 
             {!isLoading && !isError && all.length === 0 && (
               <ListEmpty
@@ -149,51 +143,48 @@ export function View() {
                       <span className="text-muted-foreground/40">—</span>
                     ) : (
                       <span className="flex items-baseline gap-1.5">
-                        <code className="text-xs text-muted-foreground">
+                        <code className="text-ui text-muted-foreground">
                           {names.slice(0, MODULE_PREVIEW).join(', ')}
                         </code>
                         {names.length > MODULE_PREVIEW && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span
-                                tabIndex={0}
-                                className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground/60 underline decoration-dotted"
-                              >
-                                +{names.length - MODULE_PREVIEW}
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              <span className="font-mono text-xs">
+                          <HintTooltip
+                            hint={
+                              <span className="font-mono text-ui">
                                 {names.slice(MODULE_PREVIEW).join(', ')}
                               </span>
-                            </TooltipContent>
-                          </Tooltip>
+                            }
+                            className="shrink-0 whitespace-nowrap text-ui tabular-nums text-muted-foreground/60"
+                          >
+                            +{names.length - MODULE_PREVIEW}
+                          </HintTooltip>
                         )}
+                        {/* The badge sat in a focusable span with no role, and
+                            List.tsx's row-click guard skips a,button,input but not
+                            a span - so clicking the warning opened the profile
+                            instead of explaining itself. A real trigger fixes the
+                            announcement and the click at once. */}
                         {issues > 0 && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Badge
-                                variant="warning"
-                                tabIndex={0}
-                                aria-label={`${issues} include ${issues === 1 ? 'issue' : 'issues'}`}
-                                className="h-4 gap-1 px-1.5 tabular-nums"
-                              >
-                                <AlertTriangle aria-hidden />
-                                {issues}
-                              </Badge>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {issues} include {issues === 1 ? 'issue' : 'issues'}: an unknown
-                              module, an unknown arg, or a required parameter left unset
-                            </TooltipContent>
-                          </Tooltip>
+                          <HintTooltip
+                            underline={false}
+                            hint={
+                              <>
+                                {issues} include {issues === 1 ? 'issue' : 'issues'}: an unknown
+                                module, an unknown arg, or a required parameter left unset
+                              </>
+                            }
+                          >
+                            <Badge variant="warning" className="h-4 gap-1 px-1.5 tabular-nums">
+                              <AlertTriangle aria-hidden />
+                              {issues}
+                            </Badge>
+                          </HintTooltip>
                         )}
                       </span>
                     )}
                   </TableCell>
                   <RowFill>
                     <code
-                      className="text-xs text-muted-foreground"
+                      className="text-ui text-muted-foreground"
                       title={selectorSummary(p.selector)}
                     >
                       {selectorSummary(p.selector)}
@@ -205,19 +196,12 @@ export function View() {
                     {!fleetKnown ? (
                       <span className="text-muted-foreground/40">—</span>
                     ) : matched.length === 0 ? (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span
-                            tabIndex={0}
-                            className="text-foreground/70 underline decoration-dotted"
-                          >
-                            0
-                          </span>
-                        </TooltipTrigger>
-                        <TooltipContent>
-                          no agent matches this selector, so this profile converges nowhere
-                        </TooltipContent>
-                      </Tooltip>
+                      <HintTooltip
+                        hint="no agent matches this selector, so this profile converges nowhere"
+                        className="text-foreground/70"
+                      >
+                        0
+                      </HintTooltip>
                     ) : (
                       matched.length
                     )}

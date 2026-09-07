@@ -13,6 +13,7 @@ import {
   Lock,
   Package,
   RefreshCw,
+  Server,
   Workflow,
   Zap,
 } from 'lucide-react'
@@ -30,9 +31,17 @@ import { schedulesQuery } from '@/features/schedules/queries'
 import { PageHeader } from '@/components/PageHeader'
 import { DateTooltip } from '@/components/DateTooltip'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { InventoryRow } from '@/components/List'
-import { DetailCard, DetailColumns, DetailRow, DetailSection } from '@/components/Detail'
+import { EmptyState, InventoryRow } from '@/components/List'
+import {
+  DetailCard,
+  DetailColumns,
+  DetailError,
+  DetailRow,
+  DetailSection,
+} from '@/components/Detail'
 import { PlanPanel } from '@/features/source/components/PlanPanel'
+import { FlowPanel, type FlowStage } from '@/components/Flow'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -57,14 +66,17 @@ function browseUrl(repo: string): string | null {
 
 // Everything konfig.hcl declares, so the source page answers "what did this
 // repo actually produce?" and links straight to each list.
+// Each count carries its own pending flag: without it a controlplane that is
+// down renders the same em dash as one that is still answering, so the inventory
+// read as "this repo declares nothing" whenever it could not be asked.
 function Inventory() {
-  const { data: profiles } = useQuery(profilesQuery())
-  const { data: values } = useQuery(valuesQuery())
-  const { data: modules } = useQuery(modulesQuery())
-  const { data: files } = useQuery(filesQuery())
-  const { data: reactors } = useQuery(reactorsQuery())
-  const { data: orchestrations } = useQuery(orchestrationsQuery())
-  const { data: schedules } = useQuery(schedulesQuery())
+  const { data: profiles, isPending: profilesPending } = useQuery(profilesQuery())
+  const { data: values, isPending: valuesPending } = useQuery(valuesQuery())
+  const { data: modules, isPending: modulesPending } = useQuery(modulesQuery())
+  const { data: files, isPending: filesPending } = useQuery(filesQuery())
+  const { data: reactors, isPending: reactorsPending } = useQuery(reactorsQuery())
+  const { data: orchestrations, isPending: orchestrationsPending } = useQuery(orchestrationsQuery())
+  const { data: schedules, isPending: schedulesPending } = useQuery(schedulesQuery())
 
   return (
     <Card className="gap-0 p-0">
@@ -72,25 +84,56 @@ function Inventory() {
           repo produced before the operator walks them. */}
       <ul className="divide-y divide-border">
         <li>
-          <InventoryRow to="/profiles" label="profiles" count={profiles?.length} icon={Layers} />
+          <InventoryRow
+            to="/profiles"
+            label="profiles"
+            count={profiles?.length}
+            loading={profilesPending}
+            icon={Layers}
+          />
         </li>
         <li>
-          <InventoryRow to="/values" label="values" count={values?.length} icon={Braces} />
+          <InventoryRow
+            to="/values"
+            label="values"
+            count={values?.length}
+            loading={valuesPending}
+            icon={Braces}
+          />
         </li>
         <li>
-          <InventoryRow to="/modules" label="modules" count={modules?.length} icon={Package} />
+          <InventoryRow
+            to="/modules"
+            label="modules"
+            count={modules?.length}
+            loading={modulesPending}
+            icon={Package}
+          />
         </li>
         <li>
-          <InventoryRow to="/files" label="files" count={files?.length} icon={FileBracesCorner} />
+          <InventoryRow
+            to="/files"
+            label="files"
+            count={files?.length}
+            loading={filesPending}
+            icon={FileBracesCorner}
+          />
         </li>
         <li>
-          <InventoryRow to="/automation" label="reactors" count={reactors?.length} icon={Zap} />
+          <InventoryRow
+            to="/automation"
+            label="reactors"
+            count={reactors?.length}
+            loading={reactorsPending}
+            icon={Zap}
+          />
         </li>
         <li>
           <InventoryRow
             to="/automation/orchestrations"
             label="orchestrations"
             count={orchestrations?.length}
+            loading={orchestrationsPending}
             icon={Workflow}
           />
         </li>
@@ -99,6 +142,7 @@ function Inventory() {
             to="/automation/schedules"
             label="schedules"
             count={schedules?.length}
+            loading={schedulesPending}
             icon={CalendarClock}
           />
         </li>
@@ -173,60 +217,81 @@ export function View() {
       toast.error(err instanceof Error ? err.message : 'could not remove git source'),
   })
 
+  // The pipeline this page sits at the head of. Every other configuration hub
+  // shows the chain around its own object; source shows the one that feeds them
+  // all, because "what happens after I push" is the question this page exists to
+  // answer and prose alone has never answered it well.
+  const sourceStages: FlowStage[] = [
+    { label: 'your git repository', hint: 'konfig.hcl', icon: FolderGit2 },
+    { label: 'sync', hint: 'push, webhook, or by hand', icon: RefreshCw, subject: true },
+    { label: 'profiles, values, modules', icon: Layers, to: '/profiles' },
+    { label: 'matching agents', hint: 'converge', icon: Server, to: '/agents' },
+  ]
+
   const header = (
-    <PageHeader
-      title="source"
-      description={
-        <>
-          the git repository konfig syncs this organisation's configuration from. profiles, values,
-          modules, files, and automation are all declared in{' '}
-          <code className="text-xs">konfig.hcl</code> and reconciled on each sync.
-        </>
-      }
-      action={
-        gitSource &&
-        manager && (
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => syncGit.mutate()}
-              disabled={syncGit.isPending}
-              aria-busy={syncGit.isPending}
-            >
-              <RefreshCw aria-hidden className={syncGit.isPending ? 'animate-spin' : ''} />
-              {syncGit.isPending ? 'syncing' : 'sync now'}
-            </Button>
-            <ConfirmDialog
-              trigger={
-                <Button size="sm" variant="ghost" className="text-muted-foreground">
-                  disconnect
-                </Button>
-              }
-              title="disconnect git source"
-              description={
-                <>
-                  stop syncing from <code>{gitSource.repo}</code>? already-synced configuration
-                  stays in place, but it will no longer be reconciled.
-                </>
-              }
-              confirmLabel="disconnect"
-              onConfirm={() => removeGit.mutateAsync()}
-            />
-          </div>
-        )
-      }
-    />
+    <>
+      <PageHeader
+        title="source"
+        description={
+          <>
+            the git repository konfig syncs this organisation's configuration from. profiles,
+            values, modules, files, and automation are all declared in{' '}
+            <code className="text-ui">konfig.hcl</code> and reconciled on each sync.
+          </>
+        }
+        action={
+          gitSource &&
+          manager && (
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => syncGit.mutate()}
+                disabled={syncGit.isPending}
+                aria-busy={syncGit.isPending}
+              >
+                <RefreshCw aria-hidden className={syncGit.isPending ? 'animate-spin' : ''} />
+                {syncGit.isPending ? 'syncing' : 'sync now'}
+              </Button>
+              <ConfirmDialog
+                trigger={
+                  <Button size="sm" variant="ghost" className="text-muted-foreground">
+                    disconnect
+                  </Button>
+                }
+                title="disconnect git source"
+                description={
+                  <>
+                    stop syncing from <code>{gitSource.repo}</code>? already-synced configuration
+                    stays in place, but it will no longer be reconciled.
+                  </>
+                }
+                confirmLabel="disconnect"
+                onConfirm={() => removeGit.mutateAsync()}
+              />
+            </div>
+          )
+        }
+      />
+      <FlowPanel stages={sourceStages} docs="config-repo" className="mb-6">
+        a sync reads the repository at the configured branch and reconciles what it declares;
+        nothing is applied to a host until that host next converges. the objects below are what the
+        last sync produced.
+      </FlowPanel>
+    </>
   )
 
   if (isPending) {
     return (
       <div>
         {header}
-        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        {/* DetailColumns rather than the same grid line typed again: the loaded
+            page below is laid out by it, so a skeleton that re-declares the
+            columns is one edit away from settling into a different shape than
+            the content it stands in for. */}
+        <DetailColumns aside={<Skeleton className="h-64" />}>
           <Skeleton className="h-52" />
-          <Skeleton className="h-64" />
-        </div>
+        </DetailColumns>
       </div>
     )
   }
@@ -235,12 +300,7 @@ export function View() {
     return (
       <div>
         {header}
-        <Card className="flex flex-col items-center gap-2 py-16 text-center">
-          <p className="font-medium">could not load the git source</p>
-          <p className="text-sm text-muted-foreground">
-            the request to the controlplane failed; reload to try again.
-          </p>
-        </Card>
+        <DetailError>could not load the git source</DetailError>
       </div>
     )
   }
@@ -251,16 +311,19 @@ export function View() {
         {header}
         <Card className="p-6">
           <div className="mx-auto flex max-w-xl flex-col items-center gap-4 py-8 text-center">
-            <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-              <FolderGit2 aria-hidden className="size-5" />
-            </div>
-            <div className="space-y-1">
-              <p className="font-medium">no git source connected</p>
-              <p className="text-sm text-muted-foreground">
-                point konfig at a repository with a <code className="text-xs">konfig.hcl</code> at
-                its root. every sync reconciles what it declares.
-              </p>
-            </div>
+            {/* The shared block rather than a second copy of it: this one had
+                drifted to its own sizing, so the same "nothing here yet" state
+                was two shapes depending on the page. */}
+            <EmptyState
+              icon={FolderGit2}
+              title="no git source connected"
+              hint={
+                <>
+                  point konfig at a repository with a <code className="text-ui">konfig.hcl</code> at
+                  its root. every sync reconciles what it declares.
+                </>
+              }
+            />
 
             {manager ? (
               <form
@@ -291,13 +354,20 @@ export function View() {
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
-                  <Button type="submit" disabled={!repo.trim() || setGit.isPending}>
-                    connect repository
+                  {/* Pending feedback like the sync button's: a clone of a large
+                      repo takes long enough that a button which only greys out
+                      reads as a click that did nothing. */}
+                  <Button
+                    type="submit"
+                    disabled={!repo.trim() || setGit.isPending}
+                    aria-busy={setGit.isPending}
+                  >
+                    {setGit.isPending ? 'connecting' : 'connect repository'}
                   </Button>
                   <Link
                     to="/documentation"
                     hash="github-app"
-                    className="inline-flex items-center gap-1.5 text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                    className="inline-flex items-center gap-1.5 text-ui text-muted-foreground underline underline-offset-4 hover:text-foreground"
                   >
                     <Lock aria-hidden className="size-3.5" /> syncing a private repo
                   </Link>
@@ -326,34 +396,41 @@ export function View() {
         }
       >
         {gitSource.last_error && (
-          <div className="space-y-1.5 rounded-xl border border-destructive/30 bg-destructive/5 p-4">
-            <p className="flex items-center gap-2 text-sm font-medium text-destructive">
-              <AlertTriangle aria-hidden className="size-4 shrink-0" /> last sync failed
-            </p>
-            {/* Git writes its failures over several lines ("remote: …" then
-                "fatal: …"): keep them as written and wrap rather than overflow,
-                because this text is what the operator pastes into a ticket. */}
-            <p className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-destructive/90">
-              {gitSource.last_error}
-            </p>
-            {looksLikeAuthError(gitSource.last_error) && gitSource.github_installation_id === 0 && (
-              <p className="text-xs text-muted-foreground">
-                this looks like a private repository.{' '}
-                {manager && (
-                  <>
-                    <a href={api.gitSource.githubInstallUrl} className="underline">
-                      connect a github app
-                    </a>
-                    , or read the{' '}
-                  </>
-                )}
-                <Link to="/documentation" hash="github-app" className="underline">
-                  setup walkthrough
-                </Link>
-                .
+          // The shared Alert rather than a hand-typed destructive box. This one
+          // and the plan panel's below it were the same block with a different
+          // radius and padding, so a single screen showed two shapes of failure.
+          // No role: this describes state that is already here, it is not a
+          // response to anything the operator just did.
+          <Alert variant="destructive">
+            <AlertTriangle aria-hidden />
+            <AlertTitle>last sync failed</AlertTitle>
+            <AlertDescription>
+              {/* Git writes its failures over several lines ("remote: …" then
+                  "fatal: …"): keep them as written and wrap rather than overflow,
+                  because this text is what the operator pastes into a ticket. */}
+              <p className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed">
+                {gitSource.last_error}
               </p>
-            )}
-          </div>
+              {looksLikeAuthError(gitSource.last_error) &&
+                gitSource.github_installation_id === 0 && (
+                  <p className="text-ui text-muted-foreground">
+                    this looks like a private repository.{' '}
+                    {manager && (
+                      <>
+                        <a href={api.gitSource.githubInstallUrl} className="underline">
+                          connect a github app
+                        </a>
+                        , or read the{' '}
+                      </>
+                    )}
+                    <Link to="/documentation" hash="github-app" className="underline">
+                      setup walkthrough
+                    </Link>
+                    .
+                  </p>
+                )}
+            </AlertDescription>
+          </Alert>
         )}
 
         <DetailSection label="repository">
@@ -366,17 +443,17 @@ export function View() {
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 hover:underline"
                 >
-                  <code className="break-all text-xs">{gitSource.repo}</code>
+                  <code className="break-all text-ui">{gitSource.repo}</code>
                   <ExternalLink aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                   {/* The icon is the only hint that this leaves the console. */}
                   <span className="sr-only">opens in a new tab</span>
                 </a>
               ) : (
-                <code className="break-all text-xs">{gitSource.repo}</code>
+                <code className="break-all text-ui">{gitSource.repo}</code>
               )}
             </DetailRow>
             <DetailRow label="branch">
-              <code className="text-xs font-normal">{gitSource.branch}</code>
+              <code className="text-ui font-normal">{gitSource.branch}</code>
             </DetailRow>
             <DetailRow label="last synced">
               {gitSource.last_synced_at ? (
@@ -391,7 +468,7 @@ export function View() {
               {gitSource.last_sha ? (
                 // Abbreviated to stay on one line, with the full 40 characters
                 // on hover: an operator comparing against the repo needs it.
-                <code className="text-xs font-normal" title={gitSource.last_sha}>
+                <code className="text-ui font-normal" title={gitSource.last_sha}>
                   {gitSource.last_sha.slice(0, 7)}
                 </code>
               ) : (
@@ -406,7 +483,7 @@ export function View() {
                   {manager && (
                     <a
                       href={api.gitSource.githubInstallUrl}
-                      className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                      className="text-ui text-muted-foreground underline underline-offset-4 hover:text-foreground"
                     >
                       reconfigure
                     </a>
@@ -418,7 +495,7 @@ export function View() {
                   {manager && (
                     <a
                       href={api.gitSource.githubInstallUrl}
-                      className="text-xs underline underline-offset-4 hover:text-foreground"
+                      className="text-ui underline underline-offset-4 hover:text-foreground"
                     >
                       connect a github app
                     </a>
@@ -433,7 +510,7 @@ export function View() {
             commit named directly above it. */}
         <PlanPanel branch={gitSource.branch} />
 
-        <p className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
+        <p className="flex flex-wrap items-center gap-x-3 text-ui text-muted-foreground">
           <span>
             konfig clones the repo on each sync and reconciles what{' '}
             <code className="text-2xs">konfig.hcl</code> declares.

@@ -50,11 +50,11 @@ function StepRow({ step, index }: { step: StepResult; index: number }) {
   return (
     <li className="px-4 py-3">
       <div className="flex items-center gap-3 text-sm">
-        <span aria-hidden className="w-5 shrink-0 text-xs tabular-nums text-muted-foreground">
+        <span aria-hidden className="w-5 shrink-0 text-ui tabular-nums text-muted-foreground">
           {index + 1}
         </span>
         <span className="min-w-0 flex-1 truncate font-medium">{step.name}</span>
-        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+        <span className="shrink-0 text-ui tabular-nums text-muted-foreground">
           {step.returned}/{step.total}
           <span className="sr-only"> agents returned</span>
         </span>
@@ -72,7 +72,7 @@ function StepRow({ step, index }: { step: StepResult; index: number }) {
       {/* The job id was dead text: the one thing an operator wants from a
           failed step is which agents it failed on, and that is a page now. */}
       {step.job_id && (
-        <p className="mt-1.5 text-xs text-muted-foreground">
+        <p className="mt-1.5 text-ui text-muted-foreground">
           <Link
             to="/jobs/$jobId"
             params={{ jobId: step.job_id }}
@@ -159,7 +159,7 @@ export function View() {
                     className="group flex items-center gap-3 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     <span className="min-w-0 truncate font-medium">{definition.name}</span>
-                    <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                    <span className="ml-auto shrink-0 text-ui text-muted-foreground">
                       {definition.steps.length} step
                       {definition.steps.length === 1 ? '' : 's'}
                     </span>
@@ -187,7 +187,7 @@ export function View() {
                     {failed.map((step) => (
                       <li key={step.name} className="flex items-baseline gap-2 px-4 py-2.5 text-sm">
                         <span className="min-w-0 flex-1 truncate font-medium">{step.name}</span>
-                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                        <span className="shrink-0 text-ui tabular-nums text-muted-foreground">
                           {step.returned}/{step.total} returned
                         </span>
                       </li>

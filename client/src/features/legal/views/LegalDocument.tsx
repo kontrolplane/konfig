@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { ArrowLeftIcon, FileWarningIcon } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
+import { Prose } from '@/components/Prose'
 
 // Legal pages (terms, privacy) are served in two contexts from one source of
 // copy: `LegalContent` renders the document body and is dropped straight into
@@ -36,17 +37,17 @@ export function LegalContent({ doc }: { doc: LegalDoc }) {
         </p>
       </div>
 
-      <div className="max-w-2xl space-y-3 text-ui leading-relaxed text-muted-foreground">
-        {doc.intro}
-      </div>
+      {/* The shared reading surface. The same ~230-character chain of arbitrary
+          variants used to be typed here and twice more in the in-app legal view,
+          with the code chip and the list markers drifting between copies. */}
+      <Prose className="leading-relaxed">{doc.intro}</Prose>
 
       <div className="max-w-2xl space-y-10">
         {doc.sections.map((s) => (
           <section key={s.id} id={s.id} className="space-y-3">
-            <h2 className="text-[15px] font-semibold text-foreground">{s.title}</h2>
-            <div className="space-y-3 text-ui leading-relaxed text-muted-foreground [&_a]:underline [&_strong]:font-medium [&_strong]:text-foreground [&_ul]:list-disc [&_ul]:space-y-1 [&_ul]:pl-5">
-              {s.body}
-            </div>
+            {/* A named step: text-[15px] set a size with no line-height. */}
+            <h2 className="text-base font-semibold text-foreground">{s.title}</h2>
+            <Prose className="leading-relaxed">{s.body}</Prose>
           </section>
         ))}
       </div>

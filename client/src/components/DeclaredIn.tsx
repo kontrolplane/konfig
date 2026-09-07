@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { FolderGit2 } from 'lucide-react'
 import { gitSourceQuery } from '@/features/files/queries'
+import { HintTooltip } from '@/components/HintTooltip'
 
 // Where a read-only object is declared, and a link to it.
 //
@@ -43,7 +44,7 @@ export function DeclaredIn({ path }: { path?: string }) {
   const href = permalink(source?.repo ?? '', sha, path)
 
   return (
-    <p className="mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
+    <p className="mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-ui text-muted-foreground">
       <FolderGit2 aria-hidden className="size-3.5 shrink-0" />
       declared in{' '}
       {href ? (
@@ -62,8 +63,13 @@ export function DeclaredIn({ path }: { path?: string }) {
         <>
           <span aria-hidden>·</span>
           {/* The commit the fleet is running, not the branch tip: those differ
-              exactly when someone is mid-merge, which is when it matters. */}
-          <span title={sha}>synced at {sha.slice(0, 7)}</span>
+              exactly when someone is mid-merge, which is when it matters.
+              The full sha goes through the console's own tooltip rather than a
+              native `title`, which is keyboard-unreachable and would stack a
+              second, unstyled browser tooltip beside the styled one. */}
+          <HintTooltip hint={sha} underline={false}>
+            synced at {sha.slice(0, 7)}
+          </HintTooltip>
         </>
       )}
       <span aria-hidden>·</span>

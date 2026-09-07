@@ -1,4 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 
 // Pagination renders a compact prev/next pager with a result range. Pages are
@@ -8,11 +9,13 @@ export function Pagination({
   limit,
   total,
   onPageChange,
+  className,
 }: {
   page: number
   limit: number
   total: number
   onPageChange: (page: number) => void
+  className?: string
 }) {
   if (total <= limit) return null
 
@@ -21,7 +24,12 @@ export function Pagination({
   const to = Math.min(total, (page + 1) * limit)
 
   return (
-    <div className="mt-4 flex items-center justify-between text-sm text-muted-foreground">
+    <div
+      className={cn(
+        'mt-4 flex items-center justify-between text-sm text-muted-foreground',
+        className,
+      )}
+    >
       <span>
         showing {from} to {to} of {total}
       </span>

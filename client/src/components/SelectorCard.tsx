@@ -25,12 +25,12 @@ export function SelectorCard({ selector, subject }: { selector: Selector; subjec
       {reqs.map((r, i) => (
         <DetailRow
           key={`${r.fact}-${i}`}
-          label={<code className="min-w-0 break-all text-xs">{r.fact}</code>}
+          label={<code className="min-w-0 break-all text-ui">{r.fact}</code>}
         >
           {/* break-all because a predicate is often one unbroken token (a
               `matches` glob or an `in` list joined by pipes) and this card
               usually sits in the narrow supporting column of a detail page. */}
-          <code className="min-w-0 break-all text-xs font-normal">{requirementPredicate(r)}</code>
+          <code className="min-w-0 break-all text-ui font-normal">{requirementPredicate(r)}</code>
         </DetailRow>
       ))}
     </DetailCard>

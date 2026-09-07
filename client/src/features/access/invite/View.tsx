@@ -46,7 +46,7 @@ function ExpiresAt({ date }: { date: string }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <time dateTime={date} className="text-xs text-muted-foreground">
+        <time dateTime={date} className="text-ui text-muted-foreground">
           the link expires {parsed.toLocaleDateString()}
           <span className="sr-only"> ({absolute})</span>
         </time>
@@ -231,7 +231,14 @@ export function View() {
                 </p>
               )}
               <div className="flex gap-2">
-                <Button variant="outline" onClick={() => navigate({ to: '/' })}>
+                {/* Locked while the accept is in flight: navigating away
+                    mid-request leaves the visitor in whichever org the
+                    controlplane settles on, with no way to tell which. */}
+                <Button
+                  variant="outline"
+                  disabled={accept.isPending}
+                  onClick={() => navigate({ to: '/' })}
+                >
                   cancel
                 </Button>
                 <Button onClick={() => accept.mutate()} disabled={accept.isPending}>

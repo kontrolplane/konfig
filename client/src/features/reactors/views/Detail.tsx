@@ -42,7 +42,7 @@ function targetLabel(action: string): string {
 // operator to read a blank cell.
 function PatternField({ value, wildcard }: { value: string; wildcard: string }) {
   if (!value) return <span className="font-normal text-muted-foreground">{wildcard}</span>
-  return <code className="break-all text-xs font-normal">{value}</code>
+  return <code className="break-all text-ui font-normal">{value}</code>
 }
 
 // The chain this reactor sits in, with its own values in it: which events reach
@@ -82,16 +82,16 @@ function Sentence({ reactor }: { reactor: Reactor }): ReactNode {
   const trigger: ReactNode = reactor.category ? (
     reactor.event ? (
       <>
-        when the fleet emits <code className="text-xs">{reactorPattern(reactor)}</code>
+        when the fleet emits <code className="text-ui">{reactorPattern(reactor)}</code>
       </>
     ) : (
       <>
-        on any <code className="text-xs">{reactor.category}</code> event
+        on any <code className="text-ui">{reactor.category}</code> event
       </>
     )
   ) : reactor.event ? (
     <>
-      on any <code className="text-xs">{reactor.event}</code> event, whatever its category
+      on any <code className="text-ui">{reactor.event}</code> event, whatever its category
     </>
   ) : (
     <>on every event the fleet emits</>
@@ -102,17 +102,17 @@ function Sentence({ reactor }: { reactor: Reactor }): ReactNode {
       <>the controlplane re-converges the agent the event names, re-applying its desired state</>
     ) : reactor.action === 'run' ? (
       <>
-        the controlplane runs the <code className="text-xs">{target || '—'}</code> function against
+        the controlplane runs the <code className="text-ui">{target || '—'}</code> function against
         the agent the event names
       </>
     ) : reactor.action === 'webhook' ? (
       <>
         the controlplane posts the event&apos;s json to{' '}
-        <code className="break-all text-xs">{target || '—'}</code>
+        <code className="break-all text-ui">{target || '—'}</code>
       </>
     ) : (
       <>
-        the controlplane runs its <code className="text-xs">{reactor.action}</code> action
+        the controlplane runs its <code className="text-ui">{reactor.action}</code> action
       </>
     )
 
@@ -154,7 +154,7 @@ function ReactorDetail({ reactor }: { reactor: Reactor }) {
           <p className="mt-2 flex items-baseline gap-1.5 text-warning">
             <AlertTriangle aria-hidden className="size-3.5 shrink-0 translate-y-0.5" />
             <span>
-              <code className="text-xs">{reactor.category}</code> events are about the organisation,
+              <code className="text-ui">{reactor.category}</code> events are about the organisation,
               not an agent, so this {reactor.action} has nothing to act on. a webhook action is the
               one that fits this category.
             </span>
@@ -190,7 +190,7 @@ function ReactorDetail({ reactor }: { reactor: Reactor }) {
               <PatternField value={reactor.event} wildcard="any event" />
             </DetailRow>
             <DetailRow label="pattern">
-              <code className="break-all text-xs font-normal">{reactorPattern(reactor)}</code>
+              <code className="break-all text-ui font-normal">{reactorPattern(reactor)}</code>
             </DetailRow>
           </DetailCard>
         </DetailSection>
@@ -202,7 +202,7 @@ function ReactorDetail({ reactor }: { reactor: Reactor }) {
             </DetailRow>
             <DetailRow label={targetLabel(reactor.action)}>
               {target ? (
-                <code className="break-all text-xs font-normal">{target}</code>
+                <code className="break-all text-ui font-normal">{target}</code>
               ) : reactor.action === 'converge' ? (
                 // A converge names no target of its own: the event does, by
                 // naming the agent it came from.
@@ -225,7 +225,7 @@ function ReactorDetail({ reactor }: { reactor: Reactor }) {
         </DetailSection>
       </DetailGrid>
 
-      <p className="text-xs text-muted-foreground">
+      <p className="text-ui text-muted-foreground">
         created <DateTooltip date={reactor.created_at} /> &middot; updated{' '}
         <DateTooltip date={reactor.updated_at} />
       </p>
@@ -270,11 +270,11 @@ export function View() {
       badges={<Badge variant="secondary">{reactor.action}</Badge>}
       meta={[
         <>
-          on <code className="break-all text-xs">{reactorPattern(reactor)}</code>
+          on <code className="break-all text-ui">{reactorPattern(reactor)}</code>
         </>,
         target ? (
           <>
-            &rarr; <code className="break-all text-xs">{target}</code>
+            &rarr; <code className="break-all text-ui">{target}</code>
           </>
         ) : (
           reactor.action === 'converge' && <>&rarr; converge the event's agent</>

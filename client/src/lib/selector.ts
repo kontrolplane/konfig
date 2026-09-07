@@ -14,8 +14,15 @@ export function requirementSummary(r: Requirement): string {
 }
 
 // A selector's requirements as one line; an empty selector matches all agents.
+//
+// `?? []` is not defensive padding: the generated type says
+// `requirements: Requirement[]`, but a nil slice in Go marshals to `null`, and a
+// selector with no requirements - the "matches every agent" case, which is the
+// most common one there is - is exactly what arrives that way. Reading `.length`
+// off it threw, so the cheapest selector to write was the one that broke the
+// page. SelectorCard already carried this guard; these two did not.
 export function selectorSummary(selector: Selector): string {
-  const reqs = selector.requirements
+  const reqs = selector.requirements ?? []
   if (reqs.length === 0) return 'all agents'
   return reqs.map(requirementSummary).join(', ')
 }
@@ -24,7 +31,10 @@ export function selectorSummary(selector: Selector): string {
 // (logical AND), and an empty selector matches every agent. Kept in step with
 // that file: the console only ever predicts what the controlplane decides.
 export function matchesSelector(selector: Selector, facts: Record<string, string>): boolean {
-  return selector.requirements.every((r) => requirementHolds(r, facts))
+  // See selectorSummary: an empty selector arrives as null, and `every` on an
+  // empty list is already `true`, which is the right answer - every agent
+  // matches a selector that asks for nothing.
+  return (selector.requirements ?? []).every((r) => requirementHolds(r, facts))
 }
 
 function requirementHolds(r: Requirement, facts: Record<string, string>): boolean {

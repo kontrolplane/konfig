@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
 import { ArrowUpIcon, FileWarningIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { PageHeader } from '@/components/PageHeader'
+import { Prose } from '@/components/Prose'
+import { labelClass } from '@/components/typography'
 import type { LegalDoc } from './LegalDocument'
 import { termsDoc, privacyDoc } from './content'
 
@@ -35,12 +38,14 @@ export function View() {
 
   return (
     <div className="space-y-8">
-      <header className="space-y-2 border-b border-border pb-6">
-        <h1 className="text-xl font-semibold">terms &amp; privacy</h1>
-        <p className="max-w-2xl text-ui leading-relaxed text-muted-foreground">
-          the terms of service and privacy policy that govern your use of konfig.
-        </p>
-      </header>
+      {/* PageHeader rather than a hand-rolled copy of it: this reimplemented the
+          same title/description pair and added a `border-b pb-6` rule no other
+          page in the console draws under its heading. */}
+      <PageHeader
+        title="terms & privacy"
+        description="the terms of service and privacy policy that govern your use of konfig."
+        className="mb-0"
+      />
 
       {/* Placeholder notice: boilerplate pending review by counsel, not binding
           legal text. Remove once real terms are in place. */}
@@ -53,17 +58,19 @@ export function View() {
       </div>
 
       <div className="flex flex-col gap-10 lg:flex-row lg:items-start">
-        <nav className="lg:sticky lg:top-6 lg:w-56 lg:shrink-0">
+        {/* Named, and the active entry marked: the scroll-spy highlight was
+            purely visual, so a screen reader met an unlabelled list of links
+            with nothing saying which section was on screen. */}
+        <nav aria-label="contents" className="lg:sticky lg:top-6 lg:w-56 lg:shrink-0">
           {docs.map((doc) => (
             <div key={doc.title} className="mb-6">
-              <p className="mb-3 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-                {doc.title}
-              </p>
+              <p className={cn(labelClass, 'mb-3')}>{doc.title}</p>
               <ul className="space-y-0.5 text-ui">
                 {doc.sections.map((s) => (
                   <li key={s.id}>
                     <a
                       href={`#${s.id}`}
+                      aria-current={activeId === s.id ? 'true' : undefined}
                       className={cn(
                         'block border-l-2 py-1 pl-3 transition-colors',
                         activeId === s.id
@@ -84,18 +91,16 @@ export function View() {
           {docs.map((doc) => (
             <div key={doc.title} className="space-y-10">
               <div className="space-y-1 border-b border-border pb-4">
-                <h2 className="text-[17px] font-semibold text-foreground">{doc.title}</h2>
-                <p className="text-xs text-muted-foreground">effective {doc.effectiveDate}</p>
+                {/* Named steps: these were text-[17px] and text-[15px], sizes
+                    with no matching line-height and no place on the scale. */}
+                <h2 className="text-lg font-semibold text-foreground">{doc.title}</h2>
+                <p className="text-ui text-muted-foreground">effective {doc.effectiveDate}</p>
               </div>
-              <div className="max-w-2xl space-y-3 text-ui leading-relaxed text-muted-foreground [&_a]:underline [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-foreground [&_strong]:font-medium [&_strong]:text-foreground [&_ul]:list-disc [&_ul]:space-y-1 [&_ul]:pl-5">
-                {doc.intro}
-              </div>
+              <Prose className="leading-relaxed">{doc.intro}</Prose>
               {doc.sections.map((s) => (
                 <section key={s.id} id={s.id} className="scroll-mt-6 space-y-3">
-                  <h3 className="text-[15px] font-semibold text-foreground">{s.title}</h3>
-                  <div className="max-w-2xl space-y-3 text-ui leading-relaxed text-muted-foreground [&_a]:underline [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-foreground [&_strong]:font-medium [&_strong]:text-foreground [&_ul]:list-disc [&_ul]:space-y-1 [&_ul]:pl-5">
-                    {s.body}
-                  </div>
+                  <h3 className="text-base font-semibold text-foreground">{s.title}</h3>
+                  <Prose className="leading-relaxed">{s.body}</Prose>
                 </section>
               ))}
             </div>

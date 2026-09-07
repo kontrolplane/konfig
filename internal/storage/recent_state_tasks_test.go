@@ -16,11 +16,27 @@ import (
 
 // seedConvergeHistory writes the fixture both storage backends are checked
 // against: two agents with interleaved state and command tasks, one dry run, and
-// one task belonging to an agent that does not exist. Timestamps are distinct so
-// the newest-first ordering is unambiguous.
+// the converge history of a third agent that has since been deregistered.
+// Timestamps are distinct so the newest-first ordering is unambiguous.
 // The fixture seeds agent-a oldest to newest, then agent-b, plus a dry run,
-// which must never be returned since it reports only what would change, and an
-// orphan with no agents row, which neither backend returns.
+// which must never be returned since it reports only what would change, and the
+// removed agent-gone, which neither backend returns.
+//
+// agent-gone used to be seeded as a task carrying an agent id that was never
+// registered, modelling "the agent is gone but its history is still in the
+// table". Migration 0019 made that state unreachable in postgres: tasks.agent_id
+// is a foreign key onto agents with ON DELETE CASCADE, so the row is refused on
+// insert and swept when the agent goes. The fixture therefore does what an
+// operator does - register the host, let it converge, deregister it - and the
+// guarantee under test becomes the real one: removing an agent takes its history
+// with it, in the database rather than in a delete call somebody has to remember.
+//
+// Both backends land in the same place here, for different reasons: postgres
+// cascades, and Fake's DeleteAgent walks its task map. They do *not* agree on
+// what happens before the delete - Fake has no foreign keys, so it will happily
+// accept a task for an agent that never existed where postgres now refuses one.
+// That divergence is pinned by TestOrphanedTasksDivergeBetweenBackends below,
+// rather than papered over here.
 func seedConvergeHistory(t *testing.T, store Storage) {
 	t.Helper()
 
@@ -29,6 +45,7 @@ func seedConvergeHistory(t *testing.T, store Storage) {
 	agents := []*types.Agent{
 		{Id: "agent-a", Status: types.AgentStatusOnline, LastSeen: base},
 		{Id: "agent-b", Status: types.AgentStatusOnline, LastSeen: base},
+		{Id: "agent-gone", Status: types.AgentStatusOnline, LastSeen: base},
 	}
 	for _, agent := range agents {
 		if err := store.CreateAgent(agent); err != nil {
@@ -49,6 +66,17 @@ func seedConvergeHistory(t *testing.T, store Storage) {
 		if err := store.CreateTask(task); err != nil {
 			t.Fatalf("CreateTask %s: %v", task.Id, err)
 		}
+	}
+
+	// The host is decommissioned. Its converge history must not outlive it: an
+	// orphaned row is one nothing will ever read again and nothing reports.
+	if err := store.DeleteAgent("agent-gone"); err != nil {
+		t.Fatalf("DeleteAgent agent-gone: %v", err)
+	}
+	if remaining, total, err := store.ListTasksByAgent("agent-gone", 0, 0); err != nil {
+		t.Fatalf("ListTasksByAgent agent-gone: %v", err)
+	} else if len(remaining) != 0 || total != 0 {
+		t.Errorf("%d of %d tasks outlived the agent they belong to: %v", len(remaining), total, taskIds(remaining))
 	}
 }
 
@@ -336,8 +364,30 @@ func TestJobFilteringAndSummaries(t *testing.T) {
 		stores = append(stores, &Postgres{db: db})
 	}
 
+	// The two tenants and the two hosts the fixture below refers to. They are
+	// fixed outside the loop because postgres now needs them to exist as rows:
+	// migration 0019 gave jobs.organisation_id and tasks.agent_id foreign keys, so
+	// a fixture naming a uuid nobody created, or a host that never registered, is
+	// refused rather than stored. Fake has no such constraint and needs nothing
+	// seeded, which is the divergence TestOrphanedTasksDivergeBetweenBackends pins.
+	mine, theirs := uuid.New(), uuid.New()
+
 	for _, store := range stores {
-		mine, theirs := uuid.New(), uuid.New()
+		if postgres, ok := store.(*Postgres); ok {
+			for _, org := range []uuid.UUID{mine, theirs} {
+				if _, err := postgres.db.Exec(`INSERT INTO organisations (id, name) VALUES ($1, $2)`, org, "org-"+org.String()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, agent := range []string{"a", "b"} {
+				if _, err := postgres.db.Exec(
+					`INSERT INTO agents (id, name, status, last_seen, organisation_id) VALUES ($1, $1, 'online', now(), $2)`, agent, mine,
+				); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
 		base := time.Now().Add(-time.Hour)
 
 		jobs := []*types.Job{

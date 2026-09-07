@@ -56,7 +56,7 @@ export function AgentTokenSection() {
               readOnly
               type={revealed ? 'text' : 'password'}
               value={agentToken ?? ''}
-              className="font-mono text-xs"
+              className="font-mono text-ui"
               onFocus={(e) => e.target.select()}
             />
             <Button

@@ -2,6 +2,7 @@
 
 import * as React from "react"
 
+import { labelClass } from "@/components/typography"
 import { cn } from "@/lib/utils"
 
 function Table({ className, ...props }: React.ComponentProps<"table">) {
@@ -65,16 +66,30 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
   )
 }
 
-// A deliberate extension for "tables": the canonical header style - px-4 py-3,
-// 12px semibold uppercase muted - is baked into the primitive so every table
-// shares one style without each call site repeating the classes.
+// A deliberate extension for "tables": the canonical header style is baked into
+// the primitive so every table shares one without each call site repeating it.
+//
+// Mono and sentence case, not semibold uppercase sans.
+//
+// A column header is a label, and index.css already reserves JetBrains Mono for
+// exactly that role - labels, badges, tags, code - so the header was the one
+// label in the console still set in the body face. Uppercase made it worse: at
+// semibold with wide tracking it carried more weight than the data underneath,
+// so the eye met the column names before the hosts, and it was heavier than the
+// text-2xs medium style the section headings above the very same table use.
+//
+// Dropping the caps also lets the header inherit the app's lowercase voice
+// rather than shouting over it. Size stays a step below the cells and colour
+// stays muted, which is what separates header from data now that weight no
+// longer does it.
 function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   return (
     <th
       scope="col"
       data-slot="table-head"
       className={cn(
-        "px-4 py-3 text-left align-middle whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-muted-foreground [&:has([role=checkbox])]:pr-0",
+        "px-4 py-3 text-left align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
+        labelClass,
         className
       )}
       {...props}

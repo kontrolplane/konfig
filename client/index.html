@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -9,6 +9,39 @@
     <link rel="icon" type="image/png" sizes="196x196" href="/favicons/favicon-196x196.png" />
     <link rel="apple-touch-icon" sizes="128x128" href="/favicons/favicon-128x128.png" />
     <title>konfig</title>
+
+    <!--
+      Per-deployment configuration, read by src/lib/runtime-config.ts before the
+      app bundle runs. A classic script executes at parse time while the module
+      below is deferred, so the global is always in place first.
+
+      public/config.js ships a no-op, and a deployment mounts its own over it -
+      which is what lets one built image serve any controlplane URL instead of
+      being rebuilt per environment.
+    -->
+    <script src="/config.js"></script>
+
+    <!--
+      Theme, applied before first paint. src/lib/theme.ts owns the preference,
+      but main.tsx is a deferred module: <html> used to ship `class="dark"`
+      hardcoded, so anyone who chose light got a full dark page flash on every
+      load. This is the same three lines as applyTheme(), run at parse time.
+      Kept in sync with src/lib/theme.ts (default is dark).
+    -->
+    <script>
+      ;(function () {
+        try {
+          var stored = localStorage.getItem('theme')
+          var theme = stored === 'light' || stored === 'system' ? stored : 'dark'
+          var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+          if (theme === 'dark' || (theme === 'system' && prefersDark)) {
+            document.documentElement.classList.add('dark')
+          }
+        } catch (e) {
+          document.documentElement.classList.add('dark')
+        }
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -19,11 +19,10 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { ConvergeCounts } from '@/features/agents/components/ConvergeCounts'
 import { DateTooltip } from '@/components/DateTooltip'
 import { DetailCard, DetailEmpty, DetailRow, DetailSection } from '@/components/Detail'
-import { KeyValueGrid } from '@/components/KeyValueGrid'
 import { PatchBadge } from '@/features/patch/components/PatchBadge'
 import { usePatchFeature } from '@/features/patch/enabled'
 import { rowState, toRow as toPatchRow } from '@/features/patch/posture'
-import { Stat } from '@/components/Stat'
+import { Stat, StatBand } from '@/components/Stat'
 import { StatusBadge } from '@/components/StatusBadge'
 import { useAgent, useAgentId } from './agent'
 
@@ -86,7 +85,7 @@ export function View() {
     .join(' · ')
 
   const converge = summariesFailed ? (
-    <span className="text-xs text-muted-foreground">convergence unavailable</span>
+    <span className="text-ui text-muted-foreground">convergence unavailable</span>
   ) : (
     <ConvergeCounts summary={summary} />
   )
@@ -113,47 +112,48 @@ export function View() {
 
   return (
     <div className="space-y-6">
-      {/* Glance band: liveness, convergence, and capacity. One card outline wraps a
-          hairline grid (gap-px over bg-border) so the cells read as one instrument
-          panel rather than floating tiles, and the auto-fit columns fill cleanly
-          whether memory (linux-only) is present or not. */}
-      <Card className="overflow-hidden p-0">
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-px bg-border">
+      {/* Glance band: liveness, convergence, and capacity. StatBand is the card
+          outline around a hairline grid (gap-px over bg-border) that makes the
+          cells read as one instrument panel rather than floating tiles; this page
+          had re-typed it inline only to pass its own column track, which is what
+          `cols` is for. Auto-fit so the row fills cleanly whether memory
+          (linux-only) is present or not. */}
+      <StatBand cols="grid-cols-[repeat(auto-fit,minmax(160px,1fr))]">
+        <Stat
+          size="compact"
+          label="status"
+          value={<StatusBadge status={agent.status} />}
+          icon={<Activity aria-hidden className="size-4" />}
+        />
+        {facts.cpus && (
           <Stat
             size="compact"
-            label="status"
-            value={<StatusBadge status={agent.status} />}
-            icon={<Activity aria-hidden className="size-4" />}
+            label="cpus"
+            value={facts.cpus}
+            icon={<Cpu aria-hidden className="size-4" />}
           />
-          {facts.cpus && (
-            <Stat
-              size="compact"
-              label="cpus"
-              value={facts.cpus}
-              icon={<Cpu aria-hidden className="size-4" />}
-            />
-          )}
-          {facts.memory && (
-            <Stat
-              size="compact"
-              label="memory"
-              value={facts.memory}
-              icon={<MemoryStick aria-hidden className="size-4" />}
-            />
-          )}
+        )}
+        {facts.memory && (
           <Stat
             size="compact"
-            label="last seen"
-            value={<DateTooltip date={agent.last_seen} />}
-            icon={<Clock aria-hidden className="size-4" />}
+            label="memory"
+            value={facts.memory}
+            icon={<MemoryStick aria-hidden className="size-4" />}
           />
-          <Stat
-            size="compact"
-            label="converge"
-            value={converge}
-            icon={<RefreshCw aria-hidden className="size-4" />}
-          />
-          {/* Patch posture beside liveness and convergence, because it answers
+        )}
+        <Stat
+          size="compact"
+          label="last seen"
+          value={<DateTooltip date={agent.last_seen} />}
+          icon={<Clock aria-hidden className="size-4" />}
+        />
+        <Stat
+          size="compact"
+          label="converge"
+          value={converge}
+          icon={<RefreshCw aria-hidden className="size-4" />}
+        />
+        {/* Patch posture beside liveness and convergence, because it answers
               the same kind of question about this host - and only when the host
               has actually said something, since a cell reading "up to date" for
               an agent that never reported would be the console vouching for it.
@@ -161,18 +161,17 @@ export function View() {
               the deployment opted in, and a cell about patching on a console with
               no patch page is an offer it cannot keep (see
               @/features/patch/enabled). */}
-          {patchEnabled && posture !== 'unknown' && (
-            <Stat
-              size="compact"
-              label="patch"
-              value={<PatchBadge row={patchRow} />}
-              icon={<ShieldAlert aria-hidden className="size-4" />}
-              sub={patchSummary}
-              alert={posture === 'security'}
-            />
-          )}
-        </div>
-      </Card>
+        {patchEnabled && posture !== 'unknown' && (
+          <Stat
+            size="compact"
+            label="patch"
+            value={<PatchBadge row={patchRow} />}
+            icon={<ShieldAlert aria-hidden className="size-4" />}
+            sub={patchSummary}
+            alert={posture === 'security'}
+          />
+        )}
+      </StatBand>
 
       {/* Who this agent is, and what configuration applies to it. */}
       <div className="grid items-start gap-6 lg:grid-cols-2">
@@ -181,12 +180,17 @@ export function View() {
             <DetailRow label="agent id">
               <button
                 type="button"
-                title="copy agent id"
                 onClick={() => copyToClipboard(agent.id, 'agent id copied')}
-                className="inline-flex max-w-full items-center gap-1.5 text-muted-foreground hover:text-foreground"
+                className="focus-ring inline-flex max-w-full items-center gap-1.5 rounded-sm text-muted-foreground hover:text-foreground"
               >
                 <code className="break-all text-ui">{agent.id}</code>
                 <Copy aria-hidden className="size-3 shrink-0" />
+                {/* The id is the button's only visible content and the icon is
+                    hidden, so its accessible name was a bare uuid: a screen
+                    reader announced thirty-six characters of hex and no verb.
+                    Spelled out here rather than in a native `title`, which is
+                    mouse-only and bypasses the tooltip preference. */}
+                <span className="sr-only">copy agent id</span>
               </button>
             </DetailRow>
             {facts.hostname && (
@@ -204,11 +208,17 @@ export function View() {
           </DetailCard>
         </DetailSection>
 
+        {/* A plain Card, not a DetailCard: this section is a list of links, and
+            DetailCard's `dl` only admits dt/dd (and the div DetailRow wraps
+            them in). A skeleton div, a paragraph and a column of anchors were
+            being dropped straight into that `dl`, so the one element that
+            carries the label/value pairing was full of children it cannot
+            describe. The convergence row that used to head it is gone with it:
+            the glance band states convergence two hundred pixels above, and the
+            same number twice on one screen invites the reader to look for the
+            difference between them. */}
         <DetailSection label="configuration">
-          <DetailCard>
-            <DetailRow label="convergence">
-              <div className="flex justify-end">{converge}</div>
-            </DetailRow>
+          <Card className="gap-0 divide-y divide-border p-0">
             {profilesLoading ? (
               <div className="space-y-2 px-4 py-3">
                 <Skeleton className="h-5 w-40" />
@@ -224,7 +234,7 @@ export function View() {
                   key={p.id}
                   to="/profiles/$profileId"
                   params={{ profileId: p.id }}
-                  className="group flex items-center gap-3 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  className="focus-ring-inset group flex items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
                 >
                   <span className="min-w-0 flex-1 truncate font-medium">{p.name}</span>
                   <Badge variant="secondary" className="shrink-0 font-normal tabular-nums">
@@ -239,30 +249,54 @@ export function View() {
             ) : (
               <div className="space-y-1 px-4 py-3">
                 <p className="text-sm text-muted-foreground">no profiles apply to this agent.</p>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-ui text-muted-foreground">
                   an agent only receives profiles if it enrolled with its organisation&apos;s agent
                   token; a dev/global token leaves it outside any organisation.
                 </p>
               </div>
             )}
-          </DetailCard>
+          </Card>
         </DetailSection>
       </div>
 
-      {/* The host's system, then any operator-defined facts. */}
-      <DetailSection label="system">
-        {systemFacts.length > 0 ? (
-          <KeyValueGrid entries={systemFacts} />
-        ) : (
-          <DetailEmpty>no system facts reported yet.</DetailEmpty>
-        )}
-      </DetailSection>
+      {/* The host's system and any operator-defined facts, side by side: both are
+          read-outs of the same facts payload, so the pair reads as one band
+          rather than two stacked sections, and neither is long enough to earn
+          the full width on its own.
 
-      {customFacts.length > 0 && (
-        <DetailSection label="custom facts">
-          <KeyValueGrid entries={customFacts} />
+          Custom facts keep a designed empty state instead of unmounting, the way
+          the system half already does. A section that disappears leaves the pair
+          lopsided for the majority of agents that declare none, and the empty
+          state is also the only place the overview says the feature exists. */}
+      <div className="grid items-start gap-6 lg:grid-cols-2">
+        <DetailSection label="system">
+          {systemFacts.length > 0 ? (
+            <DetailCard>
+              {systemFacts.map((fact) => (
+                <DetailRow key={fact.label} label={fact.label}>
+                  <span className="break-all font-mono text-ui">{fact.value}</span>
+                </DetailRow>
+              ))}
+            </DetailCard>
+          ) : (
+            <DetailEmpty>no system facts reported yet.</DetailEmpty>
+          )}
         </DetailSection>
-      )}
+
+        <DetailSection label="custom facts">
+          {customFacts.length > 0 ? (
+            <DetailCard>
+              {customFacts.map((fact) => (
+                <DetailRow key={fact.label} label={fact.label}>
+                  <span className="break-all font-mono text-ui">{fact.value}</span>
+                </DetailRow>
+              ))}
+            </DetailCard>
+          ) : (
+            <DetailEmpty>no custom facts declared for this agent.</DetailEmpty>
+          )}
+        </DetailSection>
+      </div>
     </div>
   )
 }

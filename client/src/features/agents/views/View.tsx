@@ -2,19 +2,28 @@ import { useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { ChevronRight, Server } from 'lucide-react'
+import { ChevronRight, SearchX, Server, ServerOff } from 'lucide-react'
 import { agentsQuery, convergeSummaryQuery } from '@/features/agents/queries'
 import { agentsRoute } from '../routes'
-import { fromSearchParams, matches } from '@/features/agents/agent-filter'
-import type { Agent, AgentStatus, ConvergeSummary } from '@/lib/api/types'
+import {
+  fromSearchParams,
+  matches,
+  NOT_REPORTING,
+  BEHIND_CONFIG,
+  type AgentStatusFilter,
+} from '@/features/agents/agent-filter'
+import { gitSourceQuery } from '@/features/files/queries'
+import type { Agent, ConvergeSummary } from '@/lib/api/types'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { ConvergeCounts } from '@/features/agents/components/ConvergeCounts'
 import { PatchFlag } from '@/features/patch/components/PatchBadge'
 import { usePatchFeature } from '@/features/patch/enabled'
 import { DateTooltip } from '@/components/DateTooltip'
-import { ListSearch } from '@/components/List'
+import { EmptyState, ListSearch } from '@/components/List'
 import { PageHeader } from '@/components/PageHeader'
+import { FleetFlow } from '@/components/FleetFlow'
 import { StatusDot } from '@/components/StatusBadge'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import {
   Select,
@@ -24,13 +33,22 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { labelClass } from '@/components/typography'
 
-const STATUSES: AgentStatus[] = ['online', 'offline', 'unreachable']
+// The compound filter first: it is the one the dashboard links into, and the one
+// an operator reaches for most.
+const STATUS_FILTERS: AgentStatusFilter[] = [
+  NOT_REPORTING,
+  BEHIND_CONFIG,
+  'online',
+  'offline',
+  'unreachable',
+]
 
-// The Select hands back a bare string; match it against the statuses we offer so
+// The Select hands back a bare string; match it against the filters we offer so
 // the filter stays typed without asserting.
-function toStatusFilter(value: string): AgentStatus | 'all' {
-  return STATUSES.find((s) => s === value) ?? 'all'
+function toStatusFilter(value: string): AgentStatusFilter {
+  return STATUS_FILTERS.find((s) => s === value) ?? 'all'
 }
 
 function AgentCard({
@@ -48,7 +66,7 @@ function AgentCard({
     <Link
       to="/agents/$agentId"
       params={{ agentId: agent.id }}
-      className="group block rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="focus-ring group block rounded-xl"
     >
       <Card className="p-0 transition-all hover:bg-muted/30 hover:shadow-sm hover:ring-foreground/25">
         {/* Wraps rather than clips on a phone: an operator checking the fleet from
@@ -61,7 +79,7 @@ function AgentCard({
           <StatusDot status={agent.status} />
           <span className="min-w-0 truncate font-medium">{agent.name}</span>
           {facts.ip && (
-            <code className="min-w-0 truncate text-xs text-muted-foreground">{facts.ip}</code>
+            <code className="min-w-0 truncate text-ui text-muted-foreground">{facts.ip}</code>
           )}
           {/* Only the two states worth interrupting a fleet scan for. A host that
               is up to date, or one that predates these facts, gets no badge -
@@ -73,7 +91,7 @@ function AgentCard({
           <div className="ml-auto flex shrink-0 items-center gap-3">
             <div className="text-right">
               <ConvergeCounts summary={summary} className="justify-end" />
-              <div className="mt-0.5 whitespace-nowrap text-xs text-muted-foreground">
+              <div className="mt-0.5 whitespace-nowrap text-ui text-muted-foreground">
                 last seen <DateTooltip date={agent.last_seen} />
               </div>
             </div>
@@ -116,22 +134,24 @@ function FleetConvergence({ summaries }: { summaries: Record<string, ConvergeSum
   return (
     <Card className="mb-4 p-4">
       <div className="mb-2.5 flex items-baseline justify-between gap-3">
-        <h2 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-          fleet convergence
-        </h2>
-        <span className="text-xs tabular-nums text-muted-foreground">
+        <h2 className={labelClass}>fleet convergence</h2>
+        <span className="text-ui tabular-nums text-muted-foreground">
           {converged}/{list.length} agents fully converged
         </span>
       </div>
       {/* The bar is a second reading of the counts spelled out underneath it, so
-          it stays out of the accessibility tree instead of repeating them. */}
+          it stays out of the accessibility tree instead of repeating them.
+          `success`, not `primary`: the half beside it is bg-destructive, so this
+          is one bar comparing two outcomes, and the console's outcome family
+          reserves green for the healthy one. Brand blue against red read as a
+          category split rather than good against bad. */}
       <div aria-hidden className="flex h-2.5 overflow-hidden rounded-full bg-muted">
-        <div className="bg-primary" style={{ width: `${(applied / total) * 100}%` }} />
+        <div className="bg-success" style={{ width: `${(applied / total) * 100}%` }} />
         <div className="bg-destructive" style={{ width: `${(notApplied / total) * 100}%` }} />
       </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium tabular-nums">
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-ui font-medium tabular-nums">
         <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="size-2 rounded-full bg-primary" />
+          <span aria-hidden className="size-2 rounded-full bg-success" />
           {applied} applied
         </span>
         {notApplied > 0 && (
@@ -166,28 +186,47 @@ export function View() {
     navigate({ search: (previous) => ({ ...previous, q: query || undefined }), replace: true })
   }, [query, filter.query, navigate])
 
-  const setStatus = (status: AgentStatus | 'all') =>
+  const setStatus = (status: AgentStatusFilter) =>
     navigate({
       search: (previous) => ({ ...previous, status: status === 'all' ? undefined : status }),
     })
 
   const { data, isLoading, isError } = useQuery(agentsQuery())
   const { data: summaries } = useQuery(convergeSummaryQuery())
+  // The commit the "behind config" filter compares against. Already in cache
+  // wherever the source page or the dashboard has been open.
+  const { data: gitSource } = useQuery(gitSourceQuery())
   const { enabled: patchEnabled } = usePatchFeature()
 
   const all = data ?? []
-  const agents = all.filter((agent) => matches(agent, filter))
+  const agents = all.filter((agent) => matches(agent, filter, gitSource?.last_sha))
   const status = filter.status
   const hasFilter = filter.query !== '' || status !== 'all'
   const showToolbar = all.length > 0 || hasFilter
 
   return (
     <div>
+      {/* The count is what is on screen, not what exists: a filtered view that
+          shows three rows under a pill reading 400 makes the header contradict
+          the list below it. The fleet total moves into the description, where it
+          is the context for the number rather than a claim about the page. */}
       <PageHeader
         title="agents"
-        count={all.length}
-        description="every machine registered with the control plane."
+        count={agents.length}
+        description={
+          hasFilter
+            ? `${agents.length} of ${all.length} shown; every machine registered with the control plane.`
+            : 'every machine registered with the control plane.'
+        }
       />
+
+      {/* The fleet snapshot summarises the list, so it sits with the header it
+          summarises. It used to come fourth, below the flow diagram, the search
+          box and the clear-filters link - a summary an operator reached after
+          scrolling past the controls for the thing being summarised. */}
+      {!isLoading && summaries && <FleetConvergence summaries={summaries} />}
+
+      <FleetFlow subject="agents" className="mb-6" />
 
       {showToolbar && (
         <ListSearch value={searchInput} onChange={setSearchInput} placeholder="search agents">
@@ -197,7 +236,7 @@ export function View() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">all statuses</SelectItem>
-              {STATUSES.map((s) => (
+              {STATUS_FILTERS.map((s) => (
                 <SelectItem key={s} value={s}>
                   {s}
                 </SelectItem>
@@ -209,17 +248,19 @@ export function View() {
 
       {showToolbar && hasFilter && (
         <div className="mb-3">
-          <button
-            type="button"
+          {/* A Button rather than a bare `<button>` with hand-written underline
+              classes: the raw one had no focus ring and no disabled handling, so
+              the only way back out of a filter was unreachable by keyboard. */}
+          <Button
+            variant="link"
+            size="xs"
+            className="px-0"
             onClick={() => navigate({ search: {} })}
-            className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
           >
             clear filters
-          </button>
+          </Button>
         </div>
       )}
-
-      {!isLoading && summaries && <FleetConvergence summaries={summaries} />}
 
       {isLoading && (
         <div className="space-y-3">
@@ -229,31 +270,45 @@ export function View() {
         </div>
       )}
 
-      {/* An unreachable control plane would otherwise render as "no agents yet",
-          which reads as an empty fleet, the opposite of what happened. */}
+      {/* All three states go through the shared EmptyState. This page is cards
+          rather than a table, so it cannot use ListEmpty's row wrapper - but it
+          was hand-rolling the block inside it three times over, and the copies
+          had already drifted into a different shape from the one every list page
+          renders. `tone` is what keeps a failed fetch from reading like an empty
+          fleet: an unreachable control plane would otherwise say "no agents
+          yet", which is the opposite of what happened. */}
       {isError && (
-        <Card className="py-10 text-center text-sm text-muted-foreground">
-          could not load agents. the request to the control plane failed.
+        <Card className="py-16">
+          <EmptyState
+            tone="error"
+            icon={ServerOff}
+            title="could not load agents"
+            hint="the request to the control plane failed; it may be unreachable."
+          />
         </Card>
       )}
 
       {!isLoading && !isError && agents.length === 0 && !hasFilter && (
-        <Card className="flex flex-col items-center gap-3 py-16 text-center">
-          <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-            <Server aria-hidden className="size-5" />
-          </div>
-          <div className="space-y-1">
-            <p className="font-medium">no agents yet</p>
-            <p className="text-sm text-muted-foreground">
-              start one with <code>make stack.up</code> and it will register itself here.
-            </p>
-          </div>
+        <Card className="py-16">
+          <EmptyState
+            icon={Server}
+            title="no agents yet"
+            hint={
+              <>
+                start one with <code>make stack.up</code> and it will register itself here.
+              </>
+            }
+          />
         </Card>
       )}
 
       {!isLoading && !isError && agents.length === 0 && hasFilter && (
-        <Card className="py-10 text-center text-sm text-muted-foreground">
-          no agents match your filters.
+        <Card className="py-16">
+          <EmptyState
+            icon={SearchX}
+            title="no agents match your filters"
+            hint="clear the search or widen the status filter to see the rest of the fleet."
+          />
         </Card>
       )}
 

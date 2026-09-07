@@ -210,8 +210,10 @@ describe('the patch page', () => {
   it('says how much of the fleet an advisory answer actually covers', async () => {
     const body = text(await render(fleet, withAdvisories))
 
-    expect(body).toContain('1 of 4 host(s) inventoried')
-    expect(body).toContain('3 host(s) have no inventory')
+    // Real plurals, not "host(s)": the count is already in hand, so hedging it
+    // is a hedge the page never needed to make.
+    expect(body).toContain('1 of 4 hosts inventoried')
+    expect(body).toContain('3 hosts have no inventory')
     expect(body).toContain('api.osv.dev')
   })
 

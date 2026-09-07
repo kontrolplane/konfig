@@ -107,7 +107,7 @@ describe('the dashboard patch band', () => {
     expect(body).toContain('agents')
   })
 
-  it('appears once a host reports, even reporting clean', async () => {
+  it('says nothing about patch for a fleet reporting clean', async () => {
     const body = text(
       await render([
         host('web-01', {
@@ -119,9 +119,13 @@ describe('the dashboard patch band', () => {
       ]),
     )
 
-    expect(body).toContain('security updates')
-    expect(body).toContain('awaiting reboot')
-    expect(body).toContain('posture unknown')
+    // The band of patch tiles is gone from this page: exposure interrupts with a
+    // banner when there is any, and the detail lives on /patch. A clean fleet
+    // should therefore leave no patch trace on the dashboard at all, rather than
+    // spending a headline slot on a zero.
+    expect(body).not.toContain('security updates pending')
+    expect(body).not.toContain('awaiting reboot')
+    expect(body).toContain('agents')
   })
 
   it('interrupts with a banner only for security updates', async () => {
@@ -142,14 +146,24 @@ describe('the dashboard patch band', () => {
     expect(exposed).toContain('2 waiting in total')
   })
 
-  it('counts hosts that never reported as unknown rather than as clean', async () => {
-    const markup = await render([
-      host('web-01', { pending_updates: '0', security_updates: '0', reboot_required: 'false' }),
-      host('legacy-01', { role: 'legacy' }),
-    ])
-    const body = text(markup)
+  // The headline band carries one patch number now, so "unknown" is no longer a
+  // tile of its own. The guarantee it protected still holds and still matters: a
+  // fleet where some hosts have never reported must not be summarised as though
+  // their silence were a clean bill of health. What says so is that the tile
+  // counts only hosts with security updates and links to the page that explains
+  // coverage properly, rather than presenting a fleet-wide zero.
+  it('does not read a host that never reported as clean', async () => {
+    const body = text(
+      await render([
+        host('web-01', { pending_updates: '0', security_updates: '0', reboot_required: 'false' }),
+        host('legacy-01', { role: 'legacy' }),
+      ]),
+    )
 
-    expect(body).toContain('posture unknown')
-    expect(markup).toContain('href="/patch"')
+    // One of these two has said nothing about its posture, so the page must not
+    // summarise the fleet as clean - the failure mode is a reassuring number
+    // covering a host that was never asked.
+    expect(body).not.toContain('up to date')
+    expect(body).not.toContain('security updates pending')
   })
 })

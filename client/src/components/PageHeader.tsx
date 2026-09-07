@@ -1,28 +1,44 @@
 import type { ReactNode } from 'react'
+import { cn } from '@/lib/utils'
+import { Badge } from '@/components/ui/badge'
+
+// The count beside a title. Extracted because the automation hub rendered its
+// own on nav cards with different padding and no vertical padding, so the same
+// pill was visibly two sizes on one screen. It is a Badge rather than a
+// hand-rolled span for the same reason: `secondary` is already this design.
+export function CountPill({ count, className }: { count: number; className?: string }) {
+  return (
+    <Badge variant="secondary" className={cn('rounded-full tabular-nums', className)}>
+      {count}
+    </Badge>
+  )
+}
 
 // The standard list-page header: title, an optional count pill, and a one-line
 // description underneath. Mirrors the agents page so every section reads the
 // same. `action` sits on the right of the title row (e.g. a link/button).
+//
+// `className` is threaded through because four feature pages re-typed
+// `text-xl font-semibold` rather than use this component, purely because they
+// needed to adjust its margin.
 export function PageHeader({
   title,
   count,
   description,
   action,
+  className,
 }: {
   title: string
   count?: number
   description?: ReactNode
   action?: ReactNode
+  className?: string
 }) {
   return (
-    <div className="mb-4">
+    <div className={cn('mb-4', className)}>
       <div className="flex items-center gap-2.5">
         <h1 className="text-xl font-semibold">{title}</h1>
-        {count != null && count > 0 && (
-          <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
-            {count}
-          </span>
-        )}
+        {count != null && count > 0 && <CountPill count={count} />}
         {action && <div className="ml-auto">{action}</div>}
       </div>
       {/* Capped measure: prose past ~90 characters a line is hard to track back

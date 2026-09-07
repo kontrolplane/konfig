@@ -1,42 +1,37 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { CartesianGrid, Cell, Line, LineChart, Pie, PieChart, XAxis, YAxis } from 'recharts'
+import { Cell, Pie, PieChart } from 'recharts'
 import {
   Activity,
   AlertTriangle,
   ArrowRight,
-  CheckCircle2,
-  CircleDashed,
-  CircleHelp,
   CircleOff,
-  Cpu,
-  MonitorCog,
-  Package,
-  RefreshCw,
-  RotateCcw,
+  GitCommitHorizontal,
   Server,
-  ShieldAlert,
 } from 'lucide-react'
 import { agentsQuery, latestStateTasksQuery } from '@/features/agents/queries'
+import { BEHIND_CONFIG, isBehind, NOT_REPORTING } from '@/features/agents/agent-filter'
+import { gitSourceQuery } from '@/features/files/queries'
+import { parseConvergeSummary } from '@/features/agents/converge'
 import { orchestrationRunsQuery } from '@/features/orchestrations/queries'
 import { schedulesQuery } from '@/features/schedules/queries'
 import { api } from '@/lib/api'
 import type { FleetEvent, OrchestrationRun } from '@/lib/api/types'
 import { cn } from '@/lib/utils'
 import { PageHeader } from '@/components/PageHeader'
+import { EmptyState } from '@/components/List'
 import { DateTooltip } from '@/components/DateTooltip'
+import { ConvergeTimeline, type ConvergeMark } from '@/components/ConvergeTimeline'
 import { Stat, StatBand } from '@/components/Stat'
 import { usePatchFeature } from '@/features/patch/enabled'
-import { anyReported, toRow as toPatchRow, totals as patchTotals } from '@/features/patch/posture'
+import { toRow as toPatchRow, totals as patchTotals } from '@/features/patch/posture'
 import { StatusBadge } from '@/components/StatusBadge'
 import { BuildSkewBanner } from '@/features/settings/components/BuildVersions'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   ChartContainer,
-  ChartLegend,
-  ChartLegendContent,
   ChartTooltip,
   ChartTooltipContent,
   type ChartConfig,
@@ -92,7 +87,7 @@ function Panel({
             titles around them render as divs, so nothing claims a level in
             between. */}
         <h2 className="font-heading text-base font-medium leading-snug">{title}</h2>
-        <p className="text-xs text-muted-foreground">{description ?? ' '}</p>
+        <p className="text-ui text-muted-foreground">{description ?? ' '}</p>
       </div>
       <div className="px-5 pb-4">{children}</div>
     </div>
@@ -120,7 +115,7 @@ function PieBreakdown({
         <p className="py-6 text-sm text-muted-foreground">no data.</p>
       ) : (
         <div className="-mt-2">
-          <ChartContainer config={config} className="mx-auto aspect-square max-h-[180px]">
+          <ChartContainer config={config} className="mx-auto aspect-square max-h-44">
             <PieChart>
               <ChartTooltip content={<ChartTooltipContent nameKey="key" hideLabel />} />
               <Pie data={rows} dataKey="count" nameKey="key" innerRadius={45} strokeWidth={2}>
@@ -130,7 +125,7 @@ function PieBreakdown({
               </Pie>
             </PieChart>
           </ChartContainer>
-          <ul className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+          <ul className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-1.5 text-ui text-muted-foreground">
             {rows.map((row, index) => (
               <li key={row.key} className="flex min-w-0 items-center gap-1.5">
                 <span
@@ -152,12 +147,20 @@ function PieBreakdown({
 // A dashboard card with a titled header and an optional "view all" link, wrapping
 // a compact table. Shared by every panel on the page. `status` sits left of the
 // link for panels that have live state to report (the events tail).
+//
+// `error` is a slot of its own rather than another string through `empty`,
+// because those two were funnelled through one muted line: "could not load
+// orchestration runs." and "no runs yet." rendered identically, so a dead
+// controlplane was indistinguishable from a fleet that has never run anything -
+// and the two send an operator to opposite places. It wins over `isEmpty`: a
+// fetch that failed has no answer about emptiness to give.
 function SectionCard({
   title,
   to,
   status,
   empty,
   isEmpty,
+  error,
   children,
 }: {
   title: string
@@ -165,8 +168,11 @@ function SectionCard({
   status?: ReactNode
   empty: ReactNode
   isEmpty: boolean
+  error?: ReactNode
   children: ReactNode
 }) {
+  const quiet = error != null || isEmpty
+
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
@@ -180,7 +186,7 @@ function SectionCard({
               <Link
                 to={to}
                 aria-label={`view all ${title}`}
-                className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                className="inline-flex items-center gap-1 text-ui text-muted-foreground hover:text-foreground"
               >
                 view all
                 <ArrowRight aria-hidden className="size-3" />
@@ -189,8 +195,17 @@ function SectionCard({
           </CardAction>
         )}
       </CardHeader>
-      <CardContent className={cn(isEmpty ? 'py-6 text-sm text-muted-foreground' : 'px-0')}>
-        {isEmpty ? empty : children}
+      <CardContent className={cn(quiet ? 'py-6 text-sm' : 'px-0')}>
+        {error != null ? (
+          <p className="flex items-center gap-2 text-destructive">
+            <AlertTriangle aria-hidden className="size-4 shrink-0" />
+            {error}
+          </p>
+        ) : isEmpty ? (
+          <span className="text-muted-foreground">{empty}</span>
+        ) : (
+          children
+        )}
       </CardContent>
     </Card>
   )
@@ -217,9 +232,10 @@ function RecentRuns() {
       title="orchestration runs"
       to="/orchestration-runs"
       isEmpty={recent.length === 0}
+      empty="no runs yet."
       // A failed fetch would otherwise read as a fleet that has never run an
       // orchestration, which sends the operator looking in the wrong place.
-      empty={isError ? 'could not load orchestration runs.' : 'no runs yet.'}
+      error={isError ? 'could not load orchestration runs.' : undefined}
     >
       <Table>
         <TableHeader>
@@ -265,9 +281,10 @@ function Schedules() {
       title="schedules"
       to="/automation/schedules"
       isEmpty={recent.length === 0}
+      empty="no schedules yet."
       // Same trap as the runs panel: "no schedules yet" is a claim about the
       // config repo, and a dead controlplane must not be able to make it.
-      empty={isError ? 'could not load schedules.' : 'no schedules yet.'}
+      error={isError ? 'could not load schedules.' : undefined}
     >
       <Table>
         <TableHeader>
@@ -282,7 +299,7 @@ function Schedules() {
             <TableRow key={schedule.id}>
               <TableCell className="font-medium">{schedule.name}</TableCell>
               <TableCell>
-                <code className="text-xs text-muted-foreground">{schedule.cron}</code>
+                <code className="text-ui text-muted-foreground">{schedule.cron}</code>
               </TableCell>
               <TableCell className="text-right text-muted-foreground">
                 {/* A cron that has never fired is the interesting case, so it is
@@ -301,12 +318,27 @@ function Schedules() {
 // as the events page but keeping only the last few for an at-a-glance feed.
 function EventsFeed() {
   const [events, setEvents] = useState<FleetEvent[]>([])
-  const [connected, setConnected] = useState(false)
+  // Three states, not two. `connected` was a boolean, so a stream that opened
+  // and then dropped fell back to the same "connecting…" a page shows before it
+  // has ever connected - the one moment the badge exists to report was the one
+  // it could not express.
+  const [stream, setStream] = useState<'connecting' | 'live' | 'lost'>('connecting')
+  // Already in cache from the page around this component: the feed's agent
+  // column carried raw uuids while the converge timeline on the same screen
+  // named the same hosts, so two panels a hand's width apart disagreed about
+  // what an agent is called.
+  const { data: agents } = useQuery(agentsQuery())
+  const names = useMemo(
+    () => new Map((agents ?? []).map((agent) => [agent.id, agent.name])),
+    [agents],
+  )
 
   useEffect(() => {
     const source = new EventSource(api.events.streamUrl, { withCredentials: true })
-    source.onopen = () => setConnected(true)
-    source.onerror = () => setConnected(false)
+    source.onopen = () => setStream('live')
+    // EventSource reports the first failed connection through the same handler
+    // as a dropped one, so "lost" only claims a drop once a frame has arrived.
+    source.onerror = () => setStream((current) => (current === 'live' ? 'lost' : 'connecting'))
     source.onmessage = (message) => {
       try {
         const event = JSON.parse(message.data) as FleetEvent
@@ -323,11 +355,16 @@ function EventsFeed() {
       title="events"
       to="/events"
       // Stream state as a badge, matching the events page's own indicator, so a
-      // silent tail is distinguishable from a dropped connection.
+      // silent tail is distinguishable from a dropped connection. `success`
+      // rather than the solid `default` pill: healthy is the outcome family's
+      // green everywhere else in the console, and a dropped stream is an error.
       status={
-        <Badge variant={connected ? 'default' : 'secondary'} className="gap-1.5">
+        <Badge
+          variant={stream === 'live' ? 'success' : stream === 'lost' ? 'error' : 'secondary'}
+          className="gap-1.5"
+        >
           <Activity aria-hidden className="size-3" />
-          {connected ? 'live' : 'connecting…'}
+          {stream === 'live' ? 'live' : stream === 'lost' ? 'stream lost' : 'connecting…'}
         </Badge>
       }
       isEmpty={events.length === 0}
@@ -353,9 +390,11 @@ function EventsFeed() {
                 </Badge>
               </TableCell>
               {/* Fleet-wide events carry no agent, and under a column header a
-                  blank cell reads as a rendering fault. */}
+                  blank cell reads as a rendering fault. An id is only shown for
+                  an agent that has since been deregistered, which is the one
+                  case there is no name left to print. */}
               <TableCell className="text-right text-muted-foreground">
-                {event.agent_id ?? '-'}
+                {event.agent_id ? (names.get(event.agent_id) ?? event.agent_id) : '-'}
               </TableCell>
             </TableRow>
           ))}
@@ -366,40 +405,47 @@ function EventsFeed() {
 }
 
 const HISTORY_EVENTS = 500
-const MAX_POINTS = 60
+const MAX_MARKS = 200
 
-const fleetConvergeConfig = {
-  changed: { label: 'changed', theme: { light: '#2563eb', dark: '#3b82f6' } },
-  failed: { label: 'failed', color: 'var(--destructive)' },
-} satisfies ChartConfig
-
-type ConvergePoint = { time: string; changed: number; failed: number }
-
-// Fleet-wide converge history from the events stream: each state/result event
-// carries its converge report, so we replay recent history and plot resources
-// changed and failed per converge over time across all agents. Cheap: one SSE
-// connection, no extra fetches. Unchanged is omitted: summed across the fleet it
-// dwarfs the churn and failures that actually signal health. Fast-path no-op
-// converges carry no summary line and are skipped. Deduped by event id so a
-// stream reconnect (which replays history) does not double-count.
+// Fleet-wide converge activity from the events stream: each state/result event
+// carries its converge report, so we replay recent history and lay every run out
+// on a real time axis, one lane per agent.
+//
+// Cheap: one SSE connection, no extra fetches. Deduped by event id so a stream
+// reconnect (which replays history) does not double-count. Fleet-wide events
+// carry no agent and are skipped - a converge always belongs to a host, and
+// there is no lane to put an unattributed one in. Fast-path no-op converges
+// carry no summary line and are skipped by the parser.
 function ConvergeHistory() {
-  const [points, setPoints] = useState<ConvergePoint[]>([])
+  const [marks, setMarks] = useState<ConvergeMark[]>([])
+  // Already in cache from the page around this component, so this resolves ids
+  // to hostnames without a second request.
+  const { data: agents } = useQuery(agentsQuery())
 
   useEffect(() => {
     const seen = new Set<string>()
-    const collected: ConvergePoint[] = []
+    const collected: ConvergeMark[] = []
     const source = new EventSource(api.events.historyUrl(HISTORY_EVENTS), { withCredentials: true })
     source.onmessage = (message) => {
       try {
         const event = JSON.parse(message.data) as FleetEvent
-        if (event.category !== 'state' || event.name !== 'result' || seen.has(event.id)) return
+        if (event.category !== 'state' || event.name !== 'result') return
+        if (!event.agent_id || seen.has(event.id)) return
         const report = typeof event.data?.result === 'string' ? event.data.result : ''
-        const m = report.match(/(\d+)\s+changed,\s+(\d+)\s+failed,\s+(\d+)\s+unchanged/i)
-        if (!m) return
+        const summary = parseConvergeSummary(report)
+        if (!summary) return
         seen.add(event.id)
-        collected.push({ time: event.timestamp, changed: Number(m[1]), failed: Number(m[2]) })
+        collected.push({
+          id: event.id,
+          agent: event.agent_id,
+          time: event.timestamp,
+          changed: summary.changed,
+          failed: summary.failed,
+          skipped: summary.skipped,
+          unchanged: summary.unchanged,
+        })
         collected.sort((a, b) => a.time.localeCompare(b.time))
-        setPoints(collected.slice(-MAX_POINTS))
+        setMarks(collected.slice(-MAX_MARKS))
       } catch {
         // Ignore keepalive comments and malformed frames.
       }
@@ -407,46 +453,20 @@ function ConvergeHistory() {
     return () => source.close()
   }, [])
 
-  if (points.length < 2) return null
+  // An agent id down the side of a chart is not something an operator
+  // recognises; fall back to the id only when the agent has since been removed.
+  const named = useMemo(() => {
+    const names = new Map((agents ?? []).map((agent) => [agent.id, agent.name]))
+    return marks.map((mark) => ({ ...mark, agent: names.get(mark.agent) ?? mark.agent }))
+  }, [marks, agents])
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>converge history</CardTitle>
+        <CardTitle>converge activity</CardTitle>
       </CardHeader>
       <CardContent>
-        <ChartContainer config={fleetConvergeConfig} className="h-48 w-full">
-          <LineChart data={points} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
-            <CartesianGrid vertical={false} />
-            <XAxis dataKey="time" hide />
-            <YAxis width={28} tickLine={false} axisLine={false} allowDecimals={false} />
-            <ChartTooltip
-              content={
-                <ChartTooltipContent
-                  labelFormatter={(_, payload) => {
-                    const t = payload?.[0]?.payload?.time as string | undefined
-                    return t ? new Date(t).toLocaleString() : ''
-                  }}
-                />
-              }
-            />
-            <Line
-              type="monotone"
-              dataKey="changed"
-              stroke="var(--color-changed)"
-              strokeWidth={2}
-              dot={false}
-            />
-            <Line
-              type="monotone"
-              dataKey="failed"
-              stroke="var(--color-failed)"
-              strokeWidth={2}
-              dot={false}
-            />
-            <ChartLegend content={<ChartLegendContent />} />
-          </LineChart>
-        </ChartContainer>
+        <ConvergeTimeline marks={named} emptyMessage="waiting for converge activity…" />
       </CardContent>
     </Card>
   )
@@ -489,28 +509,12 @@ function AlertBanner({
     >
       <AlertTriangle aria-hidden className="size-4 shrink-0" />
       <span className="font-medium">{headline}</span>
-      <span className="text-destructive/70">{detail}</span>
+      {/* Not /70: the detail carries the explanatory half of the message, and at
+          70% over bg-destructive/5 it was the lowest-contrast text on the page.
+          Weight, not opacity, is what separates it from the headline. */}
+      <span className="font-normal text-destructive/90">{detail}</span>
       <ArrowRight aria-hidden className="ml-auto size-4 shrink-0" />
     </Link>
-  )
-}
-
-// A fleet can report twenty distinct os strings; joined they would wrap a stat
-// cell into a paragraph and knock the band's numbers out of line. Name the most
-// common few, count the rest, and keep the whole list on hover: the donut below
-// carries the full breakdown either way.
-function FactSummary({ rows }: { rows: { key: string; count: number }[] }) {
-  if (rows.length === 0) return <>-</>
-
-  const named = rows.slice(0, 3).map((row) => row.key)
-  const rest = rows.length - named.length
-  const full = rows.map((row) => row.key).join(', ')
-
-  return (
-    <span className="line-clamp-2 break-words" title={full}>
-      {named.join(', ')}
-      {rest > 0 && ` +${rest} more`}
-    </span>
   )
 }
 
@@ -528,6 +532,7 @@ function FactSummary({ rows }: { rows: { key: string; count: number }[] }) {
 export function View() {
   const { data: agents, isLoading, isError } = useQuery(agentsQuery())
   const { data: stateTasks } = useQuery(latestStateTasksQuery())
+  const { data: gitSource } = useQuery(gitSourceQuery())
   const { enabled: patchEnabled } = usePatchFeature()
 
   const list = agents ?? []
@@ -538,18 +543,26 @@ export function View() {
 
   const healthPct = total ? Math.round((online / total) * 100) : 0
 
+  // Only the failures are counted now. converged, converging and never-converged
+  // were three more tiles making a distribution the converge timeline already
+  // draws over time and the agents table gives per host; this is the one an
+  // operator has to do something about.
   const stateByAgent = new Map((stateTasks ?? []).map((task) => [task.agent_id, task.status]))
-  const converged = list.filter((agent) => stateByAgent.get(agent.id) === 'completed').length
   const convergeFailed = list.filter((agent) => stateByAgent.get(agent.id) === 'failed').length
-  const converging = list.filter((agent) => {
-    const status = stateByAgent.get(agent.id)
-    return status === 'pending' || status === 'running'
-  }).length
-  const neverConverged = total - converged - convergeFailed - converging
 
+  // Drift against the synced commit. Counted over the hosts that have reported
+  // one at all, so the tile can say what its number covers: a fleet where half
+  // the agents predate the column would otherwise show a confident 0.
+  const sourceSha = gitSource?.last_sha
+  const reportingSha = list.filter((agent) => agent.converged_sha).length
+  const behind = list.filter((agent) => isBehind(agent, sourceSha)).length
+
+  // Only the banner reads these now. `anyReported` guarded a band of tiles that
+  // would otherwise show a fleet-wide zero across hosts that had never reported
+  // a posture; the banner needs no such guard, because it renders only when the
+  // count is above zero and a host that has said nothing cannot raise it.
   const patchRows = list.map(toPatchRow)
   const patch = patchTotals(patchRows)
-  const fleetReportsPatch = patchEnabled && anyReported(patchRows)
 
   const byStatus = countBy(list, (agent) => agent.status)
   const byOperatingSystem = countBy(list, (agent) => agent.facts?.os || 'unknown')
@@ -560,34 +573,41 @@ export function View() {
     .slice(0, 8)
 
   if (isLoading) {
+    // The silhouette of the loaded page, in order: the stat band, the converge
+    // timeline, the three-up breakdown band, the agents table, the runs and
+    // schedules pair, and the events tail. It used to be one bar, a three-up
+    // row and another bar - about a third of the real height, so the page grew
+    // by several screens under the operator's cursor the moment data landed.
     return (
       <Page>
-        <Skeleton className="h-[112px] rounded-xl" />
-        <div className="grid gap-4 lg:grid-cols-3">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <Skeleton key={i} className="h-[244px] rounded-xl" />
+        <Skeleton className="h-28 rounded-xl" />
+        <Skeleton className="h-56 rounded-xl" />
+        <Skeleton className="h-60 rounded-xl" />
+        <Skeleton className="h-72 rounded-xl" />
+        <div className="grid gap-4 lg:grid-cols-2">
+          {Array.from({ length: 2 }).map((_, i) => (
+            <Skeleton key={i} className="h-60 rounded-xl" />
           ))}
         </div>
-        <Skeleton className="h-[220px] rounded-xl" />
+        <Skeleton className="h-60 rounded-xl" />
       </Page>
     )
   }
 
+  // Both of these were a second empty-state design of their own (a p-3 circle
+  // around a size-6 icon) sitting a click away from the shared one every list
+  // page renders. Same block now, with `tone` carrying the difference between
+  // "there is nothing here" and "we could not ask".
   if (isError) {
     return (
       <Page>
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center gap-4 py-16 text-center">
-            <div className="rounded-full bg-destructive/10 p-3 text-destructive">
-              <AlertTriangle className="size-6" />
-            </div>
-            <div className="space-y-1">
-              <p className="text-sm font-medium text-foreground">could not load the fleet</p>
-              <p className="text-sm text-muted-foreground">
-                the controlplane request failed; the dashboard fills in once it answers.
-              </p>
-            </div>
-          </CardContent>
+        <Card className="py-16">
+          <EmptyState
+            tone="error"
+            icon={AlertTriangle}
+            title="could not load the fleet"
+            hint="the controlplane request failed; the dashboard fills in once it answers."
+          />
         </Card>
       </Page>
     )
@@ -596,18 +616,16 @@ export function View() {
   if (total === 0) {
     return (
       <Page>
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center gap-4 py-16 text-center">
-            <div className="rounded-full bg-muted p-3 text-muted-foreground">
-              <Server className="size-6" />
-            </div>
-            <div className="space-y-1">
-              <p className="text-sm font-medium text-foreground">no agents yet</p>
-              <p className="text-sm text-muted-foreground">
+        <Card className="py-16">
+          <EmptyState
+            icon={Server}
+            title="no agents yet"
+            hint={
+              <>
                 start one with <code>make stack.up</code> and it will register itself here.
-              </p>
-            </div>
-          </CardContent>
+              </>
+            }
+          />
         </Card>
       </Page>
     )
@@ -654,6 +672,23 @@ export function View() {
         />
       )}
 
+      {/* One band, four numbers: how big the fleet is, and the three things that
+          are wrong with it.
+
+          There were fifteen tiles here across four bands, and they said the same
+          things more than once. online/offline/unreachable is the "by status"
+          donut below in another form; the operating systems and architectures
+          counts are printed again as the captions of their own donuts; fleet
+          health is online divided by total, which the first band already showed;
+          and converged/converging/never-converged is a distribution the converge
+          timeline draws over time and the agents table gives per host.
+
+          What is left is what an operator does something about. Every tile
+          carries the filter for its own number, so the count and the list behind
+          it can never disagree - the reason "not reporting" exists as a filter at
+          all is that this tile counts offline and unreachable together and had
+          nowhere honest to link. The detail that was dropped is not gone, it is
+          on /agents and /patch, one click away and better presented there. */}
       <StatBand cols="grid-cols-2 sm:grid-cols-4">
         <Stat
           label="agents"
@@ -662,133 +697,57 @@ export function View() {
           sub={`${healthPct}% online`}
           to="/agents"
         />
-        {/* The tiles carry their own filter now. A tile that counts something
-            and then links to an unfiltered list makes the reader do the
-            filtering again by hand, which at a thousand agents is the whole
-            problem. */}
         <Stat
-          label="online"
-          value={online}
-          icon={<CheckCircle2 className="size-4" />}
-          sub={`${online} of ${total} reporting`}
-          to="/agents"
-          search={{ status: 'online' }}
-        />
-        <Stat
-          label="offline"
-          value={offline}
+          label="not reporting"
+          value={offline + unreachable}
           icon={<CircleOff className="size-4" />}
+          sub="offline or unreachable"
+          alert={offline + unreachable > 0}
           to="/agents"
-          search={{ status: 'offline' }}
+          search={{ status: NOT_REPORTING }}
         />
+        {/* No link, unlike its neighbours: the agents filter has a status
+            dimension but no converge one, so the only destination available is
+            the unfiltered fleet - which is exactly the "count something, then
+            make the reader filter it again by hand" this band exists to avoid.
+            It earns a `to` the day agent-filter can express "failed to
+            converge". */}
         <Stat
-          label="unreachable"
-          value={unreachable}
-          icon={<AlertTriangle className="size-4" />}
-          alert={unreachable > 0}
-          to="/agents"
-          search={{ status: 'unreachable' }}
-        />
-      </StatBand>
-
-      <StatBand cols="grid-cols-1 sm:grid-cols-3">
-        <Stat
-          label="operating systems"
-          value={byOperatingSystem.length}
-          icon={<MonitorCog className="size-4" />}
-          sub={<FactSummary rows={byOperatingSystem} />}
-          size="compact"
-        />
-        <Stat
-          label="architectures"
-          value={byArchitecture.length}
-          icon={<Cpu className="size-4" />}
-          sub={<FactSummary rows={byArchitecture} />}
-          size="compact"
-        />
-        <Stat
-          label="fleet health"
-          value={`${healthPct}%`}
-          icon={<CheckCircle2 className="size-4" />}
-          sub={`${online} online · ${offline + unreachable} down`}
-          size="compact"
-          alert={healthPct < 50}
-        />
-      </StatBand>
-
-      <StatBand cols="grid-cols-2 sm:grid-cols-4">
-        <Stat
-          label="converged"
-          value={converged}
-          icon={<CheckCircle2 className="size-4" />}
-          sub={`${converged} of ${total} agents`}
-          size="compact"
-        />
-        <Stat
-          label="failed"
+          label="converge failures"
           value={convergeFailed}
           icon={<AlertTriangle className="size-4" />}
           sub="last converge errored"
-          size="compact"
           alert={convergeFailed > 0}
+        />
+        {/* The fourth number is drift, not security.
+
+            Security exposure already interrupts this page with a banner the
+            moment it is non-zero, and has a nav entry of its own - so a tile for
+            it reads 0 on a healthy fleet and repeats a banner on an unhealthy
+            one. The same is true of "not reporting", which is bannered above,
+            but that one is at least the fleet's headline liveness number.
+
+            Nothing anywhere says how much of the fleet is actually running the
+            configuration that was pushed. The comparison exists only per agent,
+            on the state tab, and it is the question this product is for: you
+            merged a change, is it out there. The sub line reports coverage
+            rather than leaving a bare zero to be read as "all current" - a host
+            that has never said which commit it converged from is neither behind
+            nor current, and is counted in neither. */}
+        <Stat
+          label="behind config"
+          value={behind}
+          icon={<GitCommitHorizontal className="size-4" />}
+          sub={
+            reportingSha === 0
+              ? 'no host has reported a commit'
+              : `${reportingSha} of ${total} reporting a commit`
+          }
+          alert={behind > 0}
           to="/agents"
-        />
-        <Stat
-          label="converging"
-          value={converging}
-          icon={<RefreshCw className="size-4" />}
-          sub="in progress"
-          size="compact"
-        />
-        <Stat
-          label="never converged"
-          value={neverConverged}
-          icon={<CircleDashed className="size-4" />}
-          sub="no converge yet"
-          size="compact"
+          search={{ status: BEHIND_CONFIG }}
         />
       </StatBand>
-
-      {/* Hidden entirely when no agent reports posture: a band of zeroes across a
-          fleet whose agents predate these facts is not a reassuring number, it is
-          a wrong one. The patch page explains coverage properly. */}
-      {fleetReportsPatch && (
-        <StatBand cols="grid-cols-2 sm:grid-cols-4">
-          <Stat
-            label="security updates"
-            value={patch.security}
-            icon={<ShieldAlert className="size-4" />}
-            sub={`${patch.securityPackages} waiting in total`}
-            size="compact"
-            alert={patch.security > 0}
-            to="/patch"
-          />
-          <Stat
-            label="updates pending"
-            value={patch.pending}
-            icon={<Package className="size-4" />}
-            sub={`${patch.pendingPackages} waiting in total`}
-            size="compact"
-            to="/patch"
-          />
-          <Stat
-            label="awaiting reboot"
-            value={patch.reboot}
-            icon={<RotateCcw className="size-4" />}
-            sub="patched but not running it"
-            size="compact"
-            to="/patch"
-          />
-          <Stat
-            label="posture unknown"
-            value={patch.unknown}
-            icon={<CircleHelp className="size-4" />}
-            sub="these hosts have not said"
-            size="compact"
-            to="/patch"
-          />
-        </StatBand>
-      )}
 
       <ConvergeHistory />
 

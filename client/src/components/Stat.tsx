@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { cn } from '@/lib/utils'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { labelClass } from '@/components/typography'
 
 // A band of connected stat cells: one card, a hairline grid, no cell borders of
 // their own.
@@ -56,9 +57,7 @@ export function Stat({
       )}
     >
       <div className="flex items-center justify-between">
-        <span className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-          {label}
-        </span>
+        <span className={labelClass}>{label}</span>
         <span className={cn('text-muted-foreground', alert && 'text-destructive')}>{icon}</span>
       </div>
       <div
@@ -70,7 +69,7 @@ export function Stat({
       >
         {loading ? <Skeleton className="h-7 w-12" /> : value}
       </div>
-      {sub && <p className="mt-1 text-xs text-muted-foreground">{sub}</p>}
+      {sub && <p className="mt-1 text-ui text-muted-foreground">{sub}</p>}
     </div>
   )
   return to ? (

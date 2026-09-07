@@ -10,9 +10,21 @@ import { cn, relativeTime } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DateTooltip } from '@/components/DateTooltip'
-import { ListCard, ListEmpty } from '@/components/List'
+import { outcomeVariant } from '@/components/StatusBadge'
+import {
+  ListCard,
+  ListEmpty,
+  ListLoading,
+  ListNoMatches,
+  RowChevron,
+  RowFill,
+} from '@/components/List'
 import { PageHeader } from '@/components/PageHeader'
+import { FleetFlow } from '@/components/FleetFlow'
 import { PayloadView } from '@/components/PayloadView'
+import { HintTooltip } from '@/components/HintTooltip'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { labelClass } from '@/components/typography'
 import { StateReport } from '@/features/agents/components/StateReport'
 import {
   Dialog,
@@ -33,7 +45,14 @@ import {
 // The tail keeps only the most recent events in memory; a live view is not a log.
 const MAX_EVENTS = 200
 
-const COLUMNS = 4
+// time, event, agent, detail, and the chevron that says the row opens something.
+const COLUMNS = 5
+
+// The two dialog panes and the report beside them are one reading surface, so
+// their scroll height is one number: three separate `max-h-[28rem]` literals
+// could drift apart and leave the two columns of the dialog ending at different
+// heights.
+const PANE_HEIGHT = 'max-h-112'
 
 // The categories the controlplane emits (its emitEvent call sites, plus the
 // beacons in cmd/agent). Fixed rather than
@@ -146,22 +165,19 @@ function describe(event: FleetEvent): string {
 }
 
 // An event's outcome, when it carries one: a failed converge or job return is
-// the thing an operator is scanning for, so it gets the destructive badge.
-// A status off the wire is a free-form string, so it cannot go through the typed
-// StatusBadge; the mapping mirrors that component's, in particular so an
-// orchestration step still running does not read as a green success.
-function outcome(event: FleetEvent): { label: string; variant: OutcomeVariant } | undefined {
+// the thing an operator is scanning for.
+//
+// The status arrives as a free-form string, so it cannot go through the typed
+// StatusBadge, but the variant comes from the shared outcomeVariant rather than
+// a fourth copy of the mapping - the copy that lived here reached for
+// `destructive` where the rest of the console uses `error`.
+function outcome(event: FleetEvent) {
   const data = event.data ?? {}
   const status = text(data.status)
   const failed = status === 'failed' || text(data.error) !== ''
   if (!status && !failed) return undefined
-  if (failed) return { label: 'failed', variant: 'destructive' }
-  if (status === 'running') return { label: status, variant: 'info' }
-  if (status === 'pending') return { label: status, variant: 'secondary' }
-  return { label: status, variant: 'success' }
+  return { label: failed ? 'failed' : status, variant: outcomeVariant(status, failed) }
 }
-
-type OutcomeVariant = 'destructive' | 'info' | 'secondary' | 'success'
 
 // The same two halves a task carries, copied onto the event: the report in
 // `result`, the one-line failure in `error` (internal/controlplane/main.go).
@@ -187,7 +203,7 @@ function EventDetail({ event }: { event: FleetEvent }) {
           {event.agent_id && <Badge variant="secondary">{event.agent_id}</Badge>}
         </DialogTitle>
         <DialogDescription>
-          <code className="break-all text-xs">{event.id}</code> &middot;{' '}
+          <code className="break-all text-ui">{event.id}</code> &middot;{' '}
           <DateTooltip date={event.timestamp} />
         </DialogDescription>
       </DialogHeader>
@@ -196,20 +212,19 @@ function EventDetail({ event }: { event: FleetEvent }) {
         <div className="space-y-2.5">
           {/* h3: the dialog's own title is the h2 above, so the two column
               labels nest under it rather than skipping a level. */}
-          <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-            {headline ? 'report' : failed ? 'error' : 'result'}
-          </h3>
+          <h3 className={labelClass}>{headline ? 'report' : failed ? 'error' : 'result'}</h3>
           {isReport && body ? (
             <StateReport
               text={body}
               headline={headline}
               tone={failed ? 'failed' : 'muted'}
-              className="max-h-[28rem]"
+              className={PANE_HEIGHT}
             />
           ) : (
             <pre
               className={cn(
-                'max-h-[28rem] overflow-auto rounded-lg border p-4 font-mono text-xs leading-relaxed',
+                PANE_HEIGHT,
+                'overflow-auto rounded-lg border p-4 font-mono text-ui leading-relaxed',
                 failed
                   ? 'border-destructive/30 bg-destructive/10 text-destructive'
                   : 'border-border bg-muted/40',
@@ -221,13 +236,11 @@ function EventDetail({ event }: { event: FleetEvent }) {
         </div>
 
         <div className="space-y-2.5">
-          <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-            payload
-          </h3>
+          <h3 className={labelClass}>payload</h3>
           {/* An event's data carries the whole converge report in one field, so
               the field values are laid out as text rather than as a JSON string
               with its newlines escaped. The raw json is a click away. */}
-          <PayloadView payload={event.data} className="max-h-[28rem]" />
+          <PayloadView payload={event.data} className={PANE_HEIGHT} />
         </div>
       </div>
     </>
@@ -255,6 +268,12 @@ function EventDetail({ event }: { event: FleetEvent }) {
 export function View() {
   const [events, setEvents] = useState<FleetEvent[]>([])
   const [connected, setConnected] = useState(false)
+  // Tracked apart from `connected`, because the two used to be one flag: a
+  // controlplane that was down set connected=false, which renders the same
+  // "connecting…" badge as the first second of a healthy page, and the table
+  // fell through to the first-run empty state. A dead stream read as an idle
+  // fleet, which is the opposite of what it is.
+  const [failed, setFailed] = useState(false)
   const [category, setCategory] = useState<string>('all')
   const [hideUnchanged, setHideUnchanged] = useState(true)
   const [paused, setPaused] = useState(false)
@@ -270,8 +289,16 @@ export function View() {
   useEffect(() => {
     const source = new EventSource(api.events.historyUrl(MAX_EVENTS), { withCredentials: true })
 
-    source.onopen = () => setConnected(true)
-    source.onerror = () => setConnected(false)
+    source.onopen = () => {
+      setConnected(true)
+      setFailed(false)
+    }
+    // EventSource retries on its own, so this fires again on each failed attempt
+    // and clears the moment a retry opens.
+    source.onerror = () => {
+      setConnected(false)
+      setFailed(true)
+    }
     source.onmessage = (message) => {
       try {
         const event = JSON.parse(message.data) as FleetEvent
@@ -311,13 +338,23 @@ export function View() {
   const shown = category === 'all' ? visible : visible.filter((e) => e.category === category)
 
   const allHidden = hideUnchanged && events.length > 0 && visible.length === 0
+  // history=200 replays before the live tail, so the first paint of a healthy
+  // page has no events either: skeletons rather than "waiting for events",
+  // which would flash the first-run state at every operator who opens the page.
+  const connecting = !connected && !failed && events.length === 0
 
   // The event cell holds the real control, the same split RowLink makes in
   // components/List.tsx: the keyboard and screen-reader path is that button, and
   // the row click stays a mouse convenience. A click that landed on a control of
   // its own is left to it rather than opening the dialog twice.
   function openEvent(clicked: MouseEvent<HTMLTableRowElement>, event: FleetEvent) {
-    if (clicked.target instanceof HTMLElement && clicked.target.closest('a,button')) return
+    if (clicked.target instanceof HTMLElement) {
+      const control = clicked.target.closest('a,button')
+      // Mirrors RowLink's guard, including its exemption: a hint trigger marked
+      // passthrough wraps the row's own content rather than being a control of
+      // its own, so the detail column keeps both its tooltip and its click.
+      if (control && !control.hasAttribute('data-hint-passthrough')) return
+    }
     setSelected(event)
   }
 
@@ -339,43 +376,60 @@ export function View() {
         action={
           <div className="flex flex-wrap items-center justify-end gap-2">
             {paused && bufferedCount > 0 && (
-              <span className="text-xs tabular-nums text-muted-foreground">
+              <span className="text-ui tabular-nums text-muted-foreground">
                 {bufferedCount} held
               </span>
             )}
-            <Button
-              variant="outline"
-              size="sm"
-              aria-pressed={paused}
-              onClick={() => (paused ? resume() : setPaused(true))}
-              title={paused ? 'resume the tail' : 'pause the tail'}
-            >
-              {paused ? (
-                <Play aria-hidden className="size-4" />
-              ) : (
-                <Pause aria-hidden className="size-4" />
-              )}
-              {paused ? 'resume' : 'pause'}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={events.length === 0}
-              onClick={() => setEvents([])}
-              title="clear the events held in this view"
-            >
-              <Trash2 aria-hidden className="size-4" />
-              clear
-            </Button>
+            {/* The explanatory half of each control goes through the console's
+                tooltip rather than a native `title`: `title` is keyboard
+                unreachable, and it ignores the disable-tooltips preference that
+                every other hint in the app honours. */}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-pressed={paused}
+                  onClick={() => (paused ? resume() : setPaused(true))}
+                >
+                  {paused ? <Play aria-hidden /> : <Pause aria-hidden />}
+                  {paused ? 'resume' : 'pause'}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{paused ? 'resume the tail' : 'pause the tail'}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={events.length === 0}
+                  onClick={() => setEvents([])}
+                >
+                  <Trash2 aria-hidden />
+                  clear
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>clear the events held in this view</TooltipContent>
+            </Tooltip>
             {/* role=status: a stream that drops announces itself, since the rest
-                of the page just stops changing and looks like a quiet fleet. */}
-            <Badge role="status" variant={connected ? 'default' : 'secondary'} className="gap-1.5">
+                of the page just stops changing and looks like a quiet fleet.
+                A dropped stream is its own state rather than a permanent
+                "connecting…", which is what made a dead controlplane look like
+                the first second of a healthy page. */}
+            <Badge
+              role="status"
+              variant={failed ? 'error' : connected ? 'default' : 'secondary'}
+              className="gap-1.5"
+            >
               <Activity aria-hidden className="size-3" />
-              {connected ? (paused ? 'paused' : 'live') : 'connecting…'}
+              {failed ? 'stream dropped' : connected ? (paused ? 'paused' : 'live') : 'connecting…'}
             </Badge>
           </div>
         }
       />
+
+      <FleetFlow subject="events" className="mb-6" />
 
       {/* Category filter: a converge fleet-wide floods the tail with
           state.result, so narrowing to beacons or job returns is what makes the
@@ -392,7 +446,7 @@ export function View() {
               key={value}
               variant={category === value ? 'secondary' : 'ghost'}
               size="sm"
-              className="h-7 gap-1.5 px-2.5 text-xs"
+              className="gap-1.5"
               aria-pressed={category === value}
               onClick={() => setCategory(value)}
             >
@@ -408,7 +462,7 @@ export function View() {
           <Button
             variant={hideUnchanged ? 'secondary' : 'ghost'}
             size="sm"
-            className="ml-auto h-7 gap-1.5 px-2.5 text-xs"
+            className="ml-auto gap-1.5"
             aria-pressed={hideUnchanged}
             onClick={() => setHideUnchanged((on) => !on)}
             title={
@@ -432,22 +486,43 @@ export function View() {
               <TableHead className="w-56">event</TableHead>
               <TableHead>agent</TableHead>
               <TableHead>detail</TableHead>
+              {/* The chevron column is an affordance, not data, so it stays out
+                  of the header row a screen reader announces. */}
+              <TableHead aria-hidden className="w-10" />
             </TableRow>
           </TableHeader>
           <TableBody>
-            {shown.length === 0 && (
+            {connecting && <ListLoading colSpan={COLUMNS} />}
+
+            {/* A stream that dropped is not a quiet fleet. The destructive tone
+                and the wording send an operator to the controlplane rather than
+                to their konfig.hcl, and the tail is still retrying underneath. */}
+            {failed && shown.length === 0 && (
               <ListEmpty
                 colSpan={COLUMNS}
-                icon={noAgents ? ServerOff : allHidden ? EyeOff : Activity}
-                title={
-                  noAgents
-                    ? 'no agents in this organisation'
-                    : allHidden
-                      ? 'every event here was an unchanged converge'
-                      : events.length > 0
-                        ? `no ${category} events`
-                        : 'waiting for events'
-                }
+                icon={ServerOff}
+                tone="error"
+                title="the event stream dropped"
+                hint="the connection to the controlplane failed; nothing can be tailed until it answers. the browser keeps retrying, and the tail resumes on its own once it does."
+              />
+            )}
+
+            {/* The two filter outcomes are filter results, not emptiness: the
+                first-run copy would tell an operator how to make events happen
+                while events are arriving and being hidden. */}
+            {!connecting && !failed && shown.length === 0 && allHidden && (
+              <ListNoMatches colSpan={COLUMNS} label="events" />
+            )}
+
+            {!connecting && !failed && shown.length === 0 && !allHidden && events.length > 0 && (
+              <ListNoMatches colSpan={COLUMNS} label={`${category} events`} />
+            )}
+
+            {!connecting && !failed && shown.length === 0 && events.length === 0 && (
+              <ListEmpty
+                colSpan={COLUMNS}
+                icon={noAgents ? ServerOff : Activity}
+                title={noAgents ? 'no agents in this organisation' : 'waiting for events'}
                 hint={
                   noAgents ? (
                     <>
@@ -461,10 +536,6 @@ export function View() {
                       </Link>
                       ; one enrolled elsewhere reports to that organisation instead.
                     </>
-                  ) : allHidden ? (
-                    `all ${events.length} events in the tail are converges that changed nothing. the tail is still running; turn off "hide unchanged" to see them.`
-                  ) : events.length > 0 ? (
-                    'nothing in this category yet. the tail is still running.'
                   ) : (
                     'agent lifecycle, job returns, state results, and beacons appear here as they happen. a converge or a `konfig run` fills this immediately.'
                   )
@@ -477,7 +548,7 @@ export function View() {
               return (
                 <TableRow
                   key={event.id}
-                  className="cursor-pointer"
+                  className="group cursor-pointer"
                   onClick={(clicked) => openEvent(clicked, event)}
                 >
                   <TableCell className="py-2.5 tabular-nums text-muted-foreground">
@@ -504,12 +575,34 @@ export function View() {
                       {event.agent_id ?? <span className="text-muted-foreground/40">—</span>}
                     </div>
                   </TableCell>
-                  {/* Takes the table's spare width and truncates inside itself: a
-                      converge summary or a rendered path is longer than the
-                      column, and a td cannot ellipsise its own text. */}
-                  <TableCell className="w-full max-w-0 py-2.5 text-muted-foreground">
-                    <div className="truncate font-mono text-xs">{describe(event)}</div>
-                  </TableCell>
+                  {/* RowFill takes the table's spare width and truncates inside
+                      itself, the same as every other list: a converge summary or
+                      a rendered path is longer than the column, and a td cannot
+                      ellipsise its own text.
+
+                      The reveal goes through HintTooltip in `passthrough` mode:
+                      the trigger is a real button, so it carries a role and
+                      honours the tooltips preference, but it is exempt from the
+                      row's click guard - otherwise the widest column of the row
+                      would be the one place that stops opening the dialog. */}
+                  <RowFill className="font-mono text-ui text-muted-foreground">
+                    {/* Wider than the default hint panel, and mono like the cell
+                        it reveals. What lands here is a converge summary line or
+                        a rendered path - eighty-odd characters of structured
+                        text, not a phrase - and at the default max-w-xs it came
+                        out as a narrow column five lines tall. */}
+                    <HintTooltip
+                      hint={describe(event)}
+                      contentClassName="max-w-lg font-mono"
+                      underline={false}
+                      passthrough
+                    >
+                      {describe(event)}
+                    </HintTooltip>
+                  </RowFill>
+                  {/* The same trailing affordance the navigating lists carry:
+                      without it nothing said the row opened anything. */}
+                  <RowChevron />
                 </TableRow>
               )
             })}

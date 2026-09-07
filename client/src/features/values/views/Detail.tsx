@@ -156,7 +156,7 @@ function DataRow({
       }`}
     >
       <dt className="min-w-0">
-        <code className="break-all text-xs text-muted-foreground">{entry.key}</code>
+        <code className="break-all text-ui text-muted-foreground">{entry.key}</code>
       </dt>
       <dd className="min-w-0">
         <div className="flex items-baseline gap-2">
@@ -185,7 +185,7 @@ function DataRow({
         </div>
 
         {note && (
-          <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+          <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-ui text-muted-foreground">
             {note}
           </p>
         )}
@@ -239,7 +239,7 @@ function ValueDetail({
       <FlowPanel stages={stages(value, entries.length, matched.length, known)}>
         <p>
           these keys are merged with every other set matching the same agent, highest priority last,
-          and the result is what <code className="text-xs">value.&lt;key&gt;</code> resolves to in
+          and the result is what <code className="text-ui">value.&lt;key&gt;</code> resolves to in
           that agent&apos;s{' '}
           <Link to="/profiles" className="underline underline-offset-4 hover:text-foreground">
             profile
@@ -264,7 +264,7 @@ function ValueDetail({
               label="applies to"
               action={
                 known && (
-                  <span className="text-xs tabular-nums text-muted-foreground">
+                  <span className="text-ui tabular-nums text-muted-foreground">
                     {matched.length} of {agents.length}
                   </span>
                 )
@@ -300,7 +300,7 @@ function ValueDetail({
               )}
             </DetailSection>
 
-            <p className="text-xs text-muted-foreground">
+            <p className="text-ui text-muted-foreground">
               created <DateTooltip date={value.created_at} /> &middot; updated{' '}
               <DateTooltip date={value.updated_at} />
             </p>
@@ -316,7 +316,7 @@ function ValueDetail({
                 onClick={() =>
                   copyToClipboard(JSON.stringify(value.data ?? {}, null, 2), 'data copied as json')
                 }
-                className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                className="text-ui text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
               >
                 copy as json
               </button>
@@ -391,7 +391,7 @@ export function View() {
       meta={[
         // A selector can name several facts, so it has to be allowed to break
         // rather than push the meta line off a narrow screen.
-        <code className="break-all text-xs">{selectorSummary(value.selector)}</code>,
+        <code className="break-all text-ui">{selectorSummary(value.selector)}</code>,
         `${keys} key${keys === 1 ? '' : 's'}`,
         markers > 0 && (
           <>

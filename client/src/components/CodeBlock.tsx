@@ -20,19 +20,17 @@ export function CodeBlock({
   className?: string
 }) {
   const [copied, setCopied] = useState(false)
-  const html = useMemo(() => highlightCode(code), [code])
+  const html = useMemo(() => highlightCode(code, language), [code, language])
 
   return (
     <figure
       className={cn(
-        'overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code)] shadow-sm',
+        'overflow-hidden rounded-xl border border-code-border bg-code shadow-sm',
         className,
       )}
     >
-      <figcaption className="flex items-center justify-between border-b border-[var(--code-border)] px-4 py-2">
-        <span className="font-mono text-2xs font-medium uppercase tracking-[0.2em] text-muted-foreground">
-          {language}
-        </span>
+      <figcaption className="flex items-center justify-between border-b border-code-border px-4 py-2">
+        <span className="font-mono text-2xs font-medium text-muted-foreground">{language}</span>
         <button
           type="button"
           aria-label="copy code"
@@ -41,13 +39,22 @@ export function CodeBlock({
             setCopied(true)
             setTimeout(() => setCopied(false), 1400)
           }}
-          className="flex items-center gap-1.5 font-mono text-2xs text-muted-foreground transition-colors hover:text-foreground"
+          className="focus-ring flex items-center gap-1.5 rounded-sm font-mono text-2xs text-muted-foreground transition-colors hover:text-foreground"
         >
           {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
           {copied ? 'copied' : 'copy'}
         </button>
       </figcaption>
-      <pre className="overflow-x-auto px-4 py-3.5 text-ui leading-6">
+      {/* tabIndex so the pane can be panned from the keyboard. A sample wider
+          than its column is a scrollable region, and without a tab stop it
+          could only be reached with a pointer (WCAG 2.1.1) - which affects
+          every config document the console renders, not just the docs page. */}
+      <pre
+        tabIndex={0}
+        role="region"
+        aria-label={`${language} code sample`}
+        className="focus-ring-inset overflow-x-auto px-4 py-3.5 text-ui leading-6"
+      >
         <code className={`language-${language}`} dangerouslySetInnerHTML={{ __html: html }} />
       </pre>
     </figure>
