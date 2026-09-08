@@ -300,10 +300,37 @@ func TestTriStateFieldsStayPointers(t *testing.T) {
 // with `selector.requirements ?? []`, which is how one knows it is reached.
 //
 // Skipped rather than deleted, and skipped rather than rewritten to assert the
-// current behaviour: the fix is a decision (initialise the slices at the API
-// boundary, mark the fields optional in generation, or guard on the console
-// side) that belongs to whoever makes it, and this is the gate that says it is
-// done. Run it with -run to see the list.
+// current behaviour: this is the gate that says the fix is done, and it should
+// fail until it is.
+//
+// The obvious fix - a MarshalJSON on each type that swaps nil slices for empty
+// ones - was tried and backed out. It is recorded here because both ways it
+// goes wrong cost a debugging session each, and neither is visible from the
+// call site:
+//
+//  1. DesiredState is embedded. internal/controlplane.getAgentState builds its
+//     response as an anonymous struct holding types.DesiredState plus sources,
+//     outcomes, orphans and two shas, so those fields flatten into one object. A
+//     MarshalJSON on an embedded type is promoted to the outer struct, so
+//     json.Marshal calls it instead of walking the outer fields and every
+//     sibling silently vanishes - the agent state view lost the provenance it
+//     exists to show. Any fix for DesiredState has to be a call the response
+//     site makes, not a method the encoder finds.
+//
+//  2. Marshalling is not only the wire. gitsync reconciles by comparing a
+//     freshly parsed config object against one round-tripped through the
+//     database, and reflect.DeepEqual(nil slice, empty slice) is false. Encode
+//     nil as [] and the round-tripped copy comes back as an empty slice that no
+//     longer equals the parsed nil, so every reconcile reports a change:
+//     TestReconcileFullManifest catches it as "identical reconcile: changed=true",
+//     and in production it would rewrite config and emit config.synced forever.
+//     So the normalisation belongs at the HTTP response boundary, where only the
+//     console is affected - not on the type, where persistence and comparison
+//     see it too.
+//
+// The other candidate fixes - marking the fields optional in generation, or
+// guarding on the console side - are decisions for whoever makes them. Run this
+// with -run to see the current list.
 func TestSliceFieldsArriveAsArraysNotNull(t *testing.T) {
 
 	t.Skip("known bug: a nil slice is sent as null where the generated client types declare " +

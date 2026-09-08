@@ -774,6 +774,60 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 	name, _ := payload["name"].(string)
 	facts := factsFromPayload(payload)
 
+	existing, err := cp.storage.GetAgent(message.AgentId)
+
+	// A beat that carries only a fingerprint, from an agent that knows to send
+	// one, and whose fingerprint matches what is stored: nothing about this host
+	// has changed except that it is still here. Write that and only that.
+	//
+	// This is the steady state - eleven beats in twelve - and it is the whole
+	// point of the fingerprint. The row is otherwise rewritten six times a
+	// minute per agent, facts jsonb included, after comparing the facts and
+	// finding them identical. Status and last_seen are their own statement, so
+	// the heartbeat that says "still alive" no longer costs a new version of a
+	// row nothing changed.
+	//
+	// Every condition is required. An older agent sends no fingerprint at all
+	// and always sends facts, so it falls through to the full path unchanged -
+	// which is what makes a rolling upgrade safe. An unknown agent (err != nil)
+	// cannot be created from a fingerprint. And a fingerprint that does *not*
+	// match means the two disagree, so the light path would persist that
+	// disagreement; the agent resends in full within factsResendInterval, and
+	// until it does, liveness is still recorded below.
+	if _, sendsFingerprint := payload["facts_sender"]; sendsFingerprint && len(facts) == 0 {
+		fingerprint, _ := payload["facts_hash"].(string)
+
+		if err == nil && existing.OrganisationId == organisationId {
+			if fingerprint == types.FactsFingerprint(existing.Facts) {
+				cameOnline := existing.Status != types.AgentStatusOnline
+				cp.storage.UpdateAgentStatus(message.AgentId, types.AgentStatusOnline)
+				if cameOnline {
+					cp.emitEvent("agent", "online", message.AgentId, organisationId, nil)
+					// The controlplane rediscovering a still-running agent: the
+					// same rediscovery the full path dispatches on, and for the
+					// same reason - the state is identical, so the agent skips.
+					cp.converge(message.AgentId, dispatchFast)
+				}
+				return
+			}
+
+			// Known agent, fingerprint disagrees, no facts to reconcile with.
+			// Record that it is alive and wait for the resend rather than
+			// converging on a difference we cannot yet see.
+			cp.storage.UpdateAgentStatus(message.AgentId, types.AgentStatusOnline)
+			slog.Debug("heartbeat fingerprint differs from stored facts, awaiting resend",
+				slog.String("agent_id", message.AgentId))
+			return
+		}
+
+		// Unknown agent, or one whose organisation moved: neither can be settled
+		// without the facts themselves. Nothing is written, and the agent's next
+		// full beat carries them.
+		slog.Debug("heartbeat carries no facts for an agent that needs them",
+			slog.String("agent_id", message.AgentId))
+		return
+	}
+
 	agent := &types.Agent{
 		Id:             message.AgentId,
 		Name:           name,
@@ -783,7 +837,6 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 		OrganisationId: organisationId,
 	}
 
-	existing, err := cp.storage.GetAgent(message.AgentId)
 	changed := err != nil || !factsEqual(existing.Facts, facts) || existing.OrganisationId != organisationId
 	cameOnline := err != nil || existing.Status != types.AgentStatusOnline
 
