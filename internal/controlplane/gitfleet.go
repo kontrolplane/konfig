@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/google/uuid"
@@ -28,7 +29,7 @@ import (
 // until somebody ran a converge by hand. It runs in the background, because an
 // ssh converge dials, gathers facts and runs a remote applier, and the sync that
 // triggered it should not wait on the whole inventory.
-func (cp *Controlplane) ConvergeOrganisation(organisationId uuid.UUID) {
+func (cp *Controlplane) ConvergeOrganisation(ctx context.Context, organisationId uuid.UUID) {
 
 	// Under a sweep, like the drift check.
 	//
@@ -40,13 +41,13 @@ func (cp *Controlplane) ConvergeOrganisation(organisationId uuid.UUID) {
 	// before it. For a thousand agents that is thousands of queries and
 	// thousands of parses, all of them on the sync goroutine, holding up every
 	// other organisation's sync for the duration.
-	cp.render.BeginSweep()
+	cp.render.BeginSweep(ctx)
 	defer cp.render.EndSweep()
 
 	// Scoped in the query. This used to read every agent in the deployment - all
 	// of them, with their facts - and drop the ones belonging to other tenants in
 	// Go, on a path that runs whenever any organisation's configuration changes.
-	agents, err := cp.storage.ListAgentsByOrganisation(organisationId)
+	agents, err := cp.storage.ListAgentsByOrganisation(ctx, organisationId)
 	if err != nil {
 		slog.Error("listing agents for converge on sync failed", slog.Any("error", err))
 		return
@@ -56,10 +57,13 @@ func (cp *Controlplane) ConvergeOrganisation(organisationId uuid.UUID) {
 		if agent.Status != types.AgentStatusOnline {
 			continue
 		}
-		cp.converge(agent.Id, dispatchPartial)
+		cp.converge(ctx, agent.Id, dispatchPartial)
 	}
 
-	panics.Go("ssh converge for an organisation after sync", func() { cp.convergeOrganisationSSH(organisationId) })
+	// The controlplane's context, not the sync's: a sync started by the /git-source
+	// sync-now route ends with its response, and the inventory converge it kicked
+	// off is the half that was always meant to outlive it.
+	panics.Go("ssh converge for an organisation after sync", func() { cp.convergeOrganisationSSH(cp.ctx, organisationId) })
 }
 
 // EmitEvent publishes a fleet event. Exported for gitsync.Fleet; emitEvent is

@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -23,7 +24,7 @@ type CreateScheduleParams struct {
 }
 
 // CreateSchedule inserts a schedule and returns its id.
-func CreateSchedule(db *sql.DB, args CreateScheduleParams) (uuid.UUID, error) {
+func CreateSchedule(ctx context.Context, db *sql.DB, args CreateScheduleParams) (uuid.UUID, error) {
 
 	target, err := json.Marshal(args.Target)
 	if err != nil {
@@ -31,7 +32,7 @@ func CreateSchedule(db *sql.DB, args CreateScheduleParams) (uuid.UUID, error) {
 	}
 
 	var id uuid.UUID
-	err = db.QueryRow(
+	err = db.QueryRowContext(ctx,
 		`INSERT INTO schedules (organisation_id, name, cron, kind, target) VALUES ($1, $2, $3, $4, $5) RETURNING id;`,
 		args.OrganisationId, args.Name, args.Cron, args.Kind, target,
 	).Scan(&id)
@@ -43,9 +44,9 @@ func CreateSchedule(db *sql.DB, args CreateScheduleParams) (uuid.UUID, error) {
 }
 
 // GetSchedule returns a schedule within the org.
-func GetSchedule(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.Schedule, error) {
+func GetSchedule(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.Schedule, error) {
 
-	row := db.QueryRow(`SELECT `+scheduleColumns+` FROM schedules WHERE id = $1 AND organisation_id = $2 LIMIT 1;`, id, organisationId)
+	row := db.QueryRowContext(ctx, `SELECT `+scheduleColumns+` FROM schedules WHERE id = $1 AND organisation_id = $2 LIMIT 1;`, id, organisationId)
 
 	schedule, err := scanSchedule(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -55,9 +56,9 @@ func GetSchedule(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.Sche
 }
 
 // ListSchedules returns the org's schedules ordered by name.
-func ListSchedules(db *sql.DB, organisationId uuid.UUID) ([]types.Schedule, error) {
+func ListSchedules(ctx context.Context, db *sql.DB, organisationId uuid.UUID) ([]types.Schedule, error) {
 
-	rows, err := db.Query(`SELECT `+scheduleColumns+` FROM schedules WHERE organisation_id = $1 ORDER BY name ASC;`, organisationId)
+	rows, err := db.QueryContext(ctx, `SELECT `+scheduleColumns+` FROM schedules WHERE organisation_id = $1 ORDER BY name ASC;`, organisationId)
 	if err != nil {
 		return nil, fmt.Errorf("listing schedules: %w", err)
 	}
@@ -67,9 +68,9 @@ func ListSchedules(db *sql.DB, organisationId uuid.UUID) ([]types.Schedule, erro
 }
 
 // ListAllSchedules returns every organisation's schedules, for the scheduler loop.
-func ListAllSchedules(db *sql.DB) ([]types.Schedule, error) {
+func ListAllSchedules(ctx context.Context, db *sql.DB) ([]types.Schedule, error) {
 
-	rows, err := db.Query(`SELECT ` + scheduleColumns + ` FROM schedules;`)
+	rows, err := db.QueryContext(ctx, `SELECT `+scheduleColumns+` FROM schedules;`)
 	if err != nil {
 		return nil, fmt.Errorf("listing all schedules: %w", err)
 	}
@@ -87,14 +88,14 @@ type UpdateScheduleParams struct {
 }
 
 // UpdateSchedule replaces a schedule's mutable fields, scoped to the org.
-func UpdateSchedule(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args UpdateScheduleParams) error {
+func UpdateSchedule(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args UpdateScheduleParams) error {
 
 	target, err := json.Marshal(args.Target)
 	if err != nil {
 		return err
 	}
 
-	result, err := db.Exec(
+	result, err := db.ExecContext(ctx,
 		`UPDATE schedules SET name = $3, cron = $4, kind = $5, target = $6, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND organisation_id = $2;`,
 		id, organisationId, args.Name, args.Cron, args.Kind, target,
 	)
@@ -123,9 +124,9 @@ func UpdateSchedule(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args Upd
 // one fires. The window matches the sweep's own dedup: a row touched within
 // it is already claimed for this minute. A driver that cannot count rows
 // must not silently suppress the firing.
-func TouchScheduleLastRun(db *sql.DB, id uuid.UUID, when time.Time) (bool, error) {
+func TouchScheduleLastRun(ctx context.Context, db *sql.DB, id uuid.UUID, when time.Time) (bool, error) {
 
-	result, err := db.Exec(`
+	result, err := db.ExecContext(ctx, `
 		UPDATE schedules
 		SET last_run_at = $2
 		WHERE id = $1
@@ -149,9 +150,9 @@ func TouchScheduleLastRun(db *sql.DB, id uuid.UUID, when time.Time) (bool, error
 const scheduleClaimWindow = 45 * time.Second
 
 // DeleteSchedule removes a schedule from the org.
-func DeleteSchedule(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
+func DeleteSchedule(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
 
-	result, err := db.Exec(`DELETE FROM schedules WHERE id = $1 AND organisation_id = $2;`, id, organisationId)
+	result, err := db.ExecContext(ctx, `DELETE FROM schedules WHERE id = $1 AND organisation_id = $2;`, id, organisationId)
 	if err != nil {
 		return fmt.Errorf("deleting schedule: %w", err)
 	}

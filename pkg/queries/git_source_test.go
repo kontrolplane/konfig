@@ -18,11 +18,11 @@ func TestPutGitSourceEditsInPlaceAndKeepsTheWebhookSecret(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_git_source_test")
 
-	if err := PutGitSource(db, mine, "github.com/acme/config", "main"); err != nil {
+	if err := PutGitSource(t.Context(), db, mine, "github.com/acme/config", "main"); err != nil {
 		t.Fatal(err)
 	}
 
-	source, err := GetGitSource(db, mine)
+	source, err := GetGitSource(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,10 +38,10 @@ func TestPutGitSourceEditsInPlaceAndKeepsTheWebhookSecret(t *testing.T) {
 
 	secret := source.WebhookSecret
 
-	if err := PutGitSource(db, mine, "github.com/acme/config", "production"); err != nil {
+	if err := PutGitSource(t.Context(), db, mine, "github.com/acme/config", "production"); err != nil {
 		t.Fatal(err)
 	}
-	if source, err = GetGitSource(db, mine); err != nil {
+	if source, err = GetGitSource(t.Context(), db, mine); err != nil {
 		t.Fatal(err)
 	}
 	if source.Branch != "production" {
@@ -58,11 +58,11 @@ func TestPutGitSourceDefaultsTheBranch(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_git_source_branch_test")
 
-	if err := PutGitSource(db, mine, "github.com/acme/config", ""); err != nil {
+	if err := PutGitSource(t.Context(), db, mine, "github.com/acme/config", ""); err != nil {
 		t.Fatal(err)
 	}
 
-	source, err := GetGitSource(db, mine)
+	source, err := GetGitSource(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,19 +79,19 @@ func TestGitSourceByWebhookSecret(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_git_source_webhook_test")
 
-	if err := PutGitSource(db, mine, "github.com/acme/config", "main"); err != nil {
+	if err := PutGitSource(t.Context(), db, mine, "github.com/acme/config", "main"); err != nil {
 		t.Fatal(err)
 	}
-	if err := PutGitSource(db, theirs, "github.com/other/config", "main"); err != nil {
+	if err := PutGitSource(t.Context(), db, theirs, "github.com/other/config", "main"); err != nil {
 		t.Fatal(err)
 	}
 
-	ours, err := GetGitSource(db, mine)
+	ours, err := GetGitSource(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	resolved, err := GitSourceByWebhookSecret(db, ours.WebhookSecret)
+	resolved, err := GitSourceByWebhookSecret(t.Context(), db, ours.WebhookSecret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,13 +100,13 @@ func TestGitSourceByWebhookSecret(t *testing.T) {
 	}
 
 	t.Run("an empty secret matches nothing", func(t *testing.T) {
-		if _, err := GitSourceByWebhookSecret(db, ""); err == nil {
+		if _, err := GitSourceByWebhookSecret(t.Context(), db, ""); err == nil {
 			t.Error("an empty webhook secret resolved to a source: a legacy row with an empty column would be triggerable by anyone")
 		}
 	})
 
 	t.Run("an unknown secret matches nothing", func(t *testing.T) {
-		if _, err := GitSourceByWebhookSecret(db, "not-a-real-secret"); err == nil {
+		if _, err := GitSourceByWebhookSecret(t.Context(), db, "not-a-real-secret"); err == nil {
 			t.Error("an unknown secret resolved to a source")
 		}
 	})
@@ -119,27 +119,27 @@ func TestGitSourceIsScopedAndReportsWhenAbsent(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_git_source_scope_test")
 
-	if _, err := GetGitSource(db, mine); err == nil {
+	if _, err := GetGitSource(t.Context(), db, mine); err == nil {
 		t.Error("an organisation with no source reported one")
 	}
-	if err := SetGitSourceInstallation(db, mine, 42); err == nil {
+	if err := SetGitSourceInstallation(t.Context(), db, mine, 42); err == nil {
 		t.Error("an installation was recorded against a source that does not exist")
 	}
-	if err := DeleteGitSource(db, mine); err == nil {
+	if err := DeleteGitSource(t.Context(), db, mine); err == nil {
 		t.Error("deleting a source that is not there reported success")
 	}
 
-	if err := PutGitSource(db, mine, "github.com/acme/config", "main"); err != nil {
+	if err := PutGitSource(t.Context(), db, mine, "github.com/acme/config", "main"); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := GetGitSource(db, theirs); err == nil {
+	if _, err := GetGitSource(t.Context(), db, theirs); err == nil {
 		t.Error("another organisation read a git source")
 	}
-	if err := DeleteGitSource(db, theirs); err == nil {
+	if err := DeleteGitSource(t.Context(), db, theirs); err == nil {
 		t.Error("another organisation deleted a git source")
 	}
-	if _, err := GetGitSource(db, mine); err != nil {
+	if _, err := GetGitSource(t.Context(), db, mine); err != nil {
 		t.Errorf("the source did not survive another organisation's delete: %v", err)
 	}
 }
@@ -151,14 +151,14 @@ func TestUpdateGitSourceStatusRecordsAndClearsFailures(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_git_source_status_test")
 
-	if err := PutGitSource(db, mine, "github.com/acme/config", "main"); err != nil {
+	if err := PutGitSource(t.Context(), db, mine, "github.com/acme/config", "main"); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := UpdateGitSourceStatus(db, mine, "", "authentication failed"); err != nil {
+	if err := UpdateGitSourceStatus(t.Context(), db, mine, "", "authentication failed"); err != nil {
 		t.Fatal(err)
 	}
-	source, err := GetGitSource(db, mine)
+	source, err := GetGitSource(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,10 +169,10 @@ func TestUpdateGitSourceStatusRecordsAndClearsFailures(t *testing.T) {
 		t.Error("a failed attempt did not record when it happened: an operator cannot tell a stale failure from a fresh one")
 	}
 
-	if err := UpdateGitSourceStatus(db, mine, "abc123", ""); err != nil {
+	if err := UpdateGitSourceStatus(t.Context(), db, mine, "abc123", ""); err != nil {
 		t.Fatal(err)
 	}
-	if source, err = GetGitSource(db, mine); err != nil {
+	if source, err = GetGitSource(t.Context(), db, mine); err != nil {
 		t.Fatal(err)
 	}
 	if source.LastSha != "abc123" {
@@ -190,11 +190,11 @@ func TestSetGitSourceInstallation(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_git_source_installation_test")
 
-	if err := PutGitSource(db, mine, "github.com/acme/private", "main"); err != nil {
+	if err := PutGitSource(t.Context(), db, mine, "github.com/acme/private", "main"); err != nil {
 		t.Fatal(err)
 	}
 
-	source, err := GetGitSource(db, mine)
+	source, err := GetGitSource(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,10 +202,10 @@ func TestSetGitSourceInstallation(t *testing.T) {
 		t.Errorf("a fresh source reports installation %d, want none", source.GithubInstallationId)
 	}
 
-	if err := SetGitSourceInstallation(db, mine, 987654); err != nil {
+	if err := SetGitSourceInstallation(t.Context(), db, mine, 987654); err != nil {
 		t.Fatal(err)
 	}
-	if source, err = GetGitSource(db, mine); err != nil {
+	if source, err = GetGitSource(t.Context(), db, mine); err != nil {
 		t.Fatal(err)
 	}
 	if source.GithubInstallationId != 987654 {
@@ -224,7 +224,7 @@ func TestListGitSourcesCoversEveryOrganisation(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_git_source_all_test")
 
-	sources, err := ListGitSources(db)
+	sources, err := ListGitSources(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,14 +235,14 @@ func TestListGitSourcesCoversEveryOrganisation(t *testing.T) {
 		t.Fatalf("a fresh deployment has %d sources", len(sources))
 	}
 
-	if err := PutGitSource(db, mine, "github.com/acme/config", "main"); err != nil {
+	if err := PutGitSource(t.Context(), db, mine, "github.com/acme/config", "main"); err != nil {
 		t.Fatal(err)
 	}
-	if err := PutGitSource(db, theirs, "github.com/other/config", "main"); err != nil {
+	if err := PutGitSource(t.Context(), db, theirs, "github.com/other/config", "main"); err != nil {
 		t.Fatal(err)
 	}
 
-	if sources, err = ListGitSources(db); err != nil {
+	if sources, err = ListGitSources(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
 	if len(sources) != 2 {

@@ -20,7 +20,7 @@ func ListSchedules(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		schedules, err := queries.ListSchedules(db, user.OrganisationId)
+		schedules, err := queries.ListSchedules(r.Context(), db, user.OrganisationId)
 		if err != nil {
 			slog.Error("fetching schedules unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -47,7 +47,7 @@ func GetSchedule(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		schedule, err := queries.GetSchedule(db, id, user.OrganisationId)
+		schedule, err := queries.GetSchedule(r.Context(), db, id, user.OrganisationId)
 		if err != nil {
 			http.Error(w, "schedule not found", http.StatusNotFound)
 			return

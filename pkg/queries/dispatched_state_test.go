@@ -27,14 +27,14 @@ func TestDispatchedStateIsReplacedOnEverySave(t *testing.T) {
 	db, mine, _ := twoOrgs(t, "konfig_queries_dispatched_state_test")
 	newAgent(t, db, "web-01", mine)
 
-	if err := SaveDispatchedState(db, "web-01", stateWithFile("/etc/motd")); err != nil {
+	if err := SaveDispatchedState(t.Context(), db, "web-01", stateWithFile("/etc/motd")); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveDispatchedState(db, "web-01", stateWithFile("/etc/issue")); err != nil {
+	if err := SaveDispatchedState(t.Context(), db, "web-01", stateWithFile("/etc/issue")); err != nil {
 		t.Fatal(err)
 	}
 
-	states, err := LoadDispatchedStates(db)
+	states, err := LoadDispatchedStates(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,11 +57,11 @@ func TestDispatchedStateCanBeEmpty(t *testing.T) {
 	db, mine, _ := twoOrgs(t, "konfig_queries_dispatched_state_empty_test")
 	newAgent(t, db, "web-01", mine)
 
-	if err := SaveDispatchedState(db, "web-01", types.DesiredState{}); err != nil {
+	if err := SaveDispatchedState(t.Context(), db, "web-01", types.DesiredState{}); err != nil {
 		t.Fatal(err)
 	}
 
-	states, err := LoadDispatchedStates(db)
+	states, err := LoadDispatchedStates(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestLoadDispatchedStatesOnAFreshDeployment(t *testing.T) {
 
 	db, _, _ := twoOrgs(t, "konfig_queries_dispatched_state_fresh_test")
 
-	states, err := LoadDispatchedStates(db)
+	states, err := LoadDispatchedStates(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,14 +100,14 @@ func TestLoadDispatchedStatesCoversEveryAgent(t *testing.T) {
 	newAgent(t, db, "ours-01", mine)
 	newAgent(t, db, "theirs-01", theirs)
 
-	if err := SaveDispatchedState(db, "ours-01", stateWithFile("/etc/ours")); err != nil {
+	if err := SaveDispatchedState(t.Context(), db, "ours-01", stateWithFile("/etc/ours")); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveDispatchedState(db, "theirs-01", stateWithFile("/etc/theirs")); err != nil {
+	if err := SaveDispatchedState(t.Context(), db, "theirs-01", stateWithFile("/etc/theirs")); err != nil {
 		t.Fatal(err)
 	}
 
-	states, err := LoadDispatchedStates(db)
+	states, err := LoadDispatchedStates(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,16 +130,16 @@ func TestDeleteDispatchedStateForgetsTheBaseline(t *testing.T) {
 	newAgent(t, db, "web-02", mine)
 
 	for _, agent := range []string{"web-01", "web-02"} {
-		if err := SaveDispatchedState(db, agent, stateWithFile("/etc/motd")); err != nil {
+		if err := SaveDispatchedState(t.Context(), db, agent, stateWithFile("/etc/motd")); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if err := DeleteDispatchedState(db, "web-01"); err != nil {
+	if err := DeleteDispatchedState(t.Context(), db, "web-01"); err != nil {
 		t.Fatal(err)
 	}
 
-	states, err := LoadDispatchedStates(db)
+	states, err := LoadDispatchedStates(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestDeleteDispatchedStateForgetsTheBaseline(t *testing.T) {
 
 	// Forgetting a baseline that is not there is a no-op rather than an error:
 	// deregistration calls it unconditionally.
-	if err := DeleteDispatchedState(db, "never-had-one"); err != nil {
+	if err := DeleteDispatchedState(t.Context(), db, "never-had-one"); err != nil {
 		t.Errorf("deleting an absent baseline errored: %v", err)
 	}
 }
@@ -166,14 +166,14 @@ func TestDispatchedStateGoesWithItsAgent(t *testing.T) {
 	db, mine, _ := twoOrgs(t, "konfig_queries_dispatched_state_cascade_test")
 	newAgent(t, db, "web-01", mine)
 
-	if err := SaveDispatchedState(db, "web-01", stateWithFile("/etc/motd")); err != nil {
+	if err := SaveDispatchedState(t.Context(), db, "web-01", stateWithFile("/etc/motd")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`DELETE FROM agents WHERE id = 'web-01'`); err != nil {
 		t.Fatal(err)
 	}
 
-	states, err := LoadDispatchedStates(db)
+	states, err := LoadDispatchedStates(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestDispatchedStateGoesWithItsAgent(t *testing.T) {
 		t.Error("a baseline outlived the agent it belongs to")
 	}
 
-	if err := SaveDispatchedState(db, "never-registered", stateWithFile("/etc/motd")); err == nil {
+	if err := SaveDispatchedState(t.Context(), db, "never-registered", stateWithFile("/etc/motd")); err == nil {
 		t.Error("a baseline was stored for an agent that does not exist")
 	}
 }

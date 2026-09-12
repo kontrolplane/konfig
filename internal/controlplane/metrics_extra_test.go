@@ -78,7 +78,7 @@ func TestMetricsReportWhatMatters(t *testing.T) {
 func TestMetricsCarryNoTenantData(t *testing.T) {
 
 	cp := NewControlplane(storage.NewFake(), nil)
-	if err := cp.storage.CreateAgent(&types.Agent{
+	if err := cp.storage.CreateAgent(t.Context(), &types.Agent{
 		Id: "secret-hostname-01", Name: "secret-hostname-01", Status: types.AgentStatusOnline,
 	}); err != nil {
 		t.Fatal(err)

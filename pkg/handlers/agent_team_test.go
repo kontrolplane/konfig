@@ -27,11 +27,11 @@ func TestSetAgentTeamsValidatesTheBody(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO agents (id, status, last_seen) VALUES ('agent-1', 'online', now())`); err != nil {
 		t.Fatal(err)
 	}
-	teamId, err := queries.CreateTeam(db, organisationId, "platform")
+	teamId, err := queries.CreateTeam(t.Context(), db, organisationId, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := queries.SetAgentTeams(db, "agent-1", []uuid.UUID{teamId}, organisationId); err != nil {
+	if err := queries.SetAgentTeams(t.Context(), db, "agent-1", []uuid.UUID{teamId}, organisationId); err != nil {
 		t.Fatal(err)
 	}
 
@@ -61,7 +61,7 @@ func TestSetAgentTeamsValidatesTheBody(t *testing.T) {
 
 	// A refused request must leave the existing attachment alone: the agent is
 	// still running against whatever the last accepted call said.
-	teams, err := queries.GetAgentTeams(db, "agent-1", organisationId)
+	teams, err := queries.GetAgentTeams(t.Context(), db, "agent-1", organisationId)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,11 +84,11 @@ func TestSetAgentTeamsReplacesTheAttachments(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	platform, err := queries.CreateTeam(db, organisationId, "platform")
+	platform, err := queries.CreateTeam(t.Context(), db, organisationId, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
-	database, err := queries.CreateTeam(db, organisationId, "database")
+	database, err := queries.CreateTeam(t.Context(), db, organisationId, "database")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestSetAgentTeamsReplacesTheAttachments(t *testing.T) {
 
 	// Setting one team drops the other rather than adding to it.
 	set(fmt.Sprintf(`{"team_ids":[%q]}`, platform))
-	teams, err := queries.GetAgentTeams(db, "agent-1", organisationId)
+	teams, err := queries.GetAgentTeams(t.Context(), db, "agent-1", organisationId)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestSetAgentTeamsReplacesTheAttachments(t *testing.T) {
 	// The empty list detaches, which is how an agent is taken out of range of
 	// every profile without being deleted.
 	set(`{"team_ids":[]}`)
-	teams, err = queries.GetAgentTeams(db, "agent-1", organisationId)
+	teams, err = queries.GetAgentTeams(t.Context(), db, "agent-1", organisationId)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,11 +164,11 @@ func TestSetAgentTeamsCannotReachAnotherTenant(t *testing.T) {
 		}
 	}
 
-	globexTeam, err := queries.CreateTeam(db, globex, "their-team")
+	globexTeam, err := queries.CreateTeam(t.Context(), db, globex, "their-team")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := queries.SetAgentTeams(db, "globex-agent", []uuid.UUID{globexTeam}, globex); err != nil {
+	if err := queries.SetAgentTeams(t.Context(), db, "globex-agent", []uuid.UUID{globexTeam}, globex); err != nil {
 		t.Fatal(err)
 	}
 
@@ -199,7 +199,7 @@ func TestSetAgentTeamsCannotReachAnotherTenant(t *testing.T) {
 
 		SetAgentTeams(db)(recorder, request)
 
-		teams, err := queries.GetAgentTeams(db, "globex-agent", globex)
+		teams, err := queries.GetAgentTeams(t.Context(), db, "globex-agent", globex)
 		if err != nil {
 			t.Fatal(err)
 		}

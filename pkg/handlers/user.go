@@ -19,7 +19,7 @@ func currentUser(db *sql.DB, r *http.Request) (types.User, error) {
 
 	userId := middlewares.GetUserIdentifier(r.Context())
 
-	return queries.GetUser(db, userId)
+	return queries.GetUser(r.Context(), db, userId)
 }
 
 // requireManager loads the caller and ensures they can manage the org (owner/admin).
@@ -48,7 +48,7 @@ func GetUser(db *sql.DB) http.HandlerFunc {
 
 		userId := middlewares.GetUserIdentifier(r.Context())
 
-		user, err := queries.GetUser(db, userId)
+		user, err := queries.GetUser(r.Context(), db, userId)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -85,7 +85,7 @@ func UpdateUser(cfg variables.ServerServiceConfiguration, db *sql.DB) http.Handl
 			return
 		}
 
-		user, err := queries.UpdateUser(db, userId, args)
+		user, err := queries.UpdateUser(r.Context(), db, userId, args)
 		if err != nil {
 			slog.Error("user update unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)

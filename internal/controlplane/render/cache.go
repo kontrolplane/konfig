@@ -1,6 +1,7 @@
 package render
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -22,13 +23,19 @@ import (
 // merged pull request converging the fleet while the drift interval comes
 // round. Counting keeps the inner one from tearing the cache out from under the
 // outer one halfway through.
-func (r *Renderer) BeginSweep() {
+//
+// The context is the sweep's, not whoever happens to miss the cache first. A
+// cached read is loaded once and handed to every agent being rendered, so tying
+// it to one caller would let a single abandoned request cancel the read the
+// whole sweep is waiting on - and the entry keeps that error for the rest of the
+// sweep, which is a fleet rendering nothing.
+func (r *Renderer) BeginSweep(ctx context.Context) {
 	r.cacheMu.Lock()
 	defer r.cacheMu.Unlock()
 
 	r.sweeps++
 	if r.cache == nil {
-		r.cache = newConfigCache(r.db)
+		r.cache = newConfigCache(ctx, r.db)
 	}
 }
 
@@ -53,13 +60,13 @@ func (r *Renderer) Invalidate() {
 	r.cacheMu.Lock()
 	defer r.cacheMu.Unlock()
 	if r.cache != nil {
-		r.cache = newConfigCache(r.db)
+		r.cache = newConfigCache(r.cache.ctx, r.db)
 	}
 }
 
 // Profiles returns an organisation's profiles through the sweep cache when one
 // is installed, and straight from the database otherwise.
-func (r *Renderer) Profiles(organisationId uuid.UUID) ([]types.Profile, error) {
+func (r *Renderer) Profiles(ctx context.Context, organisationId uuid.UUID) ([]types.Profile, error) {
 
 	r.cacheMu.RLock()
 	cache := r.cache
@@ -68,11 +75,11 @@ func (r *Renderer) Profiles(organisationId uuid.UUID) ([]types.Profile, error) {
 	if cache != nil {
 		return cache.listProfiles(organisationId)
 	}
-	return queries.ListProfiles(r.db, organisationId)
+	return queries.ListProfiles(ctx, r.db, organisationId)
 }
 
 // ConfigValues is Profiles for values.
-func (r *Renderer) ConfigValues(organisationId uuid.UUID) ([]types.Value, error) {
+func (r *Renderer) ConfigValues(ctx context.Context, organisationId uuid.UUID) ([]types.Value, error) {
 
 	r.cacheMu.RLock()
 	cache := r.cache
@@ -81,11 +88,11 @@ func (r *Renderer) ConfigValues(organisationId uuid.UUID) ([]types.Value, error)
 	if cache != nil {
 		return cache.listValues(organisationId)
 	}
-	return queries.ListValues(r.db, organisationId)
+	return queries.ListValues(ctx, r.db, organisationId)
 }
 
 // ModuleByName is Profiles for a single module, resolving a profile's include.
-func (r *Renderer) ModuleByName(organisationId uuid.UUID, name string) (types.Module, error) {
+func (r *Renderer) ModuleByName(ctx context.Context, organisationId uuid.UUID, name string) (types.Module, error) {
 
 	r.cacheMu.RLock()
 	cache := r.cache
@@ -94,7 +101,7 @@ func (r *Renderer) ModuleByName(organisationId uuid.UUID, name string) (types.Mo
 	if cache != nil {
 		return cache.moduleByName(organisationId, name)
 	}
-	return queries.GetModuleByName(r.db, organisationId, name)
+	return queries.GetModuleByName(ctx, r.db, organisationId, name)
 }
 
 // SourceSha returns the commit an organisation's configuration was last
@@ -108,7 +115,7 @@ func (r *Renderer) ModuleByName(organisationId uuid.UUID, name string) (types.Mo
 // An organisation with no git source, or one that has never synced, has no
 // commit and reports the empty string - which reads as "not known" downstream
 // and never as a mismatch.
-func (r *Renderer) SourceSha(organisationId uuid.UUID) string {
+func (r *Renderer) SourceSha(ctx context.Context, organisationId uuid.UUID) string {
 
 	r.cacheMu.RLock()
 	cache := r.cache
@@ -117,19 +124,19 @@ func (r *Renderer) SourceSha(organisationId uuid.UUID) string {
 	if cache != nil {
 		return cache.sourceSha(organisationId)
 	}
-	return sourceShaFrom(r.db, organisationId)
+	return sourceShaFrom(ctx, r.db, organisationId)
 }
 
 // sourceShaFrom reads the sha straight from the database. An error is the empty
 // string on purpose: a sha nobody could read is a sha this converge cannot
 // claim, and the alternative - failing the dispatch - would stop a fleet
 // converging over a bookkeeping column.
-func sourceShaFrom(db *sql.DB, organisationId uuid.UUID) string {
+func sourceShaFrom(ctx context.Context, db *sql.DB, organisationId uuid.UUID) string {
 
 	if db == nil || organisationId == uuid.Nil {
 		return ""
 	}
-	source, err := queries.GetGitSource(db, organisationId)
+	source, err := queries.GetGitSource(ctx, db, organisationId)
 	if err != nil {
 		return ""
 	}
@@ -218,6 +225,9 @@ func (e *entry[T]) load(read func() (T, error)) (T, error) {
 // times.
 type configCache struct {
 	db *sql.DB
+	// ctx is the sweep's, because every read loaded here is shared: it must not
+	// be cancellable by whichever reader happened to trigger it.
+	ctx context.Context
 
 	mu       sync.Mutex
 	profiles map[uuid.UUID]*entry[[]types.Profile]
@@ -226,9 +236,10 @@ type configCache struct {
 	shas     map[uuid.UUID]*entry[string]
 }
 
-func newConfigCache(db *sql.DB) *configCache {
+func newConfigCache(ctx context.Context, db *sql.DB) *configCache {
 	return &configCache{
 		db:       db,
+		ctx:      ctx,
 		profiles: map[uuid.UUID]*entry[[]types.Profile]{},
 		values:   map[uuid.UUID]*entry[[]types.Value]{},
 		modules:  map[uuid.UUID]*entry[map[string]types.Module]{},
@@ -262,7 +273,7 @@ func (c *configCache) listProfiles(organisationId uuid.UUID) ([]types.Profile, e
 	}
 
 	profiles, err := slot(&c.mu, c.profiles, organisationId).load(func() ([]types.Profile, error) {
-		return queries.ListProfiles(c.db, organisationId)
+		return queries.ListProfiles(c.ctx, c.db, organisationId)
 	})
 	if err != nil {
 		return nil, err
@@ -278,7 +289,7 @@ func (c *configCache) listValues(organisationId uuid.UUID) ([]types.Value, error
 	}
 
 	values, err := slot(&c.mu, c.values, organisationId).load(func() ([]types.Value, error) {
-		return queries.ListValues(c.db, organisationId)
+		return queries.ListValues(c.ctx, c.db, organisationId)
 	})
 	if err != nil {
 		return nil, err
@@ -302,7 +313,7 @@ func (c *configCache) moduleByName(organisationId uuid.UUID, name string) (types
 	}
 
 	byName, err := slot(&c.mu, c.modules, organisationId).load(func() (map[string]types.Module, error) {
-		modules, err := queries.ListModules(c.db, organisationId)
+		modules, err := queries.ListModules(c.ctx, c.db, organisationId)
 		if err != nil {
 			return nil, err
 		}
@@ -339,7 +350,7 @@ func (c *configCache) sourceSha(organisationId uuid.UUID) string {
 	}
 
 	sha, _ := slot(&c.mu, c.shas, organisationId).load(func() (string, error) {
-		return sourceShaFrom(c.db, organisationId), nil
+		return sourceShaFrom(c.ctx, c.db, organisationId), nil
 	})
 	return sha
 }

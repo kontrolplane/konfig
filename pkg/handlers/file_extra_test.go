@@ -98,7 +98,7 @@ func TestUploadFileReplacesByName(t *testing.T) {
 		t.Errorf("%d rows for one artifact name", rows)
 	}
 
-	artifact, err := queries.GetFileByName(db, organisationId, "app.conf")
+	artifact, err := queries.GetFileByName(t.Context(), db, organisationId, "app.conf")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestUploadFileRefusesOversizeContent(t *testing.T) {
 		if recorder.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("status = %d, want 413", recorder.Code)
 		}
-		if _, err := queries.GetFileByName(db, organisationId, "toobig.bin"); err == nil {
+		if _, err := queries.GetFileByName(t.Context(), db, organisationId, "toobig.bin"); err == nil {
 			t.Error("the oversize artifact was stored anyway")
 		}
 	})
@@ -164,7 +164,7 @@ func TestUploadFileAcceptsEmptyContent(t *testing.T) {
 		t.Fatalf("status = %d, want 200: %q", recorder.Code, recorder.Body.String())
 	}
 
-	artifact, err := queries.GetFileByName(db, organisationId, "empty.conf")
+	artifact, err := queries.GetFileByName(t.Context(), db, organisationId, "empty.conf")
 	if err != nil {
 		t.Fatalf("an empty artifact was not stored: %v", err)
 	}
@@ -221,7 +221,7 @@ func TestDeleteFileRemovesTheArtifactOnce(t *testing.T) {
 	organisationId := newOrganisation(t, db, "acme")
 	ownerId := newUser(t, db, organisationId, "owner@acme.example", types.RoleOwner)
 
-	if _, err := queries.PutFile(db, queries.PutFileParams{OrganisationId: organisationId, Name: "app.conf", Hash: "hash", Size: 1, Content: []byte("x")}); err != nil {
+	if _, err := queries.PutFile(t.Context(), db, queries.PutFileParams{OrganisationId: organisationId, Name: "app.conf", Hash: "hash", Size: 1, Content: []byte("x")}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -230,7 +230,7 @@ func TestDeleteFileRemovesTheArtifactOnce(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %q", first.Code, first.Body.String())
 	}
-	if _, err := queries.GetFileByName(db, organisationId, "app.conf"); err == nil {
+	if _, err := queries.GetFileByName(t.Context(), db, organisationId, "app.conf"); err == nil {
 		t.Error("the artifact survived its deletion")
 	}
 
@@ -252,10 +252,10 @@ func TestFileStoreIsReadableByAMemberButNotWritable(t *testing.T) {
 	organisationId := newOrganisation(t, db, "acme")
 	memberId := newUser(t, db, organisationId, "member@acme.example", types.RoleMember)
 
-	if _, err := queries.PutFile(db, queries.PutFileParams{OrganisationId: organisationId, Name: "app.conf", Hash: "hash", Size: 1, Content: []byte("x")}); err != nil {
+	if _, err := queries.PutFile(t.Context(), db, queries.PutFileParams{OrganisationId: organisationId, Name: "app.conf", Hash: "hash", Size: 1, Content: []byte("x")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := queries.PutGitSource(db, organisationId, "https://github.com/acme/config.git", "main"); err != nil {
+	if err := queries.PutGitSource(t.Context(), db, organisationId, "https://github.com/acme/config.git", "main"); err != nil {
 		t.Fatal(err)
 	}
 

@@ -1,6 +1,7 @@
 package gitsync
 
 import (
+	"context"
 	"database/sql"
 	"sync"
 	"time"
@@ -38,7 +39,7 @@ type fakeEvent struct {
 	data     map[string]interface{}
 }
 
-func (f *fakeFleet) ConvergeOrganisation(organisationId uuid.UUID) {
+func (f *fakeFleet) ConvergeOrganisation(_ context.Context, organisationId uuid.UUID) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.converged = append(f.converged, organisationId)
@@ -79,5 +80,5 @@ func (f *fakeFleet) ObserveSync(err error) {
 // database-backed tests below drive.
 func testSyncer(db *sql.DB) (*Syncer, *fakeFleet) {
 	fleet := &fakeFleet{}
-	return New(db, variables.ServerServiceConfiguration{}, githubapp.New("", ""), audit.NewRecorder(db), fleet, true), fleet
+	return New(context.Background(), db, variables.ServerServiceConfiguration{}, githubapp.New("", ""), audit.NewRecorder(db), fleet, true), fleet
 }

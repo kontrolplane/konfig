@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -65,22 +66,22 @@ RETURNING id;
 
 // CreateInvitation inserts a pending invitation and returns it (resolved by its
 // token, with the organisation and team names joined in).
-func CreateInvitation(db *sql.DB, args CreateInvitationParams) (types.Invitation, error) {
+func CreateInvitation(ctx context.Context, db *sql.DB, args CreateInvitationParams) (types.Invitation, error) {
 
 	var id uuid.UUID
-	err := db.QueryRow(createInvitationQuery,
+	err := db.QueryRowContext(ctx, createInvitationQuery,
 		args.OrganisationId, args.Email, args.Role, args.TeamId, args.Token, args.InvitedByUserId, args.ExpiresAt,
 	).Scan(&id)
 	if err != nil {
 		return types.Invitation{}, fmt.Errorf("creating invitation: %w", err)
 	}
 
-	return GetInvitationByToken(db, args.Token)
+	return GetInvitationByToken(ctx, db, args.Token)
 }
 
 // ListInvitations returns one page of the org's pending invitations matching an
 // optional email search, plus the total match count.
-func ListInvitations(db *sql.DB, organisationId uuid.UUID, search string, limit, offset int) ([]types.Invitation, int, error) {
+func ListInvitations(ctx context.Context, db *sql.DB, organisationId uuid.UUID, search string, limit, offset int) ([]types.Invitation, int, error) {
 
 	where := "WHERE i.organisation_id = $1 AND i.status = 'pending'"
 	args := []any{organisationId}
@@ -92,7 +93,7 @@ func ListInvitations(db *sql.DB, organisationId uuid.UUID, search string, limit,
 	countQuery := "SELECT COUNT(*) FROM invitations i " + where
 
 	var total int
-	err := db.QueryRow(countQuery, args...).Scan(&total)
+	err := db.QueryRowContext(ctx, countQuery, args...).Scan(&total)
 	if err != nil {
 		return nil, 0, fmt.Errorf("counting invitations: %w", err)
 	}
@@ -104,7 +105,7 @@ func ListInvitations(db *sql.DB, organisationId uuid.UUID, search string, limit,
 		LEFT JOIN teams t ON t.id = i.team_id
 		%s ORDER BY i.created_at DESC LIMIT $%d OFFSET $%d`, where, len(args)-1, len(args))
 
-	rows, err := db.Query(query, args...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("fetching invitations: %w", err)
 	}
@@ -137,9 +138,9 @@ LIMIT 1;
 // GetInvitationByToken returns the invitation with the given token, with the
 // organisation and team names joined in. ErrNoRows passes through unwrapped so
 // the caller can 404.
-func GetInvitationByToken(db *sql.DB, token string) (types.Invitation, error) {
+func GetInvitationByToken(ctx context.Context, db *sql.DB, token string) (types.Invitation, error) {
 
-	row := db.QueryRow(getInvitationByTokenQuery, token)
+	row := db.QueryRowContext(ctx, getInvitationByTokenQuery, token)
 
 	invitation, err := scanInvitation(row)
 	if err != nil {
@@ -158,9 +159,9 @@ UPDATE invitations SET status = 'revoked' WHERE id = $1 AND organisation_id = $2
 
 // RevokeInvitation marks a pending invitation as revoked, scoped to the
 // organisation.
-func RevokeInvitation(db *sql.DB, invitationId uuid.UUID, organisationId uuid.UUID) error {
+func RevokeInvitation(ctx context.Context, db *sql.DB, invitationId uuid.UUID, organisationId uuid.UUID) error {
 
-	_, err := db.Exec(revokeInvitationQuery, invitationId, organisationId)
+	_, err := db.ExecContext(ctx, revokeInvitationQuery, invitationId, organisationId)
 	if err != nil {
 		return fmt.Errorf("revoking invitation: %w", err)
 	}
@@ -195,15 +196,15 @@ const deleteOrganisationQuery = `DELETE FROM organisations WHERE id = $1`
 //
 // Single-org rule: a last owner can't abandon a non-empty org. Dispose of
 // the previous org if it is now empty.
-func AcceptInvitation(db *sql.DB, token string, userId uuid.UUID) (types.Invitation, error) {
+func AcceptInvitation(ctx context.Context, db *sql.DB, token string, userId uuid.UUID) (types.Invitation, error) {
 
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return types.Invitation{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	row := tx.QueryRow(lockInvitationByTokenQuery, token)
+	row := tx.QueryRowContext(ctx, lockInvitationByTokenQuery, token)
 
 	var invitation types.Invitation
 	err = row.Scan(
@@ -235,7 +236,7 @@ func AcceptInvitation(db *sql.DB, token string, userId uuid.UUID) (types.Invitat
 
 	var oldOrganisationId uuid.UUID
 	var role string
-	err = tx.QueryRow(getUserOrganisationAndRoleQuery, userId).Scan(&oldOrganisationId, &role)
+	err = tx.QueryRowContext(ctx, getUserOrganisationAndRoleQuery, userId).Scan(&oldOrganisationId, &role)
 	if err != nil {
 		return types.Invitation{}, err
 	}
@@ -251,12 +252,12 @@ func AcceptInvitation(db *sql.DB, token string, userId uuid.UUID) (types.Invitat
 	// the value that disposes of it.
 	if role == types.RoleOwner {
 		var otherOwners int
-		if err := tx.QueryRow(countOtherOrganisationOwnersQuery, oldOrganisationId, userId).Scan(&otherOwners); err != nil {
+		if err := tx.QueryRowContext(ctx, countOtherOrganisationOwnersQuery, oldOrganisationId, userId).Scan(&otherOwners); err != nil {
 			return types.Invitation{}, fmt.Errorf("counting the other owners of the organisation being left: %w", err)
 		}
 		if otherOwners == 0 {
 			var otherMembers int
-			if err := tx.QueryRow(countOtherOrganisationMembersQuery, oldOrganisationId, userId).Scan(&otherMembers); err != nil {
+			if err := tx.QueryRowContext(ctx, countOtherOrganisationMembersQuery, oldOrganisationId, userId).Scan(&otherMembers); err != nil {
 				return types.Invitation{}, fmt.Errorf("counting the other members of the organisation being left: %w", err)
 			}
 			if otherMembers > 0 {
@@ -265,24 +266,24 @@ func AcceptInvitation(db *sql.DB, token string, userId uuid.UUID) (types.Invitat
 		}
 	}
 
-	_, err = tx.Exec(removeFromOrgTeamsQuery, userId, oldOrganisationId)
+	_, err = tx.ExecContext(ctx, removeFromOrgTeamsQuery, userId, oldOrganisationId)
 	if err != nil {
 		return types.Invitation{}, err
 	}
 
-	_, err = tx.Exec(reassignUserQuery, userId, invitation.OrganisationId, invitation.Role)
+	_, err = tx.ExecContext(ctx, reassignUserQuery, userId, invitation.OrganisationId, invitation.Role)
 	if err != nil {
 		return types.Invitation{}, err
 	}
 
 	if invitation.TeamId != nil {
-		_, err = tx.Exec(addTeamMemberQuery, *invitation.TeamId, userId)
+		_, err = tx.ExecContext(ctx, addTeamMemberQuery, *invitation.TeamId, userId)
 		if err != nil {
 			return types.Invitation{}, err
 		}
 	}
 
-	_, err = tx.Exec(markInvitationAcceptedQuery, invitation.Id)
+	_, err = tx.ExecContext(ctx, markInvitationAcceptedQuery, invitation.Id)
 	if err != nil {
 		return types.Invitation{}, err
 	}
@@ -303,11 +304,11 @@ func AcceptInvitation(db *sql.DB, token string, userId uuid.UUID) (types.Invitat
 	// their memberships, so listing them here again would only be a second place
 	// to forget a table.
 	var remaining int
-	if err := tx.QueryRow(countOrganisationUsersQuery, oldOrganisationId).Scan(&remaining); err != nil {
+	if err := tx.QueryRowContext(ctx, countOrganisationUsersQuery, oldOrganisationId).Scan(&remaining); err != nil {
 		return types.Invitation{}, fmt.Errorf("counting the members left in the organisation: %w", err)
 	}
 	if remaining == 0 {
-		if _, err := tx.Exec(deleteOrganisationQuery, oldOrganisationId); err != nil {
+		if _, err := tx.ExecContext(ctx, deleteOrganisationQuery, oldOrganisationId); err != nil {
 			return types.Invitation{}, fmt.Errorf("disposing of the emptied organisation: %w", err)
 		}
 	}

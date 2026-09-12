@@ -24,7 +24,7 @@ func ListTeams(db *sql.DB) http.HandlerFunc {
 		page := ParsePagination(r, 20, 100)
 		search := SearchQuery(r)
 
-		teams, total, err := queries.ListTeams(db, user.OrganisationId, search, page.Limit, page.Offset())
+		teams, total, err := queries.ListTeams(r.Context(), db, user.OrganisationId, search, page.Limit, page.Offset())
 		if err != nil {
 			slog.Error("fetching teams unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -54,7 +54,7 @@ func CreateTeam(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		teamId, err := queries.CreateTeam(db, actor.OrganisationId, body.Name)
+		teamId, err := queries.CreateTeam(r.Context(), db, actor.OrganisationId, body.Name)
 		if err != nil {
 			slog.Error("team creation failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -90,7 +90,7 @@ func RenameTeam(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		err = queries.RenameTeam(db, teamId, actor.OrganisationId, body.Name)
+		err = queries.RenameTeam(r.Context(), db, teamId, actor.OrganisationId, body.Name)
 		if err != nil {
 			slog.Error("renaming team failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -119,7 +119,7 @@ func DeleteTeam(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		err = queries.DeleteTeam(db, teamId, actor.OrganisationId)
+		err = queries.DeleteTeam(r.Context(), db, teamId, actor.OrganisationId)
 		if err != nil {
 			slog.Error("deleting team failed", slog.Any("error", err))
 			http.Error(w, "could not delete team", http.StatusConflict)
@@ -147,13 +147,13 @@ func ListTeamMembers(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		inOrg, err := queries.TeamInOrg(db, teamId, user.OrganisationId)
+		inOrg, err := queries.TeamInOrg(r.Context(), db, teamId, user.OrganisationId)
 		if err != nil || !inOrg {
 			http.Error(w, "team not found", http.StatusNotFound)
 			return
 		}
 
-		members, err := queries.ListTeamMembers(db, teamId)
+		members, err := queries.ListTeamMembers(r.Context(), db, teamId)
 		if err != nil {
 			slog.Error("fetching team members unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -195,19 +195,19 @@ func AddTeamMember(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		inOrg, err := queries.TeamInOrg(db, teamId, actor.OrganisationId)
+		inOrg, err := queries.TeamInOrg(r.Context(), db, teamId, actor.OrganisationId)
 		if err != nil || !inOrg {
 			http.Error(w, "team not found", http.StatusNotFound)
 			return
 		}
 
-		target, err := queries.GetUser(db, memberId)
+		target, err := queries.GetUser(r.Context(), db, memberId)
 		if err != nil || target.OrganisationId != actor.OrganisationId {
 			http.Error(w, "member not found", http.StatusNotFound)
 			return
 		}
 
-		err = queries.AddTeamMember(db, teamId, memberId)
+		err = queries.AddTeamMember(r.Context(), db, teamId, memberId)
 		if err != nil {
 			slog.Error("adding team member failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -240,13 +240,13 @@ func RemoveTeamMember(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		inOrg, err := queries.TeamInOrg(db, teamId, actor.OrganisationId)
+		inOrg, err := queries.TeamInOrg(r.Context(), db, teamId, actor.OrganisationId)
 		if err != nil || !inOrg {
 			http.Error(w, "team not found", http.StatusNotFound)
 			return
 		}
 
-		err = queries.RemoveTeamMember(db, teamId, memberId)
+		err = queries.RemoveTeamMember(r.Context(), db, teamId, memberId)
 		if err != nil {
 			slog.Error("removing team member failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)

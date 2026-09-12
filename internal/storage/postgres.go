@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -47,8 +48,10 @@ const (
 
 // Session defaults applied to every pooled connection.
 //
-// Nothing in pkg/queries or this package passes a context, so until it does
-// these are the only bound on a query: without them a runaway plan runs until
+// Every query now carries a context, so a caller that goes away - a client that
+// hangs up, a background loop the shutdown cancelled - takes its query with it.
+// These remain the bound on the case no context covers: a query nobody
+// abandoned that simply never finishes. Without them a runaway plan runs until
 // Postgres or the operating system stops it, holding a pool connection the whole
 // time. A slow query and a small pool is the pair that turns one bad plan into a
 // fleet-wide outage, so the two are fixed together.
@@ -167,14 +170,14 @@ ON CONFLICT (id) DO UPDATE SET
 	organisation_id = EXCLUDED.organisation_id`
 
 // CreateAgent stores the given agent, overwriting any agent with the same ID.
-func (p *Postgres) CreateAgent(agent *types.Agent) error {
+func (p *Postgres) CreateAgent(ctx context.Context, agent *types.Agent) error {
 
 	facts, err := json.Marshal(agent.Facts)
 	if err != nil {
 		return err
 	}
 
-	_, err = p.db.Exec(upsertAgentQuery, agent.Id, agent.Name, agent.Status, agent.LastSeen, facts, nullableUUID(agent.OrganisationId))
+	_, err = p.db.ExecContext(ctx, upsertAgentQuery, agent.Id, agent.Name, agent.Status, agent.LastSeen, facts, nullableUUID(agent.OrganisationId))
 	return err
 }
 
@@ -192,8 +195,8 @@ func nullableUUID(id uuid.UUID) interface{} {
 // rendered from. Only ever called with the sha the task itself carried, so the
 // answer describes the converge that proved it rather than whatever the
 // organisation has synced by now.
-func (p *Postgres) RecordConvergedSha(id, sha string) error {
-	_, err := p.db.Exec(`UPDATE agents SET converged_sha = $2 WHERE id = $1`, id, sha)
+func (p *Postgres) RecordConvergedSha(ctx context.Context, id, sha string) error {
+	_, err := p.db.ExecContext(ctx, `UPDATE agents SET converged_sha = $2 WHERE id = $1`, id, sha)
 	return err
 }
 
@@ -201,9 +204,9 @@ const getAgentQuery = `
 SELECT id, name, status, last_seen, facts, organisation_id, converged_sha FROM agents WHERE id = $1`
 
 // GetAgent returns the agent with the given ID.
-func (p *Postgres) GetAgent(id string) (*types.Agent, error) {
+func (p *Postgres) GetAgent(ctx context.Context, id string) (*types.Agent, error) {
 
-	row := p.db.QueryRow(getAgentQuery, id)
+	row := p.db.QueryRowContext(ctx, getAgentQuery, id)
 
 	agent, err := scanAgent(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -213,9 +216,9 @@ func (p *Postgres) GetAgent(id string) (*types.Agent, error) {
 }
 
 // DeleteAgent removes the agent along with its desired state and task history.
-func (p *Postgres) DeleteAgent(id string) error {
+func (p *Postgres) DeleteAgent(ctx context.Context, id string) error {
 
-	transaction, err := p.db.Begin()
+	transaction, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -227,7 +230,7 @@ func (p *Postgres) DeleteAgent(id string) error {
 		`DELETE FROM agents WHERE id = $1`,
 	}
 	for _, statement := range statements {
-		_, err = transaction.Exec(statement, id)
+		_, err = transaction.ExecContext(ctx, statement, id)
 		if err != nil {
 			return err
 		}
@@ -240,9 +243,9 @@ const updateAgentStatusQuery = `
 UPDATE agents SET status = $2, last_seen = $3 WHERE id = $1`
 
 // UpdateAgentStatus sets the status of the agent with the given ID and refreshes its last seen time.
-func (p *Postgres) UpdateAgentStatus(id string, status types.AgentStatus) error {
+func (p *Postgres) UpdateAgentStatus(ctx context.Context, id string, status types.AgentStatus) error {
 
-	result, err := p.db.Exec(updateAgentStatusQuery, id, status, time.Now())
+	result, err := p.db.ExecContext(ctx, updateAgentStatusQuery, id, status, time.Now())
 	if err != nil {
 		return err
 	}
@@ -262,9 +265,9 @@ const markStaleAgentsOfflineQuery = `
 UPDATE agents SET status = $1 WHERE status = $2 AND last_seen < $3`
 
 // MarkStaleAgentsOffline flips online agents to offline when their last heartbeat is older than the cutoff.
-func (p *Postgres) MarkStaleAgentsOffline(cutoff time.Time) error {
+func (p *Postgres) MarkStaleAgentsOffline(ctx context.Context, cutoff time.Time) error {
 
-	_, err := p.db.Exec(markStaleAgentsOfflineQuery, types.AgentStatusOffline, types.AgentStatusOnline, cutoff)
+	_, err := p.db.ExecContext(ctx, markStaleAgentsOfflineQuery, types.AgentStatusOffline, types.AgentStatusOnline, cutoff)
 	return err
 }
 
@@ -274,9 +277,9 @@ SELECT id, name, status, last_seen, facts, organisation_id, converged_sha FROM a
 const listAgentsByOrganisationQuery = listAgentsQuery + ` WHERE organisation_id = $1`
 
 // ListAgents returns all known agents.
-func (p *Postgres) ListAgents() ([]*types.Agent, error) {
+func (p *Postgres) ListAgents(ctx context.Context) ([]*types.Agent, error) {
 
-	rows, err := p.db.Query(listAgentsQuery)
+	rows, err := p.db.QueryContext(ctx, listAgentsQuery)
 	if err != nil {
 		return nil, err
 	}
@@ -295,9 +298,9 @@ func (p *Postgres) ListAgents() ([]*types.Agent, error) {
 }
 
 // ListAgentsByOrganisation returns one organisation's agents.
-func (p *Postgres) ListAgentsByOrganisation(organisationId uuid.UUID) ([]*types.Agent, error) {
+func (p *Postgres) ListAgentsByOrganisation(ctx context.Context, organisationId uuid.UUID) ([]*types.Agent, error) {
 
-	rows, err := p.db.Query(listAgentsByOrganisationQuery, organisationId)
+	rows, err := p.db.QueryContext(ctx, listAgentsByOrganisationQuery, organisationId)
 	if err != nil {
 		return nil, err
 	}
@@ -416,13 +419,13 @@ VALUES (encode(sha256(convert_to($1::jsonb::text, 'UTF8')), 'hex'), $1::jsonb)
 ON CONFLICT (hash) DO NOTHING`
 
 // CreateTask stores the given task, overwriting any task with the same ID.
-func (p *Postgres) CreateTask(task *types.Task) error {
-	return p.saveTask(task)
+func (p *Postgres) CreateTask(ctx context.Context, task *types.Task) error {
+	return p.saveTask(ctx, task)
 }
 
 // UpdateTask replaces the stored task with the given one.
-func (p *Postgres) UpdateTask(task *types.Task) error {
-	return p.saveTask(task)
+func (p *Postgres) UpdateTask(ctx context.Context, task *types.Task) error {
+	return p.saveTask(ctx, task)
 }
 
 // splitTaskState separates a task's desired state from the rest of its payload.
@@ -466,7 +469,7 @@ func splitTaskState(payload map[string]interface{}) (rest []byte, state []byte, 
 	return rest, state, err
 }
 
-func (p *Postgres) saveTask(task *types.Task) error {
+func (p *Postgres) saveTask(ctx context.Context, task *types.Task) error {
 
 	payload, state, err := splitTaskState(task.Payload)
 	if err != nil {
@@ -487,19 +490,19 @@ func (p *Postgres) saveTask(task *types.Task) error {
 	// insert then failed on tasks_state_hash_fkey. A microsecond window against an
 	// hourly sweep is rare rather than theoretical, and the two writes were always
 	// one fact.
-	transaction, err := p.db.Begin()
+	transaction, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer transaction.Rollback()
 
 	if state != nil {
-		if _, err := transaction.Exec(upsertTaskStateQuery, state); err != nil {
+		if _, err := transaction.ExecContext(ctx, upsertTaskStateQuery, state); err != nil {
 			return err
 		}
 	}
 
-	_, err = transaction.Exec(upsertTaskQuery,
+	_, err = transaction.ExecContext(ctx, upsertTaskQuery,
 		task.Id,
 		task.AgentId,
 		task.JobId,
@@ -523,9 +526,9 @@ const getTaskQuery = `
 SELECT ` + taskColumns + ` FROM tasks t ` + taskStateJoin + ` WHERE t.id = $1`
 
 // GetTask returns the task with the given ID.
-func (p *Postgres) GetTask(id string) (*types.Task, error) {
+func (p *Postgres) GetTask(ctx context.Context, id string) (*types.Task, error) {
 
-	row := p.db.QueryRow(getTaskQuery, id)
+	row := p.db.QueryRowContext(ctx, getTaskQuery, id)
 
 	task, err := scanTask(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -570,17 +573,17 @@ const countTasksByAgentQuery = `SELECT count(*) FROM tasks WHERE agent_id = $1`
 // ListTasksByAgent returns one page of the tasks dispatched to the given agent,
 // newest first, with the total behind it. Both reads use the composite index
 // 0008 added, which carries the sort as well as the filter.
-func (p *Postgres) ListTasksByAgent(agentId string, limit, offset int) ([]*types.Task, int, error) {
+func (p *Postgres) ListTasksByAgent(ctx context.Context, agentId string, limit, offset int) ([]*types.Task, int, error) {
 
 	limit, offset = page(limit, offset, MaxTasksByAgent)
 
-	tasks, err := p.queryTasks(listTasksByAgentQuery, agentId, limit, offset)
+	tasks, err := p.queryTasks(ctx, listTasksByAgentQuery, agentId, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
 
 	var total int
-	if err := p.db.QueryRow(countTasksByAgentQuery, agentId).Scan(&total); err != nil {
+	if err := p.db.QueryRowContext(ctx, countTasksByAgentQuery, agentId).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	return tasks, total, nil
@@ -592,8 +595,8 @@ FROM tasks t ` + taskStateJoin + `
 WHERE t.job_id = $1 ORDER BY t.created_at DESC`
 
 // ListTasksByJob returns the tasks belonging to the given job, newest first.
-func (p *Postgres) ListTasksByJob(jobId string) ([]*types.Task, error) {
-	return p.queryTasks(listTasksByJobQuery, jobId)
+func (p *Postgres) ListTasksByJob(ctx context.Context, jobId string) ([]*types.Task, error) {
+	return p.queryTasks(ctx, listTasksByJobQuery, jobId)
 }
 
 // latestStateTasksQuery is the same lateral shape as recentStateTasksQuery below,
@@ -617,8 +620,8 @@ ORDER BY latest.agent_id`
 // LatestStateTasks returns the most recent converge (state) task per agent, so
 // the dashboard can roll up fleet convergence health without one call per agent.
 // Includes dry runs: this is "the last thing this agent was asked to converge".
-func (p *Postgres) LatestStateTasks() ([]*types.Task, error) {
-	return p.queryTasks(latestStateTasksQuery)
+func (p *Postgres) LatestStateTasks(ctx context.Context) ([]*types.Task, error) {
+	return p.queryTasks(ctx, latestStateTasksQuery)
 }
 
 // recentStateTasksQuery reads the newest applied converges per agent in one
@@ -667,22 +670,22 @@ LIMIT $1`
 // window - only it knows the converge report grammar - which is why this returns
 // a window rather than a single task: the newest applied converge can still be a
 // reconnect fast-path no-op that reports no per-resource lines.
-func (p *Postgres) RecentStateTasks(agentId string, limit int) ([]*types.Task, error) {
+func (p *Postgres) RecentStateTasks(ctx context.Context, agentId string, limit int) ([]*types.Task, error) {
 
 	if limit <= 0 {
 		return []*types.Task{}, nil
 	}
 
 	if agentId != "" {
-		return p.queryTasks(recentStateTasksByAgentQuery, limit, agentId)
+		return p.queryTasks(ctx, recentStateTasksByAgentQuery, limit, agentId)
 	}
 
-	return p.queryTasks(recentStateTasksQuery, limit)
+	return p.queryTasks(ctx, recentStateTasksQuery, limit)
 }
 
-func (p *Postgres) queryTasks(query string, args ...any) ([]*types.Task, error) {
+func (p *Postgres) queryTasks(ctx context.Context, query string, args ...any) ([]*types.Task, error) {
 
-	rows, err := p.db.Query(query, args...)
+	rows, err := p.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -761,9 +764,9 @@ WHERE status IN ('pending', 'running') AND created_at < $3`
 
 // FailStaleTasks marks non-terminal (pending or running) tasks created before
 // the cutoff as failed, returning how many were affected.
-func (p *Postgres) FailStaleTasks(cutoff time.Time, reason string) (int, error) {
+func (p *Postgres) FailStaleTasks(ctx context.Context, cutoff time.Time, reason string) (int, error) {
 
-	result, err := p.db.Exec(failStaleTasksQuery, types.TaskStatusFailed, reason, cutoff)
+	result, err := p.db.ExecContext(ctx, failStaleTasksQuery, types.TaskStatusFailed, reason, cutoff)
 	if err != nil {
 		return 0, err
 	}
@@ -780,14 +783,14 @@ const insertJobQuery = `
 INSERT INTO jobs (id, organisation_id, trigger, function, args, targets, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`
 
 // CreateJob stores the given job.
-func (p *Postgres) CreateJob(job *types.Job) error {
+func (p *Postgres) CreateJob(ctx context.Context, job *types.Job) error {
 
 	args, err := json.Marshal(job.Args)
 	if err != nil {
 		return err
 	}
 
-	_, err = p.db.Exec(insertJobQuery, job.Id, nullableUUID(job.OrganisationId), job.Trigger, job.Function, args, job.Targets, job.CreatedAt)
+	_, err = p.db.ExecContext(ctx, insertJobQuery, job.Id, nullableUUID(job.OrganisationId), job.Trigger, job.Function, args, job.Targets, job.CreatedAt)
 	return err
 }
 
@@ -795,9 +798,9 @@ const getJobQuery = `
 SELECT id, organisation_id, trigger, function, args, targets, created_at FROM jobs WHERE id = $1`
 
 // GetJob returns the job with the given ID.
-func (p *Postgres) GetJob(id string) (*types.Job, error) {
+func (p *Postgres) GetJob(ctx context.Context, id string) (*types.Job, error) {
 
-	job, err := scanJob(p.db.QueryRow(getJobQuery, id))
+	job, err := scanJob(p.db.QueryRowContext(ctx, getJobQuery, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("job not found")
 	}
@@ -823,11 +826,11 @@ SELECT id, organisation_id, trigger, function, args, targets, created_at FROM jo
 const countJobsQuery = `SELECT count(*) FROM jobs` + jobFilter
 
 // ListJobs returns one page of jobs, newest first, with the total behind it.
-func (p *Postgres) ListJobs(args ListJobsParams) ([]*types.Job, int, error) {
+func (p *Postgres) ListJobs(ctx context.Context, args ListJobsParams) ([]*types.Job, int, error) {
 
 	limit, offset := page(args.Limit, args.Offset, MaxJobs)
 
-	rows, err := p.db.Query(listJobsQuery,
+	rows, err := p.db.QueryContext(ctx, listJobsQuery,
 		nullableUUID(args.OrganisationId), args.Trigger, args.FailedOnly, limit, offset)
 	if err != nil {
 		return nil, 0, err
@@ -847,7 +850,7 @@ func (p *Postgres) ListJobs(args ListJobsParams) ([]*types.Job, int, error) {
 	}
 
 	var total int
-	err = p.db.QueryRow(countJobsQuery,
+	err = p.db.QueryRowContext(ctx, countJobsQuery,
 		nullableUUID(args.OrganisationId), args.Trigger, args.FailedOnly).Scan(&total)
 	if err != nil {
 		return nil, 0, err
@@ -861,7 +864,7 @@ func (p *Postgres) ListJobs(args ListJobsParams) ([]*types.Job, int, error) {
 // The id list is expanded into placeholders rather than passed as an array:
 // database/sql has no portable array binding, and the list is bounded by the
 // page size, so the statement stays small.
-func (p *Postgres) JobSummaries(jobIds []string) (map[string]JobSummary, error) {
+func (p *Postgres) JobSummaries(ctx context.Context, jobIds []string) (map[string]JobSummary, error) {
 
 	summaries := map[string]JobSummary{}
 	if len(jobIds) == 0 {
@@ -883,7 +886,7 @@ FROM tasks
 WHERE job_id IN (` + strings.Join(placeholders, ", ") + `)
 GROUP BY job_id`
 
-	rows, err := p.db.Query(query, arguments...)
+	rows, err := p.db.QueryContext(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
 	}
@@ -931,14 +934,14 @@ ON CONFLICT (agent_id) DO UPDATE SET
 	resources = EXCLUDED.resources`
 
 // SetDesiredState replaces the desired resources for the given agent.
-func (p *Postgres) SetDesiredState(agentId string, state types.DesiredState) error {
+func (p *Postgres) SetDesiredState(ctx context.Context, agentId string, state types.DesiredState) error {
 
 	resources, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
 
-	_, err = p.db.Exec(setDesiredStateQuery, agentId, resources)
+	_, err = p.db.ExecContext(ctx, setDesiredStateQuery, agentId, resources)
 	return err
 }
 
@@ -949,11 +952,11 @@ SELECT resources FROM desired_state WHERE agent_id = $1`
 // without desired state yields an empty state.
 //
 // Rows written before the JSON tags were renamed still carry the old keys.
-func (p *Postgres) GetDesiredState(agentId string) (types.DesiredState, error) {
+func (p *Postgres) GetDesiredState(ctx context.Context, agentId string) (types.DesiredState, error) {
 
 	var resources []byte
 
-	row := p.db.QueryRow(getDesiredStateQuery, agentId)
+	row := p.db.QueryRowContext(ctx, getDesiredStateQuery, agentId)
 	err := row.Scan(&resources)
 	if errors.Is(err, sql.ErrNoRows) {
 		return types.DesiredState{}, nil
@@ -987,14 +990,14 @@ WHERE id = ANY($1) AND status IN ('pending', 'running')`
 
 // CountOpenTasks counts how many of the given tasks are still pending or
 // running.
-func (p *Postgres) CountOpenTasks(taskIds []string) (int, error) {
+func (p *Postgres) CountOpenTasks(ctx context.Context, taskIds []string) (int, error) {
 
 	if len(taskIds) == 0 {
 		return 0, nil
 	}
 
 	var open int
-	if err := p.db.QueryRow(countOpenTasksQuery, taskIds).Scan(&open); err != nil {
+	if err := p.db.QueryRowContext(ctx, countOpenTasksQuery, taskIds).Scan(&open); err != nil {
 		return 0, err
 	}
 	return open, nil

@@ -14,7 +14,7 @@ func TestReactorRoundTrip(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_reactor_test")
 
-	id, err := CreateReactor(db, CreateReactorParams{
+	id, err := CreateReactor(t.Context(), db, CreateReactorParams{
 		OrganisationId: mine,
 		Name:           "restart_nginx",
 		Category:       "beacon",
@@ -28,7 +28,7 @@ func TestReactorRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reactor, err := GetReactor(db, id, mine)
+	reactor, err := GetReactor(t.Context(), db, id, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,12 +53,12 @@ func TestReactorWithNoArgsRoundTrips(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_reactor_zero_test")
 
-	id, err := CreateReactor(db, CreateReactorParams{OrganisationId: mine, Name: "converge_all", Action: "converge"})
+	id, err := CreateReactor(t.Context(), db, CreateReactorParams{OrganisationId: mine, Name: "converge_all", Action: "converge"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	reactor, err := GetReactor(db, id, mine)
+	reactor, err := GetReactor(t.Context(), db, id, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,12 +87,12 @@ func TestMatchReactorsTreatsEmptyFieldsAsWildcards(t *testing.T) {
 		{OrganisationId: theirs, Name: "theirs", Category: "beacon", Event: "nginx_down", Action: "converge"},
 	}
 	for _, args := range seed {
-		if _, err := CreateReactor(db, args); err != nil {
+		if _, err := CreateReactor(t.Context(), db, args); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	matched, err := MatchReactors(db, mine, "beacon", "nginx_down")
+	matched, err := MatchReactors(t.Context(), db, mine, "beacon", "nginx_down")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,11 +124,11 @@ func TestMatchReactorsIsScopedToTheirOrganisation(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_reactor_scope_test")
 
-	if _, err := CreateReactor(db, CreateReactorParams{OrganisationId: theirs, Name: "theirs", Action: "converge"}); err != nil {
+	if _, err := CreateReactor(t.Context(), db, CreateReactorParams{OrganisationId: theirs, Name: "theirs", Action: "converge"}); err != nil {
 		t.Fatal(err)
 	}
 
-	matched, err := MatchReactors(db, mine, "beacon", "nginx_down")
+	matched, err := MatchReactors(t.Context(), db, mine, "beacon", "nginx_down")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,22 +146,22 @@ func TestReactorWritesAreScopedAndReportNotFound(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_reactor_write_test")
 
-	id, err := CreateReactor(db, CreateReactorParams{OrganisationId: mine, Name: "restart_nginx", Action: "converge"})
+	id, err := CreateReactor(t.Context(), db, CreateReactorParams{OrganisationId: mine, Name: "restart_nginx", Action: "converge"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := GetReactor(db, id, theirs); err == nil {
+	if _, err := GetReactor(t.Context(), db, id, theirs); err == nil {
 		t.Error("another organisation read a reactor")
 	}
-	if err := UpdateReactor(db, id, theirs, UpdateReactorParams{Name: "hijacked", Action: "webhook"}); err == nil {
+	if err := UpdateReactor(t.Context(), db, id, theirs, UpdateReactorParams{Name: "hijacked", Action: "webhook"}); err == nil {
 		t.Error("another organisation updated a reactor")
 	}
-	if err := DeleteReactor(db, id, theirs); err == nil {
+	if err := DeleteReactor(t.Context(), db, id, theirs); err == nil {
 		t.Error("another organisation deleted a reactor")
 	}
 
-	reactor, err := GetReactor(db, id, mine)
+	reactor, err := GetReactor(t.Context(), db, id, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,16 +169,16 @@ func TestReactorWritesAreScopedAndReportNotFound(t *testing.T) {
 		t.Errorf("the reactor was changed anyway: %+v", reactor)
 	}
 
-	if err := DeleteReactor(db, id, mine); err != nil {
+	if err := DeleteReactor(t.Context(), db, id, mine); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := GetReactor(db, id, mine); err == nil {
+	if _, err := GetReactor(t.Context(), db, id, mine); err == nil {
 		t.Error("a deleted reactor still reads")
 	}
-	if err := DeleteReactor(db, id, mine); err == nil {
+	if err := DeleteReactor(t.Context(), db, id, mine); err == nil {
 		t.Error("deleting a reactor twice reported success the second time")
 	}
-	if err := UpdateReactor(db, id, mine, UpdateReactorParams{Name: "gone", Action: "converge"}); err == nil {
+	if err := UpdateReactor(t.Context(), db, id, mine, UpdateReactorParams{Name: "gone", Action: "converge"}); err == nil {
 		t.Error("updating a deleted reactor reported success")
 	}
 }
@@ -190,13 +190,13 @@ func TestReactorNamesAreUniquePerOrganisation(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_reactor_unique_test")
 
-	if _, err := CreateReactor(db, CreateReactorParams{OrganisationId: mine, Name: "restart_nginx", Action: "converge"}); err != nil {
+	if _, err := CreateReactor(t.Context(), db, CreateReactorParams{OrganisationId: mine, Name: "restart_nginx", Action: "converge"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CreateReactor(db, CreateReactorParams{OrganisationId: mine, Name: "restart_nginx", Action: "converge"}); err == nil {
+	if _, err := CreateReactor(t.Context(), db, CreateReactorParams{OrganisationId: mine, Name: "restart_nginx", Action: "converge"}); err == nil {
 		t.Error("the same reactor name was accepted twice in one organisation")
 	}
-	if _, err := CreateReactor(db, CreateReactorParams{OrganisationId: theirs, Name: "restart_nginx", Action: "converge"}); err != nil {
+	if _, err := CreateReactor(t.Context(), db, CreateReactorParams{OrganisationId: theirs, Name: "restart_nginx", Action: "converge"}); err != nil {
 		t.Errorf("another organisation could not use the same name: %v", err)
 	}
 }
@@ -205,7 +205,7 @@ func TestListReactorsOrdersByNameAndNeverReturnsNil(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_reactor_list_test")
 
-	reactors, err := ListReactors(db, mine)
+	reactors, err := ListReactors(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,12 +214,12 @@ func TestListReactorsOrdersByNameAndNeverReturnsNil(t *testing.T) {
 	}
 
 	for _, name := range []string{"zulu", "alpha", "mike"} {
-		if _, err := CreateReactor(db, CreateReactorParams{OrganisationId: mine, Name: name, Action: "converge"}); err != nil {
+		if _, err := CreateReactor(t.Context(), db, CreateReactorParams{OrganisationId: mine, Name: name, Action: "converge"}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if reactors, err = ListReactors(db, mine); err != nil {
+	if reactors, err = ListReactors(t.Context(), db, mine); err != nil {
 		t.Fatal(err)
 	}
 	if len(reactors) != 3 {

@@ -48,7 +48,7 @@ func seedConvergeHistory(t *testing.T, store Storage) {
 		{Id: "agent-gone", Status: types.AgentStatusOnline, LastSeen: base},
 	}
 	for _, agent := range agents {
-		if err := store.CreateAgent(agent); err != nil {
+		if err := store.CreateAgent(t.Context(), agent); err != nil {
 			t.Fatalf("CreateAgent %s: %v", agent.Id, err)
 		}
 	}
@@ -63,17 +63,17 @@ func seedConvergeHistory(t *testing.T, store Storage) {
 		{Id: "gone-state", AgentId: "agent-gone", TaskType: "state", Status: types.TaskStatusCompleted, Result: "file.x: created", CreatedAt: base.Add(5 * time.Minute)},
 	}
 	for _, task := range tasks {
-		if err := store.CreateTask(task); err != nil {
+		if err := store.CreateTask(t.Context(), task); err != nil {
 			t.Fatalf("CreateTask %s: %v", task.Id, err)
 		}
 	}
 
 	// The host is decommissioned. Its converge history must not outlive it: an
 	// orphaned row is one nothing will ever read again and nothing reports.
-	if err := store.DeleteAgent("agent-gone"); err != nil {
+	if err := store.DeleteAgent(t.Context(), "agent-gone"); err != nil {
 		t.Fatalf("DeleteAgent agent-gone: %v", err)
 	}
-	if remaining, total, err := store.ListTasksByAgent("agent-gone", 0, 0); err != nil {
+	if remaining, total, err := store.ListTasksByAgent(t.Context(), "agent-gone", 0, 0); err != nil {
 		t.Fatalf("ListTasksByAgent agent-gone: %v", err)
 	} else if len(remaining) != 0 || total != 0 {
 		t.Errorf("%d of %d tasks outlived the agent they belong to: %v", len(remaining), total, taskIds(remaining))
@@ -108,7 +108,7 @@ func TestMemoryRecentStateTasks(t *testing.T) {
 	store := NewFake()
 	seedConvergeHistory(t, store)
 
-	fleet, err := store.RecentStateTasks("", 2)
+	fleet, err := store.RecentStateTasks(t.Context(), "", 2)
 	if err != nil {
 		t.Fatalf("RecentStateTasks: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestMemoryRecentStateTasks(t *testing.T) {
 		t.Errorf("fleet window = %v, want %v", got, want)
 	}
 
-	single, err := store.RecentStateTasks("agent-a", 10)
+	single, err := store.RecentStateTasks(t.Context(), "agent-a", 10)
 	if err != nil {
 		t.Fatalf("RecentStateTasks(agent-a): %v", err)
 	}
@@ -126,7 +126,7 @@ func TestMemoryRecentStateTasks(t *testing.T) {
 		t.Errorf("agent-a window = %v, want %v", got, want)
 	}
 
-	empty, err := store.RecentStateTasks("", 0)
+	empty, err := store.RecentStateTasks(t.Context(), "", 0)
 	if err != nil {
 		t.Fatalf("RecentStateTasks(limit 0): %v", err)
 	}
@@ -134,7 +134,7 @@ func TestMemoryRecentStateTasks(t *testing.T) {
 		t.Errorf("limit 0 returned %d tasks, want none", len(empty))
 	}
 
-	missing, err := store.RecentStateTasks("agent-gone", 10)
+	missing, err := store.RecentStateTasks(t.Context(), "agent-gone", 10)
 	if err != nil {
 		t.Fatalf("RecentStateTasks(agent-gone): %v", err)
 	}
@@ -157,7 +157,7 @@ func TestMemoryReadsAreBounded(t *testing.T) {
 	base := time.Now().Add(-24 * time.Hour)
 
 	for i := 0; i < MaxTasksByAgent+10; i++ {
-		store.CreateTask(&types.Task{
+		store.CreateTask(t.Context(), &types.Task{
 			Id:        fmt.Sprintf("task-%04d", i),
 			AgentId:   "agent-a",
 			TaskType:  "command",
@@ -166,10 +166,10 @@ func TestMemoryReadsAreBounded(t *testing.T) {
 		})
 	}
 	for i := 0; i < MaxJobs+10; i++ {
-		store.CreateJob(&types.Job{Id: fmt.Sprintf("job-%04d", i), Function: "ping", CreatedAt: base.Add(time.Duration(i) * time.Second)})
+		store.CreateJob(t.Context(), &types.Job{Id: fmt.Sprintf("job-%04d", i), Function: "ping", CreatedAt: base.Add(time.Duration(i) * time.Second)})
 	}
 
-	tasks, total, err := store.ListTasksByAgent("agent-a", 0, 0)
+	tasks, total, err := store.ListTasksByAgent(t.Context(), "agent-a", 0, 0)
 	if err != nil {
 		t.Fatalf("ListTasksByAgent: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestMemoryReadsAreBounded(t *testing.T) {
 		t.Errorf("ListTasksByAgent starts at %s, want the newest task", tasks[0].Id)
 	}
 
-	second, _, err := store.ListTasksByAgent("agent-a", 5, 5)
+	second, _, err := store.ListTasksByAgent(t.Context(), "agent-a", 5, 5)
 	if err != nil {
 		t.Fatalf("ListTasksByAgent page 2: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestMemoryReadsAreBounded(t *testing.T) {
 		t.Errorf("second page starts at %s, want the row after the first page", second[0].Id)
 	}
 
-	past, total, err := store.ListTasksByAgent("agent-a", 10, MaxTasksByAgent+100)
+	past, total, err := store.ListTasksByAgent(t.Context(), "agent-a", 10, MaxTasksByAgent+100)
 	if err != nil {
 		t.Fatalf("ListTasksByAgent past the end: %v", err)
 	}
@@ -202,7 +202,7 @@ func TestMemoryReadsAreBounded(t *testing.T) {
 		t.Errorf("past the end: %d rows, total %d; want 0 rows and the real total", len(past), total)
 	}
 
-	jobs, jobTotal, err := store.ListJobs(ListJobsParams{})
+	jobs, jobTotal, err := store.ListJobs(t.Context(), ListJobsParams{})
 	if err != nil {
 		t.Fatalf("ListJobs: %v", err)
 	}
@@ -287,11 +287,11 @@ func TestPostgresRecentStateTasks(t *testing.T) {
 		{"", 0},
 	}
 	for _, testCase := range cases {
-		fromPostgres, err := postgres.RecentStateTasks(testCase.agentId, testCase.limit)
+		fromPostgres, err := postgres.RecentStateTasks(t.Context(), testCase.agentId, testCase.limit)
 		if err != nil {
 			t.Fatalf("postgres RecentStateTasks(%q, %d): %v", testCase.agentId, testCase.limit, err)
 		}
-		fromMemory, err := memory.RecentStateTasks(testCase.agentId, testCase.limit)
+		fromMemory, err := memory.RecentStateTasks(t.Context(), testCase.agentId, testCase.limit)
 		if err != nil {
 			t.Fatalf("memory RecentStateTasks(%q, %d): %v", testCase.agentId, testCase.limit, err)
 		}
@@ -300,11 +300,11 @@ func TestPostgresRecentStateTasks(t *testing.T) {
 		}
 	}
 
-	latestPostgres, err := postgres.LatestStateTasks()
+	latestPostgres, err := postgres.LatestStateTasks(t.Context())
 	if err != nil {
 		t.Fatalf("postgres LatestStateTasks: %v", err)
 	}
-	latestMemory, err := memory.LatestStateTasks()
+	latestMemory, err := memory.LatestStateTasks(t.Context())
 	if err != nil {
 		t.Fatalf("memory LatestStateTasks: %v", err)
 	}
@@ -315,7 +315,7 @@ func TestPostgresRecentStateTasks(t *testing.T) {
 		t.Errorf("LatestStateTasks = %v, want the newest state task per live agent", got)
 	}
 
-	tasks, err := postgres.RecentStateTasks("agent-b", 1)
+	tasks, err := postgres.RecentStateTasks(t.Context(), "agent-b", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func TestJobFilteringAndSummaries(t *testing.T) {
 			{Id: "j-theirs", OrganisationId: theirs, Trigger: "schedule nightly", Function: "ping", Targets: 1, CreatedAt: base.Add(3 * time.Minute)},
 		}
 		for _, job := range jobs {
-			if err := store.CreateJob(job); err != nil {
+			if err := store.CreateJob(t.Context(), job); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -410,12 +410,12 @@ func TestJobFilteringAndSummaries(t *testing.T) {
 			{Id: "t5", JobId: "j-reactor", AgentId: "a", Status: types.TaskStatusRunning},
 		}
 		for _, task := range tasks {
-			if err := store.CreateTask(task); err != nil {
+			if err := store.CreateTask(t.Context(), task); err != nil {
 				t.Fatal(err)
 			}
 		}
 
-		listed, total, err := store.ListJobs(ListJobsParams{OrganisationId: mine})
+		listed, total, err := store.ListJobs(t.Context(), ListJobsParams{OrganisationId: mine})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -423,7 +423,7 @@ func TestJobFilteringAndSummaries(t *testing.T) {
 			t.Errorf("listed %d of %d, want this organisation's three", len(listed), total)
 		}
 
-		bySchedule, _, err := store.ListJobs(ListJobsParams{OrganisationId: mine, Trigger: "schedule"})
+		bySchedule, _, err := store.ListJobs(t.Context(), ListJobsParams{OrganisationId: mine, Trigger: "schedule"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -431,7 +431,7 @@ func TestJobFilteringAndSummaries(t *testing.T) {
 			t.Errorf("trigger filter = %+v, want only the scheduled job", bySchedule)
 		}
 
-		failed, failedTotal, err := store.ListJobs(ListJobsParams{OrganisationId: mine, FailedOnly: true})
+		failed, failedTotal, err := store.ListJobs(t.Context(), ListJobsParams{OrganisationId: mine, FailedOnly: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -439,7 +439,7 @@ func TestJobFilteringAndSummaries(t *testing.T) {
 			t.Errorf("failed filter = %+v (total %d), want only j-failed", failed, failedTotal)
 		}
 
-		summaries, err := store.JobSummaries([]string{"j-ok", "j-failed", "j-reactor"})
+		summaries, err := store.JobSummaries(t.Context(), []string{"j-ok", "j-failed", "j-reactor"})
 		if err != nil {
 			t.Fatal(err)
 		}

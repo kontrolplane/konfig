@@ -45,11 +45,11 @@ func TestOrgKeypairRoundTrip(t *testing.T) {
 		master[i] = byte(i)
 	}
 
-	public, err := queries.EnsureOrgKeypair(db, org, master)
+	public, err := queries.EnsureOrgKeypair(t.Context(), db, org, master)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := queries.EnsureOrgKeypair(db, org, master)
+	again, err := queries.EnsureOrgKeypair(t.Context(), db, org, master)
 	if err != nil || string(again) != string(public) {
 		t.Fatalf("EnsureOrgKeypair not idempotent: err=%v equal=%v", err, string(again) == string(public))
 	}
@@ -58,7 +58,7 @@ func TestOrgKeypairRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotPublic, private, err := queries.OrgPrivateKey(db, org, master)
+	gotPublic, private, err := queries.OrgPrivateKey(t.Context(), db, org, master)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,11 +79,11 @@ func TestDispatchedStatePersistence(t *testing.T) {
 	t.Cleanup(func() { db.Exec(`DELETE FROM dispatched_state WHERE agent_id = $1`, agentId) })
 
 	state := types.DesiredState{Files: []types.File{{Path: "/tmp/x", Content: "y"}}}
-	if err := queries.SaveDispatchedState(db, agentId, state); err != nil {
+	if err := queries.SaveDispatchedState(t.Context(), db, agentId, state); err != nil {
 		t.Fatal(err)
 	}
 
-	loaded, err := queries.LoadDispatchedStates(db)
+	loaded, err := queries.LoadDispatchedStates(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,10 +91,10 @@ func TestDispatchedStatePersistence(t *testing.T) {
 		t.Fatalf("reloaded baseline lost the state: %+v", got)
 	}
 
-	if err := queries.DeleteDispatchedState(db, agentId); err != nil {
+	if err := queries.DeleteDispatchedState(t.Context(), db, agentId); err != nil {
 		t.Fatal(err)
 	}
-	loaded, _ = queries.LoadDispatchedStates(db)
+	loaded, _ = queries.LoadDispatchedStates(t.Context(), db)
 	if _, ok := loaded[agentId]; ok {
 		t.Fatal("delete should have removed the baseline")
 	}
@@ -113,7 +113,7 @@ func TestPruneOldRecords(t *testing.T) {
 	db.Exec(`INSERT INTO tasks (id, agent_id, task_type, status, created_at) VALUES ($1, 'a', 'ping', 'completed', now() - interval '40 days')`, old)
 	db.Exec(`INSERT INTO tasks (id, agent_id, task_type, status, created_at) VALUES ($1, 'a', 'ping', 'completed', now())`, recent)
 
-	pruned, err := queries.PruneOldRecords(db, time.Now().AddDate(0, 0, -30))
+	pruned, err := queries.PruneOldRecords(t.Context(), db, time.Now().AddDate(0, 0, -30))
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}

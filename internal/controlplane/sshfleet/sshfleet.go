@@ -19,6 +19,7 @@
 package sshfleet
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -57,7 +58,7 @@ const (
 type Fleet interface {
 	// DesiredState renders what a target should look like. The target is a
 	// synthetic agent ("ssh:<name>") carrying the host's merged facts.
-	DesiredState(target *types.Agent) types.DesiredState
+	DesiredState(ctx context.Context, target *types.Agent) types.DesiredState
 
 	// EmitEvent publishes a fleet event (job.returned).
 	EmitEvent(category, name, agentId string, organisationId uuid.UUID, data map[string]interface{})
@@ -73,8 +74,8 @@ type Fleet interface {
 // HTTP handler - two different things with one name is how a call site ends up
 // meaning the wrong one.
 type TaskStore interface {
-	CreateTask(task *types.Task) error
-	UpdateTask(task *types.Task) error
+	CreateTask(ctx context.Context, task *types.Task) error
+	UpdateTask(ctx context.Context, task *types.Task) error
 }
 
 // Runner executes functions on inventory hosts.
@@ -156,7 +157,7 @@ func needsApplier(function string) bool {
 // rather than reporting spurious failures.
 // Anything that runs the applier needs the binary to copy to the host; without
 // it, ssh hosts sit out those functions rather than failing them.
-func (r *Runner) Matching(organisationId uuid.UUID, selector types.Selector, function string) []types.SSHHost {
+func (r *Runner) Matching(ctx context.Context, organisationId uuid.UUID, selector types.Selector, function string) []types.SSHHost {
 
 	if r.db == nil || organisationId == uuid.Nil || !Runnable(function) || !r.config.Enabled() {
 		return nil
@@ -166,7 +167,7 @@ func (r *Runner) Matching(organisationId uuid.UUID, selector types.Selector, fun
 		return nil
 	}
 
-	hosts, err := queries.ListSSHHosts(r.db, organisationId)
+	hosts, err := queries.ListSSHHosts(ctx, r.db, organisationId)
 	if err != nil {
 		slog.Error("listing ssh hosts for run failed", slog.Any("error", err))
 		return nil
@@ -195,9 +196,9 @@ func (r *Runner) Matching(organisationId uuid.UUID, selector types.Selector, fun
 // echoed a secret put the plaintext in the task record, the database and the
 // event stream, while the converge path beside it had been scrubbing all along.
 // Both transports and every function now get the same treatment.
-func (r *Runner) Run(host types.SSHHost, jobId string, organisationId uuid.UUID, taskType string, payload map[string]interface{}) {
+func (r *Runner) Run(ctx context.Context, host types.SSHHost, jobId string, organisationId uuid.UUID, taskType string, payload map[string]interface{}) {
 
-	task := r.startTask(host, jobId, taskType)
+	task := r.startTask(ctx, host, jobId, taskType)
 
 	var result string
 	var report json.RawMessage
@@ -224,7 +225,7 @@ func (r *Runner) Run(host types.SSHHost, jobId string, organisationId uuid.UUID,
 		task.Status = types.TaskStatusCompleted
 	}
 
-	r.finishTask(task, jobId, organisationId)
+	r.finishTask(ctx, task, jobId, organisationId)
 }
 
 // applyTask runs one ad-hoc task on the host with the pushed applier, which is
@@ -283,11 +284,11 @@ func (r *Runner) applyTask(host types.SSHHost, taskType string, payload map[stri
 // host's rendered desired state over SSH and running the applier there. The
 // outcome records as a "state" task under the job (agent id "ssh:<name>"), so an
 // agentless converge aggregates identically to an agent's.
-func (r *Runner) Converge(host types.SSHHost, jobId string, organisationId uuid.UUID) {
+func (r *Runner) Converge(ctx context.Context, host types.SSHHost, jobId string, organisationId uuid.UUID) {
 
-	task := r.startTask(host, jobId, "state")
+	task := r.startTask(ctx, host, jobId, "state")
 
-	result, err := r.converge(host, organisationId)
+	result, err := r.converge(ctx, host, organisationId)
 	task.Result = r.fleet.Scrub(task.AgentId, strings.TrimRight(result, "\n"))
 	if err != nil {
 		task.Status = types.TaskStatusFailed
@@ -296,11 +297,11 @@ func (r *Runner) Converge(host types.SSHHost, jobId string, organisationId uuid.
 		task.Status = types.TaskStatusCompleted
 	}
 
-	r.finishTask(task, jobId, organisationId)
+	r.finishTask(ctx, task, jobId, organisationId)
 }
 
 // startTask records a run beginning against a host.
-func (r *Runner) startTask(host types.SSHHost, jobId, taskType string) *types.Task {
+func (r *Runner) startTask(ctx context.Context, host types.SSHHost, jobId, taskType string) *types.Task {
 
 	task := &types.Task{
 		Id:        uuid.New().String(),
@@ -318,7 +319,7 @@ func (r *Runner) startTask(host types.SSHHost, jobId, taskType string) *types.Ta
 	// stream on a host that actually ran the command. Logged rather than fatal,
 	// because unlike the agent path the work has already started by the time this
 	// is called - refusing here would abandon a converge mid-flight.
-	if err := r.tasks.CreateTask(task); err != nil {
+	if err := r.tasks.CreateTask(ctx, task); err != nil {
 		slog.Error("recording the start of an ssh task failed; its job will not see it return",
 			slog.String("host", host.Name), slog.String("job_id", jobId),
 			slog.String("task_id", task.Id), slog.Any("error", err))
@@ -328,9 +329,9 @@ func (r *Runner) startTask(host types.SSHHost, jobId, taskType string) *types.Ta
 }
 
 // finishTask stores the outcome and puts it on the event stream.
-func (r *Runner) finishTask(task *types.Task, jobId string, organisationId uuid.UUID) {
+func (r *Runner) finishTask(ctx context.Context, task *types.Task, jobId string, organisationId uuid.UUID) {
 
-	if err := r.tasks.UpdateTask(task); err != nil {
+	if err := r.tasks.UpdateTask(ctx, task); err != nil {
 		slog.Error("recording the outcome of an ssh task failed; its job will report it as never returned",
 			slog.String("agent_id", task.AgentId), slog.String("job_id", jobId),
 			slog.String("task_id", task.Id), slog.Any("error", err))
@@ -347,7 +348,7 @@ func (r *Runner) finishTask(task *types.Task, jobId string, organisationId uuid.
 // Facts are gathered on first connect: the host's reported os, arch and distro
 // refine the operator-declared facts, which carry role and environment, so the
 // same selectors that target agents target this host on what it actually is.
-func (r *Runner) converge(host types.SSHHost, organisationId uuid.UUID) (string, error) {
+func (r *Runner) converge(ctx context.Context, host types.SSHHost, organisationId uuid.UUID) (string, error) {
 
 	client, err := sshexec.Dial(r.config, host)
 	if err != nil {
@@ -367,8 +368,8 @@ func (r *Runner) converge(host types.SSHHost, organisationId uuid.UUID) (string,
 	}
 
 	target := &types.Agent{Id: "ssh:" + host.Name, Name: host.Name, Facts: facts, OrganisationId: organisationId}
-	state := r.fleet.DesiredState(target)
-	r.InlineFileSources(organisationId, &state)
+	state := r.fleet.DesiredState(ctx, target)
+	r.InlineFileSources(ctx, organisationId, &state)
 
 	payload, err := json.Marshal(map[string]interface{}{"state": state, "test": false})
 	if err != nil {
@@ -468,7 +469,7 @@ func MergeFacts(declared map[string]string, reportedJSON string) map[string]stri
 // actual content, since an ssh_host has no NATS connection to fetch it by hash.
 // A source that cannot be resolved drops the file (logged) rather than applying
 // empty content.
-func (r *Runner) InlineFileSources(organisationId uuid.UUID, state *types.DesiredState) {
+func (r *Runner) InlineFileSources(ctx context.Context, organisationId uuid.UUID, state *types.DesiredState) {
 
 	resolved := make([]types.File, 0, len(state.Files))
 	for _, file := range state.Files {
@@ -484,7 +485,7 @@ func (r *Runner) InlineFileSources(organisationId uuid.UUID, state *types.Desire
 			continue
 		}
 
-		artifact, err := queries.GetFileByName(r.db, organisationId, name)
+		artifact, err := queries.GetFileByName(ctx, r.db, organisationId, name)
 		if err != nil {
 			slog.Error("file source unresolved, dropping", slog.String("file", file.Name), slog.String("source", file.Source), slog.Any("error", err))
 			continue

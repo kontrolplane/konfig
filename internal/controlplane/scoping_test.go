@@ -38,7 +38,7 @@ func scopedControlplane(t *testing.T, agents ...*types.Agent) *Controlplane {
 	cp.authDB = database
 
 	for _, agent := range agents {
-		if err := cp.storage.CreateAgent(agent); err != nil {
+		if err := cp.storage.CreateAgent(t.Context(), agent); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -166,7 +166,7 @@ func TestUnassignedAgentsAreVisibleToNoOrganisation(t *testing.T) {
 func TestScopingIsOffWithoutAuthentication(t *testing.T) {
 
 	cp := NewControlplane(storage.NewFake(), nil)
-	if err := cp.storage.CreateAgent(agentIn("agent-1", uuid.Nil)); err != nil {
+	if err := cp.storage.CreateAgent(t.Context(), agentIn("agent-1", uuid.Nil)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -198,7 +198,7 @@ func TestConvergeSummaryCoversOnlyTheCallersAgents(t *testing.T) {
 			Result:    "summary: 1 changed, 0 failed, 0 skipped, 0 unchanged",
 			CreatedAt: time.Now(),
 		}
-		if err := cp.storage.CreateTask(task); err != nil {
+		if err := cp.storage.CreateTask(t.Context(), task); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -291,7 +291,7 @@ func TestPrepareJobIntersectsNamedAgentsWithTheSelector(t *testing.T) {
 	)
 	db := agentIn("db-01", org)
 	db.Facts = map[string]string{"role": "db"}
-	if err := cp.storage.CreateAgent(db); err != nil {
+	if err := cp.storage.CreateAgent(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
 
@@ -312,7 +312,7 @@ func TestPrepareJobIntersectsNamedAgentsWithTheSelector(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		_, online, _, _, err := cp.prepareJob(org, tc.selector, tc.agents, "ping", nil, "", "")
+		_, online, _, _, err := cp.prepareJob(t.Context(), org, tc.selector, tc.agents, "ping", nil, "", "")
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -341,12 +341,12 @@ func TestAutomatedWorkGetsAJobNamingItsTrigger(t *testing.T) {
 	org := uuid.New()
 	cp := scopedControlplane(t, agentIn("web-01", org))
 
-	jobId := cp.jobForTrigger(org, "converge", "reactor restart_nginx", "web-01")
+	jobId := cp.jobForTrigger(t.Context(), org, "converge", "reactor restart_nginx", "web-01")
 	if jobId == "" {
 		t.Fatal("no job was recorded for automated work")
 	}
 
-	job, err := cp.storage.GetJob(jobId)
+	job, err := cp.storage.GetJob(t.Context(), jobId)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +373,7 @@ func TestOperatorRunsCarryNoTrigger(t *testing.T) {
 	org := uuid.New()
 	cp := scopedControlplane(t, agentIn("web-01", org))
 
-	job, _, _, _, err := cp.prepareJob(org, types.Selector{}, nil, "ping", nil, "", "")
+	job, _, _, _, err := cp.prepareJob(t.Context(), org, types.Selector{}, nil, "ping", nil, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +412,7 @@ func TestCancelStopsTheNextWave(t *testing.T) {
 		return "", errors.New("no bus in this test")
 	}
 
-	cp.runBatched(jobId, agents, 2, dispatch, nil)
+	cp.runBatched(t.Context(), jobId, agents, 2, dispatch, nil)
 
 	if got := atomic.LoadInt32(&dispatched); got != 2 {
 		t.Errorf("dispatched %d agents, want only the wave already in flight (2)", got)
@@ -436,7 +436,7 @@ func TestUncancelledRunsDispatchEveryWave(t *testing.T) {
 	}
 
 	var dispatched int32
-	cp.runBatched("job", agents, 2, func(*types.Agent) (string, error) {
+	cp.runBatched(t.Context(), "job", agents, 2, func(*types.Agent) (string, error) {
 		atomic.AddInt32(&dispatched, 1)
 		return "", errors.New("no bus in this test")
 	}, nil)

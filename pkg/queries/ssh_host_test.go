@@ -13,7 +13,7 @@ func TestSSHHostRoundTrip(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_ssh_host_test")
 
-	id, err := CreateSSHHost(db, CreateSSHHostParams{
+	id, err := CreateSSHHost(t.Context(), db, CreateSSHHostParams{
 		OrganisationId: mine,
 		Name:           "db-01",
 		Address:        "10.0.0.5",
@@ -25,7 +25,7 @@ func TestSSHHostRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hosts, err := ListSSHHosts(db, mine)
+	hosts, err := ListSSHHosts(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestSSHHostDefaultsAndZeroValues(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hosts, err := ListSSHHosts(db, mine)
+	hosts, err := ListSSHHosts(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,10 +73,10 @@ func TestSSHHostDefaultsAndZeroValues(t *testing.T) {
 	}
 
 	// And the same through the write path, where a nil map has to become `{}`.
-	if _, err := CreateSSHHost(db, CreateSSHHostParams{OrganisationId: mine, Name: "no-facts", Address: "10.0.0.10", User: "root", Port: 22}); err != nil {
+	if _, err := CreateSSHHost(t.Context(), db, CreateSSHHostParams{OrganisationId: mine, Name: "no-facts", Address: "10.0.0.10", User: "root", Port: 22}); err != nil {
 		t.Fatal(err)
 	}
-	if hosts, err = ListSSHHosts(db, mine); err != nil {
+	if hosts, err = ListSSHHosts(t.Context(), db, mine); err != nil {
 		t.Fatal(err)
 	}
 	if len(hosts) != 2 {
@@ -90,15 +90,15 @@ func TestSSHHostsAreScopedToTheirOrganisation(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_ssh_host_scope_test")
 
-	id, err := CreateSSHHost(db, CreateSSHHostParams{OrganisationId: mine, Name: "db-01", Address: "10.0.0.5", User: "root", Port: 22})
+	id, err := CreateSSHHost(t.Context(), db, CreateSSHHostParams{OrganisationId: mine, Name: "db-01", Address: "10.0.0.5", User: "root", Port: 22})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CreateSSHHost(db, CreateSSHHostParams{OrganisationId: theirs, Name: "db-01", Address: "192.168.0.5", User: "root", Port: 22}); err != nil {
+	if _, err := CreateSSHHost(t.Context(), db, CreateSSHHostParams{OrganisationId: theirs, Name: "db-01", Address: "192.168.0.5", User: "root", Port: 22}); err != nil {
 		t.Fatalf("two organisations cannot both name a host db-01: %v", err)
 	}
 
-	hosts, err := ListSSHHosts(db, mine)
+	hosts, err := ListSSHHosts(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,14 +108,14 @@ func TestSSHHostsAreScopedToTheirOrganisation(t *testing.T) {
 
 	// Update and delete report no error for a row they did not touch, so the
 	// assertion is on the row rather than on the return.
-	if err := UpdateSSHHost(db, id, theirs, UpdateSSHHostParams{Name: "hijacked", Address: "0.0.0.0", User: "root", Port: 22}); err != nil {
+	if err := UpdateSSHHost(t.Context(), db, id, theirs, UpdateSSHHostParams{Name: "hijacked", Address: "0.0.0.0", User: "root", Port: 22}); err != nil {
 		t.Fatal(err)
 	}
-	if err := DeleteSSHHost(db, id, theirs); err != nil {
+	if err := DeleteSSHHost(t.Context(), db, id, theirs); err != nil {
 		t.Fatal(err)
 	}
 
-	if hosts, err = ListSSHHosts(db, mine); err != nil {
+	if hosts, err = ListSSHHosts(t.Context(), db, mine); err != nil {
 		t.Fatal(err)
 	}
 	if len(hosts) != 1 || hosts[0].Name != "db-01" || hosts[0].Address != "10.0.0.5" {
@@ -130,7 +130,7 @@ func TestUpdateSSHHostReplacesFacts(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_ssh_host_update_test")
 
-	id, err := CreateSSHHost(db, CreateSSHHostParams{
+	id, err := CreateSSHHost(t.Context(), db, CreateSSHHostParams{
 		OrganisationId: mine, Name: "db-01", Address: "10.0.0.5", User: "root", Port: 22,
 		Facts: map[string]string{"role": "database", "retired": "no"},
 	})
@@ -138,7 +138,7 @@ func TestUpdateSSHHostReplacesFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = UpdateSSHHost(db, id, mine, UpdateSSHHostParams{
+	err = UpdateSSHHost(t.Context(), db, id, mine, UpdateSSHHostParams{
 		Name: "db-01", Address: "10.0.0.6", User: "ops", Port: 2222,
 		Facts: map[string]string{"role": "cache"},
 	})
@@ -146,7 +146,7 @@ func TestUpdateSSHHostReplacesFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hosts, err := ListSSHHosts(db, mine)
+	hosts, err := ListSSHHosts(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestListAllSSHHostsCoversEveryOrganisation(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_ssh_host_all_test")
 
-	all, err := ListAllSSHHosts(db)
+	all, err := ListAllSSHHosts(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,12 +188,12 @@ func TestListAllSSHHostsCoversEveryOrganisation(t *testing.T) {
 		{OrganisationId: mine, Name: "ours-01", Address: "10.0.0.1", User: "root", Port: 22},
 		{OrganisationId: theirs, Name: "theirs-01", Address: "10.0.1.1", User: "root", Port: 22},
 	} {
-		if _, err := CreateSSHHost(db, host); err != nil {
+		if _, err := CreateSSHHost(t.Context(), db, host); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if all, err = ListAllSSHHosts(db); err != nil {
+	if all, err = ListAllSSHHosts(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
 	if len(all) != 2 {
@@ -212,7 +212,7 @@ func TestListSSHHostsOrdersByNameAndNeverReturnsNil(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_ssh_host_list_test")
 
-	hosts, err := ListSSHHosts(db, mine)
+	hosts, err := ListSSHHosts(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,12 +221,12 @@ func TestListSSHHostsOrdersByNameAndNeverReturnsNil(t *testing.T) {
 	}
 
 	for _, name := range []string{"zulu", "alpha", "mike"} {
-		if _, err := CreateSSHHost(db, CreateSSHHostParams{OrganisationId: mine, Name: name, Address: "10.0.0.1", User: "root", Port: 22}); err != nil {
+		if _, err := CreateSSHHost(t.Context(), db, CreateSSHHostParams{OrganisationId: mine, Name: name, Address: "10.0.0.1", User: "root", Port: 22}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if hosts, err = ListSSHHosts(db, mine); err != nil {
+	if hosts, err = ListSSHHosts(t.Context(), db, mine); err != nil {
 		t.Fatal(err)
 	}
 	if len(hosts) != 3 {

@@ -1,8 +1,12 @@
 // Package queries holds the SQL access functions for the authentication and
-// org/teams/users/invitations backend. Each function takes a *sql.DB.
+// org/teams/users/invitations backend. Each function takes a context and a
+// *sql.DB, and every statement runs through the context variant: the context is
+// the request's, so a client that hangs up cancels the query it was waiting on
+// rather than leaving it to finish against a pool connection nobody needs.
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 
@@ -25,9 +29,9 @@ LIMIT 1;
 //
 // The error (including sql.ErrNoRows, which the handler turns into a 401)
 // is wrapped and returned for the caller to log and classify.
-func GetUser(db *sql.DB, userId uuid.UUID) (types.User, error) {
+func GetUser(ctx context.Context, db *sql.DB, userId uuid.UUID) (types.User, error) {
 
-	row := db.QueryRow(getUserQuery, userId)
+	row := db.QueryRowContext(ctx, getUserQuery, userId)
 
 	var user types.User
 	err := row.Scan(
@@ -78,9 +82,9 @@ RETURNING id, organisation_id, email, role,
 
 // UpdateUser applies a partial profile update (nil fields left untouched) and
 // returns the updated user.
-func UpdateUser(db *sql.DB, userId uuid.UUID, args UpdateUserParams) (types.User, error) {
+func UpdateUser(ctx context.Context, db *sql.DB, userId uuid.UUID, args UpdateUserParams) (types.User, error) {
 
-	row := db.QueryRow(updateUserQuery, userId, args.FirstName, args.LastName, args.Avatar, args.AvatarColor)
+	row := db.QueryRowContext(ctx, updateUserQuery, userId, args.FirstName, args.LastName, args.Avatar, args.AvatarColor)
 
 	var user types.User
 	err := row.Scan(

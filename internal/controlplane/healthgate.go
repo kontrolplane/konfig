@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -53,7 +54,7 @@ const gatePollInterval = 5 * time.Second
 // not come back" is the sentence an operator needs and which three is the next
 // one. The wait is capped at what is left, so a gate given three seconds does
 // not overshoot to five: the deadline an author wrote is the deadline they get.
-func (cp *Controlplane) awaitWaveHealthy(jobId string, wave []*types.Agent, gate types.Wait, since time.Time) error {
+func (cp *Controlplane) awaitWaveHealthy(ctx context.Context, jobId string, wave []*types.Agent, gate types.Wait, since time.Time) error {
 
 	timeout := gateTimeout(gate)
 	deadline := time.Now().Add(timeout)
@@ -77,7 +78,7 @@ func (cp *Controlplane) awaitWaveHealthy(jobId string, wave []*types.Agent, gate
 	pending := wave
 
 	for {
-		unhealthy := cp.unhealthyInWave(pending, gate, since)
+		unhealthy := cp.unhealthyInWave(ctx, pending, gate, since)
 		if len(unhealthy) == 0 {
 			slog.Info("the wave is healthy", slog.String("job_id", jobId), slog.Int("hosts", len(wave)))
 			return nil
@@ -128,12 +129,12 @@ func gateTimeout(gate types.Wait) time.Duration {
 }
 
 // unhealthyInWave returns the agents in the wave that are not yet healthy.
-func (cp *Controlplane) unhealthyInWave(wave []*types.Agent, gate types.Wait, since time.Time) []string {
+func (cp *Controlplane) unhealthyInWave(ctx context.Context, wave []*types.Agent, gate types.Wait, since time.Time) []string {
 
 	unhealthy := []string{}
 
 	for _, agent := range wave {
-		if !cp.agentHealthy(agent.Id, gate, since) {
+		if !cp.agentHealthy(ctx, agent.Id, gate, since) {
 			unhealthy = append(unhealthy, agent.Id)
 		}
 	}
@@ -148,9 +149,9 @@ func (cp *Controlplane) unhealthyInWave(wave []*types.Agent, gate types.Wait, si
 // missing record as "fine" would let a gate pass on a fleet that shrank.
 // Healthy means online and heard from since the wave: the second half is what a
 // host about to reboot fails, which is the whole point of the gate.
-func (cp *Controlplane) agentHealthy(agentId string, gate types.Wait, since time.Time) bool {
+func (cp *Controlplane) agentHealthy(ctx context.Context, agentId string, gate types.Wait, since time.Time) bool {
 
-	agent, err := cp.storage.GetAgent(agentId)
+	agent, err := cp.storage.GetAgent(ctx, agentId)
 	if err != nil {
 		return false
 	}
@@ -163,7 +164,7 @@ func (cp *Controlplane) agentHealthy(agentId string, gate types.Wait, since time
 		return true
 	}
 
-	return cp.convergedGreenSince(agentId, since)
+	return cp.convergedGreenSince(ctx, agentId, since)
 }
 
 // convergedGreenSince reports whether the agent's most recent converge finished
@@ -178,9 +179,9 @@ func (cp *Controlplane) agentHealthy(agentId string, gate types.Wait, since time
 // than on the resources. A failed converge is not a host to move past and will
 // not become green by waiting, so it is reported now rather than at the timeout;
 // pending or running is still in flight, and so not yet an answer.
-func (cp *Controlplane) convergedGreenSince(agentId string, since time.Time) bool {
+func (cp *Controlplane) convergedGreenSince(ctx context.Context, agentId string, since time.Time) bool {
 
-	tasks, _, err := cp.storage.ListTasksByAgent(agentId, 20, 0)
+	tasks, _, err := cp.storage.ListTasksByAgent(ctx, agentId, 20, 0)
 	if err != nil {
 		return false
 	}

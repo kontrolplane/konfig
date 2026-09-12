@@ -20,7 +20,7 @@ func ListOrchestrations(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		orchestrations, err := queries.ListOrchestrations(db, user.OrganisationId)
+		orchestrations, err := queries.ListOrchestrations(r.Context(), db, user.OrganisationId)
 		if err != nil {
 			slog.Error("fetching orchestrations unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -47,7 +47,7 @@ func GetOrchestration(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		orchestration, err := queries.GetOrchestration(db, id, user.OrganisationId)
+		orchestration, err := queries.GetOrchestration(r.Context(), db, id, user.OrganisationId)
 		if err != nil {
 			http.Error(w, "orchestration not found", http.StatusNotFound)
 			return

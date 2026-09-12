@@ -21,7 +21,7 @@ func TestAnUnknownAgentReportsNoBaselineRatherThanAnEmptyOne(t *testing.T) {
 		t.Error("an agent that has never been dispatched to reports a baseline")
 	}
 
-	tracker.set("empty-01", types.DesiredState{})
+	tracker.set(t.Context(), "empty-01", types.DesiredState{})
 
 	state, known := tracker.get("empty-01")
 	if !known {
@@ -43,8 +43,8 @@ func TestTheBaselineIsPerAgent(t *testing.T) {
 
 	tracker := newDispatchTracker()
 
-	tracker.set("web-01", types.DesiredState{Packages: []types.Package{{Name: "nginx", Ensure: "present"}}})
-	tracker.set("db-01", types.DesiredState{Packages: []types.Package{{Name: "postgres", Ensure: "present"}}})
+	tracker.set(t.Context(), "web-01", types.DesiredState{Packages: []types.Package{{Name: "nginx", Ensure: "present"}}})
+	tracker.set(t.Context(), "db-01", types.DesiredState{Packages: []types.Package{{Name: "postgres", Ensure: "present"}}})
 
 	web, _ := tracker.get("web-01")
 	if len(web.Packages) != 1 || web.Packages[0].Name != "nginx" {
@@ -55,7 +55,7 @@ func TestTheBaselineIsPerAgent(t *testing.T) {
 		t.Errorf("db-01's baseline is %+v", db.Packages)
 	}
 
-	tracker.set("web-01", types.DesiredState{Packages: []types.Package{{Name: "caddy", Ensure: "present"}}})
+	tracker.set(t.Context(), "web-01", types.DesiredState{Packages: []types.Package{{Name: "caddy", Ensure: "present"}}})
 	if web, _ := tracker.get("web-01"); len(web.Packages) != 1 || web.Packages[0].Name != "caddy" {
 		t.Errorf("the new dispatch did not replace the baseline: %+v", web.Packages)
 	}
@@ -71,14 +71,14 @@ func TestTheBaselineIsPerAgent(t *testing.T) {
 func TestForgettingAnAgentSendsItEverythingNextTime(t *testing.T) {
 
 	tracker := newDispatchTracker()
-	tracker.set("web-01", types.DesiredState{Packages: []types.Package{{Name: "nginx"}}})
+	tracker.set(t.Context(), "web-01", types.DesiredState{Packages: []types.Package{{Name: "nginx"}}})
 
-	tracker.forget("web-01")
+	tracker.forget(t.Context(), "web-01")
 
 	if _, known := tracker.get("web-01"); known {
 		t.Error("a deregistered agent kept its baseline, so its next converge would be a partial one")
 	}
-	tracker.forget("never-seen")
+	tracker.forget(t.Context(), "never-seen")
 }
 
 // Nothing here may require a database. The in-memory controlplane (tests, and
@@ -92,8 +92,8 @@ func TestTheTrackerRunsWithoutADatabase(t *testing.T) {
 		t.Fatal("a fresh tracker already holds a database handle")
 	}
 
-	tracker.set("web-01", types.DesiredState{Files: []types.File{{Name: "motd", Path: "/etc/motd"}}})
-	tracker.forget("web-01")
+	tracker.set(t.Context(), "web-01", types.DesiredState{Files: []types.File{{Name: "motd", Path: "/etc/motd"}}})
+	tracker.forget(t.Context(), "web-01")
 }
 
 // A converge fans out across the fleet, so these three run concurrently by
@@ -114,13 +114,13 @@ func TestConcurrentDispatchesAreRaceFree(t *testing.T) {
 			defer waiting.Done()
 			agentId := fmt.Sprintf("agent-%d", worker)
 			for round := 0; round < 100; round++ {
-				tracker.set(agentId, types.DesiredState{
+				tracker.set(t.Context(), agentId, types.DesiredState{
 					Packages: []types.Package{{Name: fmt.Sprintf("pkg-%d", round)}},
 				})
 				tracker.get(agentId)
 				tracker.get(fmt.Sprintf("agent-%d", (worker+1)%8))
 				if round%10 == 0 {
-					tracker.forget(agentId)
+					tracker.forget(t.Context(), agentId)
 				}
 			}
 		}(worker)

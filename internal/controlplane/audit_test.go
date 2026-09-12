@@ -38,13 +38,13 @@ func TestRevealFailureIsAudited(t *testing.T) {
 
 	agent := &types.Agent{Id: "web-01", OrganisationId: org}
 	merged := map[string]string{"db_password": "env://APP_DB_PASSWORD"}
-	cp.secrets.Reveal(agent, merged)
+	cp.secrets.Reveal(t.Context(), agent, merged)
 
 	if merged["db_password"] != "env://APP_DB_PASSWORD" {
 		t.Errorf("an unresolvable secret must be left as its marker, got %q", merged["db_password"])
 	}
 
-	entries, err := queries.ListAudit(db, queries.ListAuditParams{OrganisationId: org, Action: types.AuditSecretsReveal})
+	entries, err := queries.ListAudit(t.Context(), db, queries.ListAuditParams{OrganisationId: org, Action: types.AuditSecretsReveal})
 	if err != nil {
 		t.Fatal(err)
 	}

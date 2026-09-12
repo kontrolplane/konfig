@@ -40,14 +40,14 @@ func BasicLogin(cfg variables.ServerServiceConfiguration, db *sql.DB) http.Handl
 			return
 		}
 
-		organisationId, userId, err := queries.FindOrCreateOAuthUser(db, "basic", user, user, user, "", cfg.AgentEnrolmentToken)
+		organisationId, userId, err := queries.FindOrCreateOAuthUser(r.Context(), db, "basic", user, user, user, "", cfg.AgentEnrolmentToken)
 		if err != nil {
 			slog.Error("provisioning basic-auth user failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
 
-		record, err := queries.GetUser(db, userId)
+		record, err := queries.GetUser(r.Context(), db, userId)
 		if err != nil {
 			slog.Error("loading user for token failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)

@@ -107,7 +107,7 @@ func (cp *Controlplane) planRef(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	source, err := queries.GetGitSource(cp.authDB, organisationId)
+	source, err := queries.GetGitSource(r.Context(), cp.authDB, organisationId)
 	if err != nil {
 		http.Error(w, "no git source configured", http.StatusNotFound)
 		return
@@ -123,7 +123,7 @@ func (cp *Controlplane) planRef(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	agents, err := cp.storage.ListAgents()
+	agents, err := cp.storage.ListAgents(r.Context())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -137,7 +137,7 @@ func (cp *Controlplane) planRef(w http.ResponseWriter, r *http.Request) {
 		}
 		report.Matched++
 
-		planned := cp.planForAgent(agent, manifest)
+		planned := cp.planForAgent(r.Context(), agent, manifest)
 		if planned.Error != "" {
 			report.NoBaseline++
 			report.Agents = append(report.Agents, planned)
@@ -166,7 +166,7 @@ func (cp *Controlplane) planRef(w http.ResponseWriter, r *http.Request) {
 // reported rather than shown as "everything is added" - true, but it would
 // drown the ref's actual change in a newly enrolled host's entire state, and
 // make a gate fire on enrolment rather than on a config change.
-func (cp *Controlplane) planForAgent(agent *types.Agent, manifest config.Manifest) planAgent {
+func (cp *Controlplane) planForAgent(ctx context.Context, agent *types.Agent, manifest config.Manifest) planAgent {
 
 	planned := planAgent{AgentId: agent.Id, Changes: []planResource{}}
 
@@ -175,7 +175,7 @@ func (cp *Controlplane) planForAgent(agent *types.Agent, manifest config.Manifes
 		modules[module.Name] = module
 	}
 
-	vars := cp.planVars(agent, manifest.Values)
+	vars := cp.planVars(ctx, agent, manifest.Values)
 	sources := render.ProfileStates(agent, manifest.Profiles, vars, func(name string) (types.Module, error) {
 		module, ok := modules[name]
 		if !ok {
@@ -207,7 +207,7 @@ func (cp *Controlplane) planForAgent(agent *types.Agent, manifest config.Manifes
 // and a verb.
 // Values are applied in priority order, lowest first, so the highest wins - the
 // same rule valueFor applies to the database's values.
-func (cp *Controlplane) planVars(agent *types.Agent, values []types.Value) map[string]any {
+func (cp *Controlplane) planVars(ctx context.Context, agent *types.Agent, values []types.Value) map[string]any {
 
 	vars := map[string]any{"agent_id": agent.Id, "name": agent.Name}
 	for key, value := range agent.Facts {
@@ -232,7 +232,7 @@ func (cp *Controlplane) planVars(agent *types.Agent, values []types.Value) map[s
 	}
 
 	if hasSecret {
-		cp.resolver().Reveal(agent, merged)
+		cp.resolver().Reveal(ctx, agent, merged)
 	}
 
 	vars["value"] = merged

@@ -14,12 +14,12 @@ func TestTeamRoundTripAndMemberCount(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_team_test")
 
-	teamId, err := CreateTeam(db, mine, "platform")
+	teamId, err := CreateTeam(t.Context(), db, mine, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	teams, total, err := ListTeams(db, mine, "", 50, 0)
+	teams, total, err := ListTeams(t.Context(), db, mine, "", 50, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,11 +37,11 @@ func TestTeamRoundTripAndMemberCount(t *testing.T) {
 	}
 
 	userId := newUser(t, db, mine, "ops@example.com", "owner")
-	if err := AddTeamMember(db, teamId, userId); err != nil {
+	if err := AddTeamMember(t.Context(), db, teamId, userId); err != nil {
 		t.Fatal(err)
 	}
 
-	if teams, _, err = ListTeams(db, mine, "", 50, 0); err != nil {
+	if teams, _, err = ListTeams(t.Context(), db, mine, "", 50, 0); err != nil {
 		t.Fatal(err)
 	}
 	if teams[0].MemberCount != 1 {
@@ -56,19 +56,19 @@ func TestAddTeamMemberIsIdempotent(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_team_member_test")
 
-	teamId, err := CreateTeam(db, mine, "platform")
+	teamId, err := CreateTeam(t.Context(), db, mine, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
 	userId := newUser(t, db, mine, "ops@example.com", "owner")
 
 	for range 2 {
-		if err := AddTeamMember(db, teamId, userId); err != nil {
+		if err := AddTeamMember(t.Context(), db, teamId, userId); err != nil {
 			t.Fatalf("adding a member twice: %v", err)
 		}
 	}
 
-	member, err := IsTeamMember(db, teamId, userId)
+	member, err := IsTeamMember(t.Context(), db, teamId, userId)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestAddTeamMemberIsIdempotent(t *testing.T) {
 		t.Fatal("the user is not in the team it was added to")
 	}
 
-	members, err := ListTeamMembers(db, teamId)
+	members, err := ListTeamMembers(t.Context(), db, teamId)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,16 +87,16 @@ func TestAddTeamMemberIsIdempotent(t *testing.T) {
 		t.Errorf("member = %+v, want the user that joined", members[0])
 	}
 
-	if err := RemoveTeamMember(db, teamId, userId); err != nil {
+	if err := RemoveTeamMember(t.Context(), db, teamId, userId); err != nil {
 		t.Fatal(err)
 	}
-	if member, err = IsTeamMember(db, teamId, userId); err != nil {
+	if member, err = IsTeamMember(t.Context(), db, teamId, userId); err != nil {
 		t.Fatal(err)
 	}
 	if member {
 		t.Error("the user is still in the team after being removed")
 	}
-	if err := RemoveTeamMember(db, teamId, userId); err != nil {
+	if err := RemoveTeamMember(t.Context(), db, teamId, userId); err != nil {
 		t.Errorf("removing a user that is not a member errored: %v", err)
 	}
 }
@@ -108,15 +108,15 @@ func TestTeamsAreScopedToTheirOrganisation(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_team_scope_test")
 
-	teamId, err := CreateTeam(db, mine, "platform")
+	teamId, err := CreateTeam(t.Context(), db, mine, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CreateTeam(db, theirs, "theirs"); err != nil {
+	if _, err := CreateTeam(t.Context(), db, theirs, "theirs"); err != nil {
 		t.Fatal(err)
 	}
 
-	teams, total, err := ListTeams(db, mine, "", 50, 0)
+	teams, total, err := ListTeams(t.Context(), db, mine, "", 50, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestTeamsAreScopedToTheirOrganisation(t *testing.T) {
 		t.Errorf("listed %+v (total %d), want only this organisation's team", teams, total)
 	}
 
-	inOrg, err := TeamInOrg(db, teamId, theirs)
+	inOrg, err := TeamInOrg(t.Context(), db, teamId, theirs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,14 +132,14 @@ func TestTeamsAreScopedToTheirOrganisation(t *testing.T) {
 		t.Error("a team was reported as belonging to another organisation: this is the check every team-scoped handler gates on")
 	}
 
-	if err := RenameTeam(db, teamId, theirs, "hijacked"); err != nil {
+	if err := RenameTeam(t.Context(), db, teamId, theirs, "hijacked"); err != nil {
 		t.Fatal(err)
 	}
-	if err := DeleteTeam(db, teamId, theirs); err != nil {
+	if err := DeleteTeam(t.Context(), db, teamId, theirs); err != nil {
 		t.Fatal(err)
 	}
 
-	if teams, _, err = ListTeams(db, mine, "", 50, 0); err != nil {
+	if teams, _, err = ListTeams(t.Context(), db, mine, "", 50, 0); err != nil {
 		t.Fatal(err)
 	}
 	if len(teams) != 1 || teams[0].Name != "platform" {
@@ -155,13 +155,13 @@ func TestListTeamsPagesAndSearches(t *testing.T) {
 	db, mine, _ := twoOrgs(t, "konfig_queries_team_page_test")
 
 	for _, name := range []string{"alpha", "bravo", "charlie", "platform"} {
-		if _, err := CreateTeam(db, mine, name); err != nil {
+		if _, err := CreateTeam(t.Context(), db, mine, name); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	t.Run("ordered by name", func(t *testing.T) {
-		teams, total, err := ListTeams(db, mine, "", 50, 0)
+		teams, total, err := ListTeams(t.Context(), db, mine, "", 50, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,14 +174,14 @@ func TestListTeamsPagesAndSearches(t *testing.T) {
 	})
 
 	t.Run("paging advances", func(t *testing.T) {
-		first, total, err := ListTeams(db, mine, "", 2, 0)
+		first, total, err := ListTeams(t.Context(), db, mine, "", 2, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(first) != 2 || total != 4 {
 			t.Fatalf("first page = %d of %d, want 2 of 4: the total describes the whole set, not the page", len(first), total)
 		}
-		second, _, err := ListTeams(db, mine, "", 2, 2)
+		second, _, err := ListTeams(t.Context(), db, mine, "", 2, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -191,7 +191,7 @@ func TestListTeamsPagesAndSearches(t *testing.T) {
 	})
 
 	t.Run("search narrows the total too", func(t *testing.T) {
-		teams, total, err := ListTeams(db, mine, "l", 50, 0)
+		teams, total, err := ListTeams(t.Context(), db, mine, "l", 50, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -204,7 +204,7 @@ func TestListTeamsPagesAndSearches(t *testing.T) {
 	})
 
 	t.Run("a search matching nothing returns an empty slice", func(t *testing.T) {
-		teams, total, err := ListTeams(db, mine, "no-such-team", 50, 0)
+		teams, total, err := ListTeams(t.Context(), db, mine, "no-such-team", 50, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,16 +223,16 @@ func TestDeletingATeamRemovesItsMemberships(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_team_delete_test")
 
-	teamId, err := CreateTeam(db, mine, "platform")
+	teamId, err := CreateTeam(t.Context(), db, mine, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
 	userId := newUser(t, db, mine, "ops@example.com", "owner")
-	if err := AddTeamMember(db, teamId, userId); err != nil {
+	if err := AddTeamMember(t.Context(), db, teamId, userId); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := DeleteTeam(db, teamId, mine); err != nil {
+	if err := DeleteTeam(t.Context(), db, teamId, mine); err != nil {
 		t.Fatal(err)
 	}
 	if got := countRows(t, db, `SELECT COUNT(*) FROM team_members WHERE team_id = $1`, teamId); got != 0 {
@@ -249,12 +249,12 @@ func TestListTeamMembersReturnsAnEmptySlice(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_team_members_empty_test")
 
-	teamId, err := CreateTeam(db, mine, "platform")
+	teamId, err := CreateTeam(t.Context(), db, mine, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	members, err := ListTeamMembers(db, teamId)
+	members, err := ListTeamMembers(t.Context(), db, teamId)
 	if err != nil {
 		t.Fatal(err)
 	}

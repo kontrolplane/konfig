@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 
 	"github.com/google/uuid"
@@ -24,9 +25,9 @@ import (
 // swap atomic: a reader mid-collection sees the old inventory or the new one,
 // never a partial one, and a failed insert leaves the previous answer in place
 // rather than an empty one that reads as a clean host.
-func ReplaceInventory(db *sql.DB, agentId string, organisationId uuid.UUID, packages []types.InstalledPackage) error {
+func ReplaceInventory(ctx context.Context, db *sql.DB, agentId string, organisationId uuid.UUID, packages []types.InstalledPackage) error {
 
-	transaction, err := db.Begin()
+	transaction, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -77,8 +78,8 @@ func ReplaceInventory(db *sql.DB, agentId string, organisationId uuid.UUID, pack
 }
 
 // DeleteInventory forgets an agent's inventory, on deregister.
-func DeleteInventory(db *sql.DB, agentId string) error {
-	_, err := db.Exec(`DELETE FROM agent_inventory WHERE agent_id = $1`, agentId)
+func DeleteInventory(ctx context.Context, db *sql.DB, agentId string) error {
+	_, err := db.ExecContext(ctx, `DELETE FROM agent_inventory WHERE agent_id = $1`, agentId)
 	return err
 }
 
@@ -93,9 +94,9 @@ func DeleteInventory(db *sql.DB, agentId string) error {
 // A row with no ecosystem is left out: konfig has no mapping for that
 // distribution, so there is nothing to look the package up against, and guessing
 // at the nearest ecosystem is how a host gets a confidently wrong verdict.
-func DistinctPackages(db *sql.DB, organisationId uuid.UUID) ([]types.InstalledPackage, error) {
+func DistinctPackages(ctx context.Context, db *sql.DB, organisationId uuid.UUID) ([]types.InstalledPackage, error) {
 
-	rows, err := db.Query(
+	rows, err := db.QueryContext(ctx,
 		`SELECT DISTINCT ecosystem, package, version FROM agent_inventory
 		 WHERE organisation_id = $1 AND ecosystem <> ''
 		 ORDER BY ecosystem, package, version`, organisationId)
@@ -140,7 +141,7 @@ func DistinctPackages(db *sql.DB, organisationId uuid.UUID) ([]types.InstalledPa
 // can drop it without a second check. DISTINCT because the join multiplies: a
 // tuple repeated in the asked-about set would otherwise repeat every host that
 // holds it, and an exposure row is sorted by how many hosts are on it.
-func HostsForPackages(db *sql.DB, organisationId uuid.UUID, packages []types.InstalledPackage) (map[types.InstalledPackage][]string, error) {
+func HostsForPackages(ctx context.Context, db *sql.DB, organisationId uuid.UUID, packages []types.InstalledPackage) (map[types.InstalledPackage][]string, error) {
 
 	hosts := map[types.InstalledPackage][]string{}
 	if len(packages) == 0 {
@@ -156,7 +157,7 @@ func HostsForPackages(db *sql.DB, organisationId uuid.UUID, packages []types.Ins
 		versions = append(versions, installed.Version)
 	}
 
-	rows, err := db.Query(
+	rows, err := db.QueryContext(ctx,
 		`SELECT DISTINCT inventory.ecosystem, inventory.package, inventory.version, inventory.agent_id
 		 FROM agent_inventory AS inventory
 		 JOIN unnest($2::text[], $3::text[], $4::text[]) AS wanted(ecosystem, package, version)
@@ -191,18 +192,18 @@ func HostsForPackages(db *sql.DB, organisationId uuid.UUID, packages []types.Ins
 // and a fleet where half of them never ran the query is a fleet whose answer is
 // half an answer - which has to be visible beside the answer, not inferred from
 // its absence.
-func InventoryCoverage(db *sql.DB, organisationId uuid.UUID) (hosts int, oldest sql.NullTime, err error) {
+func InventoryCoverage(ctx context.Context, db *sql.DB, organisationId uuid.UUID) (hosts int, oldest sql.NullTime, err error) {
 
-	err = db.QueryRow(
+	err = db.QueryRowContext(ctx,
 		`SELECT COUNT(DISTINCT agent_id), MIN(collected_at) FROM agent_inventory
 		 WHERE organisation_id = $1`, organisationId).Scan(&hosts, &oldest)
 	return hosts, oldest, err
 }
 
 // AgentInventory returns one agent's packages, for its detail view.
-func AgentInventory(db *sql.DB, agentId string) ([]types.InstalledPackage, error) {
+func AgentInventory(ctx context.Context, db *sql.DB, agentId string) ([]types.InstalledPackage, error) {
 
-	rows, err := db.Query(
+	rows, err := db.QueryContext(ctx,
 		`SELECT ecosystem, package, version FROM agent_inventory
 		 WHERE agent_id = $1 ORDER BY package, version`, agentId)
 	if err != nil {

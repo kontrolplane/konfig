@@ -28,7 +28,7 @@ func TestProfileRoundTrip(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_profile_test")
 
-	id, err := CreateProfile(db, CreateProfileParams{
+	id, err := CreateProfile(t.Context(), db, CreateProfileParams{
 		OrganisationId: mine,
 		Name:           "web",
 		Selector:       webSelector(),
@@ -41,7 +41,7 @@ func TestProfileRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	profile, err := GetProfile(db, id, mine)
+	profile, err := GetProfile(t.Context(), db, id, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,12 +77,12 @@ func TestProfileZeroValuesRoundTrip(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_profile_zero_test")
 
-	id, err := CreateProfile(db, CreateProfileParams{OrganisationId: mine, Name: "bare", Document: ""})
+	id, err := CreateProfile(t.Context(), db, CreateProfileParams{OrganisationId: mine, Name: "bare", Document: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	profile, err := GetProfile(db, id, mine)
+	profile, err := GetProfile(t.Context(), db, id, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,23 +108,23 @@ func TestProfileIsScopedToItsOrganisation(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_profile_scope_test")
 
-	id, err := CreateProfile(db, CreateProfileParams{OrganisationId: mine, Name: "web", Document: "secret"})
+	id, err := CreateProfile(t.Context(), db, CreateProfileParams{OrganisationId: mine, Name: "web", Document: "secret"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	t.Run("get", func(t *testing.T) {
-		if _, err := GetProfile(db, id, theirs); err == nil {
+		if _, err := GetProfile(t.Context(), db, id, theirs); err == nil {
 			t.Error("another organisation read a profile")
 		}
 	})
 
 	t.Run("update", func(t *testing.T) {
-		err := UpdateProfile(db, id, theirs, UpdateProfileParams{Name: "hijacked"})
+		err := UpdateProfile(t.Context(), db, id, theirs, UpdateProfileParams{Name: "hijacked"})
 		if err == nil {
 			t.Error("another organisation updated a profile")
 		}
-		profile, readErr := GetProfile(db, id, mine)
+		profile, readErr := GetProfile(t.Context(), db, id, mine)
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
@@ -136,19 +136,19 @@ func TestProfileIsScopedToItsOrganisation(t *testing.T) {
 	t.Run("delete", func(t *testing.T) {
 		// DeleteProfile reports no error for a row it did not delete, so the
 		// assertion is that the row survived rather than that the call failed.
-		if err := DeleteProfile(db, id, theirs); err != nil {
+		if err := DeleteProfile(t.Context(), db, id, theirs); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := GetProfile(db, id, mine); err != nil {
+		if _, err := GetProfile(t.Context(), db, id, mine); err != nil {
 			t.Error("another organisation deleted a profile")
 		}
 	})
 
 	t.Run("list", func(t *testing.T) {
-		if _, err := CreateProfile(db, CreateProfileParams{OrganisationId: theirs, Name: "theirs", Document: ""}); err != nil {
+		if _, err := CreateProfile(t.Context(), db, CreateProfileParams{OrganisationId: theirs, Name: "theirs", Document: ""}); err != nil {
 			t.Fatal(err)
 		}
-		profiles, err := ListProfiles(db, mine)
+		profiles, err := ListProfiles(t.Context(), db, mine)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,12 +174,12 @@ func TestListProfilesOrdersForTheMerge(t *testing.T) {
 		{OrganisationId: mine, Name: "override", Priority: 100},
 	}
 	for _, args := range seed {
-		if _, err := CreateProfile(db, args); err != nil {
+		if _, err := CreateProfile(t.Context(), db, args); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	profiles, err := ListProfiles(db, mine)
+	profiles, err := ListProfiles(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestListProfilesReturnsAnEmptySlice(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_profile_empty_test")
 
-	profiles, err := ListProfiles(db, mine)
+	profiles, err := ListProfiles(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,18 +218,18 @@ func TestGetProfileReportsNotFound(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_profile_missing_test")
 
-	id, err := CreateProfile(db, CreateProfileParams{OrganisationId: mine, Name: "web"})
+	id, err := CreateProfile(t.Context(), db, CreateProfileParams{OrganisationId: mine, Name: "web"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := DeleteProfile(db, id, mine); err != nil {
+	if err := DeleteProfile(t.Context(), db, id, mine); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := GetProfile(db, id, mine); err == nil {
+	if _, err := GetProfile(t.Context(), db, id, mine); err == nil {
 		t.Error("a deleted profile still reads")
 	}
-	if err := UpdateProfile(db, id, mine, UpdateProfileParams{Name: "x"}); err == nil {
+	if err := UpdateProfile(t.Context(), db, id, mine, UpdateProfileParams{Name: "x"}); err == nil {
 		t.Error("updating a deleted profile reported success: the caller cannot tell a write from a no-op")
 	}
 }

@@ -102,7 +102,7 @@ func TestPruneOldRecordsRemovesOnlyAgedHistory(t *testing.T) {
 	insertAuditAt(t, db, org, "run.command", old)
 	insertAuditAt(t, db, org, "agent.converge", recent)
 
-	pruned, err := PruneOldRecords(db, cutoff)
+	pruned, err := PruneOldRecords(t.Context(), db, cutoff)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestPruneOldRecordsKeepsTheRowOnTheHorizon(t *testing.T) {
 	insertRun(t, db, org, "run-at", cutoff)
 	insertAuditAt(t, db, org, "run.command", cutoff)
 
-	pruned, err := PruneOldRecords(db, cutoff)
+	pruned, err := PruneOldRecords(t.Context(), db, cutoff)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestPruneOldRecordsLeavesConfigurationAndStateAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := PruneOldRecords(db, cutoff); err != nil {
+	if _, err := PruneOldRecords(t.Context(), db, cutoff); err != nil {
 		t.Fatal(err)
 	}
 
@@ -273,7 +273,7 @@ func TestPruneOldRecordsCollectsUnreferencedTaskStates(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pruned, err := PruneOldRecords(db, cutoff)
+	pruned, err := PruneOldRecords(t.Context(), db, cutoff)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestPruneOldRecordsIsIdempotentAndSafeOnAnEmptySchema(t *testing.T) {
 
 	db, org, cutoff := retentionSchema(t, "konfig_queries_retention_idempotent_test")
 
-	pruned, err := PruneOldRecords(db, cutoff)
+	pruned, err := PruneOldRecords(t.Context(), db, cutoff)
 	if err != nil {
 		t.Fatalf("sweeping an empty schema: %v", err)
 	}
@@ -311,14 +311,14 @@ func TestPruneOldRecordsIsIdempotentAndSafeOnAnEmptySchema(t *testing.T) {
 	insertTask(t, db, "task-old", "web-01", cutoff.Add(-time.Hour))
 	insertJob(t, db, "job-old", org, cutoff.Add(-time.Hour))
 
-	if pruned, err = PruneOldRecords(db, cutoff); err != nil {
+	if pruned, err = PruneOldRecords(t.Context(), db, cutoff); err != nil {
 		t.Fatal(err)
 	}
 	if pruned != 2 {
 		t.Fatalf("first sweep pruned %d rows, want 2", pruned)
 	}
 
-	if pruned, err = PruneOldRecords(db, cutoff); err != nil {
+	if pruned, err = PruneOldRecords(t.Context(), db, cutoff); err != nil {
 		t.Fatal(err)
 	}
 	if pruned != 0 {
@@ -341,7 +341,7 @@ func TestPruneOldRecordsSweepsEveryOrganisation(t *testing.T) {
 	insertAuditAt(t, db, mine, "run.command", old)
 	insertAuditAt(t, db, theirs, "run.command", old)
 
-	pruned, err := PruneOldRecords(db, cutoff)
+	pruned, err := PruneOldRecords(t.Context(), db, cutoff)
 	if err != nil {
 		t.Fatal(err)
 	}

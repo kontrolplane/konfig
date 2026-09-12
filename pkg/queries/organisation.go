@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -28,11 +29,11 @@ SELECT EXISTS (SELECT 1 FROM organisations WHERE agent_token = $1);
 // wires its agents to the organisation created on first login), and every other
 // organisation gets its own random token, since a token identifies exactly one
 // organisation.
-func enrolmentTokenFor(tx *sql.Tx, configured string) (string, error) {
+func enrolmentTokenFor(ctx context.Context, tx *sql.Tx, configured string) (string, error) {
 
 	if configured != "" {
 		var claimed bool
-		if err := tx.QueryRow(agentTokenClaimedQuery, configured).Scan(&claimed); err != nil {
+		if err := tx.QueryRowContext(ctx, agentTokenClaimedQuery, configured).Scan(&claimed); err != nil {
 			return "", fmt.Errorf("checking configured agent token: %w", err)
 		}
 		if !claimed {
@@ -45,14 +46,14 @@ func enrolmentTokenFor(tx *sql.Tx, configured string) (string, error) {
 
 // provisionPersonalOrg creates an organisation and its "default" team inside a
 // transaction. Used on first OAuth login and when a member is ejected from an org.
-func provisionPersonalOrg(tx *sql.Tx, name string, agentToken string) (organisationId uuid.UUID, teamId uuid.UUID, err error) {
+func provisionPersonalOrg(ctx context.Context, tx *sql.Tx, name string, agentToken string) (organisationId uuid.UUID, teamId uuid.UUID, err error) {
 
-	err = tx.QueryRow(createOrganisationQuery, name, agentToken).Scan(&organisationId)
+	err = tx.QueryRowContext(ctx, createOrganisationQuery, name, agentToken).Scan(&organisationId)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
 
-	err = tx.QueryRow(createTeamQuery, organisationId, "default").Scan(&teamId)
+	err = tx.QueryRowContext(ctx, createTeamQuery, organisationId, "default").Scan(&teamId)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
@@ -86,6 +87,7 @@ RETURNING id;
 // enrolmentToken is the configured AGENT_ENROLMENT_TOKEN, or empty: see
 // enrolmentTokenFor for how a new organisation's token is chosen.
 func FindOrCreateOAuthUser(
+	ctx context.Context,
 	db *sql.DB,
 	provider string,
 	providerUserId string,
@@ -95,7 +97,7 @@ func FindOrCreateOAuthUser(
 	enrolmentToken string,
 ) (organisationId uuid.UUID, userId uuid.UUID, err error) {
 
-	err = db.QueryRow(fetchUserByProviderQuery, provider, providerUserId).Scan(&userId, &organisationId)
+	err = db.QueryRowContext(ctx, fetchUserByProviderQuery, provider, providerUserId).Scan(&userId, &organisationId)
 	if err == nil {
 		return organisationId, userId, nil
 	}
@@ -103,7 +105,7 @@ func FindOrCreateOAuthUser(
 		return uuid.Nil, uuid.Nil, fmt.Errorf("looking up oauth user: %w", err)
 	}
 
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, fmt.Errorf("begin transaction: %w", err)
 	}
@@ -114,17 +116,17 @@ func FindOrCreateOAuthUser(
 		organisationName = email
 	}
 
-	agentToken, err := enrolmentTokenFor(tx, enrolmentToken)
+	agentToken, err := enrolmentTokenFor(ctx, tx, enrolmentToken)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, fmt.Errorf("issuing agent token: %w", err)
 	}
 
-	organisationId, teamId, err := provisionPersonalOrg(tx, organisationName, agentToken)
+	organisationId, teamId, err := provisionPersonalOrg(ctx, tx, organisationName, agentToken)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, fmt.Errorf("provisioning organisation: %w", err)
 	}
 
-	err = tx.QueryRow(createOAuthUserQuery,
+	err = tx.QueryRowContext(ctx, createOAuthUserQuery,
 		organisationId,
 		email,
 		name,
@@ -136,7 +138,7 @@ func FindOrCreateOAuthUser(
 		return uuid.Nil, uuid.Nil, fmt.Errorf("inserting user: %w", err)
 	}
 
-	_, err = tx.Exec(addTeamMemberQuery, teamId, userId)
+	_, err = tx.ExecContext(ctx, addTeamMemberQuery, teamId, userId)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, fmt.Errorf("adding user to default team: %w", err)
 	}
@@ -151,7 +153,7 @@ func FindOrCreateOAuthUser(
 
 // GetOrganisationMembers returns one page of the org's members matching an
 // optional search (email / name), plus the total match count.
-func GetOrganisationMembers(db *sql.DB, organisationId uuid.UUID, search string, limit, offset int) ([]types.TeamMember, int, error) {
+func GetOrganisationMembers(ctx context.Context, db *sql.DB, organisationId uuid.UUID, search string, limit, offset int) ([]types.TeamMember, int, error) {
 
 	where := "WHERE organisation_id = $1"
 	args := []any{organisationId}
@@ -163,7 +165,7 @@ func GetOrganisationMembers(db *sql.DB, organisationId uuid.UUID, search string,
 	countQuery := "SELECT COUNT(*) FROM users " + where
 
 	var total int
-	err := db.QueryRow(countQuery, args...).Scan(&total)
+	err := db.QueryRowContext(ctx, countQuery, args...).Scan(&total)
 	if err != nil {
 		return nil, 0, fmt.Errorf("counting members: %w", err)
 	}
@@ -172,7 +174,7 @@ func GetOrganisationMembers(db *sql.DB, organisationId uuid.UUID, search string,
 	query := fmt.Sprintf(`SELECT id, email, COALESCE(first_name, ''), COALESCE(last_name, ''), role, COALESCE(avatar, '')
 		FROM users %s ORDER BY email LIMIT $%d OFFSET $%d`, where, len(args)-1, len(args))
 
-	rows, err := db.Query(query, args...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("fetching members: %w", err)
 	}
@@ -209,10 +211,10 @@ SELECT COUNT(*) FROM users WHERE organisation_id = $1 AND role = 'owner' AND id 
 
 // CountOtherOwners returns how many owners the organisation has besides the
 // given user, for last-owner checks.
-func CountOtherOwners(db *sql.DB, organisationId uuid.UUID, excludeUser uuid.UUID) (int, error) {
+func CountOtherOwners(ctx context.Context, db *sql.DB, organisationId uuid.UUID, excludeUser uuid.UUID) (int, error) {
 
 	var count int
-	err := db.QueryRow(countOtherOwnersQuery, organisationId, excludeUser).Scan(&count)
+	err := db.QueryRowContext(ctx, countOtherOwnersQuery, organisationId, excludeUser).Scan(&count)
 	return count, err
 }
 
@@ -221,9 +223,9 @@ UPDATE users SET role = $3 WHERE id = $1 AND organisation_id = $2;
 `
 
 // UpdateMemberRole sets a member's role, scoped to the organisation.
-func UpdateMemberRole(db *sql.DB, memberId uuid.UUID, organisationId uuid.UUID, role string) error {
+func UpdateMemberRole(ctx context.Context, db *sql.DB, memberId uuid.UUID, organisationId uuid.UUID, role string) error {
 
-	_, err := db.Exec(updateMemberRoleQuery, memberId, organisationId, role)
+	_, err := db.ExecContext(ctx, updateMemberRoleQuery, memberId, organisationId, role)
 	if err != nil {
 		return fmt.Errorf("updating member role: %w", err)
 	}
@@ -243,16 +245,16 @@ WHERE user_id = $1 AND team_id IN (SELECT id FROM teams WHERE organisation_id = 
 // The spun-off organisation gets its own token: a configured
 // AGENT_ENROLMENT_TOKEN belongs to the deployment's own organisation, not
 // to one created by ejecting a member.
-func EjectMember(db *sql.DB, organisationId uuid.UUID, memberId uuid.UUID) error {
+func EjectMember(ctx context.Context, db *sql.DB, organisationId uuid.UUID, memberId uuid.UUID) error {
 
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	var email string
-	err = tx.QueryRow(memberEmailQuery, memberId, organisationId).Scan(&email)
+	err = tx.QueryRowContext(ctx, memberEmailQuery, memberId, organisationId).Scan(&email)
 	if err != nil {
 		return err
 	}
@@ -262,22 +264,22 @@ func EjectMember(db *sql.DB, organisationId uuid.UUID, memberId uuid.UUID) error
 		return fmt.Errorf("issuing agent token: %w", err)
 	}
 
-	newOrganisationId, newTeamId, err := provisionPersonalOrg(tx, email, spunOffToken)
+	newOrganisationId, newTeamId, err := provisionPersonalOrg(ctx, tx, email, spunOffToken)
 	if err != nil {
 		return err
 	}
 
-	_, err = tx.Exec(removeFromOrgTeamsQuery, memberId, organisationId)
+	_, err = tx.ExecContext(ctx, removeFromOrgTeamsQuery, memberId, organisationId)
 	if err != nil {
 		return err
 	}
 
-	_, err = tx.Exec(reassignUserQuery, memberId, newOrganisationId, types.RoleOwner)
+	_, err = tx.ExecContext(ctx, reassignUserQuery, memberId, newOrganisationId, types.RoleOwner)
 	if err != nil {
 		return err
 	}
 
-	_, err = tx.Exec(addTeamMemberQuery, newTeamId, memberId)
+	_, err = tx.ExecContext(ctx, addTeamMemberQuery, newTeamId, memberId)
 	if err != nil {
 		return err
 	}
@@ -312,14 +314,14 @@ RETURNING name;
 // token-less rows are ones created before that was true, which is exactly the
 // case this closes, so an existing deployment picks the configured token up
 // without an operator visiting the console.
-func ClaimAgentEnrolmentToken(db *sql.DB, token string) (string, bool, error) {
+func ClaimAgentEnrolmentToken(ctx context.Context, db *sql.DB, token string) (string, bool, error) {
 
 	if token == "" {
 		return "", false, nil
 	}
 
 	var organisation string
-	err := db.QueryRow(claimAgentTokenQuery, token).Scan(&organisation)
+	err := db.QueryRowContext(ctx, claimAgentTokenQuery, token).Scan(&organisation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}

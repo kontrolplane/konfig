@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"testing"
 
@@ -61,23 +62,23 @@ func TestReplacingAnInventoryDropsWhatIsGone(t *testing.T) {
 	db := testDB(t, "konfig_queries_inventory_replace_test")
 	org := fleet(t, db, "web-01")
 
-	if err := ReplaceInventory(db, "web-01", org, []types.InstalledPackage{
+	if err := ReplaceInventory(t.Context(), db, "web-01", org, []types.InstalledPackage{
 		debian("openssl", "3.0.11-1"),
 		debian("curl", "7.88.1-10"),
 		debian("nano", "7.2-1"),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { DeleteInventory(db, "web-01") })
+	t.Cleanup(func() { DeleteInventory(context.Background(), db, "web-01") })
 
-	if err := ReplaceInventory(db, "web-01", org, []types.InstalledPackage{
+	if err := ReplaceInventory(t.Context(), db, "web-01", org, []types.InstalledPackage{
 		debian("openssl", "3.0.11-2"),
 		debian("curl", "7.88.1-10"),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	held, err := AgentInventory(db, "web-01")
+	held, err := AgentInventory(t.Context(), db, "web-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,15 +102,15 @@ func TestOneNameCanHoldTwoVersions(t *testing.T) {
 	db := testDB(t, "konfig_queries_inventory_multiarch_test")
 	org := fleet(t, db, "multi-01")
 
-	if err := ReplaceInventory(db, "multi-01", org, []types.InstalledPackage{
+	if err := ReplaceInventory(t.Context(), db, "multi-01", org, []types.InstalledPackage{
 		debian("libc6", "2.36-9+deb12u4"),
 		debian("libc6", "2.36-9+deb12u4~i386"),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { DeleteInventory(db, "multi-01") })
+	t.Cleanup(func() { DeleteInventory(context.Background(), db, "multi-01") })
 
-	held, err := AgentInventory(db, "multi-01")
+	held, err := AgentInventory(t.Context(), db, "multi-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,22 +132,22 @@ func TestDistinctPackagesAsksOneQuestionPerVersion(t *testing.T) {
 	org := fleet(t, db, "web-01", "web-02", "web-03")
 
 	for _, host := range []string{"web-01", "web-02", "web-03"} {
-		if err := ReplaceInventory(db, host, org, []types.InstalledPackage{
+		if err := ReplaceInventory(t.Context(), db, host, org, []types.InstalledPackage{
 			debian("openssl", "3.0.11-1"),
 			debian("curl", "7.88.1-10"),
 		}); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { DeleteInventory(db, host) })
+		t.Cleanup(func() { DeleteInventory(context.Background(), db, host) })
 	}
-	if err := ReplaceInventory(db, "web-03", org, []types.InstalledPackage{
+	if err := ReplaceInventory(t.Context(), db, "web-03", org, []types.InstalledPackage{
 		debian("openssl", "3.0.10-1"),
 		debian("curl", "7.88.1-10"),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	distinct, err := DistinctPackages(db, org)
+	distinct, err := DistinctPackages(t.Context(), db, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +155,7 @@ func TestDistinctPackagesAsksOneQuestionPerVersion(t *testing.T) {
 		t.Fatalf("got %d distinct packages, want 3 (two openssl versions and one curl): %+v", len(distinct), distinct)
 	}
 
-	hosts, err := HostsForPackages(db, org, distinct)
+	hosts, err := HostsForPackages(t.Context(), db, org, distinct)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,20 +186,20 @@ func TestHostsForPackagesAnswersTheWholeSetAtOnce(t *testing.T) {
 	org := fleet(t, db, "web-02", "web-01", "db-01")
 
 	for _, host := range []string{"web-01", "web-02"} {
-		if err := ReplaceInventory(db, host, org, []types.InstalledPackage{
+		if err := ReplaceInventory(t.Context(), db, host, org, []types.InstalledPackage{
 			debian("openssl", "3.0.11-1"),
 			debian("curl", "7.88.1-10"),
 		}); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { DeleteInventory(db, host) })
+		t.Cleanup(func() { DeleteInventory(context.Background(), db, host) })
 	}
-	if err := ReplaceInventory(db, "db-01", org, []types.InstalledPackage{debian("curl", "7.88.1-10")}); err != nil {
+	if err := ReplaceInventory(t.Context(), db, "db-01", org, []types.InstalledPackage{debian("curl", "7.88.1-10")}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { DeleteInventory(db, "db-01") })
+	t.Cleanup(func() { DeleteInventory(context.Background(), db, "db-01") })
 
-	hosts, err := HostsForPackages(db, org, []types.InstalledPackage{
+	hosts, err := HostsForPackages(t.Context(), db, org, []types.InstalledPackage{
 		debian("openssl", "3.0.11-1"),
 		debian("curl", "7.88.1-10"),
 		debian("curl", "7.88.1-10"),
@@ -227,7 +228,7 @@ func TestHostsForNoPackagesAsksNothing(t *testing.T) {
 	db := testDB(t, "konfig_queries_inventory_nohosts_test")
 	org := fleet(t, db)
 
-	hosts, err := HostsForPackages(db, org, nil)
+	hosts, err := HostsForPackages(t.Context(), db, org, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,15 +249,15 @@ func TestAPackageWithNoEcosystemIsNotAsked(t *testing.T) {
 	db := testDB(t, "konfig_queries_inventory_ecosystem_test")
 	org := fleet(t, db, "gentoo-01")
 
-	if err := ReplaceInventory(db, "gentoo-01", org, []types.InstalledPackage{
+	if err := ReplaceInventory(t.Context(), db, "gentoo-01", org, []types.InstalledPackage{
 		{Ecosystem: "", Package: "openssl", Version: "3.0.11"},
 		debian("curl", "7.88.1-10"),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { DeleteInventory(db, "gentoo-01") })
+	t.Cleanup(func() { DeleteInventory(context.Background(), db, "gentoo-01") })
 
-	distinct, err := DistinctPackages(db, org)
+	distinct, err := DistinctPackages(t.Context(), db, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +265,7 @@ func TestAPackageWithNoEcosystemIsNotAsked(t *testing.T) {
 		t.Errorf("distinct packages = %+v, want only the one with an ecosystem", distinct)
 	}
 
-	held, _ := AgentInventory(db, "gentoo-01")
+	held, _ := AgentInventory(t.Context(), db, "gentoo-01")
 	if len(held) != 2 {
 		t.Errorf("the host's own inventory lost the unmatched package: %+v", held)
 	}
@@ -277,15 +278,18 @@ func TestInventoryIsScopedToItsOrganisation(t *testing.T) {
 	db := testDB(t, "konfig_queries_inventory_scope_test")
 	ours, theirs := fleet(t, db, "ours-01"), fleet(t, db, "theirs-01")
 
-	if err := ReplaceInventory(db, "ours-01", ours, []types.InstalledPackage{debian("openssl", "3.0.11-1")}); err != nil {
+	if err := ReplaceInventory(t.Context(), db, "ours-01", ours, []types.InstalledPackage{debian("openssl", "3.0.11-1")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReplaceInventory(db, "theirs-01", theirs, []types.InstalledPackage{debian("openssl", "3.0.11-1")}); err != nil {
+	if err := ReplaceInventory(t.Context(), db, "theirs-01", theirs, []types.InstalledPackage{debian("openssl", "3.0.11-1")}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { DeleteInventory(db, "ours-01"); DeleteInventory(db, "theirs-01") })
+	t.Cleanup(func() {
+		DeleteInventory(context.Background(), db, "ours-01")
+		DeleteInventory(context.Background(), db, "theirs-01")
+	})
 
-	hosts, err := HostsForPackages(db, ours, []types.InstalledPackage{debian("openssl", "3.0.11-1")})
+	hosts, err := HostsForPackages(t.Context(), db, ours, []types.InstalledPackage{debian("openssl", "3.0.11-1")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +305,7 @@ func TestCoverageCountsHostsThatHaveReported(t *testing.T) {
 	db := testDB(t, "konfig_queries_inventory_coverage_test")
 	org := fleet(t, db, "web-01", "web-02")
 
-	hosts, _, err := InventoryCoverage(db, org)
+	hosts, _, err := InventoryCoverage(t.Context(), db, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,13 +314,13 @@ func TestCoverageCountsHostsThatHaveReported(t *testing.T) {
 	}
 
 	for _, host := range []string{"web-01", "web-02"} {
-		if err := ReplaceInventory(db, host, org, []types.InstalledPackage{debian("curl", "7.88.1-10")}); err != nil {
+		if err := ReplaceInventory(t.Context(), db, host, org, []types.InstalledPackage{debian("curl", "7.88.1-10")}); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { DeleteInventory(db, host) })
+		t.Cleanup(func() { DeleteInventory(context.Background(), db, host) })
 	}
 
-	hosts, oldest, err := InventoryCoverage(db, org)
+	hosts, oldest, err := InventoryCoverage(t.Context(), db, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,16 +339,16 @@ func TestIncompleteRowsAreNotStored(t *testing.T) {
 	db := testDB(t, "konfig_queries_inventory_incomplete_test")
 	org := fleet(t, db, "odd-01")
 
-	if err := ReplaceInventory(db, "odd-01", org, []types.InstalledPackage{
+	if err := ReplaceInventory(t.Context(), db, "odd-01", org, []types.InstalledPackage{
 		{Ecosystem: "Debian:12", Package: "", Version: "1.0"},
 		{Ecosystem: "Debian:12", Package: "curl", Version: ""},
 		debian("curl", "7.88.1-10"),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { DeleteInventory(db, "odd-01") })
+	t.Cleanup(func() { DeleteInventory(context.Background(), db, "odd-01") })
 
-	held, err := AgentInventory(db, "odd-01")
+	held, err := AgentInventory(t.Context(), db, "odd-01")
 	if err != nil {
 		t.Fatal(err)
 	}

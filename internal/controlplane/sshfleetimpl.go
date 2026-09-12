@@ -1,6 +1,8 @@
 package controlplane
 
 import (
+	"context"
+
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -17,8 +19,8 @@ import (
 // converge passes is synthetic - id "ssh:<name>", carrying the host's declared
 // facts merged with what it reported - which is exactly what makes the same
 // selectors apply to it.
-func (cp *Controlplane) DesiredState(target *types.Agent) types.DesiredState {
-	return cp.render.DesiredState(target)
+func (cp *Controlplane) DesiredState(ctx context.Context, target *types.Agent) types.DesiredState {
+	return cp.render.DesiredState(ctx, target)
 }
 
 // Scrub removes any secret revealed to this target from text before it is

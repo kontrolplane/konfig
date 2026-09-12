@@ -25,11 +25,11 @@ func TestGetAgentTokenIsScopedToTheCallersOrganisation(t *testing.T) {
 	globex := newOrganisation(t, db, "globex")
 	globexOwner := newUser(t, db, globex, "owner@globex.example", types.RoleOwner)
 
-	acmeToken, err := queries.RegenerateAgentToken(db, acme)
+	acmeToken, err := queries.RegenerateAgentToken(t.Context(), db, acme)
 	if err != nil {
 		t.Fatal(err)
 	}
-	globexToken, err := queries.RegenerateAgentToken(db, globex)
+	globexToken, err := queries.RegenerateAgentToken(t.Context(), db, globex)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestRegenerateAgentTokenReplacesTheStoredToken(t *testing.T) {
 	organisationId := newOrganisation(t, db, "acme")
 	ownerId := newUser(t, db, organisationId, "owner@acme.example", types.RoleOwner)
 
-	original, err := queries.RegenerateAgentToken(db, organisationId)
+	original, err := queries.RegenerateAgentToken(t.Context(), db, organisationId)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestRegenerateAgentTokenReplacesTheStoredToken(t *testing.T) {
 		t.Fatal("the token did not change; a leaked token would still enrol")
 	}
 
-	stored, err := queries.GetAgentToken(db, organisationId)
+	stored, err := queries.GetAgentToken(t.Context(), db, organisationId)
 	if err != nil {
 		t.Fatal(err)
 	}

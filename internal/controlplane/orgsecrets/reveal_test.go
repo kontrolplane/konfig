@@ -38,7 +38,7 @@ func TestRevealExternalSecrets(t *testing.T) {
 		"plain":     "not-a-secret",
 	}
 
-	resolver.Reveal(agent, merged)
+	resolver.Reveal(t.Context(), agent, merged)
 
 	if merged["from_env"] != "env-secret" {
 		t.Errorf("env:// not resolved: %q", merged["from_env"])
@@ -89,7 +89,7 @@ func TestRevealRefusesUnlistedSources(t *testing.T) {
 		"escape":     "file://" + outside,
 	}
 
-	resolver.Reveal(&types.Agent{Id: "a1"}, merged)
+	resolver.Reveal(t.Context(), &types.Agent{Id: "a1"}, merged)
 
 	if merged["listed"] != "app-secret" {
 		t.Errorf("an allow-listed variable should resolve: %q", merged["listed"])

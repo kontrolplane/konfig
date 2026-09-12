@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ const orphanTestAgent = "orphan-ledger-01"
 
 func ledger(t *testing.T, cp *Controlplane) map[string]types.OrphanedResource {
 	t.Helper()
-	recorded, err := queries.ListOrphans(cp.authDB, orphanTestAgent)
+	recorded, err := queries.ListOrphans(t.Context(), cp.authDB, orphanTestAgent)
 	if err != nil {
 		t.Fatalf("reading the ledger: %v", err)
 	}
@@ -28,10 +29,10 @@ func ledgerController(t *testing.T) *Controlplane {
 	t.Helper()
 	db := testdb.Open(t)
 	cp := &Controlplane{authDB: db}
-	if err := queries.DeleteOrphans(db, orphanTestAgent); err != nil {
+	if err := queries.DeleteOrphans(t.Context(), db, orphanTestAgent); err != nil {
 		t.Fatalf("clearing the ledger: %v", err)
 	}
-	t.Cleanup(func() { _ = queries.DeleteOrphans(db, orphanTestAgent) })
+	t.Cleanup(func() { _ = queries.DeleteOrphans(context.Background(), db, orphanTestAgent) })
 	return cp
 }
 
@@ -51,7 +52,7 @@ func TestTheLedgerRecordsWhatTheConfigurationDropped(t *testing.T) {
 		Files: []types.File{{Name: "motd", Path: "/etc/motd"}},
 	}
 
-	cp.updateOrphanLedger(orphanTestAgent, before, after)
+	cp.updateOrphanLedger(t.Context(), orphanTestAgent, before, after)
 
 	recorded := ledger(t, cp)
 	if len(recorded) != 2 {
@@ -79,7 +80,7 @@ func TestTheLedgerKeepsTheFirstSighting(t *testing.T) {
 	cp := ledgerController(t)
 
 	before := types.DesiredState{Files: []types.File{{Name: "issue", Path: "/etc/issue"}}}
-	cp.updateOrphanLedger(orphanTestAgent, before, types.DesiredState{})
+	cp.updateOrphanLedger(t.Context(), orphanTestAgent, before, types.DesiredState{})
 
 	first := ledger(t, cp)["file.issue"].OrphanedAt
 	if first.IsZero() {
@@ -87,7 +88,7 @@ func TestTheLedgerKeepsTheFirstSighting(t *testing.T) {
 	}
 
 	time.Sleep(10 * time.Millisecond)
-	cp.updateOrphanLedger(orphanTestAgent, before, types.DesiredState{})
+	cp.updateOrphanLedger(t.Context(), orphanTestAgent, before, types.DesiredState{})
 
 	if again := ledger(t, cp)["file.issue"].OrphanedAt; !again.Equal(first) {
 		t.Errorf("orphaned_at moved from %s to %s: the entry now reads as noticed today", first, again)
@@ -105,12 +106,12 @@ func TestTheLedgerForgetsARedeclaredResource(t *testing.T) {
 
 	declared := types.DesiredState{Files: []types.File{{Name: "issue", Path: "/etc/issue"}}}
 
-	cp.updateOrphanLedger(orphanTestAgent, declared, types.DesiredState{})
+	cp.updateOrphanLedger(t.Context(), orphanTestAgent, declared, types.DesiredState{})
 	if len(ledger(t, cp)) != 1 {
 		t.Fatal("the removal was not recorded")
 	}
 
-	cp.updateOrphanLedger(orphanTestAgent, types.DesiredState{}, declared)
+	cp.updateOrphanLedger(t.Context(), orphanTestAgent, types.DesiredState{}, declared)
 
 	if recorded := ledger(t, cp); len(recorded) != 0 {
 		t.Errorf("the ledger still holds %v after the resource was declared again", recorded)
@@ -128,8 +129,8 @@ func TestAnUnchangedConvergeLeavesTheLedgerAlone(t *testing.T) {
 
 	unchanged := types.DesiredState{Files: []types.File{{Name: "motd", Path: "/etc/motd"}}}
 
-	cp.updateOrphanLedger(orphanTestAgent, types.DesiredState{Files: []types.File{{Name: "gone", Path: "/etc/gone"}}}, unchanged)
-	cp.updateOrphanLedger(orphanTestAgent, unchanged, unchanged)
+	cp.updateOrphanLedger(t.Context(), orphanTestAgent, types.DesiredState{Files: []types.File{{Name: "gone", Path: "/etc/gone"}}}, unchanged)
+	cp.updateOrphanLedger(t.Context(), orphanTestAgent, unchanged, unchanged)
 
 	if recorded := ledger(t, cp); len(recorded) != 1 || recorded["file.gone"].Id != "file.gone" {
 		t.Errorf("an unchanged converge changed the ledger: %v", recorded)

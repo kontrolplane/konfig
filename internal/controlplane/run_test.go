@@ -78,13 +78,13 @@ func TestBuildJobReport(t *testing.T) {
 	cp := NewControlplane(store, nil)
 
 	job := &types.Job{Id: "job1", Function: "ping", Targets: 3, CreatedAt: time.Now()}
-	store.CreateJob(job)
+	store.CreateJob(t.Context(), job)
 
-	store.CreateTask(&types.Task{Id: "t1", AgentId: "a", JobId: "job1", Status: types.TaskStatusCompleted, Result: "pong"})
-	store.CreateTask(&types.Task{Id: "t2", AgentId: "b", JobId: "job1", Status: types.TaskStatusRunning})
-	store.CreateTask(&types.Task{Id: "t3", AgentId: "c", JobId: "other", Status: types.TaskStatusCompleted})
+	store.CreateTask(t.Context(), &types.Task{Id: "t1", AgentId: "a", JobId: "job1", Status: types.TaskStatusCompleted, Result: "pong"})
+	store.CreateTask(t.Context(), &types.Task{Id: "t2", AgentId: "b", JobId: "job1", Status: types.TaskStatusRunning})
+	store.CreateTask(t.Context(), &types.Task{Id: "t3", AgentId: "c", JobId: "other", Status: types.TaskStatusCompleted})
 
-	report, err := cp.buildJobReport(job)
+	report, err := cp.buildJobReport(t.Context(), job)
 	if err != nil {
 		t.Fatalf("buildJobReport: %v", err)
 	}

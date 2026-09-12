@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -19,7 +20,7 @@ DO UPDATE SET repo = $2, branch = $3, updated_at = CURRENT_TIMESTAMP;
 // PutGitSource sets (or replaces) the organisation's git source. A webhook
 // secret is generated on first insert and kept on update, so the webhook URL
 // stays stable when the repo or branch changes.
-func PutGitSource(db *sql.DB, organisationId uuid.UUID, repo, branch string) error {
+func PutGitSource(ctx context.Context, db *sql.DB, organisationId uuid.UUID, repo, branch string) error {
 
 	if branch == "" {
 		branch = "main"
@@ -30,7 +31,7 @@ func PutGitSource(db *sql.DB, organisationId uuid.UUID, repo, branch string) err
 		return err
 	}
 
-	_, err = db.Exec(putGitSourceQuery, organisationId, repo, branch, secret)
+	_, err = db.ExecContext(ctx, putGitSourceQuery, organisationId, repo, branch, secret)
 	if err != nil {
 		return fmt.Errorf("storing git source: %w", err)
 	}
@@ -44,9 +45,9 @@ const gitSourceColumns = `id, organisation_id, repo, branch, webhook_secret, git
 // source, so the sync clones its private repo with an installation token. The
 // git source must already exist (the user sets the repo first, then installs the
 // app); it returns an error when there is none.
-func SetGitSourceInstallation(db *sql.DB, organisationId uuid.UUID, installationId int64) error {
+func SetGitSourceInstallation(ctx context.Context, db *sql.DB, organisationId uuid.UUID, installationId int64) error {
 
-	result, err := db.Exec(
+	result, err := db.ExecContext(ctx,
 		`UPDATE git_sources SET github_installation_id = $2, updated_at = CURRENT_TIMESTAMP WHERE organisation_id = $1;`,
 		organisationId, installationId,
 	)
@@ -66,13 +67,13 @@ func SetGitSourceInstallation(db *sql.DB, organisationId uuid.UUID, installation
 }
 
 // GitSourceByWebhookSecret resolves a webhook capability URL to its git source.
-func GitSourceByWebhookSecret(db *sql.DB, secret string) (types.GitSource, error) {
+func GitSourceByWebhookSecret(ctx context.Context, db *sql.DB, secret string) (types.GitSource, error) {
 
 	if secret == "" {
 		return types.GitSource{}, fmt.Errorf("no git source for webhook")
 	}
 
-	row := db.QueryRow(`SELECT `+gitSourceColumns+` FROM git_sources WHERE webhook_secret = $1 LIMIT 1;`, secret)
+	row := db.QueryRowContext(ctx, `SELECT `+gitSourceColumns+` FROM git_sources WHERE webhook_secret = $1 LIMIT 1;`, secret)
 
 	source, err := scanGitSource(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -82,9 +83,9 @@ func GitSourceByWebhookSecret(db *sql.DB, secret string) (types.GitSource, error
 }
 
 // GetGitSource returns the organisation's git source.
-func GetGitSource(db *sql.DB, organisationId uuid.UUID) (types.GitSource, error) {
+func GetGitSource(ctx context.Context, db *sql.DB, organisationId uuid.UUID) (types.GitSource, error) {
 
-	row := db.QueryRow(`SELECT `+gitSourceColumns+` FROM git_sources WHERE organisation_id = $1 LIMIT 1;`, organisationId)
+	row := db.QueryRowContext(ctx, `SELECT `+gitSourceColumns+` FROM git_sources WHERE organisation_id = $1 LIMIT 1;`, organisationId)
 
 	source, err := scanGitSource(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -94,9 +95,9 @@ func GetGitSource(db *sql.DB, organisationId uuid.UUID) (types.GitSource, error)
 }
 
 // ListGitSources returns every organisation's git source (for the poll loop).
-func ListGitSources(db *sql.DB) ([]types.GitSource, error) {
+func ListGitSources(ctx context.Context, db *sql.DB) ([]types.GitSource, error) {
 
-	rows, err := db.Query(`SELECT ` + gitSourceColumns + ` FROM git_sources;`)
+	rows, err := db.QueryContext(ctx, `SELECT `+gitSourceColumns+` FROM git_sources;`)
 	if err != nil {
 		return nil, fmt.Errorf("listing git sources: %w", err)
 	}
@@ -115,9 +116,9 @@ func ListGitSources(db *sql.DB) ([]types.GitSource, error) {
 }
 
 // UpdateGitSourceStatus records the outcome of a sync attempt.
-func UpdateGitSourceStatus(db *sql.DB, organisationId uuid.UUID, sha, syncError string) error {
+func UpdateGitSourceStatus(ctx context.Context, db *sql.DB, organisationId uuid.UUID, sha, syncError string) error {
 
-	_, err := db.Exec(`
+	_, err := db.ExecContext(ctx, `
 UPDATE git_sources
 SET last_sha = $2, last_error = $3, last_synced_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
 WHERE organisation_id = $1;`, organisationId, sha, syncError)
@@ -129,9 +130,9 @@ WHERE organisation_id = $1;`, organisationId, sha, syncError)
 }
 
 // DeleteGitSource removes the organisation's git source.
-func DeleteGitSource(db *sql.DB, organisationId uuid.UUID) error {
+func DeleteGitSource(ctx context.Context, db *sql.DB, organisationId uuid.UUID) error {
 
-	result, err := db.Exec(`DELETE FROM git_sources WHERE organisation_id = $1;`, organisationId)
+	result, err := db.ExecContext(ctx, `DELETE FROM git_sources WHERE organisation_id = $1;`, organisationId)
 	if err != nil {
 		return fmt.Errorf("deleting git source: %w", err)
 	}

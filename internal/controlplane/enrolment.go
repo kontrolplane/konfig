@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
@@ -66,8 +67,8 @@ func newCredential() (string, error) {
 // makes a rebuilt-but-same-key host recoverable and a rotation possible.
 // The outcome is classified from the reply rather than counted at each return:
 // this path has eight exits, and a ninth would otherwise be added silently.
-func (cp *Controlplane) handleEnrolment(request *types.EnrolRequest) *types.EnrolReply {
-	reply := cp.decideEnrolment(request)
+func (cp *Controlplane) handleEnrolment(ctx context.Context, request *types.EnrolRequest) *types.EnrolReply {
+	reply := cp.decideEnrolment(ctx, request)
 	cp.metrics.observeEnrolment(enrolmentOutcome(reply))
 	return reply
 }
@@ -110,7 +111,7 @@ func enrolmentOutcome(reply *types.EnrolReply) string {
 // the next time any of them lost a credential, turning a latent weakness into
 // an outage. This makes it visible - in the log, the audit trail and a metric -
 // and leaves the decision to revoke with the operator.
-func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.EnrolReply {
+func (cp *Controlplane) decideEnrolment(ctx context.Context, request *types.EnrolRequest) *types.EnrolReply {
 
 	if cp.authDB == nil {
 		return &types.EnrolReply{Error: "enrolment requires a controlplane with a database"}
@@ -120,19 +121,19 @@ func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.Enro
 		return &types.EnrolReply{Error: "enrolment needs an agent id and a public key"}
 	}
 
-	organisationId, err := queries.OrganisationByAgentToken(cp.authDB, request.Token)
+	organisationId, err := queries.OrganisationByAgentToken(ctx, cp.authDB, request.Token)
 	if err != nil || organisationId == uuid.Nil {
 		slog.Warn("refusing enrolment: unrecognised token", slog.String("agent_id", request.AgentId))
 		return &types.EnrolReply{Error: "enrolment token not recognised"}
 	}
 
-	existing, err := queries.GetAgentIdentity(cp.authDB, request.AgentId)
+	existing, err := queries.GetAgentIdentity(ctx, cp.authDB, request.AgentId)
 	switch {
 	case err == nil && existing.PublicKey != request.PublicKey:
 		slog.Warn("refusing enrolment: agent id already enrolled with a different key",
 			slog.String("agent_id", request.AgentId),
 			slog.String("organisation_id", existing.OrganisationId.String()))
-		cp.auditor().Machine(existing.OrganisationId, types.ActorSystem, "enrolment",
+		cp.auditor().Machine(ctx, existing.OrganisationId, types.ActorSystem, "enrolment",
 			types.AuditAgentApply, request.AgentId,
 			map[string]interface{}{"refused": "public key does not match the enrolled identity"})
 		return &types.EnrolReply{Error: "agent id is already enrolled with a different key; revoke it first"}
@@ -145,7 +146,7 @@ func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.Enro
 		if err != nil {
 			return &types.EnrolReply{Error: "could not issue a credential"}
 		}
-		if err := queries.AcceptAgentIdentity(cp.authDB, request.AgentId, existing.OrganisationId, queries.HashCredential(credential)); err != nil {
+		if err := queries.AcceptAgentIdentity(ctx, cp.authDB, request.AgentId, existing.OrganisationId, queries.HashCredential(credential)); err != nil {
 			slog.Error("re-issuing agent credential failed", slog.Any("error", err))
 			return &types.EnrolReply{Error: "could not issue a credential"}
 		}
@@ -157,7 +158,7 @@ func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.Enro
 		return &types.EnrolReply{Error: "could not read the agent identity"}
 	}
 
-	cp.reportSharedKey(organisationId, request)
+	cp.reportSharedKey(ctx, organisationId, request)
 
 	status := types.EnrolmentAccepted
 	credential := ""
@@ -174,7 +175,7 @@ func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.Enro
 		hash = queries.HashCredential(credential)
 	}
 
-	if err := queries.EnrolAgent(cp.authDB, queries.EnrolAgentParams{
+	if err := queries.EnrolAgent(ctx, cp.authDB, queries.EnrolAgentParams{
 		AgentId:        request.AgentId,
 		OrganisationId: organisationId,
 		PublicKey:      request.PublicKey,
@@ -185,7 +186,7 @@ func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.Enro
 		return &types.EnrolReply{Error: "could not record the enrolment"}
 	}
 
-	cp.auditor().Machine(organisationId, types.ActorSystem, "enrolment",
+	cp.auditor().Machine(ctx, organisationId, types.ActorSystem, "enrolment",
 		types.AuditAgentApply, request.AgentId,
 		map[string]interface{}{"enrolled": status})
 	slog.Info("agent enrolled", slog.String("agent_id", request.AgentId), slog.String("status", status))
@@ -197,13 +198,13 @@ func (cp *Controlplane) decideEnrolment(request *types.EnrolRequest) *types.Enro
 // to. The second return says whether the agent has an identity at all, so the
 // caller can tell "wrong credential" from "never enrolled" - which decides
 // whether falling back to the org token is legitimate or a downgrade.
-func (cp *Controlplane) identityFor(agentId, presented string) (uuid.UUID, bool, bool) {
+func (cp *Controlplane) identityFor(ctx context.Context, agentId, presented string) (uuid.UUID, bool, bool) {
 
 	if cp.authDB == nil || agentId == "" {
 		return uuid.Nil, false, false
 	}
 
-	record, err := queries.GetAgentIdentity(cp.authDB, agentId)
+	record, err := queries.GetAgentIdentity(ctx, cp.authDB, agentId)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			slog.Error("reading agent identity failed", slog.Any("error", err))
@@ -237,7 +238,7 @@ func (cp *Controlplane) listEnrolments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	identities, err := queries.ListAgentIdentities(cp.authDB, organisationId, status)
+	identities, err := queries.ListAgentIdentities(r.Context(), cp.authDB, organisationId, status)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -271,7 +272,7 @@ func (cp *Controlplane) acceptEnrolment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := queries.AcceptAgent(cp.authDB, agentId, organisationId, queries.HashCredential(credential)); err != nil {
+	if err := queries.AcceptAgent(r.Context(), cp.authDB, agentId, organisationId, queries.HashCredential(credential)); err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
@@ -304,7 +305,7 @@ func (cp *Controlplane) revokeEnrolment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := queries.RevokeAgentIdentity(cp.authDB, agentId, organisationId); err != nil {
+	if err := queries.RevokeAgentIdentity(r.Context(), cp.authDB, agentId, organisationId); err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
@@ -317,9 +318,9 @@ func (cp *Controlplane) revokeEnrolment(w http.ResponseWriter, r *http.Request) 
 
 // reportSharedKey records that a host enrolled with a public key another agent
 // already holds. See the call site for why this reports rather than refuses.
-func (cp *Controlplane) reportSharedKey(organisationId uuid.UUID, request *types.EnrolRequest) {
+func (cp *Controlplane) reportSharedKey(ctx context.Context, organisationId uuid.UUID, request *types.EnrolRequest) {
 
-	sharing, err := queries.AgentsSharingPublicKey(cp.authDB, request.PublicKey, request.AgentId, 5)
+	sharing, err := queries.AgentsSharingPublicKey(ctx, cp.authDB, request.PublicKey, request.AgentId, 5)
 	if err != nil {
 		slog.Error("checking for a shared agent key failed", slog.Any("error", err))
 		return
@@ -335,7 +336,7 @@ func (cp *Controlplane) reportSharedKey(organisationId uuid.UUID, request *types
 		slog.String("shares_with", strings.Join(sharing, ", ")),
 		slog.String("cause", "an image or snapshot that captured the agent identity directory before first boot"))
 
-	cp.auditor().Machine(organisationId, types.ActorSystem, "enrolment",
+	cp.auditor().Machine(ctx, organisationId, types.ActorSystem, "enrolment",
 		types.AuditAgentApply, request.AgentId,
 		map[string]interface{}{
 			"shared_key_with": sharing,

@@ -25,7 +25,7 @@ func GetAgentTeams(db *sql.DB) http.HandlerFunc {
 		vars := mux.Vars(r)
 		agentId := vars["id"]
 
-		teams, err := queries.GetAgentTeams(db, agentId, user.OrganisationId)
+		teams, err := queries.GetAgentTeams(r.Context(), db, agentId, user.OrganisationId)
 		if err != nil {
 			slog.Error("fetching agent teams unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -68,7 +68,7 @@ func SetAgentTeams(db *sql.DB) http.HandlerFunc {
 			teamIds = append(teamIds, teamId)
 		}
 
-		err = queries.SetAgentTeams(db, agentId, teamIds, actor.OrganisationId)
+		err = queries.SetAgentTeams(r.Context(), db, agentId, teamIds, actor.OrganisationId)
 		if err != nil {
 			slog.Error("setting agent teams failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)

@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -27,10 +28,10 @@ RETURNING id;
 `
 
 // PutFile stores (or replaces) an artifact by name within the organisation.
-func PutFile(db *sql.DB, args PutFileParams) (uuid.UUID, error) {
+func PutFile(ctx context.Context, db *sql.DB, args PutFileParams) (uuid.UUID, error) {
 
 	var id uuid.UUID
-	err := db.QueryRow(putFileQuery,
+	err := db.QueryRowContext(ctx, putFileQuery,
 		args.OrganisationId,
 		args.Name,
 		args.Hash,
@@ -52,9 +53,9 @@ LIMIT 1;
 `
 
 // GetFileByName returns the artifact with the given name, content included.
-func GetFileByName(db *sql.DB, organisationId uuid.UUID, name string) (types.Artifact, error) {
+func GetFileByName(ctx context.Context, db *sql.DB, organisationId uuid.UUID, name string) (types.Artifact, error) {
 
-	row := db.QueryRow(getFileByNameQuery, organisationId, name)
+	row := db.QueryRowContext(ctx, getFileByNameQuery, organisationId, name)
 
 	artifact, err := scanFile(row, true)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -72,9 +73,9 @@ LIMIT 1;
 
 // GetFileByHash returns the artifact with the given content hash, content
 // included. It backs the agent's content-addressed fetch.
-func GetFileByHash(db *sql.DB, organisationId uuid.UUID, hash string) (types.Artifact, error) {
+func GetFileByHash(ctx context.Context, db *sql.DB, organisationId uuid.UUID, hash string) (types.Artifact, error) {
 
-	row := db.QueryRow(getFileByHashQuery, organisationId, hash)
+	row := db.QueryRowContext(ctx, getFileByHashQuery, organisationId, hash)
 
 	artifact, err := scanFile(row, true)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -91,9 +92,9 @@ ORDER BY name ASC;
 `
 
 // ListFiles returns the organisation's artifacts as metadata (no content).
-func ListFiles(db *sql.DB, organisationId uuid.UUID) ([]types.Artifact, error) {
+func ListFiles(ctx context.Context, db *sql.DB, organisationId uuid.UUID) ([]types.Artifact, error) {
 
-	rows, err := db.Query(listFilesQuery, organisationId)
+	rows, err := db.QueryContext(ctx, listFilesQuery, organisationId)
 	if err != nil {
 		return nil, fmt.Errorf("listing files: %w", err)
 	}
@@ -116,9 +117,9 @@ DELETE FROM files WHERE organisation_id = $1 AND name = $2;
 `
 
 // DeleteFile removes an artifact from the organisation.
-func DeleteFile(db *sql.DB, organisationId uuid.UUID, name string) error {
+func DeleteFile(ctx context.Context, db *sql.DB, organisationId uuid.UUID, name string) error {
 
-	result, err := db.Exec(deleteFileQuery, organisationId, name)
+	result, err := db.ExecContext(ctx, deleteFileQuery, organisationId, name)
 	if err != nil {
 		return fmt.Errorf("deleting file: %w", err)
 	}

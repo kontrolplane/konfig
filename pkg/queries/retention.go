@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strconv"
@@ -35,7 +36,7 @@ import (
 // small enough that no single batch holds locks long enough to notice.
 const pruneBatch = 5000
 
-func PruneOldRecords(db *sql.DB, cutoff time.Time) (int64, error) {
+func PruneOldRecords(ctx context.Context, db *sql.DB, cutoff time.Time) (int64, error) {
 
 	var total int64
 	for _, table := range []string{"tasks", "jobs", "orchestration_runs", "audit_log"} {
@@ -46,7 +47,7 @@ func PruneOldRecords(db *sql.DB, cutoff time.Time) (int64, error) {
 			SELECT ctid FROM ` + table + ` WHERE created_at < $1 LIMIT ` + strconv.Itoa(pruneBatch) + `);`
 
 		for {
-			result, err := db.Exec(statement, cutoff)
+			result, err := db.ExecContext(ctx, statement, cutoff)
 			if err != nil {
 				return total, fmt.Errorf("pruning %s: %w", table, err)
 			}
@@ -80,11 +81,11 @@ func PruneOldRecords(db *sql.DB, cutoff time.Time) (int64, error) {
 	// own. Without it the deduplication would simply move the unbounded growth
 	// from tasks into the table meant to bound it.
 	for {
-		result, err := db.Exec(`
+		result, err := db.ExecContext(ctx, `
 			DELETE FROM task_states WHERE ctid IN (
 				SELECT ctid FROM task_states
 				WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.state_hash = task_states.hash)
-				LIMIT ` + strconv.Itoa(pruneBatch) + `);`)
+				LIMIT `+strconv.Itoa(pruneBatch)+`);`)
 		if err != nil {
 			return total, fmt.Errorf("pruning task_states: %w", err)
 		}

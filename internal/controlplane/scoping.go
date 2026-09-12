@@ -47,7 +47,7 @@ func (cp *Controlplane) scoped(r *http.Request) (uuid.UUID, bool) {
 // tenant it can be shown to without picking one arbitrarily.
 func (cp *Controlplane) agentInCallerOrg(w http.ResponseWriter, r *http.Request, agentId string) (*types.Agent, bool) {
 
-	agent, err := cp.storage.GetAgent(agentId)
+	agent, err := cp.storage.GetAgent(r.Context(), agentId)
 	if err != nil {
 		http.Error(w, "agent not found", http.StatusNotFound)
 		return nil, false
@@ -74,7 +74,7 @@ func (cp *Controlplane) visibleAgents(r *http.Request) ([]*types.Agent, error) {
 
 	// Unscoped: authentication is off, so the caller sees the whole fleet.
 	if !enforce {
-		return cp.storage.ListAgents()
+		return cp.storage.ListAgents(r.Context())
 	}
 
 	// A caller with no organisation sees nothing, which is the same answer the
@@ -89,7 +89,7 @@ func (cp *Controlplane) visibleAgents(r *http.Request) ([]*types.Agent, error) {
 	// Scoped in the query rather than after it. This read the whole deployment's
 	// agent table - every tenant's hosts, each with its facts blob - and dropped
 	// the ones that did not match, on the endpoint an open console polls.
-	return cp.storage.ListAgentsByOrganisation(organisationId)
+	return cp.storage.ListAgentsByOrganisation(r.Context(), organisationId)
 }
 
 // visibleAgentIds is visibleAgents as a set, for filtering rows that carry an
@@ -132,7 +132,7 @@ func (cp *Controlplane) taskInCallerOrg(w http.ResponseWriter, r *http.Request, 
 	}
 
 	name := strings.TrimPrefix(task.AgentId, sshTaskPrefix)
-	hosts, err := queries.ListSSHHosts(cp.authDB, organisationId)
+	hosts, err := queries.ListSSHHosts(r.Context(), cp.authDB, organisationId)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return false

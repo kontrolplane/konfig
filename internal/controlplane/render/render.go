@@ -21,6 +21,7 @@
 package render
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"strings"
@@ -38,14 +39,14 @@ import (
 // ManualState is the desired state pushed to one agent directly, outside any
 // profile (`konfig apply -f`). The controlplane's store satisfies this.
 type ManualState interface {
-	GetDesiredState(agentId string) (types.DesiredState, error)
+	GetDesiredState(ctx context.Context, agentId string) (types.DesiredState, error)
 }
 
 // Secrets opens the markers a value can carry. Only used when rendering for
 // dispatch: a plan never reveals, which is what makes a plan safe to run against
 // a branch and paste into a pull request.
 type Secrets interface {
-	Reveal(agent *types.Agent, merged map[string]string)
+	Reveal(ctx context.Context, agent *types.Agent, merged map[string]string)
 }
 
 // Renderer turns an agent into the state it should converge to.
@@ -81,15 +82,15 @@ type Source struct {
 // organisation profile whose selector matches the agent's facts (rendered with
 // those facts), merged in priority order, with the per-agent manual apply
 // layered last so it wins a conflict.
-func (r *Renderer) DesiredState(agent *types.Agent) types.DesiredState {
-	return r.DesiredStateMode(agent, true)
+func (r *Renderer) DesiredState(ctx context.Context, agent *types.Agent) types.DesiredState {
+	return r.DesiredStateMode(ctx, agent, true)
 }
 
 // DesiredStateMode computes an agent's effective state, revealing (dispatch)
 // or leaving sealed (display) its secret values. DesiredState is the
 // reveal=true dispatch path; the state API uses reveal=false.
-func (r *Renderer) DesiredStateMode(agent *types.Agent, reveal bool) types.DesiredState {
-	return Merge(r.Ordered(agent, reveal))
+func (r *Renderer) DesiredStateMode(ctx context.Context, agent *types.Agent, reveal bool) types.DesiredState {
+	return Merge(r.Ordered(ctx, agent, reveal))
 }
 
 // Ordered returns the layers that make up an agent's effective desired
@@ -97,15 +98,15 @@ func (r *Renderer) DesiredStateMode(agent *types.Agent, reveal bool) types.Desir
 // include) followed by the per-agent manual apply, which therefore wins a
 // conflict. Both DesiredState and the state API derive from this so the
 // merged state and its per-resource attribution never drift apart.
-func (r *Renderer) Ordered(agent *types.Agent, reveal bool) []Source {
+func (r *Renderer) Ordered(ctx context.Context, agent *types.Agent, reveal bool) []Source {
 
 	ordered := []Source{}
 
 	if r.db != nil && agent.OrganisationId != uuid.Nil {
-		ordered = append(ordered, r.MatchedProfileStates(agent, reveal)...)
+		ordered = append(ordered, r.MatchedProfileStates(ctx, agent, reveal)...)
 	}
 
-	manual, err := r.manual.GetDesiredState(agent.Id)
+	manual, err := r.manual.GetDesiredState(ctx, agent.Id)
 	if err != nil {
 		slog.Error("failed to load manual desired state for agent", slog.String("agent_id", agent.Id), slog.Any("error", err))
 	} else {
@@ -118,16 +119,16 @@ func (r *Renderer) Ordered(agent *types.Agent, reveal bool) []Source {
 // matchedProfileStates renders each matching profile's document (and its
 // included modules) into desired-state layers, in the organisation's priority
 // order, each tagged with its source.
-func (r *Renderer) MatchedProfileStates(agent *types.Agent, reveal bool) []Source {
+func (r *Renderer) MatchedProfileStates(ctx context.Context, agent *types.Agent, reveal bool) []Source {
 
-	profiles, err := r.Profiles(agent.OrganisationId)
+	profiles, err := r.Profiles(ctx, agent.OrganisationId)
 	if err != nil {
 		slog.Error("failed to load profiles for agent", slog.String("agent_id", agent.Id), slog.Any("error", err))
 		return nil
 	}
 
-	return ProfileStates(agent, profiles, r.Vars(agent, reveal), func(name string) (types.Module, error) {
-		return r.ModuleByName(agent.OrganisationId, name)
+	return ProfileStates(agent, profiles, r.Vars(ctx, agent, reveal), func(name string) (types.Module, error) {
+		return r.ModuleByName(ctx, agent.OrganisationId, name)
 	})
 }
 
@@ -248,7 +249,7 @@ func Provenance(sources []Source) map[string]types.ResourceSource {
 
 // Vars is the variable context for an agent's HCL documents: its facts plus its id
 // and name, and the merged `value` data targeted at it.
-func (r *Renderer) Vars(agent *types.Agent, reveal bool) map[string]any {
+func (r *Renderer) Vars(ctx context.Context, agent *types.Agent, reveal bool) map[string]any {
 
 	vars := map[string]any{
 		"agent_id": agent.Id,
@@ -259,7 +260,7 @@ func (r *Renderer) Vars(agent *types.Agent, reveal bool) map[string]any {
 		vars[key] = value
 	}
 
-	vars["value"] = r.Values(agent, reveal)
+	vars["value"] = r.Values(ctx, agent, reveal)
 
 	return vars
 }
@@ -270,7 +271,7 @@ func (r *Renderer) Vars(agent *types.Agent, reveal bool) map[string]any {
 // only when reveal is true (the dispatch path); on the display path they are
 // left as their marker, so the API never renders a secret's plaintext into a
 // returned document.
-func (r *Renderer) Values(agent *types.Agent, reveal bool) map[string]string {
+func (r *Renderer) Values(ctx context.Context, agent *types.Agent, reveal bool) map[string]string {
 
 	merged := map[string]string{}
 
@@ -278,7 +279,7 @@ func (r *Renderer) Values(agent *types.Agent, reveal bool) map[string]string {
 		return merged
 	}
 
-	values, err := r.ConfigValues(agent.OrganisationId)
+	values, err := r.ConfigValues(ctx, agent.OrganisationId)
 	if err != nil {
 		slog.Error("failed to load values for agent", slog.String("agent_id", agent.Id), slog.Any("error", err))
 		return merged
@@ -298,7 +299,7 @@ func (r *Renderer) Values(agent *types.Agent, reveal bool) map[string]string {
 	}
 
 	if reveal && hasSecret {
-		r.reveal(agent, merged)
+		r.reveal(ctx, agent, merged)
 	}
 
 	return merged
@@ -323,9 +324,9 @@ func FileTemplate(content []byte, vars map[string]any) (string, error) {
 // reveal opens a value's secret markers, when a resolver is configured. A
 // Renderer built without one (a plan) leaves them as markers, which is the
 // behaviour a plan depends on.
-func (r *Renderer) reveal(agent *types.Agent, merged map[string]string) {
+func (r *Renderer) reveal(ctx context.Context, agent *types.Agent, merged map[string]string) {
 	if r.secrets == nil {
 		return
 	}
-	r.secrets.Reveal(agent, merged)
+	r.secrets.Reveal(ctx, agent, merged)
 }

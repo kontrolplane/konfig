@@ -1,7 +1,11 @@
 package controlplane
 
 import (
+	"context"
+
 	"github.com/google/uuid"
+
+	"github.com/kontrolplane/konfig/pkg/types"
 )
 
 // The controlplane's side of reactor.Fleet: what firing a reactor asks of the
@@ -16,32 +20,34 @@ import (
 // stored reactors can fire on matching events. It runs only in auth mode, where
 // reactors (org-scoped, postgres-backed) exist.
 func (cp *Controlplane) startReactorEngine() error {
-	_, err := cp.messageBus.SubscribeEvents("events.>", cp.reactors.Handle)
+	_, err := cp.messageBus.SubscribeEvents("events.>", func(event *types.Event) {
+		cp.reactors.Handle(cp.ctx, event)
+	})
 	return err
 }
 
 // JobForTrigger records a one-agent job for a reactor's work, so an automated
 // fleet action is discoverable in /jobs like an operator's.
-func (cp *Controlplane) JobForTrigger(organisationId uuid.UUID, function, trigger, agentId string) string {
-	return cp.jobForTrigger(organisationId, function, trigger, agentId)
+func (cp *Controlplane) JobForTrigger(ctx context.Context, organisationId uuid.UUID, function, trigger, agentId string) string {
+	return cp.jobForTrigger(ctx, organisationId, function, trigger, agentId)
 }
 
 // ConvergeForJob converges one agent under a job id. Always the full check pass:
 // a reactor fires to fix something now, so it must not take the fast path that
 // skips checking a state the agent already converged clean.
-func (cp *Controlplane) ConvergeForJob(agentId, jobId string) {
-	cp.convergeForJob(agentId, dispatchFull, jobId)
+func (cp *Controlplane) ConvergeForJob(ctx context.Context, agentId, jobId string) {
+	cp.convergeForJob(ctx, agentId, dispatchFull, jobId)
 }
 
 // DispatchFunction resolves a fan-out function to a task and dispatches it to
 // one agent under a job id.
-func (cp *Controlplane) DispatchFunction(agentId, jobId, function string, args map[string]interface{}) error {
+func (cp *Controlplane) DispatchFunction(ctx context.Context, agentId, jobId, function string, args map[string]interface{}) error {
 
 	taskType, payload, err := resolveFunction(function, args)
 	if err != nil {
 		return err
 	}
 
-	_, err = cp.dispatchTask(agentId, jobId, taskType, payload)
+	_, err = cp.dispatchTask(ctx, agentId, jobId, taskType, payload)
 	return err
 }

@@ -21,7 +21,7 @@ func TestGetOrganisationMembersIsScopedAndPaged(t *testing.T) {
 	}
 	newUser(t, db, theirs, "stranger@example.com", "owner")
 
-	members, total, err := GetOrganisationMembers(db, mine, "", 50, 0)
+	members, total, err := GetOrganisationMembers(t.Context(), db, mine, "", 50, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,14 +38,14 @@ func TestGetOrganisationMembersIsScopedAndPaged(t *testing.T) {
 	}
 
 	t.Run("paging advances", func(t *testing.T) {
-		first, total, err := GetOrganisationMembers(db, mine, "", 2, 0)
+		first, total, err := GetOrganisationMembers(t.Context(), db, mine, "", 2, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(first) != 2 || total != 3 {
 			t.Fatalf("first page = %d of %d, want 2 of 3", len(first), total)
 		}
-		second, _, err := GetOrganisationMembers(db, mine, "", 2, 2)
+		second, _, err := GetOrganisationMembers(t.Context(), db, mine, "", 2, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,7 +55,7 @@ func TestGetOrganisationMembersIsScopedAndPaged(t *testing.T) {
 	})
 
 	t.Run("search narrows the total too", func(t *testing.T) {
-		members, total, err := GetOrganisationMembers(db, mine, "grace", 50, 0)
+		members, total, err := GetOrganisationMembers(t.Context(), db, mine, "grace", 50, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +66,7 @@ func TestGetOrganisationMembersIsScopedAndPaged(t *testing.T) {
 
 	t.Run("an empty organisation returns an empty slice", func(t *testing.T) {
 		empty := newOrg(t, db, "nobody")
-		members, total, err := GetOrganisationMembers(db, empty, "", 50, 0)
+		members, total, err := GetOrganisationMembers(t.Context(), db, empty, "", 50, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -91,7 +91,7 @@ func TestCountOtherOwners(t *testing.T) {
 	newUser(t, db, mine, "member@example.com", "member")
 	newUser(t, db, theirs, "their-owner@example.com", "owner")
 
-	count, err := CountOtherOwners(db, mine, owner)
+	count, err := CountOtherOwners(t.Context(), db, mine, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,13 +100,13 @@ func TestCountOtherOwners(t *testing.T) {
 	}
 
 	second := newUser(t, db, mine, "second-owner@example.com", "owner")
-	if count, err = CountOtherOwners(db, mine, owner); err != nil {
+	if count, err = CountOtherOwners(t.Context(), db, mine, owner); err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
 		t.Errorf("count = %d after a second owner joined, want 1", count)
 	}
-	if count, err = CountOtherOwners(db, mine, second); err != nil {
+	if count, err = CountOtherOwners(t.Context(), db, mine, second); err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
@@ -124,10 +124,10 @@ func TestUpdateMemberRoleIsScoped(t *testing.T) {
 
 	// UpdateMemberRole reports no error for a row it did not touch, so the check
 	// is on the role rather than on the return.
-	if err := UpdateMemberRole(db, member, theirs, "owner"); err != nil {
+	if err := UpdateMemberRole(t.Context(), db, member, theirs, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	user, err := GetUser(db, member)
+	user, err := GetUser(t.Context(), db, member)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,10 +135,10 @@ func TestUpdateMemberRoleIsScoped(t *testing.T) {
 		t.Errorf("another organisation promoted a user to %q", user.Role)
 	}
 
-	if err := UpdateMemberRole(db, member, mine, "owner"); err != nil {
+	if err := UpdateMemberRole(t.Context(), db, member, mine, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if user, err = GetUser(db, member); err != nil {
+	if user, err = GetUser(t.Context(), db, member); err != nil {
 		t.Fatal(err)
 	}
 	if user.Role != "owner" {
@@ -154,24 +154,24 @@ func TestEjectMemberSpinsThemOffIntoTheirOwnOrganisation(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_eject_test")
 
-	teamId, err := CreateTeam(db, mine, "platform")
+	teamId, err := CreateTeam(t.Context(), db, mine, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
 	member := newUser(t, db, mine, "member@example.com", "member")
 	stays := newUser(t, db, mine, "stays@example.com", "owner")
-	if err := AddTeamMember(db, teamId, member); err != nil {
+	if err := AddTeamMember(t.Context(), db, teamId, member); err != nil {
 		t.Fatal(err)
 	}
-	if err := AddTeamMember(db, teamId, stays); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := EjectMember(db, mine, member); err != nil {
+	if err := AddTeamMember(t.Context(), db, teamId, stays); err != nil {
 		t.Fatal(err)
 	}
 
-	user, err := GetUser(db, member)
+	if err := EjectMember(t.Context(), db, mine, member); err != nil {
+		t.Fatal(err)
+	}
+
+	user, err := GetUser(t.Context(), db, member)
 	if err != nil {
 		t.Fatalf("the ejected user's account went with them: %v", err)
 	}
@@ -182,14 +182,14 @@ func TestEjectMemberSpinsThemOffIntoTheirOwnOrganisation(t *testing.T) {
 		t.Errorf("role in the spun-off organisation = %q, want owner: nobody else is in it", user.Role)
 	}
 
-	stillIn, err := IsTeamMember(db, teamId, member)
+	stillIn, err := IsTeamMember(t.Context(), db, teamId, member)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if stillIn {
 		t.Error("the ejected user is still on a team in the organisation they left, so a fleet command still reaches them")
 	}
-	if stillIn, err = IsTeamMember(db, teamId, stays); err != nil {
+	if stillIn, err = IsTeamMember(t.Context(), db, teamId, stays); err != nil {
 		t.Fatal(err)
 	}
 	if !stillIn {
@@ -199,18 +199,18 @@ func TestEjectMemberSpinsThemOffIntoTheirOwnOrganisation(t *testing.T) {
 	// The spun-off organisation is enrollable in its own right, and with its own
 	// token: a configured AGENT_ENROLMENT_TOKEN belongs to the deployment's
 	// organisation, not to one created by ejecting somebody.
-	token, err := GetAgentToken(db, user.OrganisationId)
+	token, err := GetAgentToken(t.Context(), db, user.OrganisationId)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if token == "" {
 		t.Error("the spun-off organisation was issued no agent token and cannot enrol anything")
 	}
-	if mineToken, err := GetAgentToken(db, mine); err != nil || token == mineToken {
+	if mineToken, err := GetAgentToken(t.Context(), db, mine); err != nil || token == mineToken {
 		t.Errorf("the spun-off organisation shares the old one's token (%q, %v)", token, err)
 	}
 
-	members, total, err := GetOrganisationMembers(db, user.OrganisationId, "", 50, 0)
+	members, total, err := GetOrganisationMembers(t.Context(), db, user.OrganisationId, "", 50, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,10 +228,10 @@ func TestEjectMemberRefusesAnOutsider(t *testing.T) {
 
 	outsider := newUser(t, db, theirs, "outsider@example.com", "owner")
 
-	if err := EjectMember(db, mine, outsider); err == nil {
+	if err := EjectMember(t.Context(), db, mine, outsider); err == nil {
 		t.Error("a user from another organisation was ejected")
 	}
-	user, err := GetUser(db, outsider)
+	user, err := GetUser(t.Context(), db, outsider)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestEjectMemberRefusesAnOutsider(t *testing.T) {
 		t.Errorf("the outsider was moved to %s anyway", user.OrganisationId)
 	}
 
-	if err := EjectMember(db, mine, uuid.New()); err == nil {
+	if err := EjectMember(t.Context(), db, mine, uuid.New()); err == nil {
 		t.Error("a user that does not exist was ejected")
 	}
 }

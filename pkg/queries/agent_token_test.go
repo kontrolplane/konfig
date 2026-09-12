@@ -27,7 +27,7 @@ func TestOrganisationByAgentToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resolved, err := OrganisationByAgentToken(db, "ours")
+	resolved, err := OrganisationByAgentToken(t.Context(), db, "ours")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestOrganisationByAgentToken(t *testing.T) {
 	}
 	for name, token := range cases {
 		t.Run(name, func(t *testing.T) {
-			resolved, err := OrganisationByAgentToken(db, token)
+			resolved, err := OrganisationByAgentToken(t.Context(), db, token)
 			if err != nil {
 				t.Fatalf("resolving %q errored rather than answering: %v", token, err)
 			}
@@ -63,7 +63,7 @@ func TestAnEmptyAgentTokenMatchesNoOrganisation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resolved, err := OrganisationByAgentToken(db, "")
+	resolved, err := OrganisationByAgentToken(t.Context(), db, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestAnEmptyAgentTokenMatchesNoOrganisation(t *testing.T) {
 		t.Errorf("an agent presenting no token was resolved to organisation %s", resolved)
 	}
 
-	token, err := GetAgentToken(db, mine)
+	token, err := GetAgentToken(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestRegenerateAgentTokenRevokesTheOldOne(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fresh, err := RegenerateAgentToken(db, mine)
+	fresh, err := RegenerateAgentToken(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestRegenerateAgentTokenRevokesTheOldOne(t *testing.T) {
 		t.Fatalf("regenerated token = %q, want a new one", fresh)
 	}
 
-	stored, err := GetAgentToken(db, mine)
+	stored, err := GetAgentToken(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestRegenerateAgentTokenRevokesTheOldOne(t *testing.T) {
 		t.Errorf("the stored token is %q, but %q was returned to the operator", stored, fresh)
 	}
 
-	resolved, err := OrganisationByAgentToken(db, fresh)
+	resolved, err := OrganisationByAgentToken(t.Context(), db, fresh)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestRegenerateAgentTokenRevokesTheOldOne(t *testing.T) {
 		t.Errorf("the fresh token resolved to %s, want %s", resolved, mine)
 	}
 
-	if resolved, err = OrganisationByAgentToken(db, "original"); err != nil {
+	if resolved, err = OrganisationByAgentToken(t.Context(), db, "original"); err != nil {
 		t.Fatal(err)
 	}
 	if resolved != uuid.Nil {
@@ -128,7 +128,7 @@ func TestRegenerateAgentTokenRevokesTheOldOne(t *testing.T) {
 
 	// And it did not disturb the other tenant, whose agents are still enrolling
 	// against a token nobody asked to rotate.
-	if other, err := GetAgentToken(db, theirs); err != nil || other != "theirs" {
+	if other, err := GetAgentToken(t.Context(), db, theirs); err != nil || other != "theirs" {
 		t.Errorf("another organisation's token changed to %q (%v)", other, err)
 	}
 }
@@ -142,7 +142,7 @@ func TestRegenerateAgentTokenIssuesDistinctValues(t *testing.T) {
 
 	seen := map[string]bool{}
 	for range 5 {
-		token, err := RegenerateAgentToken(db, mine)
+		token, err := RegenerateAgentToken(t.Context(), db, mine)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +160,7 @@ func TestGetAgentTokenReportsAMissingOrganisation(t *testing.T) {
 
 	db, _, _ := twoOrgs(t, "konfig_queries_agent_token_missing_test")
 
-	if _, err := GetAgentToken(db, uuid.New()); err == nil {
+	if _, err := GetAgentToken(t.Context(), db, uuid.New()); err == nil {
 		t.Error("an organisation that does not exist reported a token")
 	}
 }

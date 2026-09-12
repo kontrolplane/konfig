@@ -77,7 +77,7 @@ func TestListAuditIsScopedAndFiltered(t *testing.T) {
 	record := func(organisationId uuid.UUID, actorId uuid.UUID, action string) {
 		t.Helper()
 
-		err := queries.RecordAudit(db, queries.RecordAuditParams{
+		err := queries.RecordAudit(t.Context(), db, queries.RecordAuditParams{
 			OrganisationId: organisationId,
 			ActorKind:      types.ActorUser,
 			ActorId:        &actorId,

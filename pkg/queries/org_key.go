@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -16,13 +17,13 @@ import (
 //
 // ON CONFLICT DO NOTHING handles a race where two requests create the key
 // at once; the loser reads the winner's key below.
-func EnsureOrgKeypair(db *sql.DB, organisationId uuid.UUID, masterKey []byte) ([]byte, error) {
+func EnsureOrgKeypair(ctx context.Context, db *sql.DB, organisationId uuid.UUID, masterKey []byte) ([]byte, error) {
 
 	if len(masterKey) == 0 {
 		return nil, fmt.Errorf("secrets are not enabled (set KONFIG_MASTER_KEY)")
 	}
 
-	if public, err := orgPublicKey(db, organisationId); err == nil {
+	if public, err := orgPublicKey(ctx, db, organisationId); err == nil {
 		return public, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -37,7 +38,7 @@ func EnsureOrgKeypair(db *sql.DB, organisationId uuid.UUID, masterKey []byte) ([
 		return nil, err
 	}
 
-	_, err = db.Exec(
+	_, err = db.ExecContext(ctx,
 		`INSERT INTO org_keys (organisation_id, public_key, encrypted_private_key) VALUES ($1, $2, $3) ON CONFLICT (organisation_id) DO NOTHING;`,
 		organisationId, public, encrypted,
 	)
@@ -45,19 +46,19 @@ func EnsureOrgKeypair(db *sql.DB, organisationId uuid.UUID, masterKey []byte) ([
 		return nil, fmt.Errorf("storing org keypair: %w", err)
 	}
 
-	return orgPublicKey(db, organisationId)
+	return orgPublicKey(ctx, db, organisationId)
 }
 
 // OrgPrivateKey returns an organisation's decrypted private key for opening
 // sealed values at render time.
-func OrgPrivateKey(db *sql.DB, organisationId uuid.UUID, masterKey []byte) (publicKey, privateKey []byte, err error) {
+func OrgPrivateKey(ctx context.Context, db *sql.DB, organisationId uuid.UUID, masterKey []byte) (publicKey, privateKey []byte, err error) {
 
 	if len(masterKey) == 0 {
 		return nil, nil, fmt.Errorf("secrets are not enabled (set KONFIG_MASTER_KEY)")
 	}
 
 	var encrypted []byte
-	err = db.QueryRow(`SELECT public_key, encrypted_private_key FROM org_keys WHERE organisation_id = $1`, organisationId).Scan(&publicKey, &encrypted)
+	err = db.QueryRowContext(ctx, `SELECT public_key, encrypted_private_key FROM org_keys WHERE organisation_id = $1`, organisationId).Scan(&publicKey, &encrypted)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -69,8 +70,8 @@ func OrgPrivateKey(db *sql.DB, organisationId uuid.UUID, masterKey []byte) (publ
 	return publicKey, private, nil
 }
 
-func orgPublicKey(db *sql.DB, organisationId uuid.UUID) ([]byte, error) {
+func orgPublicKey(ctx context.Context, db *sql.DB, organisationId uuid.UUID) ([]byte, error) {
 	var public []byte
-	err := db.QueryRow(`SELECT public_key FROM org_keys WHERE organisation_id = $1`, organisationId).Scan(&public)
+	err := db.QueryRowContext(ctx, `SELECT public_key FROM org_keys WHERE organisation_id = $1`, organisationId).Scan(&public)
 	return public, err
 }

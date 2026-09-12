@@ -58,16 +58,16 @@ func TestFileStoreGateFollowsTheGitSource(t *testing.T) {
 	})
 
 	recorder := httptest.NewRecorder()
-	if gitManaged(db, recorder, organisationId) {
+	if gitManaged(t.Context(), db, recorder, organisationId) {
 		t.Error("writes were refused for an organisation with no git source")
 	}
 
-	if err := queries.PutGitSource(db, organisationId, "https://github.com/acme/config.git", "main"); err != nil {
+	if err := queries.PutGitSource(t.Context(), db, organisationId, "https://github.com/acme/config.git", "main"); err != nil {
 		t.Fatal(err)
 	}
 
 	recorder = httptest.NewRecorder()
-	if !gitManaged(db, recorder, organisationId) {
+	if !gitManaged(t.Context(), db, recorder, organisationId) {
 		t.Fatal("a write was allowed while a git source owns the file store")
 	}
 	if recorder.Code != http.StatusConflict {

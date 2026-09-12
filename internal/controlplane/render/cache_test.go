@@ -25,7 +25,7 @@ func TestConfigCacheIsOffOutsideASweep(t *testing.T) {
 		t.Error("a cache is installed before any sweep has started")
 	}
 
-	renderer.BeginSweep()
+	renderer.BeginSweep(t.Context())
 	if renderer.cache == nil {
 		t.Error("the sweep did not install a cache")
 	}
@@ -44,7 +44,7 @@ func TestConfigCacheIsOffOutsideASweep(t *testing.T) {
 func TestConfigCacheIsInvalidatedByAWrite(t *testing.T) {
 
 	renderer := New(&sql.DB{}, nil, nil)
-	renderer.BeginSweep()
+	renderer.BeginSweep(t.Context())
 	t.Cleanup(renderer.EndSweep)
 
 	organisationId := uuid.New()
@@ -71,7 +71,7 @@ func TestConfigCacheIsInvalidatedByAWrite(t *testing.T) {
 // The render path drops the converge on an error, so this has to be one.
 func TestConfigCacheWithoutADatabaseErrorsRatherThanReportingNoConfig(t *testing.T) {
 
-	cache := newConfigCache(nil)
+	cache := newConfigCache(t.Context(), nil)
 
 	profiles, err := cache.listProfiles(uuid.New())
 	if err == nil {
@@ -104,7 +104,7 @@ func TestTheCacheDoesNotHandOutItsOwnSlice(t *testing.T) {
 
 	organisationId := uuid.New()
 
-	cache := newConfigCache(&sql.DB{})
+	cache := newConfigCache(t.Context(), &sql.DB{})
 
 	stored := make([]types.Profile, 1, 4)
 	stored[0] = types.Profile{Name: "web"}
@@ -158,7 +158,7 @@ func TestModulesAreReadOncePerSweep(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Exec(`DELETE FROM organisations WHERE id = $1`, organisationId) })
 
-	if _, err := queries.CreateModule(db, queries.CreateModuleParams{
+	if _, err := queries.CreateModule(t.Context(), db, queries.CreateModuleParams{
 		OrganisationId: organisationId,
 		Name:           "monitoring",
 		Document:       `package "node_exporter" { ensure = "present" }`,
@@ -167,10 +167,10 @@ func TestModulesAreReadOncePerSweep(t *testing.T) {
 	}
 
 	renderer := New(db, nil, nil)
-	renderer.BeginSweep()
+	renderer.BeginSweep(t.Context())
 	t.Cleanup(renderer.EndSweep)
 
-	first, err := renderer.ModuleByName(organisationId, "monitoring")
+	first, err := renderer.ModuleByName(t.Context(), organisationId, "monitoring")
 	if err != nil {
 		t.Fatalf("resolving the module: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestModulesAreReadOncePerSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	second, err := renderer.ModuleByName(organisationId, "monitoring")
+	second, err := renderer.ModuleByName(t.Context(), organisationId, "monitoring")
 	if err != nil {
 		t.Fatalf("the second resolve went back to the database: %v", err)
 	}
@@ -193,10 +193,10 @@ func TestModulesAreReadOncePerSweep(t *testing.T) {
 	// And the sweep ending puts it back to reading the database, so a cache is
 	// never what a converge outside a sweep is trusting.
 	renderer.EndSweep()
-	if _, err := renderer.ModuleByName(organisationId, "monitoring"); err == nil {
+	if _, err := renderer.ModuleByName(t.Context(), organisationId, "monitoring"); err == nil {
 		t.Error("the module resolved after the sweep ended, so the cache outlived it")
 	}
-	renderer.BeginSweep()
+	renderer.BeginSweep(t.Context())
 }
 
 // A profile including a module that does not exist has to say so identically
@@ -214,15 +214,15 @@ func TestAMissingModuleFailsTheSameWayInsideASweep(t *testing.T) {
 
 	renderer := New(db, nil, nil)
 
-	uncached, outside := renderer.ModuleByName(organisationId, "absent")
+	uncached, outside := renderer.ModuleByName(t.Context(), organisationId, "absent")
 	if outside == nil {
 		t.Fatal("a missing module resolved outside a sweep")
 	}
 
-	renderer.BeginSweep()
+	renderer.BeginSweep(t.Context())
 	defer renderer.EndSweep()
 
-	cached, inside := renderer.ModuleByName(organisationId, "absent")
+	cached, inside := renderer.ModuleByName(t.Context(), organisationId, "absent")
 	if inside == nil {
 		t.Fatal("a missing module resolved inside a sweep")
 	}

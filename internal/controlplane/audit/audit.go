@@ -19,6 +19,7 @@
 package audit
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
@@ -50,13 +51,18 @@ func NewRecorder(db *sql.DB) Recorder {
 // Request and Machine below cover the two attributed shapes and are what most
 // call sites want. This stays exported for the cases neither fits: system work
 // that has to record a failure outcome, which Machine cannot express.
-func (a Recorder) Record(args queries.RecordAuditParams) {
+//
+// The context belongs to whatever is being audited - the request that ran the
+// command, the loop that fired the schedule - so an entry is written on the same
+// terms as the work it describes, and an abandoned request does not leave a
+// query behind to record something nobody is waiting for.
+func (a Recorder) Record(ctx context.Context, args queries.RecordAuditParams) {
 
 	if a.db == nil || args.OrganisationId == uuid.Nil {
 		return
 	}
 
-	if err := queries.RecordAudit(a.db, args); err != nil {
+	if err := queries.RecordAudit(ctx, a.db, args); err != nil {
 		slog.Error("recording audit entry failed",
 			slog.String("action", args.Action),
 			slog.String("target", args.Target),
@@ -88,7 +94,7 @@ func (a Recorder) Request(r *http.Request, action, target string, outcome types.
 		actorId = &id
 	}
 
-	a.Record(queries.RecordAuditParams{
+	a.Record(r.Context(), queries.RecordAuditParams{
 		OrganisationId: organisationId,
 		ActorKind:      kind,
 		ActorId:        actorId,
@@ -104,9 +110,9 @@ func (a Recorder) Request(r *http.Request, action, target string, outcome types.
 // reactor answering a beacon, a forge webhook starting a sync. label names the
 // rule so the entry reads as "schedule nightly_converge" rather than an
 // anonymous system event.
-func (a Recorder) Machine(organisationId uuid.UUID, kind types.ActorKind, label, action, target string, detail map[string]interface{}) {
+func (a Recorder) Machine(ctx context.Context, organisationId uuid.UUID, kind types.ActorKind, label, action, target string, detail map[string]interface{}) {
 
-	a.Record(queries.RecordAuditParams{
+	a.Record(ctx, queries.RecordAuditParams{
 		OrganisationId: organisationId,
 		ActorKind:      kind,
 		ActorLabel:     label,
@@ -142,7 +148,7 @@ func (a Recorder) RequireManager(w http.ResponseWriter, r *http.Request, action,
 		return true
 	}
 
-	user, err := queries.GetUser(a.db, middlewares.GetUserIdentifier(r.Context()))
+	user, err := queries.GetUser(r.Context(), a.db, middlewares.GetUserIdentifier(r.Context()))
 	if err != nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return false

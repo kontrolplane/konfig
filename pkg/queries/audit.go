@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -37,7 +38,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
 // asynchronously so that a denied attempt is recorded before the response is
 // returned: a queue that drops on shutdown would lose exactly the entries an
 // incident review wants.
-func RecordAudit(db *sql.DB, args RecordAuditParams) error {
+func RecordAudit(ctx context.Context, db *sql.DB, args RecordAuditParams) error {
 
 	if args.OrganisationId == uuid.Nil {
 		return fmt.Errorf("audit entry needs an organisation")
@@ -63,7 +64,7 @@ func RecordAudit(db *sql.DB, args RecordAuditParams) error {
 		outcome = types.AuditSuccess
 	}
 
-	_, err := db.Exec(recordAuditQuery,
+	_, err := db.ExecContext(ctx, recordAuditQuery,
 		args.OrganisationId, string(args.ActorKind), args.ActorId, args.ActorLabel,
 		args.Action, args.Target, detail, string(outcome))
 	if err != nil {
@@ -104,7 +105,7 @@ LIMIT $5 OFFSET $6;
 // the parts that matter, so decode best-effort. A read that ends early on a
 // connection reset would otherwise return a short log with no error, which
 // is the one thing an audit trail must not do.
-func ListAudit(db *sql.DB, args ListAuditParams) ([]types.AuditEntry, error) {
+func ListAudit(ctx context.Context, db *sql.DB, args ListAuditParams) ([]types.AuditEntry, error) {
 
 	limit := args.Limit
 	if limit <= 0 {
@@ -118,7 +119,7 @@ func ListAudit(db *sql.DB, args ListAuditParams) ([]types.AuditEntry, error) {
 		offset = 0
 	}
 
-	rows, err := db.Query(listAuditQuery,
+	rows, err := db.QueryContext(ctx, listAuditQuery,
 		args.OrganisationId, args.Action, args.ActorId, nullableTime(args.Since), limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("listing audit entries: %w", err)
@@ -171,10 +172,10 @@ const countAuditQuery = `SELECT count(*) FROM audit_log WHERE` + auditFilterPred
 // empty and the number on the screen answered a question nobody had asked. The
 // same mistake the job list made and fixed - filtering has to happen in the
 // query, not after it.
-func CountAudit(db *sql.DB, args ListAuditParams) (int, error) {
+func CountAudit(ctx context.Context, db *sql.DB, args ListAuditParams) (int, error) {
 
 	var total int
-	if err := db.QueryRow(countAuditQuery,
+	if err := db.QueryRowContext(ctx, countAuditQuery,
 		args.OrganisationId, args.Action, args.ActorId, nullableTime(args.Since)).Scan(&total); err != nil {
 		return 0, fmt.Errorf("counting audit entries: %w", err)
 	}

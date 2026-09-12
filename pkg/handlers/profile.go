@@ -18,7 +18,7 @@ func ListProfiles(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		profiles, err := queries.ListProfiles(db, user.OrganisationId)
+		profiles, err := queries.ListProfiles(r.Context(), db, user.OrganisationId)
 		if err != nil {
 			slog.Error("fetching profiles unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -39,7 +39,7 @@ func GetAgentToken(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		token, err := queries.GetAgentToken(db, user.OrganisationId)
+		token, err := queries.GetAgentToken(r.Context(), db, user.OrganisationId)
 		if err != nil {
 			slog.Error("fetching agent token unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -59,7 +59,7 @@ func RegenerateAgentToken(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		token, err := queries.RegenerateAgentToken(db, actor.OrganisationId)
+		token, err := queries.RegenerateAgentToken(r.Context(), db, actor.OrganisationId)
 		if err != nil {
 			slog.Error("regenerating agent token failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)

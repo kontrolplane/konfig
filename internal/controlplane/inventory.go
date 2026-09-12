@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -35,7 +36,7 @@ import (
 // erring instead, so an empty list here is a truncated or mis-parsed report,
 // and replacing a real inventory with it would turn a host with two thousand
 // packages into a host with nothing to patch.
-func (cp *Controlplane) recordInventory(task *types.Task, organisationId uuid.UUID) {
+func (cp *Controlplane) recordInventory(ctx context.Context, task *types.Task, organisationId uuid.UUID) {
 
 	if cp.authDB == nil || task.TaskType != "query" || len(task.Report) == 0 {
 		return
@@ -61,7 +62,7 @@ func (cp *Controlplane) recordInventory(task *types.Task, organisationId uuid.UU
 		})
 	}
 
-	if err := queries.ReplaceInventory(cp.authDB, task.AgentId, organisationId, packages); err != nil {
+	if err := queries.ReplaceInventory(ctx, cp.authDB, task.AgentId, organisationId, packages); err != nil {
 		slog.Error("storing a package inventory failed",
 			slog.String("agent_id", task.AgentId), slog.Any("error", err))
 		return
@@ -113,7 +114,7 @@ func (cp *Controlplane) listInventory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	packages, err := queries.AgentInventory(cp.authDB, agent.Id)
+	packages, err := queries.AgentInventory(r.Context(), cp.authDB, agent.Id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -163,7 +164,7 @@ func (cp *Controlplane) vulnerabilities(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if cp.authDB != nil {
-		hosts, oldest, err := queries.InventoryCoverage(cp.authDB, organisationId)
+		hosts, oldest, err := queries.InventoryCoverage(r.Context(), cp.authDB, organisationId)
 		if err == nil {
 			report.InventoriedHosts = hosts
 			if oldest.Valid {
@@ -171,7 +172,7 @@ func (cp *Controlplane) vulnerabilities(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	if agents, err := cp.storage.ListAgents(); err == nil {
+	if agents, err := cp.storage.ListAgents(r.Context()); err == nil {
 		for _, agent := range agents {
 			if !scoped || agent.OrganisationId == organisationId {
 				report.TotalHosts++
@@ -184,7 +185,7 @@ func (cp *Controlplane) vulnerabilities(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	packages, err := queries.DistinctPackages(cp.authDB, organisationId)
+	packages, err := queries.DistinctPackages(r.Context(), cp.authDB, organisationId)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -197,7 +198,7 @@ func (cp *Controlplane) vulnerabilities(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	report.Vulnerabilities = cp.attachHosts(organisationId, packages, matched)
+	report.Vulnerabilities = cp.attachHosts(r.Context(), organisationId, packages, matched)
 
 	if wanted := strings.TrimSpace(r.URL.Query().Get("id")); wanted != "" {
 		report.Vulnerabilities = filterByIdentifier(report.Vulnerabilities, wanted)
@@ -226,7 +227,7 @@ func (cp *Controlplane) vulnerabilities(w http.ResponseWriter, r *http.Request) 
 // arbitrary subset of its rows looks like a clean fleet for those packages,
 // whereas a failed lookup is visible as a report with no findings at all beside
 // coverage numbers that say how much was known.
-func (cp *Controlplane) attachHosts(organisationId uuid.UUID, packages []types.InstalledPackage, matched map[string][]types.Vulnerability) []types.Vulnerability {
+func (cp *Controlplane) attachHosts(ctx context.Context, organisationId uuid.UUID, packages []types.InstalledPackage, matched map[string][]types.Vulnerability) []types.Vulnerability {
 
 	rows := []types.Vulnerability{}
 
@@ -242,7 +243,7 @@ func (cp *Controlplane) attachHosts(organisationId uuid.UUID, packages []types.I
 		return rows
 	}
 
-	hosts, err := queries.HostsForPackages(cp.authDB, organisationId, exposed)
+	hosts, err := queries.HostsForPackages(ctx, cp.authDB, organisationId, exposed)
 	if err != nil {
 		slog.Error("listing hosts for the matched packages failed",
 			slog.Int("packages", len(exposed)), slog.Any("error", err))
