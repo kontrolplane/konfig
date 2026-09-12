@@ -278,7 +278,7 @@ func (a *Agent) heartbeatPayload(force bool) map[string]interface{} {
 
 	payload := map[string]interface{}{
 		"name":         a.name,
-		"token":        a.token,
+		"token":        a.token(),
 		"facts_hash":   fingerprint,
 		"facts_sender": factsSenderVersion,
 	}

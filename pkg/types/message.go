@@ -2,6 +2,8 @@ package types
 
 import (
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -65,12 +67,24 @@ func NewPayload(body any) (json.RawMessage, error) {
 }
 
 // MustPayload is NewPayload for bodies built from literals in this codebase,
-// where a marshalling failure would be a bug rather than bad input. It returns a
-// payload carrying the error rather than panicking, so a mistake costs one
-// malformed message instead of the process.
+// where a marshalling failure is a bug rather than bad input.
+//
+// It does not panic - a malformed message is a better outcome than a dead
+// controlplane or a dead agent - but it is loud, and that is not decoration. A
+// map[string]interface{} accepts any value, so `"token": a.token` and
+// `"token": a.token()` both compile when token is a func() string, and only the
+// second is what anybody meant. The first marshals to an error, and an earlier
+// version of this returned that error as the payload and said nothing: every
+// heartbeat in the fleet went out with no token in it, every one was rejected as
+// unauthenticated, and the whole fleet went offline with nothing in any log
+// explaining why. The log line below is the thing that would have made that a
+// two-minute diagnosis.
 func MustPayload(body any) json.RawMessage {
 	encoded, err := NewPayload(body)
 	if err != nil {
+		slog.Error("a message payload could not be encoded; sending an error in its place",
+			slog.String("type", fmt.Sprintf("%T", body)),
+			slog.Any("error", err))
 		return json.RawMessage(`{"error":"payload could not be encoded"}`)
 	}
 	return encoded
