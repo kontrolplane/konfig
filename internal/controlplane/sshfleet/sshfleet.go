@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -90,6 +91,13 @@ type Runner struct {
 	// to converge it agentlessly. Empty disables ssh converge (ping and command
 	// still work); the host must match the binary's OS and architecture.
 	applierBinary string
+
+	// The applier's bytes and digest, cached across connections and revalidated
+	// on the file's modification time. See applier().
+	applierMu    sync.Mutex
+	applierBytes []byte
+	applierSum   string
+	applierStamp time.Time
 }
 
 // New returns a Runner. A zero sshexec.Config means agentless hosts are not
@@ -302,7 +310,19 @@ func (r *Runner) startTask(host types.SSHHost, jobId, taskType string) *types.Ta
 		Status:    types.TaskStatusRunning,
 		CreatedAt: time.Now(),
 	}
-	r.tasks.CreateTask(task)
+	// A task that could not be stored is a task nobody will ever see finish.
+	//
+	// The agent path refuses to dispatch one it could not store, for exactly this
+	// reason, and this discarded the error instead: the row never exists, the job
+	// never reaches Returned >= Targets, and `konfig run` waits out its whole
+	// stream on a host that actually ran the command. Logged rather than fatal,
+	// because unlike the agent path the work has already started by the time this
+	// is called - refusing here would abandon a converge mid-flight.
+	if err := r.tasks.CreateTask(task); err != nil {
+		slog.Error("recording the start of an ssh task failed; its job will not see it return",
+			slog.String("host", host.Name), slog.String("job_id", jobId),
+			slog.String("task_id", task.Id), slog.Any("error", err))
+	}
 
 	return task
 }
@@ -310,7 +330,12 @@ func (r *Runner) startTask(host types.SSHHost, jobId, taskType string) *types.Ta
 // finishTask stores the outcome and puts it on the event stream.
 func (r *Runner) finishTask(task *types.Task, jobId string, organisationId uuid.UUID) {
 
-	r.tasks.UpdateTask(task)
+	if err := r.tasks.UpdateTask(task); err != nil {
+		slog.Error("recording the outcome of an ssh task failed; its job will report it as never returned",
+			slog.String("agent_id", task.AgentId), slog.String("job_id", jobId),
+			slog.String("task_id", task.Id), slog.Any("error", err))
+	}
+
 	r.fleet.EmitEvent("job", "returned", task.AgentId, organisationId, map[string]interface{}{
 		"job_id": jobId, "status": string(task.Status), "error": task.Error,
 	})
@@ -359,14 +384,52 @@ func (r *Runner) converge(host types.SSHHost, organisationId uuid.UUID) (string,
 // ensureApplier copies the applier binary to the host, skipping the copy when
 // the host already holds this exact build (a sha marker beside it), so a repeat
 // converge does not resend the binary.
-func (r *Runner) ensureApplier(client *sshexec.Client) error {
+// applier returns the applier binary and its digest, read once rather than per
+// connection.
+//
+// This ran before the "does the host already have it?" check, on every converge
+// and every applied task: a 500-host inventory on the default five-minute drift
+// interval read and SHA-256'd about 7.5 MB five hundred times every five minutes
+// - close to four gigabytes hashed - to conclude five hundred times that the
+// binary was already up to date.
+//
+// Revalidated on modification time, because the whole point of the digest is
+// that a new applier reaches the fleet: an upgrade replaces the file under a
+// running controlplane, and a cache that ignored that would pin the fleet to the
+// binary that happened to be on disk at boot.
+func (r *Runner) applier() ([]byte, string, error) {
+
+	info, err := os.Stat(r.applierBinary)
+	if err != nil {
+		return nil, "", fmt.Errorf("applier binary unavailable (%s): %w", r.applierBinary, err)
+	}
+
+	r.applierMu.Lock()
+	defer r.applierMu.Unlock()
+
+	if r.applierBytes != nil && r.applierStamp.Equal(info.ModTime()) {
+		return r.applierBytes, r.applierSum, nil
+	}
 
 	binary, err := os.ReadFile(r.applierBinary)
 	if err != nil {
-		return fmt.Errorf("applier binary unavailable (%s): %w", r.applierBinary, err)
+		return nil, "", fmt.Errorf("applier binary unavailable (%s): %w", r.applierBinary, err)
 	}
 	digest := sha256.Sum256(binary)
-	sum := hex.EncodeToString(digest[:])
+
+	r.applierBytes = binary
+	r.applierSum = hex.EncodeToString(digest[:])
+	r.applierStamp = info.ModTime()
+
+	return r.applierBytes, r.applierSum, nil
+}
+
+func (r *Runner) ensureApplier(client *sshexec.Client) error {
+
+	binary, sum, err := r.applier()
+	if err != nil {
+		return err
+	}
 
 	if _, err := client.Run("mkdir -p /opt/konfig"); err != nil {
 		return fmt.Errorf("preparing /opt/konfig: %w", err)

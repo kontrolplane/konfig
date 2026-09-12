@@ -120,9 +120,18 @@ func (cp *Controlplane) driftSweep() {
 		return
 	}
 
-	sort.Slice(online, func(i, j int) bool {
-		return driftSplay(online[i].Id, cp.config.DriftInterval) < driftSplay(online[j].Id, cp.config.DriftInterval)
-	})
+	// Each agent's slot is computed once and sorted on, rather than hashed inside
+	// the comparison - which ran driftSplay twice per comparison, so about 2n
+	// log n hashes per sweep for n values that never change.
+	type placed struct {
+		agent *types.Agent
+		slot  time.Duration
+	}
+	slots := make([]placed, len(online))
+	for i, agent := range online {
+		slots[i] = placed{agent: agent, slot: driftSplay(agent.Id, cp.config.DriftInterval)}
+	}
+	sort.Slice(slots, func(i, j int) bool { return slots[i].slot < slots[j].slot })
 
 	work := make(chan *types.Agent)
 	var workers sync.WaitGroup
@@ -140,11 +149,11 @@ func (cp *Controlplane) driftSweep() {
 	started := time.Now()
 	defer func() { cp.metrics.observeSweep(len(online), time.Since(started)) }()
 
-	for _, agent := range online {
-		if wait := driftSplay(agent.Id, cp.config.DriftInterval) - time.Since(started); wait > 0 {
+	for _, placed := range slots {
+		if wait := placed.slot - time.Since(started); wait > 0 {
 			time.Sleep(wait)
 		}
-		work <- agent
+		work <- placed.agent
 	}
 	close(work)
 	workers.Wait()

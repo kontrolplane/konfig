@@ -43,14 +43,17 @@ func (cp *Controlplane) ConvergeOrganisation(organisationId uuid.UUID) {
 	cp.render.BeginSweep()
 	defer cp.render.EndSweep()
 
-	agents, err := cp.storage.ListAgents()
+	// Scoped in the query. This used to read every agent in the deployment - all
+	// of them, with their facts - and drop the ones belonging to other tenants in
+	// Go, on a path that runs whenever any organisation's configuration changes.
+	agents, err := cp.storage.ListAgentsByOrganisation(organisationId)
 	if err != nil {
 		slog.Error("listing agents for converge on sync failed", slog.Any("error", err))
 		return
 	}
 
 	for _, agent := range agents {
-		if agent.OrganisationId != organisationId || agent.Status != types.AgentStatusOnline {
+		if agent.Status != types.AgentStatusOnline {
 			continue
 		}
 		cp.converge(agent.Id, dispatchPartial)

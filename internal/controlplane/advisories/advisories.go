@@ -35,6 +35,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kontrolplane/konfig/pkg/panics"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -239,6 +240,27 @@ func (c *Client) remember(asked []types.InstalledPackage, fetched map[string][]s
 		key := Key(installed)
 		c.cache[key] = cached{ids: fetched[key], fetched: now}
 	}
+
+	c.evictExpired(now)
+}
+
+// evictExpired drops entries the TTL has already invalidated.
+//
+// Entries were checked for expiry on read and never removed, so the map
+// accumulated one entry per (ecosystem, package, version) the deployment has
+// ever seen - every version of every package on every host, across every upgrade
+// - and held all of it for the life of the process. A stale entry cannot answer
+// anything after its TTL, so keeping it is pure growth.
+//
+// Swept here, under the lock this already holds, rather than on a ticker: this
+// is the only writer, and a map nothing is writing to is a map that is not
+// growing.
+func (c *Client) evictExpired(now time.Time) {
+	for key, entry := range c.cache {
+		if now.Sub(entry.fetched) >= cacheTTL {
+			delete(c.cache, key)
+		}
+	}
 }
 
 // osvQuery is one entry in a querybatch request.
@@ -339,25 +361,69 @@ func (c *Client) queryBatch(ctx context.Context, batch []types.InstalledPackage)
 // better than dropping it because its prose was unavailable.
 // The id alone still identifies the advisory, which is what a reader searches
 // for.
+// detailWorkers bounds how many advisory details are fetched at once.
+//
+// These were fetched one at a time, each its own HTTP round trip, so the first
+// /vulnerabilities call on a fleet with a few hundred distinct advisories was a
+// few hundred serial requests - minutes of wall clock on a request that looks
+// like it hung. Bounded rather than unbounded because this is a third party's
+// service and konfig should not open a connection per advisory it happens to
+// have found.
+const detailWorkers = 8
+
 func (c *Client) resolveDetails(ctx context.Context, ids map[string]bool) {
 
+	missing := make([]string, 0, len(ids))
+
+	c.mutex.Lock()
 	for id := range ids {
-		c.mutex.Lock()
-		_, known := c.details[id]
-		c.mutex.Unlock()
-		if known {
-			continue
+		if _, known := c.details[id]; !known {
+			missing = append(missing, id)
 		}
-
-		detail, err := c.fetchDetail(ctx, id)
-		if err != nil {
-			detail = types.Vulnerability{Id: id}
-		}
-
-		c.mutex.Lock()
-		c.details[id] = detail
-		c.mutex.Unlock()
 	}
+	c.mutex.Unlock()
+
+	if len(missing) == 0 {
+		return
+	}
+
+	work := make(chan string)
+	var workers sync.WaitGroup
+
+	for i := 0; i < detailWorkers; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			defer panics.Guard("advisory detail fetch")
+
+			for id := range work {
+				// A detail that could not be fetched is still recorded, as an
+				// entry carrying only its id: the advisory is real - something
+				// named it - and dropping it would under-report exposure, which
+				// is the one direction this package must never be wrong in.
+				detail, err := c.fetchDetail(ctx, id)
+				if err != nil {
+					detail = types.Vulnerability{Id: id}
+				}
+
+				c.mutex.Lock()
+				c.details[id] = detail
+				c.mutex.Unlock()
+			}
+		}()
+	}
+
+	for _, id := range missing {
+		select {
+		case work <- id:
+		case <-ctx.Done():
+			close(work)
+			workers.Wait()
+			return
+		}
+	}
+	close(work)
+	workers.Wait()
 }
 
 func (c *Client) fetchDetail(ctx context.Context, id string) (types.Vulnerability, error) {

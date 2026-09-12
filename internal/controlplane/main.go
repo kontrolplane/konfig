@@ -2200,7 +2200,7 @@ func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) 
 	cp.render.BeginSweep()
 	defer cp.render.EndSweep()
 
-	agents, err := cp.storage.ListAgents()
+	agents, err := cp.storage.ListAgentsByOrganisation(organisationId)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2208,9 +2208,6 @@ func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) 
 
 	converged := 0
 	for _, agent := range agents {
-		if agent.OrganisationId != organisationId {
-			continue
-		}
 		if agent.Status != types.AgentStatusOnline {
 			continue
 		}
@@ -2249,7 +2246,7 @@ func (cp *Controlplane) testProfile(w http.ResponseWriter, r *http.Request) {
 	cp.render.BeginSweep()
 	defer cp.render.EndSweep()
 
-	agents, err := cp.storage.ListAgents()
+	agents, err := cp.storage.ListAgentsByOrganisation(organisationId)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2257,7 +2254,7 @@ func (cp *Controlplane) testProfile(w http.ResponseWriter, r *http.Request) {
 
 	previews := map[string]string{}
 	for _, agent := range agents {
-		if agent.OrganisationId != organisationId || agent.Status != types.AgentStatusOnline {
+		if agent.Status != types.AgentStatusOnline {
 			continue
 		}
 		if !targeting.Matches(agent.Facts, profile.Selector) {

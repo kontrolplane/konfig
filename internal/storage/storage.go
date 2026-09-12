@@ -55,6 +55,14 @@ type Storage interface {
 	RecordConvergedSha(id, sha string) error
 	MarkStaleAgentsOffline(cutoff time.Time) error
 	ListAgents() ([]*types.Agent, error)
+	// ListAgentsByOrganisation is ListAgents scoped in the query.
+	//
+	// Nearly every caller wants one organisation's agents and was filtering the
+	// whole deployment's in Go - including every fleet fan-out, which means the
+	// entire multi-tenant agent table, with every host's facts blob, read and
+	// discarded on each converge sweep. Scoping in SQL also lets the index added
+	// in 0017 do its job.
+	ListAgentsByOrganisation(organisationId uuid.UUID) ([]*types.Agent, error)
 	CreateTask(task *types.Task) error
 	UpdateTask(task *types.Task) error
 	GetTask(id string) (*types.Task, error)

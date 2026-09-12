@@ -130,6 +130,20 @@ func (m *Fake) ListAgents() ([]*types.Agent, error) {
 	return agents, nil
 }
 
+// ListAgentsByOrganisation returns one organisation's agents.
+func (m *Fake) ListAgentsByOrganisation(organisationId uuid.UUID) ([]*types.Agent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	agents := make([]*types.Agent, 0, len(m.agents))
+	for _, agent := range m.agents {
+		if agent.OrganisationId == organisationId {
+			agents = append(agents, agent)
+		}
+	}
+	return agents, nil
+}
+
 // CreateTask stores the given task, overwriting any task with the same ID.
 func (m *Fake) CreateTask(task *types.Task) error {
 	m.mu.Lock()

@@ -271,10 +271,33 @@ func (p *Postgres) MarkStaleAgentsOffline(cutoff time.Time) error {
 const listAgentsQuery = `
 SELECT id, name, status, last_seen, facts, organisation_id, converged_sha FROM agents`
 
+const listAgentsByOrganisationQuery = listAgentsQuery + ` WHERE organisation_id = $1`
+
 // ListAgents returns all known agents.
 func (p *Postgres) ListAgents() ([]*types.Agent, error) {
 
 	rows, err := p.db.Query(listAgentsQuery)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	agents := make([]*types.Agent, 0)
+	for rows.Next() {
+		agent, err := scanAgent(rows)
+		if err != nil {
+			return nil, err
+		}
+		agents = append(agents, agent)
+	}
+
+	return agents, rows.Err()
+}
+
+// ListAgentsByOrganisation returns one organisation's agents.
+func (p *Postgres) ListAgentsByOrganisation(organisationId uuid.UUID) ([]*types.Agent, error) {
+
+	rows, err := p.db.Query(listAgentsByOrganisationQuery, organisationId)
 	if err != nil {
 		return nil, err
 	}

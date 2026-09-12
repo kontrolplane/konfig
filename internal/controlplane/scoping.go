@@ -70,23 +70,26 @@ func (cp *Controlplane) agentInCallerOrg(w http.ResponseWriter, r *http.Request,
 // the whole fleet when authentication is off.
 func (cp *Controlplane) visibleAgents(r *http.Request) ([]*types.Agent, error) {
 
-	agents, err := cp.storage.ListAgents()
-	if err != nil {
-		return nil, err
-	}
-
 	organisationId, enforce := cp.scoped(r)
+
+	// Unscoped: authentication is off, so the caller sees the whole fleet.
 	if !enforce {
-		return agents, nil
+		return cp.storage.ListAgents()
 	}
 
-	mine := []*types.Agent{}
-	for _, agent := range agents {
-		if organisationId != uuid.Nil && agent.OrganisationId == organisationId {
-			mine = append(mine, agent)
-		}
+	// A caller with no organisation sees nothing, which is the same answer the
+	// filter used to give: there is no tenant to show them without picking one.
+	// Said here rather than left to a query on the zero uuid, because "no
+	// organisation means no agents" is a rule and not a coincidence of how
+	// postgres compares a nil uuid.
+	if organisationId == uuid.Nil {
+		return []*types.Agent{}, nil
 	}
-	return mine, nil
+
+	// Scoped in the query rather than after it. This read the whole deployment's
+	// agent table - every tenant's hosts, each with its facts blob - and dropped
+	// the ones that did not match, on the endpoint an open console polls.
+	return cp.storage.ListAgentsByOrganisation(organisationId)
 }
 
 // visibleAgentIds is visibleAgents as a set, for filtering rows that carry an
