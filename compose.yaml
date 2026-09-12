@@ -138,8 +138,9 @@ services:
       - controlplane
 
   # The fleet konfig-state describes: an application node in front of a
-  # PostgreSQL node. By default they enrol into the seeded example organisation
-  # with its agent token, so the profiles converge onto them.
+  # PostgreSQL node, with a monitoring node watching both. By default they enrol
+  # into the seeded example organisation with its agent token, so the profiles
+  # converge onto them.
   #
   # To run against your own (e.g. github) organisation instead, set
   # AGENT_ENROLMENT_TOKEN in .env to a value of your own and start with
@@ -177,6 +178,30 @@ services:
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
       - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
       - AGENT_FACTS=role=database,environment=production
+      - KONFIG_PATCH_FACTS_ENABLED=${KONFIG_PATCH_FACTS_ENABLED:-}
+
+  # The monitoring tier: Prometheus, Loki, and Grafana. `role=monitoring` selects
+  # `profile "monitoring"` in konfig-state, and the `monitoring_host` value there
+  # names this container, so the Alloy every other agent runs pushes its metrics
+  # and its journal here.
+  #
+  # Published on the host, unlike the other agents, because Grafana is a web
+  # interface an operator is meant to open:
+  # http://localhost:${GRAFANA_PORT:-3000} once the profile has converged. The
+  # datasources and the fleet dashboard are provisioned, so there is nothing to
+  # click through first; sign in with admin / admin.
+  kontrolplane-monitoring-01:
+    <<: *agent
+    container_name: kontrolplane-monitoring-01
+    hostname: kontrolplane-monitoring-01
+    ports:
+      - ${GRAFANA_PORT:-3000}:3000
+    environment:
+      - AGENT_ID=kontrolplane-monitoring-01
+      - AGENT_NAME=kontrolplane-monitoring-01
+      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
+      - AGENT_FACTS=role=monitoring,environment=production
       - KONFIG_PATCH_FACTS_ENABLED=${KONFIG_PATCH_FACTS_ENABLED:-}
 
   client:
