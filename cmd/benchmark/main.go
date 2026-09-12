@@ -129,7 +129,7 @@ func startAgents(bus *messagebus.MessageBus, count int) []string {
 			})
 			bus.PublishToControlplane(&types.Message{
 				Type: types.MessageTypeTaskResult, AgentId: agentId, TaskId: message.TaskId,
-				Payload:   map[string]interface{}{"result": "pong"},
+				Payload:   types.MustPayload(map[string]interface{}{"result": "pong"}),
 				Timestamp: time.Now(),
 			})
 		})
@@ -139,11 +139,11 @@ func startAgents(bus *messagebus.MessageBus, count int) []string {
 
 		bus.PublishToControlplane(&types.Message{
 			Type: types.MessageTypeRegister, AgentId: agentId,
-			Payload: map[string]interface{}{
+			Payload: types.MustPayload(map[string]interface{}{
 				"name":  agentId,
 				"token": agentToken,
 				"facts": map[string]interface{}{"role": benchFact, "hostname": agentId},
-			},
+			}),
 			Timestamp: time.Now(),
 		})
 	}
@@ -162,11 +162,11 @@ func heartbeat(bus *messagebus.MessageBus, ids []string) {
 		for _, id := range ids {
 			bus.PublishToControlplane(&types.Message{
 				Type: types.MessageTypeHeartbeat, AgentId: id,
-				Payload: map[string]interface{}{
+				Payload: types.MustPayload(map[string]interface{}{
 					"name":  id,
 					"token": agentToken,
 					"facts": map[string]interface{}{"role": benchFact, "hostname": id},
-				},
+				}),
 				Timestamp: time.Now(),
 			})
 		}

@@ -1,16 +1,23 @@
 package agent
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand"
 	"os"
+	"os/signal"
 	"runtime/debug"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/kontrolplane/konfig/pkg/messagebus"
+	"github.com/nats-io/nats.go"
+
+	"github.com/kontrolplane/konfig/pkg/panics"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -57,6 +64,23 @@ type Agent struct {
 	factsMutex      sync.Mutex
 	sentFingerprint string
 	sentAt          time.Time
+
+	// stop is closed on SIGTERM, ending the heartbeat loop.
+	stop chan struct{}
+
+	// tasks carries dispatched work to a worker of its own.
+	//
+	// executeTask used to run on the subscription goroutine, where a converge
+	// legitimately holds it for the fifteen-minute command deadline. Everything
+	// else the controlplane sends queues behind that - including facts_request,
+	// which it sends precisely when it cannot place this host at all, so the
+	// host stays missing from the fleet until an apt-get finishes. Depth one
+	// because a second converge queued behind the first is the most that is ever
+	// useful; the controlplane's own timeout sweep handles the rest.
+	tasks chan *types.Message
+	// running closes when the task worker has finished, so a drain can wait for
+	// work in flight.
+	running chan struct{}
 }
 
 // NewAgent creates an agent that communicates over the given message bus. The
@@ -68,10 +92,23 @@ func NewAgent(id, name, token string, messageBus *messagebus.MessageBus) *Agent 
 		name:       name,
 		token:      token,
 		messageBus: messageBus,
+		stop:       make(chan struct{}),
+		tasks:      make(chan *types.Message, 1),
+		running:    make(chan struct{}),
 	}
 }
 
-// Start subscribes to controlplane messages, registers the agent, and blocks while heartbeating.
+// Start subscribes to controlplane messages, registers the agent, and blocks
+// until the process is asked to stop.
+//
+// It used to block on `select {}`, which is a wait nothing can end - so the
+// deferred Close on the message bus was unreachable and SIGTERM reached a
+// process with no handler, which Go answers by terminating immediately. That is
+// the common case rather than an edge one: the documented way to upgrade an
+// agent is a converge that installs a new package and restarts the unit, so
+// every rollout killed a converge mid-apt-get and dropped the task result
+// sitting in the write buffer. Across a thousand hosts that is a thousand
+// spurious timeouts and a thousand interrupted package operations.
 func (a *Agent) Start() error {
 
 	slog.Info("starting agent", slog.String("agent_id", a.id))
@@ -83,9 +120,55 @@ func (a *Agent) Start() error {
 
 	a.register()
 
-	go a.heartbeat()
+	panics.Go("heartbeat", a.heartbeat)
+	panics.Go("task worker", a.workTasks)
 
-	select {}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(signals)
+
+	received := <-signals
+	slog.Info("agent stopping", slog.String("signal", received.String()), slog.String("agent_id", a.id))
+
+	return a.Shutdown()
+}
+
+// shutdownGrace bounds how long a stop waits for work in flight.
+//
+// Under systemd's default TimeoutStopSec of 90 seconds, so a converge that is
+// most of the way through a package install gets the chance to finish rather
+// than being SIGKILLed - while still stopping long before the supervisor loses
+// patience and does it anyway.
+const shutdownGrace = 30 * time.Second
+
+// Shutdown ends the loops, waits for a task already running, and drains the bus.
+func (a *Agent) Shutdown() error {
+
+	close(a.stop)
+	close(a.tasks)
+
+	select {
+	case <-a.running:
+	case <-time.After(shutdownGrace):
+		slog.Warn("a task was still running at the shutdown deadline; its result will not be sent",
+			slog.String("agent_id", a.id))
+	}
+
+	// Drained rather than closed, so the result the task just published leaves
+	// the write buffer before the connection goes.
+	return a.messageBus.Drain()
+}
+
+// workTasks runs dispatched tasks one at a time, off the subscription goroutine.
+func (a *Agent) workTasks() {
+	defer close(a.running)
+
+	for message := range a.tasks {
+		func() {
+			defer panics.Guard("task " + message.TaskId)
+			a.executeTask(message)
+		}()
+	}
 }
 
 func (a *Agent) register() {
@@ -93,15 +176,61 @@ func (a *Agent) register() {
 	message := &types.Message{
 		Type:    types.MessageTypeRegister,
 		AgentId: a.id,
-		Payload: map[string]interface{}{
+		Payload: types.MustPayload(map[string]interface{}{
 			"name":  a.name,
 			"token": a.token,
 			"facts": collectFacts(),
-		},
+		}),
 		Timestamp: time.Now(),
 	}
 
-	a.messageBus.PublishToControlplane(message)
+	a.publish("register", message)
+}
+
+// publish sends a message to the controlplane and reports what happened.
+//
+// Every one of these used to discard the error, which beacon.go did not and the
+// controlplane's own dispatch does not - so it was an inconsistency rather than
+// a house style. It matters because nothing bounded the payload: a shell task
+// echoing a log file, or a package inventory from a host with four thousand
+// entries, exceeds the bus's max_payload and the publish fails. Discarded, that
+// is a result which never arrives, is swept as timed out two minutes later, and
+// reports a host as unreachable because of how much it had to say.
+//
+// Over the limit, a truncated message goes instead - the failure is worth more
+// than the output. Anything else is logged: there is no retry here on purpose,
+// because a task the controlplane never hears about is exactly what its timeout
+// sweep exists to catch, and a retry loop against a broker that is down is how
+// an agent stops doing anything else.
+func (a *Agent) publish(kind string, message *types.Message) {
+
+	err := a.messageBus.PublishToControlplane(message)
+	if err == nil {
+		return
+	}
+
+	if errors.Is(err, nats.ErrMaxPayload) {
+		slog.Error("message too large for the bus, sending a truncated one",
+			slog.String("kind", kind), slog.String("task_id", message.TaskId), slog.Any("error", err))
+
+		truncated := &types.Message{
+			Type:      message.Type,
+			AgentId:   message.AgentId,
+			TaskId:    message.TaskId,
+			Timestamp: message.Timestamp,
+			Payload: types.MustPayload(map[string]interface{}{
+				"error": "the agent's output was too large for the message bus: " + err.Error(),
+			}),
+		}
+		if retryErr := a.messageBus.PublishToControlplane(truncated); retryErr != nil {
+			slog.Error("the truncated message could not be sent either",
+				slog.String("kind", kind), slog.Any("error", retryErr))
+		}
+		return
+	}
+
+	slog.Error("publishing to the controlplane failed",
+		slog.String("kind", kind), slog.String("task_id", message.TaskId), slog.Any("error", err))
 }
 
 // heartbeat reports this agent to the controlplane on a fixed interval, after a
@@ -110,11 +239,20 @@ func (a *Agent) register() {
 // do not all land on the same tick.
 func (a *Agent) heartbeat() {
 
-	time.Sleep(time.Duration(rand.Int63n(int64(heartbeatInterval))))
+	select {
+	case <-time.After(time.Duration(rand.Int63n(int64(heartbeatInterval)))):
+	case <-a.stop:
+		return
+	}
 
 	for {
 		a.sendHeartbeat(false)
-		time.Sleep(heartbeatDelay())
+
+		select {
+		case <-time.After(heartbeatDelay()):
+		case <-a.stop:
+			return
+		}
 	}
 }
 
@@ -123,10 +261,10 @@ func (a *Agent) heartbeat() {
 // facts_request.
 func (a *Agent) sendHeartbeat(force bool) {
 
-	a.messageBus.PublishToControlplane(&types.Message{
+	a.publish("heartbeat", &types.Message{
 		Type:      types.MessageTypeHeartbeat,
 		AgentId:   a.id,
-		Payload:   a.heartbeatPayload(force),
+		Payload:   types.MustPayload(a.heartbeatPayload(force)),
 		Timestamp: time.Now(),
 	})
 }
@@ -187,7 +325,15 @@ func heartbeatDelay() time.Duration {
 func (a *Agent) handleMessage(message *types.Message) {
 	switch message.Type {
 	case types.MessageTypeTask:
-		a.executeTask(message)
+		// Queued rather than run here, so a converge cannot block the
+		// facts_request below behind its fifteen-minute deadline.
+		select {
+		case a.tasks <- message:
+		case <-a.stop:
+		default:
+			slog.Warn("a task arrived while another was queued behind a running one; letting the controlplane time it out",
+				slog.String("task_id", message.TaskId))
+		}
 	case types.MessageTypeFactsRequest:
 		// Answered now rather than on the next tick: the controlplane only asks
 		// when it cannot place this host at all, so the host is missing from the
@@ -210,7 +356,7 @@ func (a *Agent) executeTask(message *types.Message) {
 
 	slog.Info("executing task", slog.String("task_id", message.TaskId))
 
-	a.messageBus.PublishToControlplane(&types.Message{
+	a.publish("task ack", &types.Message{
 		Type:      types.MessageTypeTaskAck,
 		AgentId:   a.id,
 		TaskId:    message.TaskId,
@@ -236,9 +382,9 @@ func (a *Agent) executeTask(message *types.Message) {
 	if structured != nil {
 		payload["report"] = structured
 	}
-	resultMessage.Payload = payload
+	resultMessage.Payload = types.MustPayload(payload)
 
-	a.messageBus.PublishToControlplane(resultMessage)
+	a.publish("task result", resultMessage)
 
 	// Hand the converge's peak heap back to the operating system.
 	//
@@ -270,22 +416,25 @@ func (a *Agent) executeTask(message *types.Message) {
 // open for.
 func (a *Agent) runTask(message *types.Message) (string, any, error) {
 
-	taskData, ok := message.Payload.(map[string]interface{})
-	if !ok {
-		return "", nil, fmt.Errorf("malformed task payload")
+	// Decoded into a shape that keeps the payload as bytes. A converge's state
+	// is the largest thing this process handles and the thing it hashes, and
+	// decoding it into maps here only to re-encode it there was most of the
+	// allocation on the path documented as a hash compare.
+	var envelope struct {
+		TaskType string          `json:"task_type"`
+		Payload  json.RawMessage `json:"payload"`
 	}
-
-	taskType, ok := taskData["task_type"].(string)
-	if !ok {
+	if err := message.DecodePayload(&envelope); err != nil {
+		return "", nil, fmt.Errorf("malformed task payload: %w", err)
+	}
+	if envelope.TaskType == "" {
 		return "", nil, fmt.Errorf("task is missing a task_type")
 	}
-
-	payload, ok := taskData["payload"].(map[string]interface{})
-	if !ok {
+	if len(envelope.Payload) == 0 {
 		return "", nil, fmt.Errorf("task is missing a payload")
 	}
 
-	return executeTaskType(taskType, payload)
+	return executeTaskType(envelope.TaskType, envelope.Payload)
 }
 
 // executeTaskType is what a task type actually does, separated from where the
@@ -304,7 +453,23 @@ func (a *Agent) runTask(message *types.Message) (string, any, error) {
 // reboot that worked. See reboot.go. A structured query answers a question
 // rather than taking an action, so its data rides the same structured field
 // a converge report does.
-func executeTaskType(taskType string, payload map[string]interface{}) (string, any, error) {
+func executeTaskType(taskType string, raw json.RawMessage) (string, any, error) {
+
+	// The converge decodes its own payload, so the state inside it stays as the
+	// bytes that arrived: that is what makes the fast path's hash a hash of what
+	// was sent rather than of a re-serialisation, and what stops a map tree of
+	// the whole desired state being built for a no-op.
+	if taskType == "state" {
+		report, err := applyState(raw)
+		return report.Text, &report, err
+	}
+
+	// Everything else reads a few named fields, so a map is the right shape and
+	// these payloads are small.
+	payload := map[string]interface{}{}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return "", nil, fmt.Errorf("malformed %s payload: %w", taskType, err)
+	}
 
 	switch taskType {
 	case "ping":
@@ -331,9 +496,6 @@ func executeTaskType(taskType string, payload map[string]interface{}) (string, a
 	case "reboot":
 		text, err := applyReboot(payload)
 		return text, nil, err
-	case "state":
-		report, err := applyState(payload)
-		return report.Text, &report, err
 	case "query":
 		text, result, err := runQuery(payload)
 		if err != nil {

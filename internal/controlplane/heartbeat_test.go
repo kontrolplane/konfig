@@ -49,7 +49,7 @@ func beat(agentId string, facts map[string]string, carry bool) *types.Message {
 	return &types.Message{
 		Type:      types.MessageTypeHeartbeat,
 		AgentId:   agentId,
-		Payload:   payload,
+		Payload:   types.MustPayload(payload),
 		Timestamp: time.Now(),
 	}
 }
@@ -165,11 +165,11 @@ func TestHeartbeatFromAnAgentWithoutTheFingerprintProtocol(t *testing.T) {
 	cp.handleHeartbeat(&types.Message{
 		Type:    types.MessageTypeHeartbeat,
 		AgentId: "web-01",
-		Payload: map[string]interface{}{
+		Payload: types.MustPayload(map[string]interface{}{
 			"name":  "web-01",
 			"token": "",
 			"facts": map[string]interface{}{"role": "application"},
-		},
+		}),
 		Timestamp: time.Now(),
 	})
 

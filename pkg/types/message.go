@@ -1,6 +1,9 @@
 package types
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type MessageType string
 
@@ -22,11 +25,79 @@ const (
 )
 
 type Message struct {
-	Type      MessageType `json:"type"`
-	AgentId   string      `json:"agent_id"`
-	TaskId    string      `json:"task_id,omitempty"`
-	Payload   interface{} `json:"payload"`
-	Timestamp time.Time   `json:"timestamp"`
+	Type    MessageType `json:"type"`
+	AgentId string      `json:"agent_id"`
+	TaskId  string      `json:"task_id,omitempty"`
+	// Payload is the message's body, left as the bytes it arrived in.
+	//
+	// It used to be an interface{}, which meant decoding a message built the
+	// payload as a tree of maps and slices whether or not anybody wanted one -
+	// and the agent's converge did want one, so it marshalled that tree straight
+	// back to bytes to hash it and then unmarshalled those bytes into a typed
+	// DesiredState. Three full representations of the same state, on the process
+	// with the smallest memory budget in the system, for a path documented as "a
+	// hash compare, no filesystem work".
+	//
+	// Raw bytes let a reader decode once into whatever shape it actually needs,
+	// and let the agent hash what arrived rather than a re-serialisation of it.
+	// types.Task.Report is json.RawMessage for the same reason.
+	Payload   json.RawMessage `json:"payload"`
+	Timestamp time.Time       `json:"timestamp"`
+}
+
+// NewPayload encodes a message body.
+//
+// Constructing a Message means encoding its payload now rather than letting
+// json.Marshal do it later, which is the cost of the field being raw. An error
+// here means a value that cannot be represented as JSON at all - a channel, a
+// function, a cyclic structure - which is a programming mistake rather than a
+// runtime condition, so callers that build a payload from a literal use
+// MustPayload and the ones assembling caller-supplied data check it.
+func NewPayload(body any) (json.RawMessage, error) {
+	if body == nil {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	return encoded, nil
+}
+
+// MustPayload is NewPayload for bodies built from literals in this codebase,
+// where a marshalling failure would be a bug rather than bad input. It returns a
+// payload carrying the error rather than panicking, so a mistake costs one
+// malformed message instead of the process.
+func MustPayload(body any) json.RawMessage {
+	encoded, err := NewPayload(body)
+	if err != nil {
+		return json.RawMessage(`{"error":"payload could not be encoded"}`)
+	}
+	return encoded
+}
+
+// DecodePayload decodes a message body into target.
+//
+// A missing payload decodes as a no-op rather than an error: several message
+// types legitimately carry none, and a task ack is the common one.
+func (m *Message) DecodePayload(target any) error {
+	if len(m.Payload) == 0 {
+		return nil
+	}
+	return json.Unmarshal(m.Payload, target)
+}
+
+// PayloadMap decodes a message body as a map, which is what the handlers that
+// read a few named fields out of it want.
+func (m *Message) PayloadMap() (map[string]interface{}, bool) {
+	if len(m.Payload) == 0 {
+		return nil, false
+	}
+	var decoded map[string]interface{}
+	if err := json.Unmarshal(m.Payload, &decoded); err != nil {
+		return nil, false
+	}
+	return decoded, true
 }
 
 // ArtifactRequest asks the controlplane, over NATS request/reply, for a stored

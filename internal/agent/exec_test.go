@@ -132,3 +132,62 @@ func TestATimedOutCommandKillsWhatItStarted(t *testing.T) {
 		t.Error("a child of the timed-out command kept running and completed its work")
 	}
 }
+
+// Command output is bounded, and the bound keeps the end.
+//
+// Unbounded, `konfig run command 'cat /var/log/syslog'` built the whole file in
+// a process budgeted at ten megabytes and then failed to publish it over a bus
+// limited to one - so the task's result silently never arrived and the host was
+// swept as timed out for having too much to say.
+func TestCommandOutputIsBounded(t *testing.T) {
+
+	buffer := &boundedBuffer{limit: 64}
+
+	for i := 0; i < 100; i++ {
+		if _, err := buffer.Write([]byte("0123456789")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	kept := buffer.Bytes()
+	if len(kept) > 64+128 {
+		t.Errorf("kept %d bytes for a 64 byte limit: the notice should be the only thing over it", len(kept))
+	}
+	if !strings.Contains(string(kept), "truncated") {
+		t.Error("a truncated result does not say so, so a partial log reads as a whole one")
+	}
+	if !strings.HasSuffix(string(kept), "0123456789") {
+		t.Errorf("the tail was dropped: %q", string(kept))
+	}
+}
+
+// A single write larger than the whole limit is the case a naive ring gets
+// wrong - one `cat` of a big file is exactly that.
+func TestBoundedBufferHandlesAWriteLargerThanItself(t *testing.T) {
+
+	buffer := &boundedBuffer{limit: 16}
+
+	large := strings.Repeat("a", 1000) + "TAIL"
+	if _, err := buffer.Write([]byte(large)); err != nil {
+		t.Fatal(err)
+	}
+
+	kept := buffer.Bytes()
+	if !strings.HasSuffix(string(kept), "TAIL") {
+		t.Errorf("the end of an oversized write was lost: %q", string(kept))
+	}
+}
+
+// Output under the limit must come back untouched, with no notice attached -
+// which is every command a converge actually runs.
+func TestBoundedBufferLeavesSmallOutputAlone(t *testing.T) {
+
+	buffer := &boundedBuffer{limit: 1024}
+	if _, err := buffer.Write([]byte("all good\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := string(buffer.Bytes()); got != "all good\n" {
+		t.Errorf("output = %q, want it unchanged", got)
+	}
+}

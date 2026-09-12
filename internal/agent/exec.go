@@ -80,7 +80,24 @@ func runCommandOutput(name string, args ...string) ([]byte, error) {
 
 	killWholeGroup(command)
 
-	output, err := command.CombinedOutput()
+	// Bounded output.
+	//
+	// CombinedOutput accumulates everything the command prints, with nothing
+	// stopping it: `konfig run command 'cat /var/log/syslog'` builds the whole
+	// file in an agent budgeted at ten megabytes resident, and then tries to
+	// publish it over a bus whose default limit is one. The result was a process
+	// that could be made to grow without bound by a command an operator ran, and
+	// a task whose result silently never arrived.
+	//
+	// Truncated at the front rather than the back: when a command fails, what
+	// went wrong is almost always in the last lines, and the error message this
+	// builds quotes the tail.
+	bounded := &boundedBuffer{limit: maximumCommandOutput}
+	command.Stdout = bounded
+	command.Stderr = bounded
+
+	err := command.Run()
+	output := bounded.Bytes()
 	if err == nil {
 		return output, nil
 	}
@@ -91,6 +108,56 @@ func runCommandOutput(name string, args ...string) ([]byte, error) {
 	}
 
 	return output, fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(output)))
+}
+
+// maximumCommandOutput caps what one command may return.
+//
+// Big enough for any diagnostic worth reading - a failing unit's journal
+// excerpt, a package manager's complaint - and small enough to stay well inside
+// both the agent's memory budget and the message bus's payload limit, with room
+// for the JSON the report is wrapped in.
+const maximumCommandOutput = 256 << 10
+
+// boundedBuffer keeps the last limit bytes written to it.
+//
+// A ring rather than a truncating writer: a command that fails after printing
+// megabytes of progress puts the reason in its final lines, so keeping the head
+// would reliably throw away the useful part. Writes past the limit are cheap -
+// the buffer never grows beyond it.
+type boundedBuffer struct {
+	limit    int
+	buffer   []byte
+	overflow bool
+}
+
+func (b *boundedBuffer) Write(data []byte) (int, error) {
+
+	written := len(data)
+
+	if len(data) >= b.limit {
+		b.buffer = append(b.buffer[:0], data[len(data)-b.limit:]...)
+		b.overflow = true
+		return written, nil
+	}
+
+	if len(b.buffer)+len(data) > b.limit {
+		drop := len(b.buffer) + len(data) - b.limit
+		b.buffer = append(b.buffer[:0], b.buffer[drop:]...)
+		b.overflow = true
+	}
+
+	b.buffer = append(b.buffer, data...)
+	return written, nil
+}
+
+// Bytes returns what was kept, with a note when anything was dropped so a reader
+// is never shown a partial log as if it were the whole one.
+func (b *boundedBuffer) Bytes() []byte {
+	if !b.overflow {
+		return b.buffer
+	}
+	notice := fmt.Sprintf("[konfig: output truncated to the last %d bytes]\n", b.limit)
+	return append([]byte(notice), b.buffer...)
 }
 
 // commandExists reports whether a binary is on the host's PATH.

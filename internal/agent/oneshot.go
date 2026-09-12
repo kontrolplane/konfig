@@ -36,13 +36,16 @@ func runApply(args []string) int {
 		return 1
 	}
 
-	var payload map[string]interface{}
-	if err := json.Unmarshal(data, &payload); err != nil {
-		fmt.Fprintln(os.Stderr, "decoding state:", err)
+	// Passed through as the bytes that were read, for the same reason the
+	// dispatched path does: applyState hashes what it was given, and a decode
+	// and re-encode in between would make the ssh converge's hash disagree with
+	// the agent's for identical state.
+	if !json.Valid(data) {
+		fmt.Fprintln(os.Stderr, "decoding state: not valid json")
 		return 1
 	}
 
-	report, err := applyState(payload)
+	report, err := applyState(data)
 	if report.Text != "" {
 		fmt.Println(report.Text)
 	}
@@ -109,15 +112,15 @@ func runOneShotTask(args []string) int {
 	}
 
 	var envelope struct {
-		TaskType string                 `json:"task_type"`
-		Payload  map[string]interface{} `json:"payload"`
+		TaskType string          `json:"task_type"`
+		Payload  json.RawMessage `json:"payload"`
 	}
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		fmt.Fprintln(os.Stderr, "decoding task:", err)
 		return 1
 	}
-	if envelope.Payload == nil {
-		envelope.Payload = map[string]interface{}{}
+	if len(envelope.Payload) == 0 {
+		envelope.Payload = json.RawMessage(`{}`)
 	}
 
 	result, report, taskErr := executeTaskType(envelope.TaskType, envelope.Payload)

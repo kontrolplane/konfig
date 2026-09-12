@@ -101,7 +101,7 @@ func TestApplyStateFastPathSkipsUnchangedState(t *testing.T) {
 		Files: []types.File{{Name: "d", Path: dir, Ensure: "directory"}},
 	}
 
-	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+	if _, err := applyState(statePayload(map[string]interface{}{"state": desired})); err != nil {
 		t.Fatalf("first converge: %v", err)
 	}
 	if _, err := os.Stat(dir); err != nil {
@@ -110,7 +110,7 @@ func TestApplyStateFastPathSkipsUnchangedState(t *testing.T) {
 
 	os.RemoveAll(dir)
 
-	report, err := applyState(map[string]interface{}{"state": desired, "fast": true})
+	report, err := applyState(statePayload(map[string]interface{}{"state": desired, "fast": true}))
 	if err != nil {
 		t.Fatalf("fast converge: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestApplyStateFastPathSkipsUnchangedState(t *testing.T) {
 		t.Error("fast path should have skipped, but the directory was recreated")
 	}
 
-	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+	if _, err := applyState(statePayload(map[string]interface{}{"state": desired})); err != nil {
 		t.Fatalf("drift converge: %v", err)
 	}
 	if _, err := os.Stat(dir); err != nil {
@@ -141,16 +141,22 @@ func benchState(dir string, n int) types.DesiredState {
 	return types.DesiredState{Files: files}
 }
 
+// The payloads are encoded once, outside the timer, because that is what the
+// agent is actually handed: the controlplane encodes, NATS carries bytes, and
+// applyState is given those bytes. Encoding inside the loop would measure the
+// controlplane's work as if it were the agent's.
+//
 // BenchmarkNoOpConvergeFullPass measures the cost of a no-op converge that still
 // runs the full check pass: the baseline the fast path improves on.
 func BenchmarkNoOpConvergeFullPass(b *testing.B) {
 	desired := benchState(b.TempDir(), 20)
-	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+	payload := statePayload(map[string]interface{}{"state": desired})
+	if _, err := applyState(payload); err != nil {
 		b.Fatal(err)
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		applyState(map[string]interface{}{"state": desired})
+		applyState(payload)
 	}
 }
 
@@ -159,12 +165,13 @@ func BenchmarkNoOpConvergeFullPass(b *testing.B) {
 func BenchmarkNoOpConvergeFastPath(b *testing.B) {
 	cleanStateHash.reset()
 	desired := benchState(b.TempDir(), 20)
-	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+	if _, err := applyState(statePayload(map[string]interface{}{"state": desired})); err != nil {
 		b.Fatal(err)
 	}
+	fast := statePayload(map[string]interface{}{"state": desired, "fast": true})
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		applyState(map[string]interface{}{"state": desired, "fast": true})
+		applyState(fast)
 	}
 }
 
@@ -547,7 +554,7 @@ func TestGuardsApplyToEveryKind(t *testing.T) {
 
 // converged builds a desired state that is already satisfied, so converging it is
 // clean and the marker is written.
-func convergedState(t *testing.T) (types.DesiredState, map[string]interface{}) {
+func convergedState(t *testing.T) (types.DesiredState, json.RawMessage) {
 
 	t.Helper()
 
@@ -556,7 +563,7 @@ func convergedState(t *testing.T) (types.DesiredState, map[string]interface{}) {
 		t.Fatal(err)
 	}
 	desired := types.DesiredState{Files: []types.File{{Name: "managed", Path: path, Content: "managed"}}}
-	return desired, map[string]interface{}{"state": desired, "fast": true}
+	return desired, statePayload(map[string]interface{}{"state": desired, "fast": true})
 }
 
 // TestTheCleanStateMarkerSurvivesARestart converges clean, which writes the
@@ -571,7 +578,7 @@ func TestTheCleanStateMarkerSurvivesARestart(t *testing.T) {
 
 	cleanStateHash.reset()
 	cleanStateHash.persistIn(dir)
-	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+	if _, err := applyState(statePayload(map[string]interface{}{"state": desired})); err != nil {
 		t.Fatal(err)
 	}
 
@@ -603,7 +610,7 @@ func TestAMarkerFromAnotherBuildIsDiscarded(t *testing.T) {
 
 	cleanStateHash.reset()
 	cleanStateHash.persistIn(dir)
-	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+	if _, err := applyState(statePayload(map[string]interface{}{"state": desired})); err != nil {
 		t.Fatal(err)
 	}
 
@@ -678,7 +685,7 @@ func TestTheMarkerIsWrittenPrivately(t *testing.T) {
 
 	cleanStateHash.reset()
 	cleanStateHash.persistIn(dir)
-	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+	if _, err := applyState(statePayload(map[string]interface{}{"state": desired})); err != nil {
 		t.Fatal(err)
 	}
 
@@ -705,7 +712,7 @@ func TestWithNoStateDirectoryNothingIsPersisted(t *testing.T) {
 	cleanStateHash.reset()
 	t.Cleanup(func() { cleanStateHash.reset() })
 
-	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+	if _, err := applyState(statePayload(map[string]interface{}{"state": desired})); err != nil {
 		t.Fatal(err)
 	}
 	if !cleanStateHash.matches(cleanStateHash.hash) {
@@ -725,7 +732,7 @@ func TestAFastNoOpStillConfiguresBeacons(t *testing.T) {
 	dir := t.TempDir()
 	desired, fastPayload := convergedState(t)
 	desired.Beacons = []types.Beacon{{Name: "disk", Type: "disk", MountPoint: "/", Threshold: 90}}
-	fastPayload["state"] = desired
+	fastPayload = statePayload(map[string]interface{}{"state": desired, "fast": true})
 
 	t.Cleanup(func() {
 		cleanStateHash.dir = ""
@@ -737,7 +744,7 @@ func TestAFastNoOpStillConfiguresBeacons(t *testing.T) {
 
 	cleanStateHash.reset()
 	cleanStateHash.persistIn(dir)
-	if _, err := applyState(map[string]interface{}{"state": desired}); err != nil {
+	if _, err := applyState(statePayload(map[string]interface{}{"state": desired})); err != nil {
 		t.Fatal(err)
 	}
 
@@ -771,7 +778,7 @@ func TestADryRunDoesNotReconfigureBeacons(t *testing.T) {
 	t.Cleanup(func() { activeBeacons = nil })
 	activeBeacons = newBeaconManager(nil, "agent-1", "token")
 
-	if _, err := applyState(map[string]interface{}{"state": desired, "test": true}); err != nil {
+	if _, err := applyState(statePayload(map[string]interface{}{"state": desired, "test": true})); err != nil {
 		t.Fatal(err)
 	}
 
@@ -781,4 +788,19 @@ func TestADryRunDoesNotReconfigureBeacons(t *testing.T) {
 	if watching != 0 {
 		t.Errorf("a dry run configured %d beacons", watching)
 	}
+}
+
+// statePayload encodes a state task the way the controlplane sends one.
+//
+// applyState takes the payload's bytes rather than a decoded map, because the
+// hash that decides whether a converge is a no-op is a hash of what arrived. A
+// test that handed it a Go value would be exercising a path production never
+// takes - and the benchmarks would be measuring an encoding cheaper than the one
+// a real converge pays, which is exactly what made the fast path look free.
+func statePayload(payload map[string]interface{}) json.RawMessage {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		panic(err)
+	}
+	return encoded
 }

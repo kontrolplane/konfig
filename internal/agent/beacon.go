@@ -234,12 +234,12 @@ func (b *beaconManager) emit(event, beacon string, data map[string]interface{}) 
 	message := &types.Message{
 		Type:    types.MessageTypeEvent,
 		AgentId: b.agentId,
-		Payload: map[string]interface{}{
+		Payload: types.MustPayload(map[string]interface{}{
 			"token":  b.token,
 			"event":  event,
 			"beacon": beacon,
 			"data":   data,
-		},
+		}),
 		Timestamp: time.Now(),
 	}
 	if err := b.messageBus.PublishToControlplane(message); err != nil {

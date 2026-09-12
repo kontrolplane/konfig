@@ -903,7 +903,7 @@ func (cp *Controlplane) handleAgentMessage(message *types.Message) {
 // its own org.
 func (cp *Controlplane) handleAgentEvent(message *types.Message) {
 
-	payload, ok := message.Payload.(map[string]interface{})
+	payload, ok := message.PayloadMap()
 	if !ok {
 		slog.Warn("dropping event from agent: malformed payload", slog.String("agent_id", message.AgentId))
 		return
@@ -938,7 +938,7 @@ func (cp *Controlplane) handleAgentEvent(message *types.Message) {
 // while it was gone.
 func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
 
-	payload, ok := message.Payload.(map[string]interface{})
+	payload, ok := message.PayloadMap()
 	if !ok {
 		slog.Warn("dropping register message from agent: malformed payload", slog.String("agent_id", message.AgentId))
 		return
@@ -989,7 +989,7 @@ func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
 // identical and the agent skips, avoiding a fleet-wide check storm.
 func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 
-	payload, ok := message.Payload.(map[string]interface{})
+	payload, ok := message.PayloadMap()
 	if !ok {
 		slog.Warn("dropping heartbeat from agent: malformed payload", slog.String("agent_id", message.AgentId))
 		return
@@ -1469,7 +1469,7 @@ func (cp *Controlplane) handleTaskAck(message *types.Message) {
 // operator actually waits on, rather than the agent's own apply time.
 func (cp *Controlplane) handleTaskResult(message *types.Message) {
 
-	payload, ok := message.Payload.(map[string]interface{})
+	payload, ok := message.PayloadMap()
 	if !ok {
 		slog.Warn("dropping task result: malformed payload", slog.String("task_id", message.TaskId))
 		return
@@ -2363,7 +2363,7 @@ func (cp *Controlplane) dispatchTask(agentId, jobId, taskType string, payload ma
 		Type:      types.MessageTypeTask,
 		AgentId:   agentId,
 		TaskId:    task.Id,
-		Payload:   task,
+		Payload:   types.MustPayload(task),
 		Timestamp: time.Now(),
 	}
 
