@@ -59,6 +59,12 @@ const MIN_SPAN_MS = 15 * 60 * 1000
 const TICKS = 5
 const DEFAULT_MAX_LANES = 8
 
+// How many bare lanes stand in for the fleet before anything has reported. Three
+// is enough for the row of rails to read as lanes rather than as a stray rule,
+// and few enough that the panel does not collapse when one real agent replaces
+// them.
+const EMPTY_LANES = 3
+
 // How many positions a lane is divided into. An agent converging every half hour
 // for a week puts ~350 marks in a lane, which on an 800px track is one every two
 // pixels - a smear, not a timeline. Marks are collapsed into this many slots so
@@ -271,20 +277,25 @@ export function ConvergeTimeline({
     }
   }, [marks, now, maxLanes])
 
-  if (model.lanes.length === 0)
-    // Reserved height, not a null return. The chart this replaces rendered
-    // nothing below two data points, so the panel materialised out of nowhere
-    // and shoved the rest of the page down as the first events arrived.
-    return (
-      <div
-        className={cn(
-          'flex h-40 items-center justify-center text-ui text-muted-foreground',
-          className,
-        )}
-      >
-        {emptyMessage}
-      </div>
-    )
+  // Nothing to draw yet is still drawn: the instrument renders with bare rails
+  // and a live axis, and the message sits over it. A line of centred text was a
+  // different component in the same slot - the panel changed shape the moment
+  // the first converge landed, and until then it said nothing about what was
+  // going to appear there. Empty rails say "lanes, on a time axis" before there
+  // is anything in them.
+  const empty = model.lanes.length === 0
+  const lanes: Lane[] = empty
+    ? Array.from({ length: EMPTY_LANES }, (_, i) => ({
+        agent: `empty-${i}`,
+        slots: [],
+        segments: [],
+        hasFailure: false,
+        from: 0,
+        to: 0,
+        latest: '',
+        total: 0,
+      }))
+    : model.lanes
 
   const labelColumn = showLaneLabels ? 'w-28' : 'w-0'
 
@@ -295,81 +306,96 @@ export function ConvergeTimeline({
         <span className="shrink-0 text-2xs text-muted-foreground">{formatSpan(model.span)}</span>
       </div>
 
-      <div aria-hidden>
-        <div className="space-y-1">
-          {model.lanes.map((lane) => (
-            <div key={lane.agent} className="flex items-center gap-3">
-              {showLaneLabels && (
-                <div
-                  className={cn('shrink-0 truncate text-2xs text-muted-foreground', labelColumn)}
-                >
-                  <code>{lane.agent}</code>
-                </div>
-              )}
-              <div className="relative h-7 min-w-0 flex-1">
-                {model.ticks.map((tick) => (
+      {/* The message is a sibling of the chrome rather than inside it: the rails
+          and the axis are decoration an assistive reader has no use for, but the
+          one sentence explaining why they are bare is the whole content of the
+          panel in this state. */}
+      <div className="relative">
+        {empty && (
+          <p className="pointer-events-none absolute inset-x-0 top-8 z-10 text-center text-ui text-muted-foreground">
+            <span className="bg-card px-2">{emptyMessage}</span>
+          </p>
+        )}
+        <div aria-hidden>
+          <div className="space-y-1">
+            {lanes.map((lane) => (
+              <div key={lane.agent} className="flex items-center gap-3">
+                {showLaneLabels && (
                   <div
-                    key={tick.fraction}
-                    className="absolute inset-y-0 w-px bg-border/50"
-                    style={{ left: `${tick.fraction * 100}%` }}
-                  />
-                ))}
-                {/* The full window, then the stretch this agent actually
+                    className={cn('shrink-0 truncate text-2xs text-muted-foreground', labelColumn)}
+                  >
+                    {!empty && <code>{lane.agent}</code>}
+                  </div>
+                )}
+                <div className="relative h-7 min-w-0 flex-1">
+                  {model.ticks.map((tick) => (
+                    <div
+                      key={tick.fraction}
+                      className="absolute inset-y-0 w-px bg-border/50"
+                      style={{ left: `${tick.fraction * 100}%` }}
+                    />
+                  ))}
+                  {/* The full window, then the stretch this agent actually
                     reported across. The difference between the two is the part
                     worth seeing: bare track on the right is an agent that has
                     gone quiet. */}
-                <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-border" />
-                <div
-                  className="absolute top-1/2 h-0.5 -translate-y-1/2 rounded-full bg-muted-foreground/25"
-                  style={{
-                    left: `${lane.from * 100}%`,
-                    width: `${Math.max(0, lane.to - lane.from) * 100}%`,
-                  }}
-                />
-                {lane.segments.map((segment) => (
-                  <span
-                    key={segment.from}
-                    data-mark={segment.outcome}
-                    className={cn(
-                      'absolute top-1/2 h-1 -translate-y-1/2',
-                      segment.outcome === 'failed'
-                        ? 'bg-destructive'
-                        : segment.outcome === 'changed'
-                          ? 'bg-info'
-                          : 'bg-success',
-                    )}
+                  <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-border" />
+                  <div
+                    className="absolute top-1/2 h-0.5 -translate-y-1/2 rounded-full bg-muted-foreground/25"
                     style={{
-                      left: `${segment.from * 100}%`,
-                      width: `${(segment.to - segment.from) * 100}%`,
+                      left: `${lane.from * 100}%`,
+                      width: `${Math.max(0, lane.to - lane.from) * 100}%`,
                     }}
                   />
-                ))}
+                  {lane.segments.map((segment) => (
+                    <span
+                      key={segment.from}
+                      data-mark={segment.outcome}
+                      className={cn(
+                        'absolute top-1/2 h-1 -translate-y-1/2',
+                        segment.outcome === 'failed'
+                          ? 'bg-destructive'
+                          : segment.outcome === 'changed'
+                            ? 'bg-info'
+                            : 'bg-success',
+                      )}
+                      style={{
+                        left: `${segment.from * 100}%`,
+                        width: `${(segment.to - segment.from) * 100}%`,
+                      }}
+                    />
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="mt-1.5 flex gap-3">
-          {showLaneLabels && <div className={cn('shrink-0', labelColumn)} />}
-          <div className="relative h-4 min-w-0 flex-1">
-            {model.ticks.map((tick, i) => (
-              <span
-                key={tick.fraction}
-                className="absolute text-2xs tabular-nums text-muted-foreground"
-                style={
-                  i === 0
-                    ? { left: 0 }
-                    : i === TICKS - 1
-                      ? { right: 0 }
-                      : { left: `${tick.fraction * 100}%`, transform: 'translateX(-50%)' }
-                }
-              >
-                {formatTick(tick.at, model.span)}
-              </span>
             ))}
+          </div>
+
+          <div className="mt-1.5 flex gap-3">
+            {showLaneLabels && <div className={cn('shrink-0', labelColumn)} />}
+            <div className="relative h-4 min-w-0 flex-1">
+              {model.ticks.map((tick, i) => (
+                <span
+                  key={tick.fraction}
+                  className="absolute text-2xs tabular-nums text-muted-foreground"
+                  style={
+                    i === 0
+                      ? { left: 0 }
+                      : i === TICKS - 1
+                        ? { right: 0 }
+                        : { left: `${tick.fraction * 100}%`, transform: 'translateX(-50%)' }
+                  }
+                >
+                  {formatTick(tick.at, model.span)}
+                </span>
+              ))}
+            </div>
           </div>
         </div>
 
+        {/* Outside the aria-hidden chrome: this is the only statement that the
+            fleet is larger than what is drawn, and the sr-only read-out below
+            enumerates the drawn lanes only. Inside, a screen reader was told
+            about two agents and never that eight more existed. */}
         {model.hidden > 0 && (
           <p className="mt-3 text-2xs text-muted-foreground">
             {model.hidden} more {model.hidden === 1 ? 'agent' : 'agents'} not shown

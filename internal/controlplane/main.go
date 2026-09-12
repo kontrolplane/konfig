@@ -742,7 +742,14 @@ func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
 		OrganisationId: organisationId,
 	}
 
-	cp.storage.CreateAgent(agent)
+	// "agent registered" used to be logged whether or not the agent was stored,
+	// so the one line an operator greps for when a host is missing from the
+	// console was also the line printed when the host failed to land in it.
+	if err := cp.storage.CreateAgent(agent); err != nil {
+		slog.Error("could not store a registering agent",
+			slog.String("agent_id", agent.Id), slog.String("error", err.Error()))
+		return
+	}
 	slog.Info("agent registered", slog.String("agent_id", agent.Id))
 
 	cp.emitEvent("agent", "registered", agent.Id, organisationId, map[string]interface{}{"name": name, "facts": agent.Facts})
@@ -800,7 +807,11 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 		if err == nil && existing.OrganisationId == organisationId {
 			if fingerprint == types.FactsFingerprint(existing.Facts) {
 				cameOnline := existing.Status != types.AgentStatusOnline
-				cp.storage.UpdateAgentStatus(message.AgentId, types.AgentStatusOnline)
+				if err := cp.storage.UpdateAgentStatus(message.AgentId, types.AgentStatusOnline); err != nil {
+					slog.Error("could not record agent liveness",
+						slog.String("agent_id", message.AgentId), slog.String("error", err.Error()))
+					return
+				}
 				if cameOnline {
 					cp.emitEvent("agent", "online", message.AgentId, organisationId, nil)
 					// The controlplane rediscovering a still-running agent: the
@@ -812,19 +823,24 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 			}
 
 			// Known agent, fingerprint disagrees, no facts to reconcile with.
-			// Record that it is alive and wait for the resend rather than
-			// converging on a difference we cannot yet see.
-			cp.storage.UpdateAgentStatus(message.AgentId, types.AgentStatusOnline)
-			slog.Debug("heartbeat fingerprint differs from stored facts, awaiting resend",
+			// Record that it is alive and ask for the map rather than converging
+			// on a difference we cannot yet see.
+			if err := cp.storage.UpdateAgentStatus(message.AgentId, types.AgentStatusOnline); err != nil {
+				slog.Error("could not record agent liveness",
+					slog.String("agent_id", message.AgentId), slog.String("error", err.Error()))
+			}
+			slog.Debug("heartbeat fingerprint differs from stored facts",
 				slog.String("agent_id", message.AgentId))
+			cp.requestFacts(message.AgentId)
 			return
 		}
 
 		// Unknown agent, or one whose organisation moved: neither can be settled
-		// without the facts themselves. Nothing is written, and the agent's next
-		// full beat carries them.
+		// without the facts themselves. Nothing is written, and the agent is
+		// asked for them.
 		slog.Debug("heartbeat carries no facts for an agent that needs them",
 			slog.String("agent_id", message.AgentId))
+		cp.requestFacts(message.AgentId)
 		return
 	}
 
@@ -840,7 +856,16 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 	changed := err != nil || !factsEqual(existing.Facts, facts) || existing.OrganisationId != organisationId
 	cameOnline := err != nil || existing.Status != types.AgentStatusOnline
 
-	cp.storage.CreateAgent(agent)
+	// A beat that could not be written leaves the host unknown to storage, which
+	// is exactly the condition the fingerprint path above answers with
+	// requestFacts - so proceeding would emit an "online" event for an agent no
+	// page can list, and the next beat would ask for facts that cannot be kept
+	// either. Say so once per failed beat and stop.
+	if err := cp.storage.CreateAgent(agent); err != nil {
+		slog.Error("could not store a heartbeat",
+			slog.String("agent_id", agent.Id), slog.String("error", err.Error()))
+		return
+	}
 
 	if cameOnline {
 		cp.emitEvent("agent", "online", agent.Id, organisationId, nil)
@@ -853,6 +878,46 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 	if changed {
 		cp.converge(agent.Id, dispatchFast)
 	}
+}
+
+// requestFacts asks one agent to put its whole fact map on its next beat.
+//
+// A heartbeat is published, not acknowledged, so an agent that sent its facts
+// once has no way to learn that the controlplane did not keep them - and the
+// commonest reason it did not is that nobody had signed in yet, so no
+// organisation held the enrolment token and the beat was refused. The agent then
+// sends only a fingerprint until its resend window elapses, and a host that is
+// enrolled, running, and beating is absent from the console for up to two
+// minutes. This is the missing half of the fingerprint protocol: the side that
+// knows it cannot place the host says so, and the answer arrives in a round trip.
+//
+// Best effort by design. The request is a plain publish to an agent that may
+// have gone away between its beat and this line, and the resend window still
+// covers the agent that never hears it, so a failure is logged at debug and the
+// beat is not otherwise treated as an error. At most one request per beat per
+// unsettled agent, because only a beat provokes one.
+func (cp *Controlplane) requestFacts(agentId string) {
+
+	if cp.messageBus == nil {
+		return
+	}
+
+	err := publishFactsRequest(cp.messageBus, agentId)
+	if err != nil {
+		slog.Debug("asking an agent for its facts failed",
+			slog.String("agent_id", agentId), slog.Any("error", err))
+	}
+}
+
+// publishFactsRequest is a variable so the ask can be observed in a test without
+// a broker: everything else about a heartbeat is visible in storage, and this is
+// the one decision whose whole effect leaves the process.
+var publishFactsRequest = func(bus *messagebus.MessageBus, agentId string) error {
+	return bus.PublishToAgent(agentId, &types.Message{
+		Type:      types.MessageTypeFactsRequest,
+		AgentId:   agentId,
+		Timestamp: time.Now(),
+	})
 }
 
 // joinedOrganisation reports whether this heartbeat means the agent joined the
@@ -1136,7 +1201,10 @@ func (cp *Controlplane) handleTaskAck(message *types.Message) {
 	}
 
 	task.Status = types.TaskStatusRunning
-	cp.storage.UpdateTask(task)
+	if err := cp.storage.UpdateTask(task); err != nil {
+		slog.Error("could not mark a task running",
+			slog.String("task_id", task.Id), slog.String("error", err.Error()))
+	}
 }
 
 // handleTaskResult records what an agent reported back.
@@ -1190,7 +1258,18 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 		}
 	}
 
-	cp.storage.UpdateTask(task)
+	// Nothing downstream may run on a result that was not stored. Storage is what
+	// the console reads, what buildJobReport counts and what watchTaskTimeouts
+	// judges, so emitting the events and the inventory anyway would announce a
+	// converge that no page can show. Logged loudly instead: the task stays
+	// unfinished and the timeout sweeper fails it, and this line is the only
+	// place that says the fault was here rather than on the host.
+	if err := cp.storage.UpdateTask(task); err != nil {
+		slog.Error("dropping task result: could not store it",
+			slog.String("task_id", task.Id), slog.String("agent_id", task.AgentId),
+			slog.String("error", err.Error()))
+		return
+	}
 
 	orgId := uuid.Nil
 	if agent, err := cp.storage.GetAgent(task.AgentId); err == nil {
@@ -2017,7 +2096,17 @@ func (cp *Controlplane) dispatchTask(agentId, jobId, taskType string, payload ma
 		CreatedAt: time.Now(),
 	}
 
-	cp.storage.CreateTask(task)
+	// Returned, not logged and stepped over: a task that is not stored is a task
+	// the agent will run and nothing will ever be able to report on. The console
+	// polls GET /tasks/{id} and would 404 forever, and a fan-out's job report
+	// never reaches Returned >= Targets, so `konfig run` waits out the six-minute
+	// stream and blames the agents for not answering.
+	if err := cp.storage.CreateTask(task); err != nil {
+		slog.Error("refusing to dispatch a task that could not be stored",
+			slog.String("agent_id", agentId), slog.String("task_id", task.Id),
+			slog.String("error", err.Error()))
+		return nil, fmt.Errorf("storing task: %w", err)
+	}
 
 	message := &types.Message{
 		Type:      types.MessageTypeTask,
@@ -2032,7 +2121,10 @@ func (cp *Controlplane) dispatchTask(agentId, jobId, taskType string, payload ma
 	if err != nil {
 		task.Status = types.TaskStatusFailed
 		task.Error = err.Error()
-		cp.storage.UpdateTask(task)
+		if updateErr := cp.storage.UpdateTask(task); updateErr != nil {
+			slog.Error("could not record an undispatchable task as failed",
+				slog.String("task_id", task.Id), slog.String("error", updateErr.Error()))
+		}
 		return nil, err
 	}
 
@@ -2354,7 +2446,15 @@ func (cp *Controlplane) recordOfflineTask(agentId, jobId, taskType string) {
 		Error:     "agent offline",
 		CreatedAt: time.Now(),
 	}
-	cp.storage.CreateTask(task)
+	// The whole purpose of this row is that the job report counts the
+	// unreachable host instead of omitting it, so a write that fails here is the
+	// exact failure the function exists to prevent: the job waits out its stream
+	// on an agent nobody is expecting an answer from.
+	if err := cp.storage.CreateTask(task); err != nil {
+		slog.Error("could not record an offline agent's task",
+			slog.String("agent_id", agentId), slog.String("job_id", jobId),
+			slog.String("error", err.Error()))
+	}
 }
 
 // parseBatch turns a batch spec into a wave size. "" means no batching (dispatch

@@ -54,10 +54,15 @@ function toStatusFilter(value: string): AgentStatusFilter {
 function AgentCard({
   agent,
   summary,
+  summaryUnavailable,
   patch,
 }: {
   agent: Agent
   summary?: ConvergeSummary
+  // The summary fetch failed, which is not the same as this agent having no
+  // converge on record. Same wording as the agent overview, so the two surfaces
+  // cannot describe one outage two ways.
+  summaryUnavailable: boolean
   patch: boolean
 }) {
   const facts = agent.facts ?? {}
@@ -90,7 +95,11 @@ function AgentCard({
 
           <div className="ml-auto flex shrink-0 items-center gap-3">
             <div className="text-right">
-              <ConvergeCounts summary={summary} className="justify-end" />
+              {summaryUnavailable ? (
+                <span className="text-ui text-muted-foreground">convergence unavailable</span>
+              ) : (
+                <ConvergeCounts summary={summary} className="justify-end" />
+              )}
               <div className="mt-0.5 whitespace-nowrap text-ui text-muted-foreground">
                 last seen <DateTooltip date={agent.last_seen} />
               </div>
@@ -181,10 +190,23 @@ export function View() {
   const [searchInput, setSearchInput] = useState(filter.query)
   const query = useDebouncedValue(searchInput.trim(), 300)
 
+  // The URL owns the filter, so the box follows history rather than only feeding
+  // it. Without this the binding was one-way: the input kept whatever had been
+  // typed, and the effect below saw it disagree with a URL the back button had
+  // just changed and pushed the old value straight back - so Back could not
+  // clear a search, which is the opposite of what the search params are for.
+  useEffect(() => {
+    setSearchInput((current) => (current.trim() === filter.query ? current : filter.query))
+  }, [filter.query])
+
   useEffect(() => {
     if (query === filter.query) return
+    // Only push what the box currently holds. A debounced value that has not
+    // caught up with the input yet is stale by definition, and pushing it is
+    // exactly how the effect above would be undone one render after it ran.
+    if (query !== searchInput.trim()) return
     navigate({ search: (previous) => ({ ...previous, q: query || undefined }), replace: true })
-  }, [query, filter.query, navigate])
+  }, [query, searchInput, filter.query, navigate])
 
   const setStatus = (status: AgentStatusFilter) =>
     navigate({
@@ -192,7 +214,11 @@ export function View() {
     })
 
   const { data, isLoading, isError } = useQuery(agentsQuery())
-  const { data: summaries } = useQuery(convergeSummaryQuery())
+  // isError matters here as much as the data: without it a failed summary fetch
+  // renders every card as "not converged", which is a real fleet state and the
+  // one an operator would go hunting drift over. The single-agent page has
+  // always made this distinction; the fleet list quietly did not.
+  const { data: summaries, isError: summariesFailed } = useQuery(convergeSummaryQuery())
   // The commit the "behind config" filter compares against. Already in cache
   // wherever the source page or the dashboard has been open.
   const { data: gitSource } = useQuery(gitSourceQuery())
@@ -316,7 +342,12 @@ export function View() {
         <ul className="space-y-3">
           {agents.map((a) => (
             <li key={a.id}>
-              <AgentCard agent={a} summary={summaries?.[a.id]} patch={patchEnabled} />
+              <AgentCard
+                agent={a}
+                summary={summaries?.[a.id]}
+                summaryUnavailable={summariesFailed}
+                patch={patchEnabled}
+              />
             </li>
           ))}
         </ul>

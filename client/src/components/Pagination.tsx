@@ -20,8 +20,14 @@ export function Pagination({
   if (total <= limit) return null
 
   const pageCount = Math.max(1, Math.ceil(total / limit))
-  const from = total === 0 ? 0 : page * limit + 1
-  const to = Math.min(total, (page + 1) * limit)
+  // Clamped, because the page number is the caller's state and the total is the
+  // server's: a filter that shrinks the result set under a reader sitting on
+  // page 4 left this rendering "showing 31 to 20 of 20" on "page 4 of 2", with
+  // prev enabled and next disabled. Showing the last page instead is the answer
+  // that is at least true.
+  const current = Math.min(Math.max(page, 0), pageCount - 1)
+  const from = total === 0 ? 0 : current * limit + 1
+  const to = Math.min(total, (current + 1) * limit)
 
   return (
     <div
@@ -38,20 +44,20 @@ export function Pagination({
           variant="outline"
           size="icon-sm"
           aria-label="previous page"
-          disabled={page <= 0}
-          onClick={() => onPageChange(page - 1)}
+          disabled={current <= 0}
+          onClick={() => onPageChange(current - 1)}
         >
           <ChevronLeft />
         </Button>
         <span className="tabular-nums">
-          page {page + 1} of {pageCount}
+          page {current + 1} of {pageCount}
         </span>
         <Button
           variant="outline"
           size="icon-sm"
           aria-label="next page"
-          disabled={page + 1 >= pageCount}
-          onClick={() => onPageChange(page + 1)}
+          disabled={current + 1 >= pageCount}
+          onClick={() => onPageChange(current + 1)}
         >
           <ChevronRight />
         </Button>

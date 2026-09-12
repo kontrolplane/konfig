@@ -32,7 +32,11 @@ const INLINE_BODY_LINES = 8
 function Body({ body, language, label }: { body: string; language?: CodeLanguage; label: string }) {
   const lines = body.split('\n')
   const [open, setOpen] = useState(lines.length <= INLINE_BODY_LINES)
-  const html = useMemo(() => (language ? highlightCode(body) : ''), [body, language])
+  // The language has to reach the highlighter, not just the class name on the
+  // <code>: without it every body was tokenised with the default hcl grammar
+  // under a language-bash or language-json label, so `--flag=1` came out as an
+  // hcl property and json keys as strings.
+  const html = useMemo(() => (language ? highlightCode(body, language) : ''), [body, language])
   const Chevron = open ? ChevronDown : ChevronRight
 
   return (

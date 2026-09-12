@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kontrolplane/konfig/pkg/messagebus"
@@ -47,6 +48,15 @@ type Agent struct {
 	name       string
 	token      string
 	messageBus *messagebus.MessageBus
+
+	// What the controlplane is believed to hold, and when it was last sent in
+	// full. Guarded because the heartbeat loop is not the only writer: a
+	// facts_request arrives on the subscription goroutine and answers from
+	// there. Both zero at start, so the first beat of a fresh process always
+	// carries facts: registration must not wait for a resend window.
+	factsMutex      sync.Mutex
+	sentFingerprint string
+	sentAt          time.Time
 }
 
 // NewAgent creates an agent that communicates over the given message bus. The
@@ -102,49 +112,69 @@ func (a *Agent) heartbeat() {
 
 	time.Sleep(time.Duration(rand.Int63n(int64(heartbeatInterval))))
 
-	// The fingerprint last acknowledged by having been sent in full, and when.
-	// Both zero at start, so the first beat of a fresh process always carries
-	// facts: registration must not wait for a resend window.
-	var sentFingerprint string
-	var sentAt time.Time
-
 	for {
-		facts := collectFacts()
-		fingerprint := types.FactsFingerprint(facts)
-
-		payload := map[string]interface{}{
-			"name":         a.name,
-			"token":        a.token,
-			"facts_hash":   fingerprint,
-			"facts_sender": factsSenderVersion,
-		}
-
-		// Facts travel when they changed, and periodically regardless.
-		//
-		// The periodic resend is what makes this safe rather than merely small.
-		// The agent's idea of what the controlplane holds is a guess: a
-		// controlplane restored from an older backup, a row deleted by hand, or
-		// a deregistered agent that is still running all leave the two
-		// disagreeing, and a protocol that only ever sent deltas would stay
-		// wrong until the agent happened to change a fact. Resending in full
-		// every factsResendInterval bounds that disagreement to one window
-		// instead of forever, and still drops the steady-state fact write by
-		// ~92%.
-		if fingerprint != sentFingerprint || time.Since(sentAt) >= factsResendInterval {
-			payload["facts"] = facts
-			sentFingerprint = fingerprint
-			sentAt = time.Now()
-		}
-
-		a.messageBus.PublishToControlplane(&types.Message{
-			Type:      types.MessageTypeHeartbeat,
-			AgentId:   a.id,
-			Payload:   payload,
-			Timestamp: time.Now(),
-		})
-
+		a.sendHeartbeat(false)
 		time.Sleep(heartbeatDelay())
 	}
+}
+
+// sendHeartbeat publishes one beat. force carries the whole fact map regardless
+// of what the controlplane is believed to hold, which is what answers a
+// facts_request.
+func (a *Agent) sendHeartbeat(force bool) {
+
+	a.messageBus.PublishToControlplane(&types.Message{
+		Type:      types.MessageTypeHeartbeat,
+		AgentId:   a.id,
+		Payload:   a.heartbeatPayload(force),
+		Timestamp: time.Now(),
+	})
+}
+
+// heartbeatPayload builds one beat's payload and records what it sent, so the
+// decision of when facts travel is one function with no bus in it.
+func (a *Agent) heartbeatPayload(force bool) map[string]interface{} {
+
+	facts := collectFacts()
+	fingerprint := types.FactsFingerprint(facts)
+
+	payload := map[string]interface{}{
+		"name":         a.name,
+		"token":        a.token,
+		"facts_hash":   fingerprint,
+		"facts_sender": factsSenderVersion,
+	}
+
+	// Facts travel when they changed, when the controlplane asks, and
+	// periodically regardless.
+	//
+	// The periodic resend is what makes this safe rather than merely small.
+	// The agent's idea of what the controlplane holds is a guess: a
+	// controlplane restored from an older backup, a row deleted by hand, or
+	// a deregistered agent that is still running all leave the two
+	// disagreeing, and a protocol that only ever sent deltas would stay
+	// wrong until the agent happened to change a fact. Resending in full
+	// every factsResendInterval bounds that disagreement to one window
+	// instead of forever, and still drops the steady-state fact write by
+	// ~92%.
+	//
+	// A guess is also all it is, which is why force exists. A beat is
+	// published, never acknowledged, so "I sent my facts once" does not mean
+	// they landed: the controlplane may have rejected the beat because no
+	// organisation held the token yet, which is the ordinary state of a stack
+	// whose operator has not signed in. Bounding that on the resend window
+	// alone made the agents of `make stack.up.github` invisible for up to two
+	// minutes after the sign-in that claims their token. The controlplane asks
+	// instead, and the answer is one round trip rather than one window.
+	a.factsMutex.Lock()
+	if force || fingerprint != a.sentFingerprint || time.Since(a.sentAt) >= factsResendInterval {
+		payload["facts"] = facts
+		a.sentFingerprint = fingerprint
+		a.sentAt = time.Now()
+	}
+	a.factsMutex.Unlock()
+
+	return payload
 }
 
 // heartbeatDelay is the wait before the next heartbeat: the base interval plus a
@@ -158,6 +188,12 @@ func (a *Agent) handleMessage(message *types.Message) {
 	switch message.Type {
 	case types.MessageTypeTask:
 		a.executeTask(message)
+	case types.MessageTypeFactsRequest:
+		// Answered now rather than on the next tick: the controlplane only asks
+		// when it cannot place this host at all, so the host is missing from the
+		// fleet until this beat arrives.
+		slog.Debug("controlplane asked for facts", slog.String("agent_id", a.id))
+		a.sendHeartbeat(true)
 	}
 }
 

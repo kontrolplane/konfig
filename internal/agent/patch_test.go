@@ -304,3 +304,69 @@ func waitForProbe(t *testing.T, cache *patchFactsCache) {
 		time.Sleep(2 * time.Millisecond)
 	}
 }
+
+// The posture is opt-in, and the default is what matters: a fleet that never
+// asks the patch question must not fork a package manager on every host to keep
+// an answer nobody reads warm. The spellings are the controlplane switch's, so
+// one feature is turned on one way at both ends.
+func TestThePatchPostureIsOptIn(t *testing.T) {
+
+	if patchFactsEnabled() {
+		t.Error("the patch posture is on with the switch unset, want opt-in")
+	}
+
+	for _, on := range []string{"1", "true", "TRUE", "yes", "on"} {
+		t.Setenv(patchFactsEnabledEnv, on)
+		if !patchFactsEnabled() {
+			t.Errorf("%q did not turn the patch posture on", on)
+		}
+	}
+
+	for _, off := range []string{"", " ", "0", "false", "no", "sometimes"} {
+		t.Setenv(patchFactsEnabledEnv, off)
+		if patchFactsEnabled() {
+			t.Errorf("%q turned the patch posture on, want only the affirmative spellings", off)
+		}
+	}
+}
+
+// And the switch is read where the cost is: with it unset no probe is started at
+// all, so the facts are absent rather than zero - an absent fact fails a selector,
+// which is visible, where a zero would read as a host with nothing to patch.
+func TestPatchFactsAreProbedOnlyWhenEnabled(t *testing.T) {
+
+	var probes int
+	var mutex sync.Mutex
+
+	original := patchFacts
+	t.Cleanup(func() { patchFacts = original })
+
+	patchFacts = &patchFactsCache{probe: func() map[string]string {
+		mutex.Lock()
+		probes++
+		mutex.Unlock()
+		return map[string]string{"pending_updates": "3"}
+	}}
+
+	if got, found := collectFacts()["pending_updates"]; found {
+		t.Errorf("pending_updates = %q with the switch unset, want the fact absent", got)
+	}
+
+	time.Sleep(20 * time.Millisecond)
+
+	mutex.Lock()
+	started := probes
+	mutex.Unlock()
+	if started != 0 {
+		t.Errorf("a package manager was forked %d times with the feature off, want none", started)
+	}
+
+	t.Setenv(patchFactsEnabledEnv, "true")
+
+	collectFacts()
+	waitForProbe(t, patchFacts)
+
+	if got := collectFacts()["pending_updates"]; got != "3" {
+		t.Errorf("pending_updates with the switch on = %q, want the probe's answer", got)
+	}
+}

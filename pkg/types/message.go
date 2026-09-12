@@ -11,6 +11,14 @@ const (
 	MessageTypeTaskAck    MessageType = "task_ack"
 	MessageTypeTaskResult MessageType = "task_result"
 	MessageTypeEvent      MessageType = "event"
+	// MessageTypeFactsRequest is the controlplane asking one agent to put its
+	// whole fact map on its next beat, because it holds nothing it can reconcile
+	// a bare fingerprint against: the agent is unknown to it, or its
+	// organisation moved under it, or the fingerprint disagrees with what is
+	// stored. Without it the agent waits out its resend window - two minutes -
+	// before the controlplane can see the host at all, which is exactly the gap
+	// a first sign-in claiming the enrolment token falls into.
+	MessageTypeFactsRequest MessageType = "facts_request"
 )
 
 type Message struct {

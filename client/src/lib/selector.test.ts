@@ -23,6 +23,7 @@ const agent = (name: string, facts: Record<string, string>): Agent => ({
   id: name,
   name,
   status: 'online',
+  organisation_id: '00000000-0000-0000-0000-000000000000',
   last_seen: '2026-01-01T00:00:00Z',
   facts,
 })

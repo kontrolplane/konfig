@@ -18,6 +18,8 @@ import (
 // already targets on facts targets on these too - `--fact security_updates!=0` is
 // a converge of exactly the hosts that need one, with no new targeting.
 //
+// Off unless the host sets KONFIG_PATCH_FACTS_ENABLED - see patchFactsEnabled.
+//
 // Nothing here refreshes a package index. The counts come from the metadata the
 // host already has, so a fact collection cannot put an `apt-get update` on every
 // machine in the fleet, and a host whose metadata is stale reports what its
@@ -54,6 +56,32 @@ func patchFactsTTL() time.Duration {
 		return defaultPatchFactsTTL
 	}
 	return time.Duration(seconds) * time.Second
+}
+
+// patchFactsEnabledEnv turns the patch posture on for a host.
+//
+// Off unless it is set, which is the same default the controlplane's half of the
+// feature has and for a related reason: every other probed fact is a syscall or a
+// file read, and these fork a package manager. A fleet that never asks the patch
+// question should not pay an `apt-get -s upgrade` per host to have the answer
+// waiting, and a host with a wedged package database should not run into the
+// probe deadline for a number nobody reads. So the operator who wants
+// `pending_updates` says so, per host, through the agent's own environment - the
+// same way every other agent knob is set. With it unset the facts are simply
+// absent, and an absent fact fails a selector rather than matching wrongly.
+const patchFactsEnabledEnv = "KONFIG_PATCH_FACTS_ENABLED"
+
+// patchFactsEnabled reports whether this host may be asked what it is waiting on.
+// The spellings are the ones the controlplane's KONFIG_ADVISORIES_ENABLED
+// accepts, so one feature is turned on one way at both ends.
+func patchFactsEnabled() bool {
+
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(patchFactsEnabledEnv))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 // patchFactsCache holds the last patch posture probed, and refreshes it in the

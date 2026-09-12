@@ -18,7 +18,16 @@ export interface Agent {
   status: AgentStatus
   last_seen: string
   facts?: { [key: string]: string }
-  organisation_id?: string
+  /**
+   * OrganisationId is the zero uuid for an agent that belongs to no
+   * organisation - one enrolled with a dev or global token. No `omitempty`:
+   * it does nothing on a uuid.UUID (an array type, which encoding/json never
+   * considers empty), so the tag only ever claimed an optionality the wire
+   * never had, and the generated client declared the field optional while
+   * every response carried "00000000-0000-0000-0000-000000000000". Stated
+   * plainly instead, as audit, user and enrolment already state it.
+   */
+  organisation_id: string
   /**
    * ConvergedSha is the commit the configuration behind this agent's last
    * successful converge was rendered from, or empty when that is not known: an
@@ -338,7 +347,11 @@ export interface Invitation {
  */
 export interface Job {
   id: string
-  organisation_id?: string
+  /**
+   * Zero for a job that belongs to no organisation. See types.Agent for why
+   * this carries no `omitempty`.
+   */
+  organisation_id: string
   trigger?: string
   function: string
   args?: { [key: string]: any }
@@ -349,13 +362,24 @@ export interface Job {
 //////////
 // source: message.go
 
-export type MessageType = 'heartbeat' | 'register' | 'task' | 'task_ack' | 'task_result' | 'event'
+export type MessageType =
+  'heartbeat' | 'register' | 'task' | 'task_ack' | 'task_result' | 'event' | 'facts_request'
 export const MessageTypeHeartbeat: MessageType = 'heartbeat'
 export const MessageTypeRegister: MessageType = 'register'
 export const MessageTypeTask: MessageType = 'task'
 export const MessageTypeTaskAck: MessageType = 'task_ack'
 export const MessageTypeTaskResult: MessageType = 'task_result'
 export const MessageTypeEvent: MessageType = 'event'
+/**
+ * MessageTypeFactsRequest is the controlplane asking one agent to put its
+ * whole fact map on its next beat, because it holds nothing it can reconcile
+ * a bare fingerprint against: the agent is unknown to it, or its
+ * organisation moved under it, or the fingerprint disagrees with what is
+ * stored. Without it the agent waits out its resend window - two minutes -
+ * before the controlplane can see the host at all, which is exactly the gap
+ * a first sign-in claiming the enrolment token falls into.
+ */
+export const MessageTypeFactsRequest: MessageType = 'facts_request'
 export interface Message {
   type: MessageType
   agent_id: string

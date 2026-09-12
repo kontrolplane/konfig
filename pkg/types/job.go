@@ -21,8 +21,10 @@ import (
 // a reactor that converged forty hosts left forty loose task rows and no record
 // that one decision caused them.
 type Job struct {
-	Id             string                 `json:"id"`
-	OrganisationId uuid.UUID              `json:"organisation_id,omitempty"`
+	Id string `json:"id"`
+	// Zero for a job that belongs to no organisation. See types.Agent for why
+	// this carries no `omitempty`.
+	OrganisationId uuid.UUID              `json:"organisation_id"`
 	Trigger        string                 `json:"trigger,omitempty"`
 	Function       string                 `json:"function"`
 	Args           map[string]interface{} `json:"args,omitempty"`

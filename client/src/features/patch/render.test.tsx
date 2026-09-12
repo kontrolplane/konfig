@@ -32,6 +32,7 @@ const fleet = [
     id: 'web-01',
     name: 'web-01',
     status: 'online',
+    organisation_id: '00000000-0000-0000-0000-000000000000',
     last_seen: '2026-08-25T12:00:00Z',
     facts: {
       role: 'web',
@@ -45,6 +46,7 @@ const fleet = [
     id: 'db-01',
     name: 'db-01',
     status: 'online',
+    organisation_id: '00000000-0000-0000-0000-000000000000',
     last_seen: '2026-08-25T12:00:00Z',
     facts: {
       role: 'db',
@@ -58,6 +60,7 @@ const fleet = [
     id: 'db-02',
     name: 'db-02',
     status: 'online',
+    organisation_id: '00000000-0000-0000-0000-000000000000',
     last_seen: '2026-08-25T12:00:00Z',
     facts: {
       role: 'db',
@@ -73,6 +76,7 @@ const fleet = [
     id: 'legacy-01',
     name: 'legacy-01',
     status: 'offline',
+    organisation_id: '00000000-0000-0000-0000-000000000000',
     last_seen: '2026-08-25T09:00:00Z',
     facts: { role: 'legacy', distro: 'alpine' },
   },

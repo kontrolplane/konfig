@@ -319,8 +319,8 @@ service "traefik" {
           <code>memory</code>, <code>ip</code> and <code>ips</code> (every non-loopback address,
           comma separated), <code>distro</code>, <code>distro_version</code>, <code>kernel</code>,{' '}
           <code>virtual</code> (the hypervisor or container runtime, or <code>physical</code>),{' '}
-          <code>package_manager</code>, and <code>init</code>. it also reports its patch posture:{' '}
-          <code>pending_updates</code>, <code>security_updates</code> and{' '}
+          <code>package_manager</code>, and <code>init</code>. an agent that was asked for it also
+          reports its patch posture: <code>pending_updates</code>, <code>security_updates</code> and{' '}
           <code>reboot_required</code>, read from the package metadata the host already has - konfig
           never refreshes an index to answer a fact. a host whose package manager cannot classify a
           security update omits that fact rather than reporting zero, because &ldquo;none&rdquo; and
@@ -331,14 +331,17 @@ service "traefik" {
           <code>konfig vulnerabilities</code> are one feature, and the whole of it is off unless the
           control plane sets <code>KONFIG_ADVISORIES_ENABLED=true</code>: opting in is the same
           decision as agreeing to the lookup, since asking sends the fleet&rsquo;s package names and
-          versions to the advisory service. the facts themselves are collected either way, so a
-          deployment that leaves the feature off can still target them —{' '}
-          <code>konfig run converge --fact security_updates!=0</code>. konfig reports exposure from
-          what hosts said they hold; it relays advisory data and is not a scanner. on a cloud
-          instance it also reports <code>cloud</code>, <code>instance_id</code>,{' '}
-          <code>instance_type</code>, <code>region</code> and <code>availability_zone</code>: the
-          provider is identified from local dmi first, so a host that is not in a cloud makes no
-          network request to find that out.
+          versions to the advisory service. the three facts are their own opt-in, per host: set{' '}
+          <code>KONFIG_PATCH_FACTS_ENABLED=true</code> on the agent, since they are the one fact
+          collection that forks a package manager and a fleet that never asks the patch question
+          should not pay for it. with it on they target like any other fact —{' '}
+          <code>konfig run converge --fact security_updates!=0</code> — whether or not the control
+          plane has the advisory half turned on. konfig reports exposure from what hosts said they
+          hold; it relays advisory data and is not a scanner. on a cloud instance it also reports{' '}
+          <code>cloud</code>, <code>instance_id</code>, <code>instance_type</code>,{' '}
+          <code>region</code> and <code>availability_zone</code>: the provider is identified from
+          local dmi first, so a host that is not in a cloud makes no network request to find that
+          out.
         </p>
         <p>
           operators add custom facts: <code>role</code>, <code>env</code>, <code>datacenter</code>:

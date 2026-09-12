@@ -72,6 +72,26 @@ describe('Pagination', () => {
     })
   })
 
+  // The page number is the caller's state and the total is the server's, so the
+  // two can disagree: a filter that shrinks the result set under a reader who is
+  // already on page 4 is the ordinary way it happens.
+  describe('when the page is past the end', () => {
+    it('shows the last page rather than a range that runs backwards', () => {
+      // Unclamped this read "showing 31 to 20 of 20" on "page 4 of 2".
+      expect(text(render(3, 10, 20))).toContain('showing 11 to 20 of 20')
+      expect(text(render(3, 10, 20))).toContain('page 2 of 2')
+    })
+
+    it('leaves the controls pointing where the reader actually is', () => {
+      const beyond = render(3, 10, 20)
+
+      // Previously prev was enabled and next disabled, which invited a click
+      // back to a page 3 that does not exist.
+      expect(/aria-label="previous page"[^>]*disabled/.test(beyond)).toBe(false)
+      expect(/aria-label="next page"[^>]*disabled/.test(beyond)).toBe(true)
+    })
+  })
+
   describe('the controls', () => {
     // Icon-only buttons; without these names a screen reader announces two
     // unlabelled buttons and the pager is unusable.

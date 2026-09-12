@@ -83,9 +83,10 @@ services:
       # Unset, the pages are simply not there and the reads answer 404. The one
       # exception is `konfig vulnerabilities` (GET /vulnerabilities), which keeps
       # answering to say the lookup is not configured - never an empty list,
-      # which would read as a clean fleet. Agents still collect the
-      # pending_updates / security_updates / reboot_required facts either way, so
-      # `--fact security_updates!=0` targets hosts with the feature off.
+      # which would read as a clean fleet. The agent half is its own opt-in:
+      # KONFIG_PATCH_FACTS_ENABLED on a host turns on the pending_updates /
+      # security_updates / reboot_required facts it reports, and without it those
+      # facts are absent and the patch page has nothing to show.
       - KONFIG_ADVISORIES_ENABLED=${KONFIG_ADVISORIES_ENABLED:-}
       - KONFIG_ADVISORIES_URL=${KONFIG_ADVISORIES_URL:-}
       # Username/password login for the CLI and web client (the seeded owner).
@@ -161,6 +162,10 @@ services:
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
       - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
       - AGENT_FACTS=role=application,environment=production
+      # The patch posture: off unless asked for, because it forks a package
+      # manager where every other probed fact is a syscall. Set it in .env
+      # alongside KONFIG_ADVISORIES_ENABLED to see the patch page with data.
+      - KONFIG_PATCH_FACTS_ENABLED=${KONFIG_PATCH_FACTS_ENABLED:-}
 
   kontrolplane-postgresql-01:
     <<: *agent
@@ -172,6 +177,7 @@ services:
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
       - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
       - AGENT_FACTS=role=database,environment=production
+      - KONFIG_PATCH_FACTS_ENABLED=${KONFIG_PATCH_FACTS_ENABLED:-}
 
   # The netbox tier: the fleet's IPAM/DCIM source of truth. `role=netbox` is what
   # selects `profile "netbox"` in konfig-state, which includes the `netbox`
@@ -197,6 +203,7 @@ services:
       - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
       - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
       - AGENT_FACTS=role=netbox,environment=production
+      - KONFIG_PATCH_FACTS_ENABLED=${KONFIG_PATCH_FACTS_ENABLED:-}
       # NetBox's upgrade.sh builds a virtualenv and compiles wheels from source,
       # which runs past the agent's 15-minute default on a cold container. The
       # knob is an integer number of SECONDS: "30m" does not parse and falls
@@ -222,7 +229,7 @@ services:
 
   messagebus:
     container_name: nats
-    image: nats:latest
+    image: nats:2.14.6
     # -js enables JetStream, which backs the events stream (replay/history on the
     # events page); without it events are live-only.
     command: ["-js", "--auth", "${NATS_TOKEN}"]

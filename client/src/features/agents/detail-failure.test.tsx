@@ -36,6 +36,7 @@ const agent: Agent = {
   id: AGENT_ID,
   name: 'web-01',
   status: 'online',
+  organisation_id: '00000000-0000-0000-0000-000000000000',
   last_seen: '2026-08-26T08:00:00Z',
   facts: { role: 'web' },
 } as Agent

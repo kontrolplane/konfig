@@ -148,7 +148,7 @@ function HostTable({
             colSpan={COLUMNS}
             icon={ShieldCheckIcon}
             title="no agents are registered"
-            hint="an agent reports its patch posture on its heartbeat, so this fills in as the fleet enrols."
+            hint="an agent reports its patch posture on its heartbeat once KONFIG_PATCH_FACTS_ENABLED is set on it, so this fills in as the fleet enrols."
           />
         )}
         {!loading && rows.map((row) => <HostRow key={row.id} row={row} />)}

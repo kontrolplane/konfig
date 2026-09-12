@@ -17,6 +17,7 @@ const agent = (
   id,
   name: id,
   status,
+  organisation_id: '00000000-0000-0000-0000-000000000000',
   last_seen: '2026-08-15T10:00:00Z',
   facts,
 })

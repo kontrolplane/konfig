@@ -36,7 +36,16 @@ var typedConst = regexp.MustCompile(`(?m)^\s+\w+\s+(\w+) = ("[^"]*")$`)
 
 // tsUnion matches a narrowed alias in the generated types, single-quoted the way
 // the console's formatter leaves it: `export type Verdict = 'changed' | 'failed'`.
-var tsUnion = regexp.MustCompile(`(?m)^export type (\w+) = ('[^']*'(?: \| '[^']*')*)$`)
+//
+// Members are matched across newlines because the formatter wraps a union that
+// outgrows its print width, and it does so at the member the line runs out on -
+// so a union stays on one line until an enum gains a value, and then does not.
+// Anchoring on a single line meant that the very change this test exists to
+// catch, adding a member, made the union unfindable and the failure read as
+// "tsfix stopped narrowing it", which is a different bug entirely. An optional
+// leading pipe covers the one-member-per-line form the formatter reaches for
+// when a union grows further.
+var tsUnion = regexp.MustCompile(`(?m)^export type (\w+) =\s*\|?\s*('[^']*'(?:\s*\|\s*'[^']*')*)`)
 
 // goEnums reads this package's own source for string aliases and the consts that
 // belong to them. Reading the source rather than listing the enums by hand is

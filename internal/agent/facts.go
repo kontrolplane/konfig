@@ -84,11 +84,12 @@ func factsTTL() time.Duration {
 //
 // Operator-supplied, lowest precedence and never cached, in increasing
 // order of specificity: the file is the host's, the directory is generated,
-// the environment is the unit's. The patch posture, on its own cache and
-// refreshed off this goroutine: these probes fork a package manager, and a
-// heartbeat that waited for one on a host with a locked dpkg database would
-// take longer than the controlplane's own offline threshold. See
-// patchFactsCache.
+// the environment is the unit's. The patch posture is opt-in and last: it is the
+// only fact collection that forks a package manager, so a host reports it only
+// once KONFIG_PATCH_FACTS_ENABLED says to (see patchFactsEnabled), and even then
+// off its own cache and refreshed off this goroutine, because a heartbeat that
+// waited for a locked dpkg database would take longer than the controlplane's own
+// offline threshold. See patchFactsCache.
 func collectFacts() map[string]string {
 
 	facts := map[string]string{}
@@ -107,8 +108,10 @@ func collectFacts() map[string]string {
 		facts[key] = value
 	}
 
-	for key, value := range patchFacts.get() {
-		facts[key] = value
+	if patchFactsEnabled() {
+		for key, value := range patchFacts.get() {
+			facts[key] = value
+		}
 	}
 
 	return facts

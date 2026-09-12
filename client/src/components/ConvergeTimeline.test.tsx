@@ -84,4 +84,33 @@ describe('ConvergeTimeline', () => {
     // The rail must not span the window; the bare remainder is the gap.
     expect(Number(width?.[1])).toBeLessThan(100)
   })
+
+  it('states the agents it could not draw outside the aria-hidden chrome', () => {
+    const marks = ['a', 'b', 'c'].flatMap((agent) =>
+      converges(2, 30).map((mark) => ({ ...mark, id: `${agent}${mark.id}`, agent })),
+    )
+    const html = renderToStaticMarkup(<ConvergeTimeline marks={marks} now={NOW} maxLanes={1} />)
+
+    // The count is content, not decoration: a reader told about one lane has to
+    // be told that two more exist.
+    const notShown = html.indexOf('2 more agents not shown')
+    const chromeEnd = html.indexOf('aria-hidden="true"')
+
+    expect(notShown).toBeGreaterThan(-1)
+    expect(html.slice(chromeEnd, notShown)).toContain('</div>')
+  })
+
+  it('draws the instrument empty rather than a line of text when nothing has reported', () => {
+    const html = draw([])
+
+    // The panel a fleet with no converges yet sees has to be the same panel it
+    // sees afterwards, minus the data: axis, rails and legend present, no marks.
+    expect(html).toContain('waiting for converge activity')
+    expect(glyphs(html)).toBe(0)
+    expect(html).toContain('unchanged')
+    // Five axis ticks (times are local, so count the labels rather than match
+    // one), and a rail per empty lane.
+    expect(html.split('tabular-nums').length - 1).toBe(5)
+    expect(html.split('bg-border"').length - 1).toBe(3)
+  })
 })
