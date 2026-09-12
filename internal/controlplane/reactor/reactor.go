@@ -21,6 +21,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -30,6 +31,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kontrolplane/konfig/internal/controlplane/audit"
+	"github.com/kontrolplane/konfig/pkg/panics"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
@@ -73,11 +75,27 @@ type Fleet interface {
 	DispatchFunction(agentId, jobId, function string, args map[string]interface{}) error
 }
 
+// fireWorkers bounds how many reactor actions run at once.
+//
+// Handle is the subscriber for the whole event stream, and it used to start a
+// goroutine per matched reactor with nothing limiting them. A fleet-wide
+// converge emits a state.result per host, so a reactor matching that category
+// across a thousand agents started a thousand goroutines at bus speed - each one
+// a webhook POST holding a connection, or a converge, with up to four seconds of
+// backoff sleep inside it. The bound turns a burst into a queue.
+const fireWorkers = 8
+
 // Engine fires reactors on matching events.
 type Engine struct {
 	db    *sql.DB
 	audit audit.Recorder
 	fleet Fleet
+
+	// fires limits concurrent actions. Buffered to fireWorkers and acquired by
+	// send, so a firing beyond the limit waits for a running one to finish
+	// rather than being dropped: a reactor that does not fire is a converge that
+	// did not happen.
+	fires chan struct{}
 
 	// fired debounces converge/run actions per reactor+agent.
 	mu    sync.Mutex
@@ -90,6 +108,7 @@ func NewEngine(db *sql.DB, recorder audit.Recorder, fleet Fleet) *Engine {
 		db:    db,
 		audit: recorder,
 		fleet: fleet,
+		fires: make(chan struct{}, fireWorkers),
 		fired: map[string]time.Time{},
 	}
 }
@@ -130,7 +149,13 @@ func (e *Engine) Handle(event *types.Event) {
 				"trigger_id":       event.Id,
 			})
 		}
-		go e.Fire(reactor, event)
+		fire := reactor
+		go func() {
+			defer panics.Guard("reactor " + fire.Name)
+			e.fires <- struct{}{}
+			defer func() { <-e.fires }()
+			e.Fire(fire, event)
+		}()
 	}
 }
 
@@ -192,6 +217,21 @@ func (e *Engine) Allow(reactorId, agentId string) bool {
 		return false
 	}
 	e.fired[key] = now
+
+	// An entry older than the cooldown can never refuse anything again, so
+	// keeping it only grows the map. Without this the ledger accumulated one
+	// entry per reactor per agent the engine has ever fired for and never
+	// released any of them, which on a long-running controlplane is a table of
+	// every pairing that has ever happened held for the life of the process.
+	//
+	// Swept here rather than on a ticker: this is the only writer, the map is
+	// already locked, and a map that is not being written to is not growing.
+	for pairing, when := range e.fired {
+		if now.Sub(when) >= Cooldown {
+			delete(e.fired, pairing)
+		}
+	}
+
 	return true
 }
 
@@ -206,14 +246,25 @@ func (e *Engine) Allow(reactorId, agentId string) bool {
 // got rather than a re-serialisation of it. A 4xx is the sink rejecting this
 // event and retrying would send it the same thing again, so only 5xx and
 // transport failures are worth another attempt.
+// webhookClient is shared by every delivery.
+//
+// A client per call meant a Transport per call, and a Transport is what owns the
+// connection pool - so every webhook opened a fresh TCP connection, and its
+// idle connection was thrown away with the client rather than reused by the next
+// delivery. A reactor firing across a fleet is exactly the case where keep-alive
+// matters.
+//
+// The explicit timeout is kept for the reason the original had one: http
+// .DefaultClient has none, so a sink that accepts a connection and never answers
+// would hold a reactor goroutine forever.
+var webhookClient = &http.Client{Timeout: 10 * time.Second}
+
 func (e *Engine) PostWebhook(reactor types.Reactor, event *types.Event) {
 
 	data, err := json.Marshal(event)
 	if err != nil {
 		return
 	}
-
-	client := &http.Client{Timeout: 10 * time.Second}
 
 	for attempt := 0; attempt < Attempts; attempt++ {
 
@@ -233,7 +284,7 @@ func (e *Engine) PostWebhook(reactor types.Reactor, event *types.Event) {
 			request.Header.Set("X-Konfig-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 		}
 
-		response, err := client.Do(request)
+		response, err := webhookClient.Do(request)
 		if err != nil {
 			slog.Error("reactor webhook failed",
 				slog.String("reactor", reactor.Name), slog.String("url", reactor.WebhookURL),
@@ -241,6 +292,11 @@ func (e *Engine) PostWebhook(reactor types.Reactor, event *types.Event) {
 			continue
 		}
 		status := response.StatusCode
+		// Drained before closing: a response body left unread is a connection the
+		// transport cannot put back in the pool, which would undo the shared client
+		// above. Reactor responses are status-only, so this is nearly always a
+		// no-op that keeps the connection alive.
+		io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
 		response.Body.Close()
 
 		if status < 400 {

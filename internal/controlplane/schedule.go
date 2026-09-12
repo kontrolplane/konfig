@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/kontrolplane/konfig/internal/controlplane/audit"
 	"github.com/kontrolplane/konfig/pkg/cron"
+	"github.com/kontrolplane/konfig/pkg/panics"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
@@ -37,7 +38,13 @@ func (cp *Controlplane) watchSchedules() {
 	ticker := time.NewTicker(scheduleCheckInterval)
 	defer ticker.Stop()
 
-	for range ticker.C {
+	for {
+		select {
+		case <-cp.stop:
+			return
+		case <-ticker.C:
+		}
+
 		now := time.Now()
 
 		schedules, err := queries.ListAllSchedules(cp.authDB)
@@ -68,7 +75,7 @@ func (cp *Controlplane) watchSchedules() {
 				continue
 			}
 
-			go cp.fireSchedule(schedule)
+			panics.Go("schedule "+schedule.Name, func() { cp.fireSchedule(schedule) })
 		}
 	}
 }
@@ -136,7 +143,7 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 				}
 			}
 		} else {
-			go cp.runBatched(job.Id, online, batchSize, dispatch, nil)
+			panics.Go("batched rollout for schedule "+schedule.Name, func() { cp.runBatched(job.Id, online, batchSize, dispatch, nil) })
 		}
 	}
 }

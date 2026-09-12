@@ -10,6 +10,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/kontrolplane/konfig/pkg/handlers"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
+	"github.com/kontrolplane/konfig/pkg/panics"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
@@ -83,7 +84,7 @@ func (cp *Controlplane) startOrchestrationRun(organisationId uuid.UUID, orchestr
 	}
 	run.Id = runId
 
-	go cp.executeOrchestration(runId, organisationId, orchestration)
+	panics.Go("orchestration run "+runId.String(), func() { cp.executeOrchestration(runId, organisationId, orchestration) })
 
 	return run, nil
 }

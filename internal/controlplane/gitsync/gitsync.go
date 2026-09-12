@@ -43,6 +43,7 @@ import (
 	"github.com/kontrolplane/konfig/internal/controlplane/githubapp"
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
+	"github.com/kontrolplane/konfig/pkg/panics"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/types"
 	"github.com/kontrolplane/konfig/pkg/variables"
@@ -1274,6 +1275,6 @@ func (sy *Syncer) WebhookHandler(w http.ResponseWriter, r *http.Request) {
 	sy.audit.Machine(source.OrganisationId, types.ActorWebhook, "git-source webhook",
 		types.AuditGitSourceSync, source.Branch, nil)
 
-	go sy.runGitSync(source)
+	panics.Go("git sync from webhook", func() { sy.runGitSync(source) })
 	w.WriteHeader(http.StatusAccepted)
 }

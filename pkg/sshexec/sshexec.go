@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 
+	"github.com/kontrolplane/konfig/pkg/panics"
 	"github.com/kontrolplane/konfig/pkg/types"
 
 	"golang.org/x/crypto/ssh"
@@ -40,6 +42,73 @@ type Client struct {
 	client *ssh.Client
 }
 
+// The parsed identity, cached across dials.
+//
+// Dial used to read and parse the private key and read the whole known_hosts
+// file on every connection. The drift sweep dials every inventory host every
+// interval, so that is one key parse and one known_hosts read per host per
+// sweep, all producing the same two objects - and an RSA or ed25519 parse is not
+// free.
+//
+// Keyed on the paths and revalidated against their modification times, because
+// both files legitimately change under a running controlplane: known_hosts gains
+// an entry whenever a host is added, and rotating the controlplane's key is
+// meant to take effect without a restart. An mtime that has moved invalidates
+// the entry and the next dial reparses.
+type identity struct {
+	signer      ssh.Signer
+	hostKeys    ssh.HostKeyCallback
+	keyModified time.Time
+	hostsChange time.Time
+}
+
+var (
+	identityMutex sync.Mutex
+	identities    = map[Config]identity{}
+)
+
+func (c Config) identity() (ssh.Signer, ssh.HostKeyCallback, error) {
+
+	keyInfo, err := os.Stat(c.PrivateKeyPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading ssh key: %w", err)
+	}
+	hostsInfo, err := os.Stat(c.KnownHostsPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading known_hosts: %w", err)
+	}
+
+	identityMutex.Lock()
+	defer identityMutex.Unlock()
+
+	cached, ok := identities[c]
+	if ok && cached.keyModified.Equal(keyInfo.ModTime()) && cached.hostsChange.Equal(hostsInfo.ModTime()) {
+		return cached.signer, cached.hostKeys, nil
+	}
+
+	keyBytes, err := os.ReadFile(c.PrivateKeyPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading ssh key: %w", err)
+	}
+	signer, err := ssh.ParsePrivateKey(keyBytes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parsing ssh key: %w", err)
+	}
+
+	hostKeyCallback, err := knownhosts.New(c.KnownHostsPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading known_hosts: %w", err)
+	}
+
+	identities[c] = identity{
+		signer:      signer,
+		hostKeys:    hostKeyCallback,
+		keyModified: keyInfo.ModTime(),
+		hostsChange: hostsInfo.ModTime(),
+	}
+	return signer, hostKeyCallback, nil
+}
+
 // Dial opens a verified connection to the host with the controlplane identity.
 func Dial(config Config, host types.SSHHost) (*Client, error) {
 
@@ -47,18 +116,9 @@ func Dial(config Config, host types.SSHHost) (*Client, error) {
 		return nil, fmt.Errorf("ssh not configured (set KONFIG_SSH_KEY and KONFIG_SSH_KNOWN_HOSTS)")
 	}
 
-	keyBytes, err := os.ReadFile(config.PrivateKeyPath)
+	signer, hostKeyCallback, err := config.identity()
 	if err != nil {
-		return nil, fmt.Errorf("reading ssh key: %w", err)
-	}
-	signer, err := ssh.ParsePrivateKey(keyBytes)
-	if err != nil {
-		return nil, fmt.Errorf("parsing ssh key: %w", err)
-	}
-
-	hostKeyCallback, err := knownhosts.New(config.KnownHostsPath)
-	if err != nil {
-		return nil, fmt.Errorf("reading known_hosts: %w", err)
+		return nil, err
 	}
 
 	clientConfig := &ssh.ClientConfig{
@@ -115,14 +175,23 @@ func (c *Client) run(command string, stdin io.Reader) (string, error) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
+		defer panics.Guard("ssh remote command")
 		output, err := session.CombinedOutput(command)
 		done <- outcome{output, err}
 	}()
 
+	// A timer rather than time.After. time.After's timer is not collectable until
+	// it fires, so every command that returned promptly - which is nearly all of
+	// them - left a live fifteen-minute timer behind. On the drift sweep that is
+	// one per host per interval, all of them holding their channel until long
+	// after anybody could read it.
+	deadline := time.NewTimer(runTimeout)
+	defer deadline.Stop()
+
 	select {
 	case result := <-done:
 		return string(result.output), result.err
-	case <-time.After(runTimeout):
+	case <-deadline.C:
 		session.Close()
 		return "", fmt.Errorf("remote command timed out after %s", runTimeout)
 	}

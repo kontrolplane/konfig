@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kontrolplane/konfig/pkg/panics"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
@@ -53,7 +54,13 @@ func (cp *Controlplane) watchDrift() {
 	ticker := time.NewTicker(cp.config.DriftInterval)
 	defer ticker.Stop()
 
-	for range ticker.C {
+	for {
+		select {
+		case <-cp.stop:
+			return
+		case <-ticker.C:
+		}
+
 		cp.sweep()
 	}
 }
@@ -73,8 +80,8 @@ func (cp *Controlplane) sweep() {
 
 	var sweeps sync.WaitGroup
 	sweeps.Add(2)
-	go func() { defer sweeps.Done(); cp.driftSweep() }()
-	go func() { defer sweeps.Done(); cp.sshDriftSweep() }()
+	go func() { defer sweeps.Done(); defer panics.Guard("agent drift sweep"); cp.driftSweep() }()
+	go func() { defer sweeps.Done(); defer panics.Guard("ssh drift sweep"); cp.sshDriftSweep() }()
 	sweeps.Wait()
 }
 
@@ -123,6 +130,7 @@ func (cp *Controlplane) driftSweep() {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
+			defer panics.Guard("drift worker")
 			for agent := range work {
 				cp.converge(agent.Id, dispatchFull)
 			}
@@ -208,6 +216,7 @@ func (cp *Controlplane) sshDriftSweep() {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
+			defer panics.Guard("ssh drift worker")
 			for host := range work {
 				cp.ssh.Converge(host, "", host.OrganisationId)
 			}
@@ -256,6 +265,7 @@ func (cp *Controlplane) convergeOrganisationSSH(org uuid.UUID) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
+			defer panics.Guard("ssh converge worker")
 			for host := range work {
 				cp.ssh.Converge(host, "", org)
 			}

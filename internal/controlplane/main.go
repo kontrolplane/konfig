@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
@@ -10,9 +11,11 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/kontrolplane/konfig/internal/controlplane/advisories"
@@ -28,6 +31,7 @@ import (
 	"github.com/kontrolplane/konfig/pkg/handlers"
 	"github.com/kontrolplane/konfig/pkg/messagebus"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
+	"github.com/kontrolplane/konfig/pkg/panics"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/secrets"
 	"github.com/kontrolplane/konfig/pkg/sshexec"
@@ -109,6 +113,18 @@ type Controlplane struct {
 	events chan *types.Event
 	config Config
 
+	// stop is closed once, by Shutdown, and every background loop selects on it.
+	// The loops used to be `for range ticker.C` with no way out, so a SIGTERM
+	// killed them wherever they happened to be - mid-sweep, mid-rollout,
+	// mid-orchestration - and an orchestration run interrupted that way stays at
+	// "running" forever, because executeOrchestration is the only thing that ever
+	// writes its terminal status.
+	stop     chan struct{}
+	stopOnce sync.Once
+	// eventsDone closes when publishEvents has drained the queue, so shutdown can
+	// wait for the events already accepted to actually reach the bus.
+	eventsDone chan struct{}
+
 	authDB     *sql.DB
 	authConfig variables.ServerServiceConfiguration
 
@@ -149,6 +165,8 @@ func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *
 		storage:    store,
 		messageBus: messageBus,
 		events:     make(chan *types.Event, eventQueueSize),
+		stop:       make(chan struct{}),
+		eventsDone: make(chan struct{}),
 		dispatched: newDispatchTracker(),
 		config:     Config{DriftInterval: driftCheckInterval},
 		metrics:    newMetrics(),
@@ -158,7 +176,10 @@ func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *
 	}
 
 	if messageBus != nil {
-		go cp.publishEvents()
+		panics.Go("event publisher", cp.publishEvents)
+	} else {
+		// Nothing will drain the queue, so nothing should wait for it to drain.
+		close(cp.eventsDone)
 	}
 
 	return cp
@@ -333,20 +354,20 @@ func (cp *Controlplane) Start(port string) error {
 		return err
 	}
 
-	go cp.watchAgentLiveness()
+	panics.Go("agent liveness watcher", cp.watchAgentLiveness)
 	if cp.config.DriftInterval > 0 {
-		go cp.watchDrift()
+		panics.Go("drift watcher", cp.watchDrift)
 	} else {
 		slog.Info("drift check disabled (DRIFT_INTERVAL=0); converges run on git sync, reactors, and schedules only")
 	}
-	go cp.watchTaskTimeouts()
+	panics.Go("task timeout watcher", cp.watchTaskTimeouts)
 	if cp.authDB != nil {
-		go cp.gitsync.Watch()
-		go cp.gitsync.BootstrapSource()
-		go cp.gitsync.BootstrapAgentToken()
-		go cp.watchSchedules()
+		panics.Go("git sync watcher", cp.gitsync.Watch)
+		panics.Go("git source bootstrap", cp.gitsync.BootstrapSource)
+		panics.Go("agent token bootstrap", cp.gitsync.BootstrapAgentToken)
+		panics.Go("schedule watcher", cp.watchSchedules)
 		if cp.config.RetentionDays > 0 {
-			go cp.watchRetention()
+			panics.Go("retention watcher", cp.watchRetention)
 		}
 		if err := cp.startReactorEngine(); err != nil {
 			return err
@@ -355,8 +376,103 @@ func (cp *Controlplane) Start(port string) error {
 
 	router := cp.buildRouter()
 
+	// A configured server rather than http.ListenAndServe.
+	//
+	// ListenAndServe builds an http.Server with every timeout at zero, which
+	// means no timeout at all: a connection that sends headers one byte at a
+	// minute holds a goroutine and a file descriptor indefinitely, and nothing
+	// bounds how long a request may take. The static console server four
+	// hundred lines away already sets ReadHeaderTimeout, so this was an omission
+	// on the API that dispatches fleet-wide commands rather than a decision.
+	//
+	// WriteTimeout is the one that needs care: it is the only one an SSE stream
+	// would trip over, because a stream is by design a response that stays open.
+	// The streams enforce their own duration caps, so this is set deliberately
+	// generously - long enough not to cut a legitimate stream, short enough that
+	// a stuck response is eventually reclaimed.
+	server := &http.Server{
+		Addr:              ":" + port,
+		Handler:           cp.instrument(router, middlewares.Recover(corsMiddleware(router))),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+
+	serving := make(chan error, 1)
+	go func() {
+		defer panics.Guard("http listener")
+		serving <- server.ListenAndServe()
+	}()
+
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(signals)
+
 	slog.Info("controlplane starting", slog.String("port", port))
-	return http.ListenAndServe(":"+port, cp.instrument(router, corsMiddleware(router)))
+
+	select {
+	case err := <-serving:
+		// The listener failed on its own - a port already bound, usually. There
+		// is nothing to drain, but the background loops are still running and
+		// the caller is about to return.
+		cp.Shutdown(shutdownGrace)
+		return err
+
+	case received := <-signals:
+		slog.Info("controlplane stopping", slog.String("signal", received.String()))
+	}
+
+	// Stop accepting, let in-flight requests finish, then stop everything
+	// behind them. The order matters: a request still being served may emit an
+	// event or dispatch a task, so the queues have to outlive the handlers.
+	graceful, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+
+	if err := server.Shutdown(graceful); err != nil {
+		slog.Warn("some connections did not close in time", slog.Any("error", err))
+	}
+
+	cp.Shutdown(shutdownGrace)
+	return nil
+}
+
+// Timeouts for the API server and for stopping it.
+//
+// readTimeout covers the whole request including the body, so it bounds the
+// upload of an HCL document or a file. writeTimeout has to clear the slowest
+// legitimate response: a plan against a large repository, or a vulnerability
+// report that fetches advisory details.
+const (
+	readTimeout  = 60 * time.Second
+	writeTimeout = 5 * time.Minute
+	// shutdownGrace is how long a stop waits for in-flight work. Systemd's
+	// default TimeoutStopSec is 90 seconds and docker's default stop timeout is
+	// 10, so this sits under the shorter of the two: a drain that outlives its
+	// supervisor's patience is a SIGKILL, which is the thing being avoided.
+	shutdownGrace = 8 * time.Second
+)
+
+// Shutdown stops the background loops and drains the event queue.
+//
+// Safe to call more than once and from more than one goroutine, because the
+// error path in Start calls it and so does the signal path.
+func (cp *Controlplane) Shutdown(grace time.Duration) {
+	cp.stopOnce.Do(func() {
+		close(cp.stop)
+
+		// Closing the queue is what ends publishEvents, after it has drained
+		// whatever is still in it. emitEvent checks stop before queueing, so
+		// nothing sends on a closed channel.
+		close(cp.events)
+	})
+
+	select {
+	case <-cp.eventsDone:
+	case <-time.After(grace):
+		slog.Warn("the event queue did not drain before the shutdown deadline")
+	}
 }
 
 // buildRouter assembles the HTTP routes. When authentication is enabled, the
@@ -559,7 +675,13 @@ func (cp *Controlplane) watchAgentLiveness() {
 	ticker := time.NewTicker(livenessCheckInterval)
 	defer ticker.Stop()
 
-	for range ticker.C {
+	for {
+		select {
+		case <-cp.stop:
+			return
+		case <-ticker.C:
+		}
+
 		cutoff := time.Now().Add(-agentOfflineAfter)
 
 		if agents, err := cp.storage.ListAgents(); err == nil {
@@ -586,7 +708,13 @@ func (cp *Controlplane) watchTaskTimeouts() {
 	ticker := time.NewTicker(taskTimeoutCheckInterval)
 	defer ticker.Stop()
 
-	for range ticker.C {
+	for {
+		select {
+		case <-cp.stop:
+			return
+		case <-ticker.C:
+		}
+
 		cutoff := time.Now().Add(-taskTimeout)
 
 		failed, err := cp.storage.FailStaleTasks(cutoff, "task timed out: no result from agent")
@@ -637,6 +765,16 @@ func (cp *Controlplane) emitEvent(category, name, agentId string, orgId uuid.UUI
 		Data:      data,
 		Timestamp: time.Now(),
 	}
+	// Checked before the send, because Shutdown closes this queue and a send on a
+	// closed channel is a panic rather than an error. A handler still finishing
+	// as the process stops is exactly when this races, which is the case the
+	// drain exists to handle gracefully.
+	select {
+	case <-cp.stop:
+		return
+	default:
+	}
+
 	select {
 	case cp.events <- event:
 	default:
@@ -652,6 +790,13 @@ const eventQueueSize = 4096
 // publishEvents drains the queue onto the bus. One worker, so events keep the
 // order they were emitted in.
 func (cp *Controlplane) publishEvents() {
+	// Ranging rather than selecting on stop, deliberately: the queue is closed by
+	// Shutdown, and ranging a closed channel drains what is already in it before
+	// ending. An event accepted into the queue has already been reported to its
+	// caller as published, so dropping it on shutdown would make the stream lie
+	// about the last few seconds before a restart.
+	defer close(cp.eventsDone)
+
 	for event := range cp.events {
 		if err := cp.messageBus.PublishEvent(event); err != nil {
 			slog.Error("failed to publish event", slog.String("category", event.Category), slog.String("event", event.Name), slog.Any("error", err))
@@ -1172,7 +1317,13 @@ func (cp *Controlplane) watchRetention() {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 
-	for range ticker.C {
+	for {
+		select {
+		case <-cp.stop:
+			return
+		case <-ticker.C:
+		}
+
 		cutoff := time.Now().AddDate(0, 0, -cp.config.RetentionDays)
 		pruned, err := queries.PruneOldRecords(cp.authDB, cutoff)
 		if err != nil {
@@ -2313,13 +2464,40 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 	}
 	cp.metrics.observeJob(function, job.Targets)
 
-	for _, host := range sshHosts {
-		if converge {
-			go cp.ssh.Converge(host, job.Id, organisationId)
-		} else {
-			go cp.ssh.Run(host, job.Id, organisationId, taskType, payload)
+	// Bounded, for the reason sshDriftWorkers is bounded: each of these holds a
+	// TCP connection and a remote process for its whole life, unlike an agent
+	// dispatch which is a publish that returns immediately. This used to be one
+	// goroutine per matching host with no limit at all, so `konfig run` against a
+	// five-hundred-host inventory opened five hundred concurrent ssh dials - the
+	// sweep four hundred lines away already decided that was the wrong shape and
+	// capped itself at four.
+	//
+	// Still asynchronous as a whole: the handler answers as soon as the job is
+	// recorded, and this drains in the background.
+	hosts := sshHosts
+	panics.Go("ssh fan-out for job "+job.Id, func() {
+		work := make(chan types.SSHHost)
+		var workers sync.WaitGroup
+		for i := 0; i < sshDriftWorkers; i++ {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				defer panics.Guard("ssh worker for job " + job.Id)
+				for host := range work {
+					if converge {
+						cp.ssh.Converge(host, job.Id, organisationId)
+					} else {
+						cp.ssh.Run(host, job.Id, organisationId, taskType, payload)
+					}
+				}
+			}()
 		}
-	}
+		for _, host := range hosts {
+			work <- host
+		}
+		close(work)
+		workers.Wait()
+	})
 
 	offlineTaskType := "state"
 	if !converge {
@@ -2421,7 +2599,7 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		go cp.runBatched(job.Id, online, batchSize, dispatch, nil)
+		panics.Go("batched rollout for job "+job.Id, func() { cp.runBatched(job.Id, online, batchSize, dispatch, nil) })
 	}
 
 	handlers.JSON(w, http.StatusOK, map[string]interface{}{
@@ -2645,7 +2823,7 @@ func (cp *Controlplane) rerunJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		go cp.runBatched(rerun.Id, online, batchSize, dispatch, nil)
+		panics.Go("batched rerun for job "+rerun.Id, func() { cp.runBatched(rerun.Id, online, batchSize, dispatch, nil) })
 	}
 
 	handlers.JSON(w, http.StatusAccepted, map[string]interface{}{
@@ -3137,9 +3315,16 @@ func Run() int {
 	}
 	controlplane.EnableAuthentication(store.DB(), config)
 
-	err = controlplane.Start(port)
-	slog.Error("controlplane stopped", slog.Any("error", err))
-	return 1
+	// Start returns nil when it stopped on a signal, which is a successful exit:
+	// returning 1 there would make every orderly restart look like a crash to
+	// systemd, docker and anything reading exit codes.
+	if err := controlplane.Start(port); err != nil {
+		slog.Error("controlplane stopped", slog.Any("error", err))
+		return 1
+	}
+
+	slog.Info("controlplane stopped")
+	return 0
 }
 
 // recommendedSigningKeyBytes is the length below which a session signing key is

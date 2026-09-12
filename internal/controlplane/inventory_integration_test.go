@@ -37,7 +37,20 @@ func inventoryFixture(t *testing.T, advisory http.Handler) (*Controlplane, uuid.
 	t.Helper()
 
 	db := testdb.Open(t)
-	org := uuid.New()
+
+	// The organisation has to exist in the database, not only in the fake.
+	//
+	// Agents live in fake storage here, but the inventory this fixture is about
+	// is written through pkg/queries to the real one - and since 0019
+	// agent_inventory has foreign keys onto both agents and organisations. An
+	// invented uuid means every ReplaceInventory in these tests is rejected, the
+	// inventory silently never lands, and the assertions fail on an empty report
+	// rather than on the thing they are testing.
+	var org uuid.UUID
+	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('inventory-fixture') RETURNING id`).Scan(&org); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Exec(`DELETE FROM organisations WHERE id = $1`, org) })
 
 	server := httptest.NewServer(advisory)
 	t.Cleanup(server.Close)

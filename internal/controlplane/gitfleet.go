@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kontrolplane/konfig/pkg/panics"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -42,7 +43,7 @@ func (cp *Controlplane) ConvergeOrganisation(organisationId uuid.UUID) {
 		cp.converge(agent.Id, dispatchPartial)
 	}
 
-	go cp.convergeOrganisationSSH(organisationId)
+	panics.Go("ssh converge for an organisation after sync", func() { cp.convergeOrganisationSSH(organisationId) })
 }
 
 // EmitEvent publishes a fleet event. Exported for gitsync.Fleet; emitEvent is
