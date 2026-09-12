@@ -393,7 +393,7 @@ func (sy *Syncer) GithubAppInstallHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	installURL, err := sy.app.InstallURL()
+	installURL, err := sy.app.InstallURL(r.Context())
 	if err != nil {
 		sy.redirectToSource(w, r, "error", "could not resolve the github app install url")
 		return
@@ -489,7 +489,7 @@ func (sy *Syncer) GithubAppSetupHandler(w http.ResponseWriter, r *http.Request) 
 			sy.redirectToSource(w, r, "error", "configure a git source before connecting the github app")
 			return
 		}
-		if err := sy.app.InstallationCanRead(installationId, source.Repo); err != nil {
+		if err := sy.app.InstallationCanRead(r.Context(), installationId, source.Repo); err != nil {
 			slog.Warn("github app setup rejected: installation cannot read the source repo",
 				slog.Any("organisation_id", organisationId),
 				slog.Int64("installation_id", installationId),
@@ -526,12 +526,18 @@ const CloneTimeout = 10 * time.Minute
 // With no recorded installation, after a purged database say, it is resolved
 // from the app itself by the repo's owner and persisted, so the UI shows the
 // connection and later syncs skip the lookup.
-func (sy *Syncer) CloneCredential(source types.GitSource) (string, error) {
+//
+// It takes the context the clone itself will run under, so the two calls to
+// GitHub this can make are cancelled by whatever cancels the clone: a plan whose
+// CI caller disconnected, or a sync that ran out of CloneTimeout. Minting a token
+// for a clone nobody is going to wait for is work, and on the plan path it is
+// work done while holding the organisation's plan lock.
+func (sy *Syncer) CloneCredential(ctx context.Context, source types.GitSource) (string, error) {
 
 	installationId := source.GithubInstallationId
 	if installationId == 0 && sy.app.Configured() {
 		if owner := githubapp.Owner(source.Repo); owner != "" {
-			if resolved, err := sy.app.InstallationForOwner(owner); err != nil {
+			if resolved, err := sy.app.InstallationForOwner(ctx, owner); err != nil {
 				slog.Warn("could not resolve github app installation for repo", slog.String("repo", source.Repo), slog.Any("error", err))
 			} else {
 				installationId = resolved
@@ -546,7 +552,7 @@ func (sy *Syncer) CloneCredential(source types.GitSource) (string, error) {
 		return "", nil
 	}
 
-	token, err := sy.app.InstallationToken(installationId)
+	token, err := sy.app.InstallationToken(ctx, installationId)
 	if err != nil {
 		return "", fmt.Errorf("github app token: %w", err)
 	}
@@ -588,7 +594,7 @@ func (sy *Syncer) Sync(source types.GitSource) (string, syncCounts, error) {
 	clone := exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--branch", source.Branch, source.Repo, dir)
 	clone.WaitDelay = 10 * time.Second
 
-	token, err := sy.CloneCredential(source)
+	token, err := sy.CloneCredential(ctx, source)
 	if err != nil {
 		return "", counts, err
 	}

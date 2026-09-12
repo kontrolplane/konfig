@@ -1,15 +1,18 @@
 package githubapp
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -102,12 +105,12 @@ func TestInstallationForOwner(t *testing.T) {
 
 	app := New("123", string(pemBytes))
 
-	id, err := app.InstallationForOwner("KontrolPlane")
+	id, err := app.InstallationForOwner(context.Background(), "KontrolPlane")
 	if err != nil || id != 42 {
 		t.Fatalf("InstallationForOwner = %d, %v; want 42, nil", id, err)
 	}
 
-	if _, err := app.InstallationForOwner("nobody"); err == nil {
+	if _, err := app.InstallationForOwner(context.Background(), "nobody"); err == nil {
 		t.Error("expected an error when the account has no installation")
 	}
 }
@@ -181,14 +184,14 @@ func TestInstallationMustBeAbleToReadTheSourceRepository(t *testing.T) {
 
 	app := testApp(t)
 
-	if err := app.InstallationCanRead(42, "https://github.com/acme/config"); err != nil {
+	if err := app.InstallationCanRead(context.Background(), 42, "https://github.com/acme/config"); err != nil {
 		t.Errorf("an installation with access to the repository was refused: %v", err)
 	}
 	if requested != "/repos/acme/config" {
 		t.Errorf("checked %q rather than the source repository", requested)
 	}
 
-	err := app.InstallationCanRead(43, "https://github.com/someone-else/private")
+	err := app.InstallationCanRead(context.Background(), 43, "https://github.com/someone-else/private")
 	if err == nil {
 		t.Fatal("an installation with no access to the repository was accepted")
 	}
@@ -196,7 +199,75 @@ func TestInstallationMustBeAbleToReadTheSourceRepository(t *testing.T) {
 		t.Errorf("the refusal does not name the repository: %v", err)
 	}
 
-	if err := app.InstallationCanRead(42, "https://gitlab.com/acme/config"); err == nil {
+	if err := app.InstallationCanRead(context.Background(), 42, "https://gitlab.com/acme/config"); err == nil {
 		t.Error("an installation was bound to a repository on another forge")
+	}
+}
+
+// Every call to GitHub is the tail of somebody's request, and when they give up
+// it has to stop.
+//
+// The client's 30-second timeout bounds a hung api.github.com, but it is a
+// ceiling on the request rather than an answer to the caller leaving: the
+// operator whose browser navigated away from the install redirect, or the CI job
+// that cancelled a plan, used to leave a socket and a goroutine held for the rest
+// of that half minute - and on the plan path, the organisation's plan lock with
+// them.
+//
+// The stub never answers, so a call that ignored its context would sit here until
+// the client timeout and fail the test on the deadline rather than on the
+// assertion. Every entry point that reaches the network is covered, because
+// threading a context through three of four is the same bug.
+func TestCallsStopWhenTheirCallerGivesUp(t *testing.T) {
+
+	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer hang.Close()
+
+	previous := API
+	API = hang.URL
+	defer func() { API = previous }()
+
+	calls := map[string]func(*App, context.Context) error{
+		"InstallURL": func(app *App, ctx context.Context) error {
+			_, err := app.InstallURL(ctx)
+			return err
+		},
+		"InstallationToken": func(app *App, ctx context.Context) error {
+			_, err := app.InstallationToken(ctx, 42)
+			return err
+		},
+		"InstallationForOwner": func(app *App, ctx context.Context) error {
+			_, err := app.InstallationForOwner(ctx, "acme")
+			return err
+		},
+		"InstallationCanRead": func(app *App, ctx context.Context) error {
+			return app.InstallationCanRead(ctx, 42, "https://github.com/acme/config")
+		},
+	}
+
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+
+			ctx, cancel := context.WithCancel(context.Background())
+			go func() {
+				time.Sleep(20 * time.Millisecond)
+				cancel()
+			}()
+			defer cancel()
+
+			done := make(chan error, 1)
+			go func() { done <- call(testApp(t), ctx) }()
+
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("%s returned %v, want a context cancellation", name, err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s kept the request open after its caller gave up", name)
+			}
+		})
 	}
 }

@@ -88,7 +88,7 @@ func DeleteInventory(db *sql.DB, agentId string) error {
 // Distinct rather than per-host, because that is what an advisory lookup is asked
 // about: a thousand hosts running the same Debian base image are one question,
 // and asking it a thousand times would be a thousand times the work and the same
-// answer. The hosts are attached afterwards by HostsWithPackage.
+// answer. The hosts are attached afterwards by HostsForPackages.
 //
 // A row with no ecosystem is left out: konfig has no mapping for that
 // distribution, so there is nothing to look the package up against, and guessing
@@ -116,28 +116,71 @@ func DistinctPackages(db *sql.DB, organisationId uuid.UUID) ([]types.InstalledPa
 	return packages, rows.Err()
 }
 
-// HostsWithPackage returns the agent ids holding one exact package version.
-func HostsWithPackage(db *sql.DB, organisationId uuid.UUID, ecosystem, name, version string) ([]string, error) {
+// HostsForPackages returns the agent ids holding each of the asked-about
+// package versions, keyed by the package.
+//
+// One query for the whole set, not one per package, and the reason is the shape
+// of the caller. An exposure answer asks this about every distinct package an
+// advisory matched: a fleet on a stale base image matches tens or hundreds of
+// them at once, and asking per package meant that many sequential round trips
+// inside a single API request, each one a pool connection taken and returned.
+// The work in the database is the same index scan either way; what was being
+// paid for was the network.
+//
+// unnest turns the three parallel arrays back into rows and joins the inventory
+// against them, the same trick ReplaceInventory uses to write one - so the
+// semantics of a single lookup are unchanged and the cost is one round trip.
+// pgx encodes a Go []string as a postgres text[] natively, so nothing needs
+// marshalling.
+//
+// The agents of each package come back sorted by agent id, which is what makes
+// an exposure row stable across reads: the order is a property of the query, not
+// of whatever order postgres happened to return rows in. A package nothing holds
+// is absent from the map rather than present with an empty slice, so the caller
+// can drop it without a second check. DISTINCT because the join multiplies: a
+// tuple repeated in the asked-about set would otherwise repeat every host that
+// holds it, and an exposure row is sorted by how many hosts are on it.
+func HostsForPackages(db *sql.DB, organisationId uuid.UUID, packages []types.InstalledPackage) (map[types.InstalledPackage][]string, error) {
+
+	hosts := map[types.InstalledPackage][]string{}
+	if len(packages) == 0 {
+		return hosts, nil
+	}
+
+	ecosystems := make([]string, 0, len(packages))
+	names := make([]string, 0, len(packages))
+	versions := make([]string, 0, len(packages))
+	for _, installed := range packages {
+		ecosystems = append(ecosystems, installed.Ecosystem)
+		names = append(names, installed.Package)
+		versions = append(versions, installed.Version)
+	}
 
 	rows, err := db.Query(
-		`SELECT agent_id FROM agent_inventory
-		 WHERE organisation_id = $1 AND ecosystem = $2 AND package = $3 AND version = $4
-		 ORDER BY agent_id`, organisationId, ecosystem, name, version)
+		`SELECT DISTINCT inventory.ecosystem, inventory.package, inventory.version, inventory.agent_id
+		 FROM agent_inventory AS inventory
+		 JOIN unnest($2::text[], $3::text[], $4::text[]) AS wanted(ecosystem, package, version)
+		   ON inventory.ecosystem = wanted.ecosystem
+		  AND inventory.package = wanted.package
+		  AND inventory.version = wanted.version
+		 WHERE inventory.organisation_id = $1
+		 ORDER BY inventory.ecosystem, inventory.package, inventory.version, inventory.agent_id`,
+		organisationId, ecosystems, names, versions)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	agents := []string{}
 	for rows.Next() {
+		var installed types.InstalledPackage
 		var agentId string
-		if err := rows.Scan(&agentId); err != nil {
+		if err := rows.Scan(&installed.Ecosystem, &installed.Package, &installed.Version, &agentId); err != nil {
 			return nil, err
 		}
-		agents = append(agents, agentId)
+		hosts[installed] = append(hosts[installed], agentId)
 	}
 
-	return agents, rows.Err()
+	return hosts, rows.Err()
 }
 
 // InventoryCoverage reports how many of the organisation's agents have an

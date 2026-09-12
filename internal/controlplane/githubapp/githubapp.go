@@ -9,6 +9,7 @@
 package githubapp
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -64,6 +65,13 @@ var API = "https://api.github.com"
 // githubClient bounds every call to GitHub's API. http.DefaultClient has no
 // timeout at all, so an unresponsive api.github.com held the handler (and, on the
 // sync path, the poll loop) open indefinitely.
+//
+// A timeout is a ceiling, though, not cancellation: it fires thirty seconds after
+// the request started whatever the caller is doing in the meantime. So every call
+// in this package also carries its caller's context, and a browser that navigated
+// away or a plan whose CI job gave up releases the socket and the goroutine
+// waiting on it immediately instead of at the ceiling. That is why nothing here
+// builds a request with http.NewRequest.
 var githubClient = &http.Client{Timeout: 30 * time.Second}
 
 func (a *App) Configured() bool {
@@ -96,7 +104,7 @@ func appJWT(appId, privateKeyPEM string) (string, error) {
 
 // fetchInstallationToken exchanges the app JWT for an installation access token,
 // which is scoped to the repos the app was granted and expires in about an hour.
-func fetchInstallationToken(appId, privateKeyPEM string, installationId int64) (string, time.Time, error) {
+func fetchInstallationToken(ctx context.Context, appId, privateKeyPEM string, installationId int64) (string, time.Time, error) {
 
 	appToken, err := appJWT(appId, privateKeyPEM)
 	if err != nil {
@@ -104,7 +112,7 @@ func fetchInstallationToken(appId, privateKeyPEM string, installationId int64) (
 	}
 
 	url := fmt.Sprintf("%s/app/installations/%d/access_tokens", API, installationId)
-	request, err := http.NewRequest(http.MethodPost, url, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -135,7 +143,7 @@ func fetchInstallationToken(appId, privateKeyPEM string, installationId int64) (
 // fetching a fresh one when the cached token is missing or within a minute of
 // expiry. Tokens are cached per installation so a poll sweep does not mint one
 // per org every cycle.
-func (a *App) InstallationToken(installationId int64) (string, error) {
+func (a *App) InstallationToken(ctx context.Context, installationId int64) (string, error) {
 
 	a.tokenMu.Lock()
 	defer a.tokenMu.Unlock()
@@ -144,7 +152,7 @@ func (a *App) InstallationToken(installationId int64) (string, error) {
 		return cached.token, nil
 	}
 
-	token, expiry, err := fetchInstallationToken(a.appId, a.privateKeyPEM, installationId)
+	token, expiry, err := fetchInstallationToken(ctx, a.appId, a.privateKeyPEM, installationId)
 	if err != nil {
 		return "", err
 	}
@@ -170,7 +178,7 @@ func AuthHeaderEnv(token string) []string {
 // so the controlplane can clone their private repos. It is derived from the
 // app's own html_url (GET /app), so the operator never configures a slug; the
 // url never changes, so it is fetched once and cached.
-func (a *App) InstallURL() (string, error) {
+func (a *App) InstallURL(ctx context.Context) (string, error) {
 
 	a.installURLMu.Lock()
 	defer a.installURLMu.Unlock()
@@ -184,7 +192,7 @@ func (a *App) InstallURL() (string, error) {
 		return "", err
 	}
 
-	request, err := http.NewRequest(http.MethodGet, API+"/app", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, API+"/app", nil)
 	if err != nil {
 		return "", err
 	}
@@ -230,14 +238,14 @@ func Owner(repo string) string {
 // repo's installation from the app credentials alone, so a purged database (which
 // drops the recorded installation id) recovers on the next sync without the
 // operator reinstalling the app or re-running the connect flow.
-func (a *App) InstallationForOwner(owner string) (int64, error) {
+func (a *App) InstallationForOwner(ctx context.Context, owner string) (int64, error) {
 
 	appToken, err := appJWT(a.appId, a.privateKeyPEM)
 	if err != nil {
 		return 0, err
 	}
 
-	request, err := http.NewRequest(http.MethodGet, API+"/app/installations?per_page=100", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, API+"/app/installations?per_page=100", nil)
 	if err != nil {
 		return 0, err
 	}
@@ -334,19 +342,19 @@ func RepoPath(repo string) string {
 // since binding an installation konfig could not verify is what this exists to
 // prevent, but the message must not tell an operator their installation is wrong
 // when konfig simply could not ask.
-func (a *App) InstallationCanRead(installationId int64, repo string) error {
+func (a *App) InstallationCanRead(ctx context.Context, installationId int64, repo string) error {
 
 	path := RepoPath(repo)
 	if path == "" {
 		return fmt.Errorf("a github app installation cannot be bound to %q, which is not a github repository", repo)
 	}
 
-	token, err := a.InstallationToken(installationId)
+	token, err := a.InstallationToken(ctx, installationId)
 	if err != nil {
 		return fmt.Errorf("that installation could not be used: %w", err)
 	}
 
-	request, err := http.NewRequest(http.MethodGet, API+"/repos/"+path, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, API+"/repos/"+path, nil)
 	if err != nil {
 		return err
 	}

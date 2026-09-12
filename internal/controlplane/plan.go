@@ -325,7 +325,7 @@ func (cp *Controlplane) manifestAtRef(parent context.Context, source types.GitSo
 	ctx, cancel := context.WithTimeout(parent, gitsync.CloneTimeout)
 	defer cancel()
 
-	token, err := cp.gitsync.CloneCredential(source)
+	token, err := cp.gitsync.CloneCredential(ctx, source)
 	if err != nil {
 		return config.Manifest{}, "", err
 	}

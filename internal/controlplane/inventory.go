@@ -212,27 +212,50 @@ func (cp *Controlplane) vulnerabilities(w http.ResponseWriter, r *http.Request) 
 // reads, and is dropped: it would be a row an operator cannot act on. The order
 // is most-affected first, then by advisory id, so it is stable across reads
 // rather than following whatever the map iteration did.
+//
+// The hosts of every matched package are read in one query rather than one per
+// package. This used to loop, issuing a HostsWithPackage per matched tuple
+// serially inside the request: a fleet on a base image a few months behind
+// matches hundreds of packages, so a single /vulnerabilities call became
+// hundreds of sequential round trips, each holding a pool connection, and the
+// page got slower the more exposed the fleet was - exactly backwards.
+//
+// The one behavioural difference is the failure mode. A per-package query could
+// fail for one package and the rest of the report still rendered; one query
+// fails for all of them. That is the right trade here: a report missing an
+// arbitrary subset of its rows looks like a clean fleet for those packages,
+// whereas a failed lookup is visible as a report with no findings at all beside
+// coverage numbers that say how much was known.
 func (cp *Controlplane) attachHosts(organisationId uuid.UUID, packages []types.InstalledPackage, matched map[string][]types.Vulnerability) []types.Vulnerability {
 
 	rows := []types.Vulnerability{}
 
+	// The matched subset, in the order DistinctPackages returned it, so the
+	// pre-sort order of equally-affected rows does not depend on map iteration.
+	exposed := make([]types.InstalledPackage, 0, len(packages))
 	for _, installed := range packages {
-		found := matched[advisories.Key(installed)]
-		if len(found) == 0 {
-			continue
+		if len(matched[advisories.Key(installed)]) > 0 {
+			exposed = append(exposed, installed)
 		}
+	}
+	if len(exposed) == 0 {
+		return rows
+	}
 
-		agents, err := queries.HostsWithPackage(cp.authDB, organisationId, installed.Ecosystem, installed.Package, installed.Version)
-		if err != nil {
-			slog.Error("listing hosts for a matched package failed",
-				slog.String("package", installed.Package), slog.Any("error", err))
-			continue
-		}
+	hosts, err := queries.HostsForPackages(cp.authDB, organisationId, exposed)
+	if err != nil {
+		slog.Error("listing hosts for the matched packages failed",
+			slog.Int("packages", len(exposed)), slog.Any("error", err))
+		return rows
+	}
+
+	for _, installed := range exposed {
+		agents := hosts[installed]
 		if len(agents) == 0 {
 			continue
 		}
 
-		for _, advisory := range found {
+		for _, advisory := range matched[advisories.Key(installed)] {
 			advisory.Ecosystem = installed.Ecosystem
 			advisory.Package = installed.Package
 			advisory.Version = installed.Version
