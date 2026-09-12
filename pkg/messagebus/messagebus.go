@@ -158,16 +158,23 @@ func NewNamedMessageBus(url, name string) (*MessageBus, error) {
 		return nil, err
 	}
 	mb.conn = conn
-	mb.initEventStream()
 	return mb, nil
 }
 
-// initEventStream sets up the events stream so history can be replayed. When the
-// server has no JetStream (the benchmark and test servers do not), events fall
-// back to live-only pub/sub, which is the previous behaviour.
+// EnsureEventStream sets up the events stream so history can be replayed. When
+// the server has no JetStream (the benchmark and test servers do not), events
+// fall back to live-only pub/sub, which is the previous behaviour.
 // note: memory storage, so history is per server lifetime; switch to file
 // storage with a volume if history must survive a NATS restart.
-func (mb *MessageBus) initEventStream() {
+//
+// Called by the controlplane rather than by every connection. It used to run in
+// the constructor, so an agent - which neither publishes to the event stream nor
+// reads it - asked the broker to create a stream on every boot. That was
+// invisible while the bus had no authorization and every client could do
+// anything; with subject permissions it is a publish violation logged on the
+// server for each agent in the fleet, which is the broker correctly pointing out
+// that an agent was doing something it has no business doing.
+func (mb *MessageBus) EnsureEventStream() {
 	js, err := mb.conn.JetStream()
 	if err != nil {
 		slog.Error("jetstream unavailable, events are live-only", slog.Any("error", err))

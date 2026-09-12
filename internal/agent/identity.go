@@ -165,10 +165,20 @@ func (i *identity) saveCredential(credential string) {
 // Worth a warning rather than a debug line: the interesting case is an id
 // already enrolled to a different key, which means either a duplicate
 // hostname or something claiming this agent's identity.
-func (i *identity) enrol(bus *messagebus.MessageBus, agentId, name, token string) {
+// The boolean is "stop asking", not "succeeded".
+//
+// The three outcomes are genuinely different and retrying treats them
+// differently. A transport failure is the controlplane not being there yet and
+// is worth retrying; a pending enrolment is waiting on a human and becomes a
+// credential the moment they act, so it is worth retrying too. A refusal is
+// neither: "this id is already enrolled with a different key" is the
+// controlplane saying an operator has to revoke something, and retrying it
+// forever is a warning every couple of minutes for the life of the process,
+// about a condition no amount of asking will change.
+func (i *identity) enrol(bus *messagebus.MessageBus, agentId, name, token string) bool {
 
 	if i.enrolled() || i.publicKey == "" || token == "" {
-		return
+		return true
 	}
 
 	reply, err := bus.RequestEnrolment(&types.EnrolRequest{
@@ -180,19 +190,35 @@ func (i *identity) enrol(bus *messagebus.MessageBus, agentId, name, token string
 	if err != nil {
 		slog.Info("enrolment unavailable; continuing with the configured token",
 			slog.Any("error", err))
-		return
+		return false
+	}
+
+	return i.decide(reply)
+}
+
+// decide records an enrolment reply and reports whether to stop asking. A nil
+// reply is a request that did not get through.
+func (i *identity) decide(reply *types.EnrolReply) bool {
+
+	if reply == nil {
+		return false
 	}
 
 	switch {
 	case reply.Error != "":
-		slog.Warn("enrolment refused; continuing with the configured token",
+		slog.Warn("enrolment refused; continuing with the configured token until this is resolved",
 			slog.String("reason", reply.Error))
+		return true
 	case reply.Status == types.EnrolmentPending:
 		slog.Info("enrolment recorded and awaiting approval; continuing with the configured token")
+		return false
 	case reply.Credential != "":
 		i.saveCredential(reply.Credential)
 		slog.Info("enrolled: using a per-agent credential from now on")
+		return true
 	}
+
+	return false
 }
 
 // token is what the agent presents on every message: its own credential once it
@@ -245,14 +271,16 @@ func (i *identity) keepEnrolling(bus *messagebus.MessageBus, agentId, name, toke
 	}
 
 	wait := enrolRetryMinimum
-	for !i.enrolled() {
+	for {
 		select {
 		case <-stop:
 			return
 		case <-time.After(wait + time.Duration(mathrand.Int63n(int64(enrolRetryJitter)))):
 		}
 
-		i.enrol(bus, agentId, name, token)
+		if i.enrol(bus, agentId, name, token) {
+			return
+		}
 
 		if wait *= 2; wait > enrolRetryMaximum {
 			wait = enrolRetryMaximum

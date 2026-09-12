@@ -360,6 +360,10 @@ func (cp *Controlplane) EnableAuthentication(db *sql.DB, cfg variables.ServerSer
 // Start subscribes to agent messages and serves the HTTP API until the server stops.
 func (cp *Controlplane) Start(port string) error {
 
+	// The event stream belongs to the controlplane: it is the only thing that
+	// publishes to it or reads it back.
+	cp.messageBus.EnsureEventStream()
+
 	// Agent messages are queued rather than handled on the bus goroutine; see
 	// ingest.go for why. Started here rather than in the constructor so a
 	// controlplane built for a unit test - which calls handleAgentMessage

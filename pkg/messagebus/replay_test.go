@@ -30,6 +30,11 @@ func TestReplayEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mb.Close()
+
+	// The stream is the controlplane's to create, so a test that replays from it
+	// has to ask for it the way the controlplane does.
+	mb.EnsureEventStream()
+
 	if mb.js == nil {
 		t.Fatal("JetStream was not available on the test server (start NATS with -js)")
 	}

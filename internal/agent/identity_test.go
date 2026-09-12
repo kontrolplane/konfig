@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/kontrolplane/konfig/pkg/types"
 )
 
 // The keypair is the durable identity: it must survive a restart, or the
@@ -91,5 +93,67 @@ func TestIdentityPrefersItsCredential(t *testing.T) {
 	}
 	if mode := info.Mode().Perm(); mode != 0o600 {
 		t.Errorf("agent.credential mode = %04o, want 0600", mode)
+	}
+}
+
+// The retry loop has to tell a condition that will resolve itself from one that
+// will not.
+//
+// Retrying was added because enrolment got one attempt and the common failure -
+// the controlplane being seconds behind the broker - left the agent on the
+// organisation's shared token for the life of the process. Retrying everything
+// forever trades that for a different bug: "this id is already enrolled with a
+// different key" is the controlplane telling an operator to revoke something,
+// and asking again every couple of minutes never changes the answer.
+func TestEnrolmentOutcomesAreTerminalOrNot(t *testing.T) {
+
+	cases := []struct {
+		name     string
+		reply    types.EnrolReply
+		stopping bool
+		why      string
+	}{
+		{
+			name:     "a credential is the end of it",
+			reply:    types.EnrolReply{Credential: "issued"},
+			stopping: true,
+			why:      "an enrolled agent has nothing left to ask for",
+		},
+		{
+			name:     "a refusal needs an operator, not another request",
+			reply:    types.EnrolReply{Error: "agent id is already enrolled with a different key; revoke it first"},
+			stopping: true,
+			why:      "retrying logs a warning every couple of minutes forever about something asking cannot fix",
+		},
+		{
+			name:     "pending is waiting on a human and resolves on its own",
+			reply:    types.EnrolReply{Status: types.EnrolmentPending},
+			stopping: false,
+			why:      "an approved agent must pick up its credential without being restarted",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			self := &identity{publicKey: "a-public-key", dir: t.TempDir()}
+
+			reply := tc.reply
+			stop := self.decide(&reply)
+
+			if stop != tc.stopping {
+				t.Errorf("stop = %v, want %v: %s", stop, tc.stopping, tc.why)
+			}
+		})
+	}
+}
+
+// A transport failure is the controlplane not being there, which is exactly the
+// case the retry exists for.
+func TestAnUnreachableControlplaneIsRetried(t *testing.T) {
+
+	self := &identity{publicKey: "a-public-key", dir: t.TempDir()}
+
+	if self.decide(nil) {
+		t.Error("a failed request stopped the retry; this is the failure retrying was added for")
 	}
 }
