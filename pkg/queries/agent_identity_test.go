@@ -231,3 +231,56 @@ func TestIdentitiesCascadeWithTheirOrganisation(t *testing.T) {
 		t.Errorf("an identity outlived its organisation: %v", err)
 	}
 }
+
+// An enrolled agent must be able to fetch its own organisation's files.
+//
+// The artifact path authenticated against the organisation's shared enrolment
+// token alone, while an agent that has enrolled presents a credential of its
+// own - so every converge that sourced a file from the store failed, for exactly
+// the agents that had done the right thing, and said "unauthorized" about a file
+// the agent was entitled to.
+func TestAnEnrolledAgentsCredentialResolvesItsOrganisation(t *testing.T) {
+
+	db, mine, theirs := twoOrgs(t, "konfig_queries_agent_credential_test")
+
+	newAgent(t, db, "web-01", mine)
+
+	const credential = "a-per-agent-credential"
+	if err := EnrolAgent(db, EnrolAgentParams{
+		AgentId:        "web-01",
+		OrganisationId: mine,
+		PublicKey:      "a-public-key",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := AcceptAgentIdentity(db, "web-01", mine, HashCredential(credential)); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := OrganisationByAgentCredential(db, credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != mine {
+		t.Errorf("credential resolved to %s, want %s", got, mine)
+	}
+	if got == theirs {
+		t.Error("a credential resolved to the wrong organisation")
+	}
+
+	// An unknown credential is not an error and not an organisation: the caller
+	// falls through to the shared token, and a mistake here would hand a stranger
+	// the zero uuid as if it were a tenant.
+	unknown, err := OrganisationByAgentCredential(db, "not-a-credential")
+	if err != nil {
+		t.Fatalf("an unknown credential errored rather than resolving to nothing: %v", err)
+	}
+	if unknown != uuid.Nil {
+		t.Errorf("an unknown credential resolved to %s", unknown)
+	}
+
+	empty, err := OrganisationByAgentCredential(db, "")
+	if err != nil || empty != uuid.Nil {
+		t.Errorf("an empty credential resolved to %s (%v)", empty, err)
+	}
+}

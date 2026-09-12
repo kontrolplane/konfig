@@ -252,3 +252,42 @@ func AgentsSharingPublicKey(db *sql.DB, publicKey, excludingAgentId string, limi
 	}
 	return ids, rows.Err()
 }
+
+const organisationByAgentCredentialQuery = `
+SELECT organisation_id FROM agent_identities
+WHERE credential_hash = $1 AND status = 'accepted'
+LIMIT 1;
+`
+
+// OrganisationByAgentCredential resolves the organisation of whichever accepted
+// agent holds this credential.
+//
+// It exists for the paths that authenticate an agent without knowing which agent
+// it is. The artifact fetch is one: an ArtifactRequest carries a hash and a
+// token and no agent id, so it could only ever check the token against the
+// organisation's shared enrolment token - which meant an agent that had enrolled,
+// and therefore presents a credential of its own, was refused its own
+// organisation's files. Every converge that sourced a file from the store failed
+// for exactly the agents that had done the right thing.
+//
+// Looked up by hash rather than compared row by row: HashCredential is a plain
+// sha256, so the stored form is derivable from the presented one and this is a
+// single indexed lookup. The constant-time comparison CredentialMatches performs
+// is not needed here - there is nothing to compare against until a row is found,
+// and finding it requires already knowing the credential.
+func OrganisationByAgentCredential(db *sql.DB, credential string) (uuid.UUID, error) {
+
+	if credential == "" {
+		return uuid.Nil, nil
+	}
+
+	var organisationId uuid.UUID
+	err := db.QueryRow(organisationByAgentCredentialQuery, HashCredential(credential)).Scan(&organisationId)
+	if errors.Is(err, sql.ErrNoRows) {
+		return uuid.Nil, nil
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("resolving an agent credential: %w", err)
+	}
+	return organisationId, nil
+}

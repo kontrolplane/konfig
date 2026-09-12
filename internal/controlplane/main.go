@@ -1393,8 +1393,27 @@ func (cp *Controlplane) handleArtifactRequest(request *types.ArtifactRequest) *t
 		return &types.ArtifactReply{Error: "file store unavailable"}
 	}
 
-	organisationId, err := queries.OrganisationByAgentToken(cp.authDB, request.Token)
-	if err != nil || organisationId == uuid.Nil {
+	// A per-agent credential first, then the organisation's shared token.
+	//
+	// The same order decideAgentAuth uses for every other agent message, and it
+	// was missing here: this path only ever checked the shared token, so an agent
+	// that had enrolled - and therefore presents a credential of its own - was
+	// refused its own organisation's files. Every converge sourcing a file from
+	// the store failed, on exactly the agents that had done the right thing, and
+	// reported it as "unauthorized" against a file the agent was entitled to.
+	organisationId, err := queries.OrganisationByAgentCredential(cp.authDB, request.Token)
+	if err != nil {
+		slog.Error("resolving an agent credential for an artifact request failed", slog.Any("error", err))
+	}
+
+	if organisationId == uuid.Nil {
+		organisationId, err = queries.OrganisationByAgentToken(cp.authDB, request.Token)
+		if err != nil {
+			slog.Error("resolving an agent token for an artifact request failed", slog.Any("error", err))
+		}
+	}
+
+	if organisationId == uuid.Nil {
 		return &types.ArtifactReply{Error: "unauthorized"}
 	}
 
