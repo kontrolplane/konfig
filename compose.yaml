@@ -29,7 +29,7 @@ services:
       - ${SERVER_PORT}:${SERVER_PORT}
     environment:
       - PORT=${SERVER_PORT}
-      - NATS_URL=nats://controlplane:${NATS_CONTROLPLANE_PASSWORD}@messagebus:4222
+      - NATS_URL=nats://controlplane:${NATS_CONTROLPLANE_PASSWORD?run 'make env' to generate the message bus credentials; NATS_TOKEN no longer works}@messagebus:4222
       - DATABASE_URL=postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@database:5432/${DATABASE_NAME}?sslmode=disable
       # Task, job, orchestration-run and audit history older than this is pruned
       # on an hourly sweep. The binary defaults to 0 (keep everything) and stays
@@ -160,7 +160,7 @@ services:
     environment:
       - AGENT_ID=kontrolplane-application-01
       - AGENT_NAME=kontrolplane-application-01
-      - NATS_URL=nats://agent:${NATS_AGENT_PASSWORD}@messagebus:4222
+      - NATS_URL=nats://agent:${NATS_AGENT_PASSWORD?run 'make env' to generate the message bus credentials; NATS_TOKEN no longer works}@messagebus:4222
       - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
       - AGENT_FACTS=role=application,environment=production
       # The patch posture: off unless asked for, because it forks a package
@@ -175,7 +175,7 @@ services:
     environment:
       - AGENT_ID=kontrolplane-postgresql-01
       - AGENT_NAME=kontrolplane-postgresql-01
-      - NATS_URL=nats://agent:${NATS_AGENT_PASSWORD}@messagebus:4222
+      - NATS_URL=nats://agent:${NATS_AGENT_PASSWORD?run 'make env' to generate the message bus credentials; NATS_TOKEN no longer works}@messagebus:4222
       - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
       - AGENT_FACTS=role=database,environment=production
       - KONFIG_PATCH_FACTS_ENABLED=${KONFIG_PATCH_FACTS_ENABLED:-}
@@ -199,7 +199,7 @@ services:
     environment:
       - AGENT_ID=kontrolplane-monitoring-01
       - AGENT_NAME=kontrolplane-monitoring-01
-      - NATS_URL=nats://agent:${NATS_AGENT_PASSWORD}@messagebus:4222
+      - NATS_URL=nats://agent:${NATS_AGENT_PASSWORD?run 'make env' to generate the message bus credentials; NATS_TOKEN no longer works}@messagebus:4222
       - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
       - AGENT_FACTS=role=monitoring,environment=production
       - KONFIG_PATCH_FACTS_ENABLED=${KONFIG_PATCH_FACTS_ENABLED:-}
@@ -235,8 +235,8 @@ services:
     volumes:
       - ./packaging/nats/nats.conf:/etc/nats/nats.conf:ro
     environment:
-      - NATS_CONTROLPLANE_PASSWORD=${NATS_CONTROLPLANE_PASSWORD}
-      - NATS_AGENT_PASSWORD=${NATS_AGENT_PASSWORD}
+      - NATS_CONTROLPLANE_PASSWORD=${NATS_CONTROLPLANE_PASSWORD?run 'make env' to generate the message bus credentials; NATS_TOKEN no longer works}
+      - NATS_AGENT_PASSWORD=${NATS_AGENT_PASSWORD?run 'make env' to generate the message bus credentials; NATS_TOKEN no longer works}
     ports:
       - 4222:4222
       - 8222:8222
