@@ -25,5 +25,5 @@ func (cp *Controlplane) DesiredState(target *types.Agent) types.DesiredState {
 // stored. An agentless converge returns the applier's whole output, which can
 // quote a rendered file.
 func (cp *Controlplane) Scrub(agentId, text string) string {
-	return cp.secrets.Scrub(agentId, text)
+	return cp.resolver().Scrub(agentId, text)
 }

@@ -134,7 +134,7 @@ type Controlplane struct {
 	planLocks  sync.Map
 	gitsync    *gitsync.Syncer
 	ssh        *sshfleet.Runner
-	secrets    orgsecrets.Resolver
+	secrets    *orgsecrets.Resolver
 	githubApp  *githubapp.App
 	advisories *advisories.Client
 }
@@ -242,6 +242,26 @@ func (cp *Controlplane) auditor() audit.Recorder {
 	return audit.NewRecorder(cp.authDB)
 }
 
+// secretsDisabled is the resolver a controlplane with no configured one uses:
+// no master key, so sealed values stay sealed while env:// and file:// still
+// resolve. That is the documented "secrets are off" behaviour, and it is what a
+// controlplane assembled without a database has always done.
+var secretsDisabled = orgsecrets.New(nil, audit.NewRecorder(nil), nil)
+
+// resolver returns the configured secret resolver, or the disabled one.
+//
+// An accessor rather than a field read because a Resolver owns caches and three
+// mutexes now, which makes it a pointer - and a pointer has a nil state where
+// the old value type had a working zero one. Tests assemble a Controlplane by
+// hand and must keep getting a resolver that behaves, so the nil case is
+// answered here once instead of at seven call sites.
+func (cp *Controlplane) resolver() *orgsecrets.Resolver {
+	if cp.secrets == nil {
+		return secretsDisabled
+	}
+	return cp.secrets
+}
+
 // jobForTrigger records a one-agent job for automated work, returning its id (or
 // "" when it could not be recorded, which must not stop the work). It is what
 // makes a reactor's converge visible in /jobs and on the job event stream rather
@@ -331,7 +351,7 @@ func (cp *Controlplane) EnableAuthentication(db *sql.DB, cfg variables.ServerSer
 	cp.reactors = reactor.NewEngine(db, cp.auditor(), cp)
 	cp.secrets = orgsecrets.New(db, cp.auditor(), cp.config.MasterKey)
 	cp.ssh = sshfleet.New(db, cp, cp.storage, cp.config.SSH, cp.config.ApplierBinaryPath)
-	cp.render = render.New(db, cp.storage, &cp.secrets)
+	cp.render = render.New(db, cp.storage, cp.secrets)
 	cp.advisories = advisories.New()
 
 	cp.dispatched.restore(db)
@@ -1418,20 +1438,20 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 	}
 
 	if result, ok := payload["result"].(string); ok && result != "" {
-		task.Result = cp.secrets.Scrub(task.AgentId, result)
+		task.Result = cp.resolver().Scrub(task.AgentId, result)
 	}
 
 	errorMessage, hasError := payload["error"].(string)
 	if hasError {
 		task.Status = types.TaskStatusFailed
-		task.Error = cp.secrets.Scrub(task.AgentId, errorMessage)
+		task.Error = cp.resolver().Scrub(task.AgentId, errorMessage)
 	} else {
 		task.Status = types.TaskStatusCompleted
 	}
 
 	if report, ok := payload["report"]; ok && report != nil {
 		if encoded, err := json.Marshal(report); err == nil {
-			task.Report = json.RawMessage(cp.secrets.Scrub(task.AgentId, string(encoded)))
+			task.Report = json.RawMessage(cp.resolver().Scrub(task.AgentId, string(encoded)))
 		} else {
 			slog.Warn("dropping unreadable task report", slog.String("task_id", message.TaskId))
 		}
@@ -1676,12 +1696,12 @@ func (cp *Controlplane) getSealingKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !cp.secrets.Enabled() {
+	if !cp.resolver().Enabled() {
 		http.Error(w, "secrets are not enabled on this controlplane (set KONFIG_MASTER_KEY)", http.StatusNotImplemented)
 		return
 	}
 
-	public, err := cp.secrets.PublicKey(organisationId)
+	public, err := cp.resolver().PublicKey(organisationId)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

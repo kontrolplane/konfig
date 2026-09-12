@@ -232,7 +232,7 @@ func (cp *Controlplane) planVars(agent *types.Agent, values []types.Value) map[s
 	}
 
 	if hasSecret {
-		cp.secrets.Reveal(agent, merged)
+		cp.resolver().Reveal(agent, merged)
 	}
 
 	vars["value"] = merged

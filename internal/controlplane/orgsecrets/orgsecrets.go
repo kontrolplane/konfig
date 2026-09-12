@@ -23,12 +23,15 @@
 package orgsecrets
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"log/slog"
 	"os"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -40,11 +43,16 @@ import (
 
 // Resolver opens secrets for an organisation and tracks what it opened.
 //
-// The zero value is usable and means "secrets disabled": no keypair, so a sealed
-// value stays sealed, while env:// and file:// still resolve. That is deliberate
-// rather than incidental - it is what a controlplane assembled without a
-// database does, and making it a valid state is what keeps a forgotten
+// A Resolver built with no master key means "secrets disabled": no keypair, so a
+// sealed value stays sealed, while env:// and file:// still resolve. That is
+// deliberate rather than incidental - it is what a controlplane assembled
+// without a database does, and making it a valid state is what keeps a forgotten
 // constructor from being a nil dereference on the dispatch path.
+//
+// It used to be the zero *value* that carried that contract, until the caches
+// below made this type one that must not be copied. New builds the disabled
+// state by being given no master key, and the controlplane keeps one of those
+// for the paths that have no database behind them.
 type Resolver struct {
 	db    *sql.DB
 	audit audit.Recorder
@@ -60,12 +68,72 @@ type Resolver struct {
 	// an agent returns, and the expansion depends only on the secret.
 	mu         sync.Mutex
 	dispatched map[string]*redactor
+
+	// keys caches each organisation's opened sealing keypair.
+	//
+	// Reveal runs once per agent per dispatch, and every one of those calls read
+	// the organisation's keypair from the database and unwrapped the private key
+	// with the master key - a thousand identical reads and a thousand identical
+	// unwraps per drift sweep, for one answer that does not change. The TTL is
+	// short because this holds an opened private key in memory: long enough to
+	// flatten a sweep, short enough that it is not a permanent copy.
+	keysMu sync.Mutex
+	keys   map[uuid.UUID]openedKey
+
+	// redactors caches compiled redactors by the set of secrets they cover.
+	//
+	// Building one compiles a whitespace-tolerant pattern per secret, and every
+	// agent in an organisation is almost always revealed the same secrets - so a
+	// fleet of a thousand agents with three secrets compiled three thousand
+	// identical regexps per sweep. Keyed by a digest of the plaintexts rather
+	// than by agent, which is what makes them shared.
+	redactors map[string]*redactor
+}
+
+// openedKey is one organisation's keypair, with the moment it was opened.
+type openedKey struct {
+	public  []byte
+	private []byte
+	opened  time.Time
+}
+
+// orgKeyTTL bounds how long an opened private key is kept. A drift sweep is the
+// thing being flattened and it is over in seconds.
+const orgKeyTTL = 30 * time.Second
+
+// organisationKey returns the organisation's opened keypair, reading it at most
+// once per TTL.
+func (r *Resolver) organisationKey(organisationId uuid.UUID) ([]byte, []byte, error) {
+
+	r.keysMu.Lock()
+	defer r.keysMu.Unlock()
+
+	if cached, ok := r.keys[organisationId]; ok && time.Since(cached.opened) < orgKeyTTL {
+		return cached.public, cached.private, nil
+	}
+
+	public, private, err := queries.OrgPrivateKey(r.db, organisationId, r.masterKey)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if r.keys == nil {
+		r.keys = map[uuid.UUID]openedKey{}
+	}
+	r.keys[organisationId] = openedKey{public: public, private: private, opened: time.Now()}
+	return public, private, nil
 }
 
 // New returns a Resolver. A nil masterKey means secrets are disabled, which is a
 // supported deployment: ENC[...] values ride through untouched.
-func New(db *sql.DB, recorder audit.Recorder, masterKey []byte) Resolver {
-	return Resolver{
+//
+// A pointer, because a Resolver owns three mutexes and the caches behind them.
+// Returning it by value was safe only as long as nobody ever assigned the result
+// twice - go vet's copylocks check exempts a function call's result, so it would
+// not have caught the copy that broke it. The type is not copyable; the
+// constructor should not hand out something that looks like it is.
+func New(db *sql.DB, recorder audit.Recorder, masterKey []byte) *Resolver {
+	return &Resolver{
 		db:        db,
 		audit:     recorder,
 		masterKey: masterKey,
@@ -73,7 +141,7 @@ func New(db *sql.DB, recorder audit.Recorder, masterKey []byte) Resolver {
 }
 
 // Enabled reports whether sealed values can be opened at all.
-func (r *Resolver) Enabled() bool { return r.masterKey != nil }
+func (r *Resolver) Enabled() bool { return r != nil && r.masterKey != nil }
 
 // IsMarker reports whether a value carries a secret to resolve at render time
 // rather than a literal: a sealed box or an external reference.
@@ -104,7 +172,7 @@ func (r *Resolver) Reveal(agent *types.Agent, merged map[string]string) {
 	var public, private []byte
 	if r.masterKey != nil {
 		var err error
-		public, private, err = queries.OrgPrivateKey(r.db, agent.OrganisationId, r.masterKey)
+		public, private, err = r.organisationKey(agent.OrganisationId)
 		if err != nil {
 			slog.Error("cannot load org key to open sealed values for agent", slog.String("agent_id", agent.Id), slog.Any("error", err))
 		}
@@ -198,7 +266,33 @@ func (r *Resolver) remember(agentId string, plaintexts []string) {
 	if r.dispatched == nil {
 		r.dispatched = map[string]*redactor{}
 	}
-	r.dispatched[agentId] = newRedactor(plaintexts)
+
+	// Shared across agents revealed the same secrets, which is nearly all of
+	// them: the redactor depends only on the plaintexts, so building one per
+	// agent compiled the same patterns once per host in the fleet. The digest is
+	// over a sorted copy so two agents whose secrets arrived in a different order
+	// still share one.
+	sorted := make([]string, len(plaintexts))
+	copy(sorted, plaintexts)
+	sort.Strings(sorted)
+
+	digest := sha256.New()
+	for _, plaintext := range sorted {
+		digest.Write([]byte(plaintext))
+		// A separator, so ["ab","c"] and ["a","bc"] are different sets.
+		digest.Write([]byte{0})
+	}
+	key := string(digest.Sum(nil))
+
+	if r.redactors == nil {
+		r.redactors = map[string]*redactor{}
+	}
+	shared, ok := r.redactors[key]
+	if !ok {
+		shared = newRedactor(plaintexts)
+		r.redactors[key] = shared
+	}
+	r.dispatched[agentId] = shared
 }
 
 // Scrub replaces any known secret for an agent with a redaction marker, before
