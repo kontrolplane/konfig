@@ -173,6 +173,36 @@ services:
       - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
       - AGENT_FACTS=role=database,environment=production
 
+  # The netbox tier: the fleet's IPAM/DCIM source of truth. `role=netbox` is what
+  # selects `profile "netbox"` in konfig-state, which includes the `netbox`
+  # module and opens 8001 through the firewall module.
+  #
+  # Published on the host, unlike the other two agents, because NetBox is a web
+  # application an operator is meant to open: http://localhost:${NETBOX_PORT:-8001}
+  # once the profile has converged.
+  #
+  # NetBox needs a `netbox` database on kontrolplane-postgresql-01 and a
+  # PostgreSQL that accepts connections from this container. Neither is in the
+  # database tier's profile, so create them there before this host will converge
+  # past its upgrade step.
+  kontrolplane-netbox-01:
+    <<: *agent
+    container_name: kontrolplane-netbox-01
+    hostname: kontrolplane-netbox-01
+    ports:
+      - ${NETBOX_PORT:-8001}:8001
+    environment:
+      - AGENT_ID=kontrolplane-netbox-01
+      - AGENT_NAME=kontrolplane-netbox-01
+      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
+      - AGENT_FACTS=role=netbox,environment=production
+      # NetBox's upgrade.sh builds a virtualenv and compiles wheels from source,
+      # which runs past the agent's 15-minute default on a cold container. The
+      # knob is an integer number of SECONDS: "30m" does not parse and falls
+      # back to the default, which is the failure this value exists to avoid.
+      - KONFIG_COMMAND_TIMEOUT=1800
+
   client:
     container_name: client
     image: node:26-alpine
