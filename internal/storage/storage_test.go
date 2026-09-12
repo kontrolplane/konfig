@@ -33,14 +33,14 @@ func TestFailStaleTasks(t *testing.T) {
 		Status:    types.TaskStatusCompleted,
 		CreatedAt: time.Now().Add(-10 * time.Minute),
 	}
-	store.CreateTask(stale)
-	store.CreateTask(staleDispatched)
-	store.CreateTask(fresh)
-	store.CreateTask(done)
+	store.CreateTask(t.Context(), stale)
+	store.CreateTask(t.Context(), staleDispatched)
+	store.CreateTask(t.Context(), fresh)
+	store.CreateTask(t.Context(), done)
 
 	cutoff := time.Now().Add(-5 * time.Minute)
 
-	failed, err := store.FailStaleTasks(cutoff, "timed out")
+	failed, err := store.FailStaleTasks(t.Context(), cutoff, "timed out")
 	if err != nil {
 		t.Fatalf("FailStaleTasks: %v", err)
 	}
@@ -48,22 +48,22 @@ func TestFailStaleTasks(t *testing.T) {
 		t.Fatalf("failed count = %d, want 2", failed)
 	}
 
-	staleTask, _ := store.GetTask("stale")
+	staleTask, _ := store.GetTask(t.Context(), "stale")
 	if staleTask.Status != types.TaskStatusFailed || staleTask.Error != "timed out" {
 		t.Errorf("stale task = %+v, want failed with reason", staleTask)
 	}
 
-	staleDispatchedTask, _ := store.GetTask("stale-dispatched")
+	staleDispatchedTask, _ := store.GetTask(t.Context(), "stale-dispatched")
 	if staleDispatchedTask.Status != types.TaskStatusFailed {
 		t.Errorf("stale dispatched task status = %s, want failed", staleDispatchedTask.Status)
 	}
 
-	freshTask, _ := store.GetTask("fresh")
+	freshTask, _ := store.GetTask(t.Context(), "fresh")
 	if freshTask.Status != types.TaskStatusRunning {
 		t.Errorf("fresh task status = %s, want still running", freshTask.Status)
 	}
 
-	doneTask, _ := store.GetTask("done")
+	doneTask, _ := store.GetTask(t.Context(), "done")
 	if doneTask.Status != types.TaskStatusCompleted {
 		t.Errorf("completed task must not be touched, got %s", doneTask.Status)
 	}
@@ -83,13 +83,13 @@ func TestMarkStaleAgentsOffline(t *testing.T) {
 		Status:   types.AgentStatusOnline,
 		LastSeen: time.Now(),
 	}
-	store.CreateAgent(stale)
-	store.CreateAgent(fresh)
+	store.CreateAgent(t.Context(), stale)
+	store.CreateAgent(t.Context(), fresh)
 
 	cutoff := time.Now().Add(-30 * time.Second)
-	store.MarkStaleAgentsOffline(cutoff)
+	store.MarkStaleAgentsOffline(t.Context(), cutoff)
 
-	staleAgent, err := store.GetAgent("stale")
+	staleAgent, err := store.GetAgent(t.Context(), "stale")
 	if err != nil {
 		t.Fatalf("stale agent not found: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestMarkStaleAgentsOffline(t *testing.T) {
 		t.Errorf("stale agent status = %s, want %s", staleAgent.Status, types.AgentStatusOffline)
 	}
 
-	freshAgent, err := store.GetAgent("fresh")
+	freshAgent, err := store.GetAgent(t.Context(), "fresh")
 	if err != nil {
 		t.Fatalf("fresh agent not found: %v", err)
 	}

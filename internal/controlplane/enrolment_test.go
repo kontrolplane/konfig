@@ -50,14 +50,14 @@ func TestEnrolmentRefusesAnotherHostClaimingAnEnrolledId(t *testing.T) {
 
 	cp, _, token := enrolmentFixture(t)
 
-	first := cp.handleEnrolment(&types.EnrolRequest{
+	first := cp.handleEnrolment(t.Context(), &types.EnrolRequest{
 		AgentId: "web-01", Name: "web-01", Token: token, PublicKey: "key-of-the-real-host",
 	})
 	if first.Error != "" || first.Credential == "" {
 		t.Fatalf("first enrolment failed: %+v", first)
 	}
 
-	second := cp.handleEnrolment(&types.EnrolRequest{
+	second := cp.handleEnrolment(t.Context(), &types.EnrolRequest{
 		AgentId: "web-01", Name: "web-01", Token: token, PublicKey: "key-of-the-impostor",
 	})
 	if second.Error == "" {
@@ -67,7 +67,7 @@ func TestEnrolmentRefusesAnotherHostClaimingAnEnrolledId(t *testing.T) {
 		t.Error("a refused enrolment must not carry a credential")
 	}
 
-	organisationId, enrolled, ok := cp.identityFor("web-01", first.Credential)
+	organisationId, enrolled, ok := cp.identityFor(t.Context(), "web-01", first.Credential)
 	if !enrolled || !ok || organisationId == uuid.Nil {
 		t.Error("the enrolled agent lost its authorisation")
 	}
@@ -81,10 +81,10 @@ func TestEnrolmentReissuesToTheSameKey(t *testing.T) {
 
 	cp, _, token := enrolmentFixture(t)
 
-	first := cp.handleEnrolment(&types.EnrolRequest{
+	first := cp.handleEnrolment(t.Context(), &types.EnrolRequest{
 		AgentId: "web-02", Token: token, PublicKey: "same-key",
 	})
-	second := cp.handleEnrolment(&types.EnrolRequest{
+	second := cp.handleEnrolment(t.Context(), &types.EnrolRequest{
 		AgentId: "web-02", Token: token, PublicKey: "same-key",
 	})
 
@@ -94,10 +94,10 @@ func TestEnrolmentReissuesToTheSameKey(t *testing.T) {
 	if second.Credential == first.Credential {
 		t.Error("a re-issue should mint a new credential, not return the old one")
 	}
-	if _, _, ok := cp.identityFor("web-02", second.Credential); !ok {
+	if _, _, ok := cp.identityFor(t.Context(), "web-02", second.Credential); !ok {
 		t.Error("the re-issued credential does not authorise")
 	}
-	if _, _, ok := cp.identityFor("web-02", first.Credential); ok {
+	if _, _, ok := cp.identityFor(t.Context(), "web-02", first.Credential); ok {
 		t.Error("the superseded credential still authorises")
 	}
 }
@@ -108,7 +108,7 @@ func TestOrgTokenCannotActAsAnEnrolledAgent(t *testing.T) {
 
 	cp, _, token := enrolmentFixture(t)
 
-	reply := cp.handleEnrolment(&types.EnrolRequest{
+	reply := cp.handleEnrolment(t.Context(), &types.EnrolRequest{
 		AgentId: "web-03", Token: token, PublicKey: "key",
 	})
 	if reply.Credential == "" {
@@ -116,11 +116,11 @@ func TestOrgTokenCannotActAsAnEnrolledAgent(t *testing.T) {
 	}
 
 	payload := map[string]interface{}{"token": token}
-	if _, authorized := cp.authorizeAgent("web-03", payload); authorized {
+	if _, authorized := cp.authorizeAgent(t.Context(), "web-03", payload); authorized {
 		t.Error("the organisation token was accepted for an enrolled agent")
 	}
 
-	if _, authorized := cp.authorizeAgent("web-03", map[string]interface{}{"token": reply.Credential}); !authorized {
+	if _, authorized := cp.authorizeAgent(t.Context(), "web-03", map[string]interface{}{"token": reply.Credential}); !authorized {
 		t.Error("the agent's own credential was refused")
 	}
 }
@@ -131,7 +131,7 @@ func TestUnenrolledAgentStillAuthorisesOnTheOrgToken(t *testing.T) {
 
 	cp, organisationId, token := enrolmentFixture(t)
 
-	got, authorized := cp.authorizeAgent("never-enrolled", map[string]interface{}{"token": token})
+	got, authorized := cp.authorizeAgent(t.Context(), "never-enrolled", map[string]interface{}{"token": token})
 	if !authorized {
 		t.Fatal("an agent with no identity was refused the organisation token")
 	}
@@ -149,21 +149,21 @@ func TestRevokingAnIdentityForcesReenrolment(t *testing.T) {
 
 	cp, organisationId, token := enrolmentFixture(t)
 
-	reply := cp.handleEnrolment(&types.EnrolRequest{
+	reply := cp.handleEnrolment(t.Context(), &types.EnrolRequest{
 		AgentId: "web-04", Token: token, PublicKey: "key",
 	})
 	if reply.Credential == "" {
 		t.Fatalf("enrolment failed: %+v", reply)
 	}
 
-	if err := queries.RevokeAgentIdentity(cp.authDB, "web-04", organisationId); err != nil {
+	if err := queries.RevokeAgentIdentity(t.Context(), cp.authDB, "web-04", organisationId); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, enrolled, _ := cp.identityFor("web-04", reply.Credential); enrolled {
+	if _, enrolled, _ := cp.identityFor(t.Context(), "web-04", reply.Credential); enrolled {
 		t.Error("a revoked identity still resolves")
 	}
-	fresh := cp.handleEnrolment(&types.EnrolRequest{
+	fresh := cp.handleEnrolment(t.Context(), &types.EnrolRequest{
 		AgentId: "web-04", Token: token, PublicKey: "a-new-key",
 	})
 	if fresh.Error != "" || fresh.Credential == "" {
@@ -176,7 +176,7 @@ func TestEnrolmentRefusesAnUnknownToken(t *testing.T) {
 
 	cp, _, _ := enrolmentFixture(t)
 
-	reply := cp.handleEnrolment(&types.EnrolRequest{
+	reply := cp.handleEnrolment(t.Context(), &types.EnrolRequest{
 		AgentId: "web-05", Token: "not-a-token", PublicKey: "key",
 	})
 	if reply.Error == "" || reply.Credential != "" {
@@ -194,7 +194,7 @@ func TestAcceptanceGateWithholdsTheCredential(t *testing.T) {
 
 	cp, organisationId, token := enrolmentFixture(t)
 
-	reply := cp.handleEnrolment(&types.EnrolRequest{
+	reply := cp.handleEnrolment(t.Context(), &types.EnrolRequest{
 		AgentId: "web-06", Token: token, PublicKey: "key",
 	})
 	if reply.Status != types.EnrolmentPending {
@@ -204,15 +204,15 @@ func TestAcceptanceGateWithholdsTheCredential(t *testing.T) {
 		t.Error("a pending agent must not hold a credential")
 	}
 
-	if _, _, ok := cp.identityFor("web-06", "anything"); ok {
+	if _, _, ok := cp.identityFor(t.Context(), "web-06", "anything"); ok {
 		t.Error("a pending agent authorised")
 	}
 
 	credential := "issued-" + uuid.NewString()
-	if err := queries.AcceptAgent(cp.authDB, "web-06", organisationId, queries.HashCredential(credential)); err != nil {
+	if err := queries.AcceptAgent(t.Context(), cp.authDB, "web-06", organisationId, queries.HashCredential(credential)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok := cp.identityFor("web-06", credential); !ok {
+	if _, _, ok := cp.identityFor(t.Context(), "web-06", credential); !ok {
 		t.Error("an approved agent's credential was refused")
 	}
 }
@@ -279,13 +279,13 @@ func TestASharedAgentKeyIsReported(t *testing.T) {
 
 	const clonedKey = "AAAAC3NzaC1lZDI1NTE5AAAAIcloned"
 
-	first := cp.handleEnrolment(&types.EnrolRequest{AgentId: "web-01", PublicKey: clonedKey, Token: token})
+	first := cp.handleEnrolment(t.Context(), &types.EnrolRequest{AgentId: "web-01", PublicKey: clonedKey, Token: token})
 	if first.Error != "" {
 		t.Fatalf("the first host did not enrol: %s", first.Error)
 	}
 
 	before := cp.metrics.sharedKeys
-	second := cp.handleEnrolment(&types.EnrolRequest{AgentId: "web-02", PublicKey: clonedKey, Token: token})
+	second := cp.handleEnrolment(t.Context(), &types.EnrolRequest{AgentId: "web-02", PublicKey: clonedKey, Token: token})
 
 	if second.Error != "" {
 		t.Fatalf("the cloned host was refused rather than reported: %s", second.Error)
@@ -309,7 +309,7 @@ func TestASharedAgentKeyIsReported(t *testing.T) {
 	}
 
 	before = cp.metrics.sharedKeys
-	third := cp.handleEnrolment(&types.EnrolRequest{AgentId: "web-03", PublicKey: "AAAAC3NzaC1lZDI1NTE5AAAAIunique", Token: token})
+	third := cp.handleEnrolment(t.Context(), &types.EnrolRequest{AgentId: "web-03", PublicKey: "AAAAC3NzaC1lZDI1NTE5AAAAIunique", Token: token})
 	if third.Error != "" {
 		t.Fatalf("a distinct host did not enrol: %s", third.Error)
 	}

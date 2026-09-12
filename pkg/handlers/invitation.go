@@ -60,7 +60,7 @@ func CreateInvitation(db *sql.DB) http.HandlerFunc {
 				http.Error(w, "invalid team id", http.StatusBadRequest)
 				return
 			}
-			inOrg, err := queries.TeamInOrg(db, parsedTeamId, actor.OrganisationId)
+			inOrg, err := queries.TeamInOrg(r.Context(), db, parsedTeamId, actor.OrganisationId)
 			if err != nil || !inOrg {
 				http.Error(w, "invalid team", http.StatusBadRequest)
 				return
@@ -84,7 +84,7 @@ func CreateInvitation(db *sql.DB) http.HandlerFunc {
 			InvitedByUserId: actor.Id,
 			ExpiresAt:       time.Now().Add(invitationTTL),
 		}
-		invitation, err := queries.CreateInvitation(db, params)
+		invitation, err := queries.CreateInvitation(r.Context(), db, params)
 		if err != nil {
 			slog.Error("creating invitation failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -108,7 +108,7 @@ func ListInvitations(db *sql.DB) http.HandlerFunc {
 		page := ParsePagination(r, 20, 100)
 		search := SearchQuery(r)
 
-		invitations, total, err := queries.ListInvitations(db, actor.OrganisationId, search, page.Limit, page.Offset())
+		invitations, total, err := queries.ListInvitations(r.Context(), db, actor.OrganisationId, search, page.Limit, page.Offset())
 		if err != nil {
 			slog.Error("fetching invitations unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -136,7 +136,7 @@ func RevokeInvitation(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		err = queries.RevokeInvitation(db, invitationId, actor.OrganisationId)
+		err = queries.RevokeInvitation(r.Context(), db, invitationId, actor.OrganisationId)
 		if err != nil {
 			slog.Error("revoking invitation failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -154,7 +154,7 @@ func GetInvitation(db *sql.DB) http.HandlerFunc {
 
 		vars := mux.Vars(r)
 
-		invitation, err := queries.GetInvitationByToken(db, vars["token"])
+		invitation, err := queries.GetInvitationByToken(r.Context(), db, vars["token"])
 		if err != nil {
 			http.Error(w, "invitation not found", http.StatusNotFound)
 			return
@@ -175,14 +175,14 @@ func AcceptInvitation(cfg variables.ServerServiceConfiguration, db *sql.DB) http
 		userId := middlewares.GetUserIdentifier(r.Context())
 
 		vars := mux.Vars(r)
-		invitation, err := queries.AcceptInvitation(db, vars["token"], userId)
+		invitation, err := queries.AcceptInvitation(r.Context(), db, vars["token"], userId)
 		if err != nil {
 			slog.Error("accepting invitation failed", slog.Any("error", err))
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 
-		user, err := queries.GetUser(db, userId)
+		user, err := queries.GetUser(r.Context(), db, userId)
 		if err == nil {
 			token, tokenErr := issueToken(cfg, user.Id.String(), user.OrganisationId.String(), user.Email, user.FirstName, user.LastName, user.Role)
 			if tokenErr == nil {

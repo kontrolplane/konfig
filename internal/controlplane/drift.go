@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"hash/fnv"
 	"log/slog"
 	"sort"
@@ -49,7 +50,7 @@ func driftSplay(agentId string, interval time.Duration) time.Duration {
 
 // watchDrift re-applies desired state to every online agent, spread across the
 // interval rather than all at once.
-func (cp *Controlplane) watchDrift() {
+func (cp *Controlplane) watchDrift(ctx context.Context) {
 
 	ticker := time.NewTicker(cp.config.DriftInterval)
 	defer ticker.Stop()
@@ -61,7 +62,7 @@ func (cp *Controlplane) watchDrift() {
 		case <-ticker.C:
 		}
 
-		cp.sweep()
+		cp.sweep(ctx)
 	}
 }
 
@@ -73,15 +74,15 @@ func (cp *Controlplane) watchDrift() {
 // full interval late and halve its cadence. The cache is installed here rather
 // than inside either sweep so both read an organisation's profiles once between
 // them, and so neither can drop it while the other is still rendering against it.
-func (cp *Controlplane) sweep() {
+func (cp *Controlplane) sweep(ctx context.Context) {
 
-	cp.render.BeginSweep()
+	cp.render.BeginSweep(ctx)
 	defer cp.render.EndSweep()
 
 	var sweeps sync.WaitGroup
 	sweeps.Add(2)
-	go func() { defer sweeps.Done(); defer panics.Guard("agent drift sweep"); cp.driftSweep() }()
-	go func() { defer sweeps.Done(); defer panics.Guard("ssh drift sweep"); cp.sshDriftSweep() }()
+	go func() { defer sweeps.Done(); defer panics.Guard("agent drift sweep"); cp.driftSweep(ctx) }()
+	go func() { defer sweeps.Done(); defer panics.Guard("ssh drift sweep"); cp.sshDriftSweep(ctx) }()
 	sweeps.Wait()
 }
 
@@ -102,9 +103,9 @@ func (cp *Controlplane) sweep() {
 // since it is the signal that the fleet has outgrown the pacing and is
 // invisible in any per-converge number. The check is always full, never fast
 // and never partial, because catching out-of-band drift is its whole job.
-func (cp *Controlplane) driftSweep() {
+func (cp *Controlplane) driftSweep(ctx context.Context) {
 
-	agents, err := cp.storage.ListAgents()
+	agents, err := cp.storage.ListAgents(ctx)
 	if err != nil {
 		slog.Error("drift check failed to list agents", slog.Any("error", err))
 		return
@@ -132,7 +133,7 @@ func (cp *Controlplane) driftSweep() {
 			defer workers.Done()
 			defer panics.Guard("drift worker")
 			for agent := range work {
-				cp.converge(agent.Id, dispatchFull)
+				cp.converge(ctx, agent.Id, dispatchFull)
 			}
 		}()
 	}
@@ -190,13 +191,13 @@ func (cp *Controlplane) sshConvergeReady() bool {
 // its converges stay evenly spaced. There is no job id, matching the agent
 // drift converge: a job per host every five minutes would bury /jobs under the
 // sweep rather than under the runs an operator actually caused.
-func (cp *Controlplane) sshDriftSweep() {
+func (cp *Controlplane) sshDriftSweep(ctx context.Context) {
 
 	if !cp.sshConvergeReady() {
 		return
 	}
 
-	hosts, err := queries.ListAllSSHHosts(cp.authDB)
+	hosts, err := queries.ListAllSSHHosts(ctx, cp.authDB)
 	if err != nil {
 		slog.Error("drift check failed to list ssh hosts", slog.Any("error", err))
 		return
@@ -218,7 +219,7 @@ func (cp *Controlplane) sshDriftSweep() {
 			defer workers.Done()
 			defer panics.Guard("ssh drift worker")
 			for host := range work {
-				cp.ssh.Converge(host, "", host.OrganisationId)
+				cp.ssh.Converge(ctx, host, "", host.OrganisationId)
 			}
 		}()
 	}
@@ -244,13 +245,13 @@ func (cp *Controlplane) sshDriftSweep() {
 // the applier's own check-then-apply matters: the connection is the expensive
 // part, and a host already in its desired state reports unchanged and writes
 // nothing.
-func (cp *Controlplane) convergeOrganisationSSH(org uuid.UUID) {
+func (cp *Controlplane) convergeOrganisationSSH(ctx context.Context, org uuid.UUID) {
 
 	if !cp.sshConvergeReady() || org == uuid.Nil {
 		return
 	}
 
-	hosts, err := queries.ListSSHHosts(cp.authDB, org)
+	hosts, err := queries.ListSSHHosts(ctx, cp.authDB, org)
 	if err != nil {
 		slog.Error("listing ssh hosts for converge on sync failed", slog.Any("error", err))
 		return
@@ -267,7 +268,7 @@ func (cp *Controlplane) convergeOrganisationSSH(org uuid.UUID) {
 			defer workers.Done()
 			defer panics.Guard("ssh converge worker")
 			for host := range work {
-				cp.ssh.Converge(host, "", org)
+				cp.ssh.Converge(ctx, host, "", org)
 			}
 		}()
 	}

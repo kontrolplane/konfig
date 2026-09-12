@@ -99,8 +99,8 @@ func TestSSHDriftSweepIsGatedOnBeingAbleToConverge(t *testing.T) {
 func TestSSHSweepsReturnWithoutADatabaseCall(t *testing.T) {
 
 	cp := &Controlplane{config: Config{DriftInterval: time.Minute}}
-	cp.sshDriftSweep()
-	cp.convergeOrganisationSSH(uuid.New())
+	cp.sshDriftSweep(t.Context())
+	cp.convergeOrganisationSSH(t.Context(), uuid.New())
 }
 
 // An inventory host takes the same deterministic splay an agent does, keyed on

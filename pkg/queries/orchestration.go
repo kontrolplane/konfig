@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -20,7 +21,7 @@ type CreateOrchestrationParams struct {
 }
 
 // CreateOrchestration inserts an orchestration and returns its id.
-func CreateOrchestration(db *sql.DB, args CreateOrchestrationParams) (uuid.UUID, error) {
+func CreateOrchestration(ctx context.Context, db *sql.DB, args CreateOrchestrationParams) (uuid.UUID, error) {
 
 	steps, err := marshalSteps(args.Steps)
 	if err != nil {
@@ -28,7 +29,7 @@ func CreateOrchestration(db *sql.DB, args CreateOrchestrationParams) (uuid.UUID,
 	}
 
 	var id uuid.UUID
-	err = db.QueryRow(
+	err = db.QueryRowContext(ctx,
 		`INSERT INTO orchestrations (organisation_id, name, steps) VALUES ($1, $2, $3) RETURNING id;`,
 		args.OrganisationId, args.Name, steps,
 	).Scan(&id)
@@ -47,9 +48,9 @@ func marshalSteps(steps []types.Step) ([]byte, error) {
 }
 
 // GetOrchestration returns the orchestration with the given id within the org.
-func GetOrchestration(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.Orchestration, error) {
+func GetOrchestration(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.Orchestration, error) {
 
-	row := db.QueryRow(`SELECT `+orchestrationColumns+` FROM orchestrations WHERE id = $1 AND organisation_id = $2 LIMIT 1;`, id, organisationId)
+	row := db.QueryRowContext(ctx, `SELECT `+orchestrationColumns+` FROM orchestrations WHERE id = $1 AND organisation_id = $2 LIMIT 1;`, id, organisationId)
 
 	orchestration, err := scanOrchestration(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -59,9 +60,9 @@ func GetOrchestration(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types
 }
 
 // ListOrchestrations returns the org's orchestrations ordered by name.
-func ListOrchestrations(db *sql.DB, organisationId uuid.UUID) ([]types.Orchestration, error) {
+func ListOrchestrations(ctx context.Context, db *sql.DB, organisationId uuid.UUID) ([]types.Orchestration, error) {
 
-	rows, err := db.Query(`SELECT `+orchestrationColumns+` FROM orchestrations WHERE organisation_id = $1 ORDER BY name ASC;`, organisationId)
+	rows, err := db.QueryContext(ctx, `SELECT `+orchestrationColumns+` FROM orchestrations WHERE organisation_id = $1 ORDER BY name ASC;`, organisationId)
 	if err != nil {
 		return nil, fmt.Errorf("listing orchestrations: %w", err)
 	}
@@ -80,14 +81,14 @@ func ListOrchestrations(db *sql.DB, organisationId uuid.UUID) ([]types.Orchestra
 }
 
 // UpdateOrchestration replaces an orchestration's mutable fields, scoped to the org.
-func UpdateOrchestration(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, name string, steps []types.Step) error {
+func UpdateOrchestration(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID, name string, steps []types.Step) error {
 
 	encodedSteps, err := marshalSteps(steps)
 	if err != nil {
 		return err
 	}
 
-	result, err := db.Exec(
+	result, err := db.ExecContext(ctx,
 		`UPDATE orchestrations SET name = $3, steps = $4, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND organisation_id = $2;`,
 		id, organisationId, name, encodedSteps,
 	)
@@ -107,9 +108,9 @@ func UpdateOrchestration(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, nam
 }
 
 // DeleteOrchestration removes an orchestration from the org.
-func DeleteOrchestration(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
+func DeleteOrchestration(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
 
-	result, err := db.Exec(`DELETE FROM orchestrations WHERE id = $1 AND organisation_id = $2;`, id, organisationId)
+	result, err := db.ExecContext(ctx, `DELETE FROM orchestrations WHERE id = $1 AND organisation_id = $2;`, id, organisationId)
 	if err != nil {
 		return fmt.Errorf("deleting orchestration: %w", err)
 	}
@@ -152,7 +153,7 @@ func scanOrchestration(row rowScanner) (types.Orchestration, error) {
 const orchestrationRunColumns = `id, organisation_id, orchestration_id, name, status, steps, created_at, updated_at`
 
 // CreateOrchestrationRun inserts a run row and returns its id.
-func CreateOrchestrationRun(db *sql.DB, run types.OrchestrationRun) (uuid.UUID, error) {
+func CreateOrchestrationRun(ctx context.Context, db *sql.DB, run types.OrchestrationRun) (uuid.UUID, error) {
 
 	steps, err := json.Marshal(run.Steps)
 	if err != nil {
@@ -160,7 +161,7 @@ func CreateOrchestrationRun(db *sql.DB, run types.OrchestrationRun) (uuid.UUID, 
 	}
 
 	var id uuid.UUID
-	err = db.QueryRow(
+	err = db.QueryRowContext(ctx,
 		`INSERT INTO orchestration_runs (organisation_id, orchestration_id, name, status, steps) VALUES ($1, $2, $3, $4, $5) RETURNING id;`,
 		run.OrganisationId, run.OrchestrationId, run.Name, run.Status, steps,
 	).Scan(&id)
@@ -172,14 +173,14 @@ func CreateOrchestrationRun(db *sql.DB, run types.OrchestrationRun) (uuid.UUID, 
 }
 
 // UpdateOrchestrationRun writes the run's current status and step results.
-func UpdateOrchestrationRun(db *sql.DB, id uuid.UUID, status types.OrchestrationRunStatus, steps []types.StepResult) error {
+func UpdateOrchestrationRun(ctx context.Context, db *sql.DB, id uuid.UUID, status types.OrchestrationRunStatus, steps []types.StepResult) error {
 
 	encodedSteps, err := json.Marshal(steps)
 	if err != nil {
 		return err
 	}
 
-	_, err = db.Exec(
+	_, err = db.ExecContext(ctx,
 		`UPDATE orchestration_runs SET status = $2, steps = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1;`,
 		id, status, encodedSteps,
 	)
@@ -191,9 +192,9 @@ func UpdateOrchestrationRun(db *sql.DB, id uuid.UUID, status types.Orchestration
 }
 
 // GetOrchestrationRun returns a run within the org.
-func GetOrchestrationRun(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.OrchestrationRun, error) {
+func GetOrchestrationRun(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.OrchestrationRun, error) {
 
-	row := db.QueryRow(`SELECT `+orchestrationRunColumns+` FROM orchestration_runs WHERE id = $1 AND organisation_id = $2 LIMIT 1;`, id, organisationId)
+	row := db.QueryRowContext(ctx, `SELECT `+orchestrationRunColumns+` FROM orchestration_runs WHERE id = $1 AND organisation_id = $2 LIMIT 1;`, id, organisationId)
 
 	run, err := scanOrchestrationRun(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -220,9 +221,9 @@ const MaxOrchestrationRuns = 500
 
 // ListOrchestrationRuns returns the org's most recent runs, newest first, at
 // most MaxOrchestrationRuns of them.
-func ListOrchestrationRuns(db *sql.DB, organisationId uuid.UUID) ([]types.OrchestrationRun, error) {
+func ListOrchestrationRuns(ctx context.Context, db *sql.DB, organisationId uuid.UUID) ([]types.OrchestrationRun, error) {
 
-	rows, err := db.Query(`SELECT `+orchestrationRunColumns+` FROM orchestration_runs WHERE organisation_id = $1 ORDER BY created_at DESC LIMIT $2;`, organisationId, MaxOrchestrationRuns)
+	rows, err := db.QueryContext(ctx, `SELECT `+orchestrationRunColumns+` FROM orchestration_runs WHERE organisation_id = $1 ORDER BY created_at DESC LIMIT $2;`, organisationId, MaxOrchestrationRuns)
 	if err != nil {
 		return nil, fmt.Errorf("listing orchestration runs: %w", err)
 	}

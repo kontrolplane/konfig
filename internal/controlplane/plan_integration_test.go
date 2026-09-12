@@ -120,11 +120,11 @@ func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 	})
 
 	source := types.GitSource{OrganisationId: org, Repo: repo, Branch: "main"}
-	if err := queries.PutGitSource(db, org, source.Repo, source.Branch); err != nil {
+	if err := queries.PutGitSource(t.Context(), db, org, source.Repo, source.Branch); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, _, err := cp.gitsync.Sync(source); err != nil {
+	if _, _, err := cp.gitsync.Sync(t.Context(), source); err != nil {
 		t.Fatalf("the initial sync failed: %v", err)
 	}
 
@@ -135,10 +135,10 @@ func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 		Status:         types.AgentStatusOnline,
 		Facts:          map[string]string{"role": "web", "hostname": "web-01"},
 	}
-	if err := cp.storage.CreateAgent(agent); err != nil {
+	if err := cp.storage.CreateAgent(t.Context(), agent); err != nil {
 		t.Fatal(err)
 	}
-	cp.dispatched.set(agent.Id, render.Merge(cp.render.MatchedProfileStates(agent, true)))
+	cp.dispatched.set(t.Context(), agent.Id, render.Merge(cp.render.MatchedProfileStates(t.Context(), agent, true)))
 	t.Cleanup(func() { db.Exec(`DELETE FROM dispatched_state WHERE agent_id = $1`, agent.Id) })
 
 	if report := plan(t, cp, org, "main"); report.Changed != 0 {
@@ -177,7 +177,7 @@ func TestPlanEndpointAgainstARealRepository(t *testing.T) {
 		}
 	}
 
-	values, err := queries.ListValues(db, org)
+	values, err := queries.ListValues(t.Context(), db, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestPlanRejectsAnUnknownRef(t *testing.T) {
 	})
 
 	repo := testrepo.Build(t, map[string]string{"konfig.hcl": planManifestV1, "profiles/web.hcl": planDocumentV1})
-	if err := queries.PutGitSource(db, org, repo, "main"); err != nil {
+	if err := queries.PutGitSource(t.Context(), db, org, repo, "main"); err != nil {
 		t.Fatal(err)
 	}
 

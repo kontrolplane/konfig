@@ -16,7 +16,7 @@ func TestScheduleRoundTrip(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_schedule_test")
 
-	id, err := CreateSchedule(db, CreateScheduleParams{
+	id, err := CreateSchedule(t.Context(), db, CreateScheduleParams{
 		OrganisationId: mine,
 		Name:           "nightly_converge",
 		Cron:           "0 3 * * *",
@@ -32,7 +32,7 @@ func TestScheduleRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	schedule, err := GetSchedule(db, id, mine)
+	schedule, err := GetSchedule(t.Context(), db, id, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,14 +57,14 @@ func TestScheduleThatHasNeverRunReportsNoLastRun(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_schedule_null_test")
 
-	id, err := CreateSchedule(db, CreateScheduleParams{
+	id, err := CreateSchedule(t.Context(), db, CreateScheduleParams{
 		OrganisationId: mine, Name: "hourly", Cron: "0 * * * *", Kind: types.ScheduleKindRun,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	schedule, err := GetSchedule(db, id, mine)
+	schedule, err := GetSchedule(t.Context(), db, id, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestTouchScheduleLastRunClaimsOnce(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_schedule_claim_test")
 
-	id, err := CreateSchedule(db, CreateScheduleParams{
+	id, err := CreateSchedule(t.Context(), db, CreateScheduleParams{
 		OrganisationId: mine, Name: "nightly", Cron: "0 3 * * *", Kind: types.ScheduleKindRun,
 	})
 	if err != nil {
@@ -97,7 +97,7 @@ func TestTouchScheduleLastRunClaimsOnce(t *testing.T) {
 
 	now := time.Now().UTC()
 
-	claimed, err := TouchScheduleLastRun(db, id, now)
+	claimed, err := TouchScheduleLastRun(t.Context(), db, id, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestTouchScheduleLastRunClaimsOnce(t *testing.T) {
 		t.Fatal("the first sweep could not claim a schedule that has never fired")
 	}
 
-	claimed, err = TouchScheduleLastRun(db, id, now)
+	claimed, err = TouchScheduleLastRun(t.Context(), db, id, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,14 +116,14 @@ func TestTouchScheduleLastRunClaimsOnce(t *testing.T) {
 	// A tick well past the claim window is a new firing, not a duplicate. Without
 	// this the first claim would suppress the schedule forever.
 	later := now.Add(10 * time.Minute)
-	if claimed, err = TouchScheduleLastRun(db, id, later); err != nil {
+	if claimed, err = TouchScheduleLastRun(t.Context(), db, id, later); err != nil {
 		t.Fatal(err)
 	}
 	if !claimed {
 		t.Error("a sweep long after the claim window could not fire the schedule again")
 	}
 
-	schedule, err := GetSchedule(db, id, mine)
+	schedule, err := GetSchedule(t.Context(), db, id, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,17 +141,17 @@ func TestTouchScheduleLastRunRefusesAMissingSchedule(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_schedule_claim_missing_test")
 
-	id, err := CreateSchedule(db, CreateScheduleParams{
+	id, err := CreateSchedule(t.Context(), db, CreateScheduleParams{
 		OrganisationId: mine, Name: "nightly", Cron: "0 3 * * *", Kind: types.ScheduleKindRun,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := DeleteSchedule(db, id, mine); err != nil {
+	if err := DeleteSchedule(t.Context(), db, id, mine); err != nil {
 		t.Fatal(err)
 	}
 
-	claimed, err := TouchScheduleLastRun(db, id, time.Now().UTC())
+	claimed, err := TouchScheduleLastRun(t.Context(), db, id, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,24 +164,24 @@ func TestScheduleIsScopedToItsOrganisation(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_schedule_scope_test")
 
-	id, err := CreateSchedule(db, CreateScheduleParams{
+	id, err := CreateSchedule(t.Context(), db, CreateScheduleParams{
 		OrganisationId: mine, Name: "nightly", Cron: "0 3 * * *", Kind: types.ScheduleKindRun,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := GetSchedule(db, id, theirs); err == nil {
+	if _, err := GetSchedule(t.Context(), db, id, theirs); err == nil {
 		t.Error("another organisation read a schedule")
 	}
-	if err := UpdateSchedule(db, id, theirs, UpdateScheduleParams{Name: "hijacked", Cron: "* * * * *", Kind: types.ScheduleKindRun}); err == nil {
+	if err := UpdateSchedule(t.Context(), db, id, theirs, UpdateScheduleParams{Name: "hijacked", Cron: "* * * * *", Kind: types.ScheduleKindRun}); err == nil {
 		t.Error("another organisation updated a schedule")
 	}
-	if err := DeleteSchedule(db, id, theirs); err == nil {
+	if err := DeleteSchedule(t.Context(), db, id, theirs); err == nil {
 		t.Error("another organisation deleted a schedule")
 	}
 
-	schedule, err := GetSchedule(db, id, mine)
+	schedule, err := GetSchedule(t.Context(), db, id, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,13 +189,13 @@ func TestScheduleIsScopedToItsOrganisation(t *testing.T) {
 		t.Errorf("the schedule was changed anyway: %+v", schedule)
 	}
 
-	if _, err := CreateSchedule(db, CreateScheduleParams{
+	if _, err := CreateSchedule(t.Context(), db, CreateScheduleParams{
 		OrganisationId: theirs, Name: "theirs", Cron: "0 4 * * *", Kind: types.ScheduleKindRun,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	schedules, err := ListSchedules(db, mine)
+	schedules, err := ListSchedules(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestListAllSchedulesCoversEveryOrganisation(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_schedule_all_test")
 
-	all, err := ListAllSchedules(db)
+	all, err := ListAllSchedules(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,12 +226,12 @@ func TestListAllSchedulesCoversEveryOrganisation(t *testing.T) {
 		{OrganisationId: mine, Name: "ours", Cron: "0 3 * * *", Kind: types.ScheduleKindRun},
 		{OrganisationId: theirs, Name: "theirs", Cron: "0 4 * * *", Kind: types.ScheduleKindOrchestration},
 	} {
-		if _, err := CreateSchedule(db, args); err != nil {
+		if _, err := CreateSchedule(t.Context(), db, args); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if all, err = ListAllSchedules(db); err != nil {
+	if all, err = ListAllSchedules(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
 	if len(all) != 2 {
@@ -245,23 +245,23 @@ func TestScheduleReportsNotFound(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_schedule_missing_test")
 
-	id, err := CreateSchedule(db, CreateScheduleParams{
+	id, err := CreateSchedule(t.Context(), db, CreateScheduleParams{
 		OrganisationId: mine, Name: "nightly", Cron: "0 3 * * *", Kind: types.ScheduleKindRun,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := DeleteSchedule(db, id, mine); err != nil {
+	if err := DeleteSchedule(t.Context(), db, id, mine); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := GetSchedule(db, id, mine); err == nil {
+	if _, err := GetSchedule(t.Context(), db, id, mine); err == nil {
 		t.Error("a deleted schedule still reads")
 	}
-	if err := UpdateSchedule(db, id, mine, UpdateScheduleParams{Name: "x", Cron: "* * * * *", Kind: types.ScheduleKindRun}); err == nil {
+	if err := UpdateSchedule(t.Context(), db, id, mine, UpdateScheduleParams{Name: "x", Cron: "* * * * *", Kind: types.ScheduleKindRun}); err == nil {
 		t.Error("updating a deleted schedule reported success")
 	}
-	if err := DeleteSchedule(db, id, mine); err == nil {
+	if err := DeleteSchedule(t.Context(), db, id, mine); err == nil {
 		t.Error("deleting a schedule twice reported success the second time")
 	}
 }
@@ -273,15 +273,15 @@ func TestScheduleNamesAreUniquePerOrganisation(t *testing.T) {
 	db, mine, theirs := twoOrgs(t, "konfig_queries_schedule_unique_test")
 
 	args := CreateScheduleParams{OrganisationId: mine, Name: "nightly", Cron: "0 3 * * *", Kind: types.ScheduleKindRun}
-	if _, err := CreateSchedule(db, args); err != nil {
+	if _, err := CreateSchedule(t.Context(), db, args); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CreateSchedule(db, args); err == nil {
+	if _, err := CreateSchedule(t.Context(), db, args); err == nil {
 		t.Error("the same schedule name was accepted twice in one organisation")
 	}
 
 	args.OrganisationId = theirs
-	if _, err := CreateSchedule(db, args); err != nil {
+	if _, err := CreateSchedule(t.Context(), db, args); err != nil {
 		t.Errorf("another organisation could not use the same name: %v", err)
 	}
 }

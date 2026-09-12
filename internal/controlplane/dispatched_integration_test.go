@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"testing"
 
 	"github.com/kontrolplane/konfig/internal/testdb"
@@ -10,14 +11,17 @@ import (
 
 // clearDispatchedState empties the table so a run does not inherit rows from the
 // last one, and leaves it empty afterwards for the next.
+// A background context rather than the test's: this also runs from t.Cleanup,
+// where the test's context is already cancelled and every query would fail.
 func clearDispatchedState(t *testing.T, tracker *dispatchTracker) {
 	t.Helper()
-	states, err := queries.LoadDispatchedStates(tracker.db)
+	ctx := context.Background()
+	states, err := queries.LoadDispatchedStates(ctx, tracker.db)
 	if err != nil {
 		t.Fatalf("loading dispatched states: %v", err)
 	}
 	for agentId := range states {
-		if err := queries.DeleteDispatchedState(tracker.db, agentId); err != nil {
+		if err := queries.DeleteDispatchedState(ctx, tracker.db, agentId); err != nil {
 			t.Fatalf("clearing %s: %v", agentId, err)
 		}
 	}
@@ -37,7 +41,7 @@ func TestTheBaselineSurvivesARestart(t *testing.T) {
 	db := testdb.Open(t)
 
 	before := newDispatchTracker()
-	before.restore(db)
+	before.restore(t.Context(), db)
 	clearDispatchedState(t, before)
 	t.Cleanup(func() { clearDispatchedState(t, before) })
 
@@ -45,10 +49,10 @@ func TestTheBaselineSurvivesARestart(t *testing.T) {
 		Packages: []types.Package{{Name: "nginx", Ensure: "present"}},
 		Files:    []types.File{{Name: "nginx_conf", Path: "/etc/nginx/nginx.conf", Content: "worker_processes 4;"}},
 	}
-	before.set("web-01", dispatched)
+	before.set(t.Context(), "web-01", dispatched)
 
 	after := newDispatchTracker()
-	after.restore(db)
+	after.restore(t.Context(), db)
 
 	state, known := after.get("web-01")
 	if !known {
@@ -74,15 +78,15 @@ func TestForgettingAnAgentSurvivesARestart(t *testing.T) {
 	db := testdb.Open(t)
 
 	before := newDispatchTracker()
-	before.restore(db)
+	before.restore(t.Context(), db)
 	clearDispatchedState(t, before)
 	t.Cleanup(func() { clearDispatchedState(t, before) })
 
-	before.set("web-01", types.DesiredState{Packages: []types.Package{{Name: "nginx"}}})
-	before.forget("web-01")
+	before.set(t.Context(), "web-01", types.DesiredState{Packages: []types.Package{{Name: "nginx"}}})
+	before.forget(t.Context(), "web-01")
 
 	after := newDispatchTracker()
-	after.restore(db)
+	after.restore(t.Context(), db)
 
 	if _, known := after.get("web-01"); known {
 		t.Error("a deregistered agent's baseline came back after a restart")
@@ -102,7 +106,7 @@ func TestABaselineWrittenBeforeTheRenameStillReadsBack(t *testing.T) {
 	db := testdb.Open(t)
 
 	tracker := newDispatchTracker()
-	tracker.restore(db)
+	tracker.restore(t.Context(), db)
 	clearDispatchedState(t, tracker)
 	t.Cleanup(func() { clearDispatchedState(t, tracker) })
 
@@ -114,7 +118,7 @@ func TestABaselineWrittenBeforeTheRenameStillReadsBack(t *testing.T) {
 	}
 
 	after := newDispatchTracker()
-	after.restore(db)
+	after.restore(t.Context(), db)
 
 	state, known := after.get("web-01")
 	if !known {

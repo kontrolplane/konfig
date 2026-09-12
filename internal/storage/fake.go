@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -30,6 +31,11 @@ var _ Storage = (*Fake)(nil)
 // Its behaviour is not free-form: the parity tests in recent_state_tasks_test.go
 // run the same suite against this and against Postgres, because a fake that
 // answers differently from the real store is worse than no fake at all.
+//
+// Every method takes the context the interface takes and every one of them
+// ignores it: a map read under a mutex has nothing to cancel. It is in the
+// signature so a caller cannot tell the two implementations apart, which is the
+// only way the parity above means anything.
 type Fake struct {
 	agents  map[string]*types.Agent
 	tasks   map[string]*types.Task
@@ -50,7 +56,7 @@ func NewFake() *Fake {
 }
 
 // CreateAgent stores the given agent, overwriting any agent with the same ID.
-func (m *Fake) CreateAgent(agent *types.Agent) error {
+func (m *Fake) CreateAgent(_ context.Context, agent *types.Agent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.agents[agent.Id] = agent
@@ -58,7 +64,7 @@ func (m *Fake) CreateAgent(agent *types.Agent) error {
 }
 
 // GetAgent returns the agent with the given ID.
-func (m *Fake) GetAgent(id string) (*types.Agent, error) {
+func (m *Fake) GetAgent(_ context.Context, id string) (*types.Agent, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	agent, exists := m.agents[id]
@@ -69,7 +75,7 @@ func (m *Fake) GetAgent(id string) (*types.Agent, error) {
 }
 
 // DeleteAgent removes the agent along with its desired state and task history.
-func (m *Fake) DeleteAgent(id string) error {
+func (m *Fake) DeleteAgent(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -84,7 +90,7 @@ func (m *Fake) DeleteAgent(id string) error {
 }
 
 // UpdateAgentStatus sets the status of the agent with the given ID and refreshes its last seen time.
-func (m *Fake) UpdateAgentStatus(id string, status types.AgentStatus) error {
+func (m *Fake) UpdateAgentStatus(_ context.Context, id string, status types.AgentStatus) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if agent, exists := m.agents[id]; exists {
@@ -96,7 +102,7 @@ func (m *Fake) UpdateAgentStatus(id string, status types.AgentStatus) error {
 }
 
 // RecordConvergedSha stores the commit an agent's last successful converge was rendered from.
-func (m *Fake) RecordConvergedSha(id, sha string) error {
+func (m *Fake) RecordConvergedSha(_ context.Context, id, sha string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if agent, exists := m.agents[id]; exists {
@@ -107,7 +113,7 @@ func (m *Fake) RecordConvergedSha(id, sha string) error {
 }
 
 // MarkStaleAgentsOffline flips online agents to offline when their last heartbeat is older than the cutoff.
-func (m *Fake) MarkStaleAgentsOffline(cutoff time.Time) error {
+func (m *Fake) MarkStaleAgentsOffline(_ context.Context, cutoff time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -120,7 +126,7 @@ func (m *Fake) MarkStaleAgentsOffline(cutoff time.Time) error {
 }
 
 // ListAgents returns all known agents.
-func (m *Fake) ListAgents() ([]*types.Agent, error) {
+func (m *Fake) ListAgents(_ context.Context) ([]*types.Agent, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	agents := make([]*types.Agent, 0, len(m.agents))
@@ -131,7 +137,7 @@ func (m *Fake) ListAgents() ([]*types.Agent, error) {
 }
 
 // CreateTask stores the given task, overwriting any task with the same ID.
-func (m *Fake) CreateTask(task *types.Task) error {
+func (m *Fake) CreateTask(_ context.Context, task *types.Task) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.tasks[task.Id] = task
@@ -139,7 +145,7 @@ func (m *Fake) CreateTask(task *types.Task) error {
 }
 
 // UpdateTask replaces the stored task with the given one.
-func (m *Fake) UpdateTask(task *types.Task) error {
+func (m *Fake) UpdateTask(_ context.Context, task *types.Task) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.tasks[task.Id] = task
@@ -147,7 +153,7 @@ func (m *Fake) UpdateTask(task *types.Task) error {
 }
 
 // GetTask returns the task with the given ID.
-func (m *Fake) GetTask(id string) (*types.Task, error) {
+func (m *Fake) GetTask(_ context.Context, id string) (*types.Task, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	task, exists := m.tasks[id]
@@ -159,7 +165,7 @@ func (m *Fake) GetTask(id string) (*types.Task, error) {
 
 // ListTasksByAgent returns the tasks dispatched to the given agent, newest
 // first, at most MaxTasksByAgent of them (the same bound postgres applies).
-func (m *Fake) ListTasksByAgent(agentId string, limit, offset int) ([]*types.Task, int, error) {
+func (m *Fake) ListTasksByAgent(_ context.Context, agentId string, limit, offset int) ([]*types.Task, int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -207,7 +213,7 @@ func truncate[T any](items []T, limit int) []T {
 }
 
 // ListTasksByJob returns the tasks belonging to the given job, newest first.
-func (m *Fake) ListTasksByJob(jobId string) ([]*types.Task, error) {
+func (m *Fake) ListTasksByJob(_ context.Context, jobId string) ([]*types.Task, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -225,7 +231,7 @@ func (m *Fake) ListTasksByJob(jobId string) ([]*types.Task, error) {
 // LatestStateTasks returns the most recent converge (state) task per agent,
 // ordered by agent id, skipping agents that no longer exist (postgres reaches
 // tasks through the agents table).
-func (m *Fake) LatestStateTasks() ([]*types.Task, error) {
+func (m *Fake) LatestStateTasks(_ context.Context) ([]*types.Task, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -260,7 +266,7 @@ func (m *Fake) LatestStateTasks() ([]*types.Task, error) {
 // dry runs. An empty agentId covers every known agent. Grouped by agent and
 // ordered by agent id to match the postgres lateral join, including its
 // restriction to agents that still exist.
-func (m *Fake) RecentStateTasks(agentId string, limit int) ([]*types.Task, error) {
+func (m *Fake) RecentStateTasks(_ context.Context, agentId string, limit int) ([]*types.Task, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -301,7 +307,7 @@ func (m *Fake) RecentStateTasks(agentId string, limit int) ([]*types.Task, error
 }
 
 // CreateJob stores the given job.
-func (m *Fake) CreateJob(job *types.Job) error {
+func (m *Fake) CreateJob(_ context.Context, job *types.Job) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.jobs[job.Id] = job
@@ -309,7 +315,7 @@ func (m *Fake) CreateJob(job *types.Job) error {
 }
 
 // GetJob returns the job with the given ID.
-func (m *Fake) GetJob(id string) (*types.Job, error) {
+func (m *Fake) GetJob(_ context.Context, id string) (*types.Job, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	job, exists := m.jobs[id]
@@ -324,7 +330,7 @@ func (m *Fake) GetJob(id string) (*types.Job, error) {
 //
 // The same filtering the SQL does, in the same order, so the parity test
 // can run one fixture through both and compare.
-func (m *Fake) ListJobs(args ListJobsParams) ([]*types.Job, int, error) {
+func (m *Fake) ListJobs(_ context.Context, args ListJobsParams) ([]*types.Job, int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -357,7 +363,7 @@ func (m *Fake) ListJobs(args ListJobsParams) ([]*types.Job, int, error) {
 
 // JobSummaries rolls up the tasks of many jobs at once, mirroring the postgres
 // aggregate.
-func (m *Fake) JobSummaries(jobIds []string) (map[string]JobSummary, error) {
+func (m *Fake) JobSummaries(_ context.Context, jobIds []string) (map[string]JobSummary, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -385,7 +391,7 @@ func (m *Fake) JobSummaries(jobIds []string) (map[string]JobSummary, error) {
 
 // FailStaleTasks marks non-terminal (pending or running) tasks created before
 // the cutoff as failed, returning how many were affected.
-func (m *Fake) FailStaleTasks(cutoff time.Time, reason string) (int, error) {
+func (m *Fake) FailStaleTasks(_ context.Context, cutoff time.Time, reason string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -402,7 +408,7 @@ func (m *Fake) FailStaleTasks(cutoff time.Time, reason string) (int, error) {
 
 // CountOpenTasks counts how many of the given tasks are still pending or
 // running.
-func (m *Fake) CountOpenTasks(taskIds []string) (int, error) {
+func (m *Fake) CountOpenTasks(_ context.Context, taskIds []string) (int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -420,7 +426,7 @@ func (m *Fake) CountOpenTasks(taskIds []string) (int, error) {
 }
 
 // SetDesiredState replaces the desired resources for the given agent.
-func (m *Fake) SetDesiredState(agentId string, state types.DesiredState) error {
+func (m *Fake) SetDesiredState(_ context.Context, agentId string, state types.DesiredState) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.desired[agentId] = state
@@ -429,7 +435,7 @@ func (m *Fake) SetDesiredState(agentId string, state types.DesiredState) error {
 
 // GetDesiredState returns the desired resources for the given agent; an agent
 // without desired state yields an empty state.
-func (m *Fake) GetDesiredState(agentId string) (types.DesiredState, error) {
+func (m *Fake) GetDesiredState(_ context.Context, agentId string) (types.DesiredState, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.desired[agentId], nil

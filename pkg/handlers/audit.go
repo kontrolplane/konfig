@@ -73,14 +73,14 @@ func ListAudit(db *sql.DB) http.HandlerFunc {
 			}
 		}
 
-		entries, err := queries.ListAudit(db, args)
+		entries, err := queries.ListAudit(r.Context(), db, args)
 		if err != nil {
 			slog.Error("fetching audit entries unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
 
-		total, err := queries.CountAudit(db, args)
+		total, err := queries.CountAudit(r.Context(), db, args)
 		if err != nil {
 			slog.Error("counting audit entries unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)

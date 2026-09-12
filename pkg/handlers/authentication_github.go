@@ -102,14 +102,14 @@ func GithubCallback(cfg variables.ServerServiceConfiguration, db *sql.DB) http.H
 			return
 		}
 
-		organisationId, userId, err := queries.FindOrCreateOAuthUser(db, "github", profile.id, profile.email, profile.name, profile.avatarURL, cfg.AgentEnrolmentToken)
+		organisationId, userId, err := queries.FindOrCreateOAuthUser(r.Context(), db, "github", profile.id, profile.email, profile.name, profile.avatarURL, cfg.AgentEnrolmentToken)
 		if err != nil {
 			slog.Error("provisioning github user failed", slog.Any("error", err))
 			http.Error(w, "Something went wrong on our end. Please try again.", http.StatusInternalServerError)
 			return
 		}
 
-		user, err := queries.GetUser(db, userId)
+		user, err := queries.GetUser(r.Context(), db, userId)
 		if err != nil {
 			slog.Error("loading user for token failed", slog.Any("error", err))
 			http.Error(w, "Something went wrong on our end. Please try again.", http.StatusInternalServerError)

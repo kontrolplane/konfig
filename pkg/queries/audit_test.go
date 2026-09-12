@@ -30,7 +30,7 @@ func TestRecordAndListAudit(t *testing.T) {
 	db := testDB(t, "konfig_queries_audit_test")
 	org := auditOrg(t, db, "acme")
 
-	if err := RecordAudit(db, RecordAuditParams{
+	if err := RecordAudit(t.Context(), db, RecordAuditParams{
 		OrganisationId: org,
 		ActorKind:      types.ActorUser,
 		ActorLabel:     "ops@example.com",
@@ -42,7 +42,7 @@ func TestRecordAndListAudit(t *testing.T) {
 		t.Fatalf("recording: %v", err)
 	}
 
-	entries, err := ListAudit(db, ListAuditParams{OrganisationId: org})
+	entries, err := ListAudit(t.Context(), db, ListAuditParams{OrganisationId: org})
 	if err != nil {
 		t.Fatalf("listing: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestListAuditIsOrganisationScoped(t *testing.T) {
 	theirs := auditOrg(t, db, "theirs")
 
 	for _, org := range []uuid.UUID{mine, theirs} {
-		if err := RecordAudit(db, RecordAuditParams{
+		if err := RecordAudit(t.Context(), db, RecordAuditParams{
 			OrganisationId: org,
 			ActorKind:      types.ActorUser,
 			Action:         types.AuditAgentDelete,
@@ -95,7 +95,7 @@ func TestListAuditIsOrganisationScoped(t *testing.T) {
 		}
 	}
 
-	entries, err := ListAudit(db, ListAuditParams{OrganisationId: mine})
+	entries, err := ListAudit(t.Context(), db, ListAuditParams{OrganisationId: mine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestListAuditIsOrganisationScoped(t *testing.T) {
 		t.Errorf("read another organisation's entry: %s", entries[0].OrganisationId)
 	}
 
-	total, err := CountAudit(db, ListAuditParams{OrganisationId: mine})
+	total, err := CountAudit(t.Context(), db, ListAuditParams{OrganisationId: mine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestListAuditOrdersNewestFirst(t *testing.T) {
 	org := auditOrg(t, db, "acme")
 
 	for _, target := range []string{"first", "second", "third"} {
-		if err := RecordAudit(db, RecordAuditParams{
+		if err := RecordAudit(t.Context(), db, RecordAuditParams{
 			OrganisationId: org,
 			ActorKind:      types.ActorUser,
 			Action:         types.AuditRunCommand,
@@ -137,7 +137,7 @@ func TestListAuditOrdersNewestFirst(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 	}
 
-	entries, err := ListAudit(db, ListAuditParams{OrganisationId: org})
+	entries, err := ListAudit(t.Context(), db, ListAuditParams{OrganisationId: org})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestListAuditFilters(t *testing.T) {
 	org := auditOrg(t, db, "acme")
 
 	for _, action := range []string{types.AuditRunCommand, types.AuditAgentDelete, types.AuditRunCommand} {
-		if err := RecordAudit(db, RecordAuditParams{
+		if err := RecordAudit(t.Context(), db, RecordAuditParams{
 			OrganisationId: org,
 			ActorKind:      types.ActorUser,
 			Action:         action,
@@ -169,7 +169,7 @@ func TestListAuditFilters(t *testing.T) {
 	}
 
 	t.Run("by action", func(t *testing.T) {
-		entries, err := ListAudit(db, ListAuditParams{OrganisationId: org, Action: types.AuditRunCommand})
+		entries, err := ListAudit(t.Context(), db, ListAuditParams{OrganisationId: org, Action: types.AuditRunCommand})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +184,7 @@ func TestListAuditFilters(t *testing.T) {
 	})
 
 	t.Run("since the future returns nothing", func(t *testing.T) {
-		entries, err := ListAudit(db, ListAuditParams{
+		entries, err := ListAudit(t.Context(), db, ListAuditParams{
 			OrganisationId: org,
 			Since:          time.Now().Add(time.Hour),
 		})
@@ -197,7 +197,7 @@ func TestListAuditFilters(t *testing.T) {
 	})
 
 	t.Run("since the past returns all", func(t *testing.T) {
-		entries, err := ListAudit(db, ListAuditParams{
+		entries, err := ListAudit(t.Context(), db, ListAuditParams{
 			OrganisationId: org,
 			Since:          time.Now().Add(-time.Hour),
 		})
@@ -210,14 +210,14 @@ func TestListAuditFilters(t *testing.T) {
 	})
 
 	t.Run("limit is honoured and paging advances", func(t *testing.T) {
-		first, err := ListAudit(db, ListAuditParams{OrganisationId: org, Limit: 2})
+		first, err := ListAudit(t.Context(), db, ListAuditParams{OrganisationId: org, Limit: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(first) != 2 {
 			t.Fatalf("expected 2, got %d", len(first))
 		}
-		second, err := ListAudit(db, ListAuditParams{OrganisationId: org, Limit: 2, Offset: 2})
+		second, err := ListAudit(t.Context(), db, ListAuditParams{OrganisationId: org, Limit: 2, Offset: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -230,7 +230,7 @@ func TestListAuditFilters(t *testing.T) {
 	})
 
 	t.Run("an absurd limit is clamped, not rejected", func(t *testing.T) {
-		if _, err := ListAudit(db, ListAuditParams{OrganisationId: org, Limit: 1_000_000, Offset: -5}); err != nil {
+		if _, err := ListAudit(t.Context(), db, ListAuditParams{OrganisationId: org, Limit: 1_000_000, Offset: -5}); err != nil {
 			t.Errorf("expected clamping, got %v", err)
 		}
 	})
@@ -243,7 +243,7 @@ func TestRecordAuditMachineActor(t *testing.T) {
 	db := testDB(t, "konfig_queries_audit_machine_test")
 	org := auditOrg(t, db, "acme")
 
-	if err := RecordAudit(db, RecordAuditParams{
+	if err := RecordAudit(t.Context(), db, RecordAuditParams{
 		OrganisationId: org,
 		ActorKind:      types.ActorSchedule,
 		ActorLabel:     "nightly_converge",
@@ -254,7 +254,7 @@ func TestRecordAuditMachineActor(t *testing.T) {
 		t.Fatalf("recording a machine actor: %v", err)
 	}
 
-	entries, err := ListAudit(db, ListAuditParams{OrganisationId: org})
+	entries, err := ListAudit(t.Context(), db, ListAuditParams{OrganisationId: org})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestRecordAuditRejectsIncompleteEntries(t *testing.T) {
 
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
-			if err := RecordAudit(db, args); err == nil {
+			if err := RecordAudit(t.Context(), db, args); err == nil {
 				t.Error("expected an error")
 			}
 		})
@@ -298,7 +298,7 @@ func TestRecordAuditDefaultsOutcome(t *testing.T) {
 	db := testDB(t, "konfig_queries_audit_outcome_test")
 	org := auditOrg(t, db, "acme")
 
-	if err := RecordAudit(db, RecordAuditParams{
+	if err := RecordAudit(t.Context(), db, RecordAuditParams{
 		OrganisationId: org,
 		ActorKind:      types.ActorSystem,
 		Action:         types.AuditGitSourceSync,
@@ -306,7 +306,7 @@ func TestRecordAuditDefaultsOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	entries, err := ListAudit(db, ListAuditParams{OrganisationId: org})
+	entries, err := ListAudit(t.Context(), db, ListAuditParams{OrganisationId: org})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +331,7 @@ func TestCountAuditAppliesTheSameFilters(t *testing.T) {
 	for _, action := range []string{
 		types.AuditRunCommand, types.AuditRunCommand, types.AuditRunFunction, types.AuditGitSourceSync,
 	} {
-		if err := RecordAudit(db, RecordAuditParams{
+		if err := RecordAudit(t.Context(), db, RecordAuditParams{
 			OrganisationId: org,
 			ActorKind:      types.ActorUser,
 			Action:         action,
@@ -342,11 +342,11 @@ func TestCountAuditAppliesTheSameFilters(t *testing.T) {
 
 	filtered := ListAuditParams{OrganisationId: org, Action: types.AuditRunCommand}
 
-	entries, err := ListAudit(db, filtered)
+	entries, err := ListAudit(t.Context(), db, filtered)
 	if err != nil {
 		t.Fatal(err)
 	}
-	total, err := CountAudit(db, filtered)
+	total, err := CountAudit(t.Context(), db, filtered)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +358,7 @@ func TestCountAuditAppliesTheSameFilters(t *testing.T) {
 		t.Errorf("filtered count = %d, want 2: the total must describe the page being paged through, not the organisation", total)
 	}
 
-	all, err := CountAudit(db, ListAuditParams{OrganisationId: org})
+	all, err := CountAudit(t.Context(), db, ListAuditParams{OrganisationId: org})
 	if err != nil {
 		t.Fatal(err)
 	}

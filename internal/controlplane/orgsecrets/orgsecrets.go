@@ -23,6 +23,7 @@
 package orgsecrets
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
@@ -103,7 +104,7 @@ const orgKeyTTL = 30 * time.Second
 
 // organisationKey returns the organisation's opened keypair, reading it at most
 // once per TTL.
-func (r *Resolver) organisationKey(organisationId uuid.UUID) ([]byte, []byte, error) {
+func (r *Resolver) organisationKey(ctx context.Context, organisationId uuid.UUID) ([]byte, []byte, error) {
 
 	r.keysMu.Lock()
 	defer r.keysMu.Unlock()
@@ -112,7 +113,7 @@ func (r *Resolver) organisationKey(organisationId uuid.UUID) ([]byte, []byte, er
 		return cached.public, cached.private, nil
 	}
 
-	public, private, err := queries.OrgPrivateKey(r.db, organisationId, r.masterKey)
+	public, private, err := queries.OrgPrivateKey(ctx, r.db, organisationId, r.masterKey)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -153,8 +154,8 @@ func IsMarker(value string) bool {
 
 // PublicKey returns the organisation's public sealing key, creating the keypair
 // on first use. It is what `konfig seal` encrypts to.
-func (r *Resolver) PublicKey(organisationId uuid.UUID) ([]byte, error) {
-	return queries.EnsureOrgKeypair(r.db, organisationId, r.masterKey)
+func (r *Resolver) PublicKey(ctx context.Context, organisationId uuid.UUID) ([]byte, error) {
+	return queries.EnsureOrgKeypair(ctx, r.db, organisationId, r.masterKey)
 }
 
 // Reveal resolves every secret marker in merged, in place.
@@ -167,12 +168,12 @@ func (r *Resolver) PublicKey(organisationId uuid.UUID) ([]byte, error) {
 // agent.apply, agent.converge or run.command.
 // The key name and the reason are recorded; the marker itself is not, since a
 // file:// path is a filesystem layout and an env:// name is a hint.
-func (r *Resolver) Reveal(agent *types.Agent, merged map[string]string) {
+func (r *Resolver) Reveal(ctx context.Context, agent *types.Agent, merged map[string]string) {
 
 	var public, private []byte
 	if r.masterKey != nil {
 		var err error
-		public, private, err = r.organisationKey(agent.OrganisationId)
+		public, private, err = r.organisationKey(ctx, agent.OrganisationId)
 		if err != nil {
 			slog.Error("cannot load org key to open sealed values for agent", slog.String("agent_id", agent.Id), slog.Any("error", err))
 		}
@@ -188,7 +189,7 @@ func (r *Resolver) Reveal(agent *types.Agent, merged map[string]string) {
 
 		if err != nil {
 			slog.Error("resolving secret value failed", slog.String("value_key", key), slog.String("agent_id", agent.Id), slog.Any("error", err))
-			r.audit.Record(queries.RecordAuditParams{
+			r.audit.Record(ctx, queries.RecordAuditParams{
 				OrganisationId: agent.OrganisationId,
 				ActorKind:      types.ActorSystem,
 				ActorLabel:     "state dispatch",

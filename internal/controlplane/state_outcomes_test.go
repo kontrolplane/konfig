@@ -106,10 +106,10 @@ func TestConvergeCounts(t *testing.T) {
 func TestAgentsConvergeSummaryShape(t *testing.T) {
 
 	memory := storage.NewFake()
-	if err := memory.CreateAgent(&types.Agent{Id: "agent-1", Name: "web-01"}); err != nil {
+	if err := memory.CreateAgent(t.Context(), &types.Agent{Id: "agent-1", Name: "web-01"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := memory.CreateTask(&types.Task{
+	if err := memory.CreateTask(t.Context(), &types.Task{
 		Id:       "task-1",
 		AgentId:  "agent-1",
 		TaskType: "state",
@@ -241,10 +241,10 @@ func TestLatestConvergeSeesAFastPathFleet(t *testing.T) {
 func TestConvergeSummaryForAFastPathAgent(t *testing.T) {
 
 	memory := storage.NewFake()
-	if err := memory.CreateAgent(&types.Agent{Id: "agent-1", Name: "web-01"}); err != nil {
+	if err := memory.CreateAgent(t.Context(), &types.Agent{Id: "agent-1", Name: "web-01"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := memory.CreateTask(&types.Task{
+	if err := memory.CreateTask(t.Context(), &types.Task{
 		Id: "task-1", AgentId: "agent-1", TaskType: "state",
 		Result: noopReport, CreatedAt: time.Now(),
 	}); err != nil {
@@ -252,7 +252,7 @@ func TestConvergeSummaryForAFastPathAgent(t *testing.T) {
 	}
 
 	cp := NewControlplane(memory, nil)
-	cp.dispatched.set("agent-1", types.DesiredState{
+	cp.dispatched.set(t.Context(), "agent-1", types.DesiredState{
 		Files:    []types.File{{Name: "motd", Path: "/etc/motd"}},
 		Packages: []types.Package{{Name: "curl"}},
 		Services: []types.Service{{Name: "ssh"}},

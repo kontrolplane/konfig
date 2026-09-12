@@ -21,20 +21,20 @@ func TestSetAgentTeamsReplacesWithinTheOrganisation(t *testing.T) {
 	db, mine, _ := twoOrgs(t, "konfig_queries_agent_team_test")
 	newAgent(t, db, "web-01", mine)
 
-	platform, err := CreateTeam(db, mine, "platform")
+	platform, err := CreateTeam(t.Context(), db, mine, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
-	database, err := CreateTeam(db, mine, "database")
+	database, err := CreateTeam(t.Context(), db, mine, "database")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := SetAgentTeams(db, "web-01", []uuid.UUID{platform, database}, mine); err != nil {
+	if err := SetAgentTeams(t.Context(), db, "web-01", []uuid.UUID{platform, database}, mine); err != nil {
 		t.Fatal(err)
 	}
 
-	teams, err := GetAgentTeams(db, "web-01", mine)
+	teams, err := GetAgentTeams(t.Context(), db, "web-01", mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,10 +45,10 @@ func TestSetAgentTeamsReplacesWithinTheOrganisation(t *testing.T) {
 		t.Errorf("teams = %+v, want them by name", teams)
 	}
 
-	if err := SetAgentTeams(db, "web-01", []uuid.UUID{platform}, mine); err != nil {
+	if err := SetAgentTeams(t.Context(), db, "web-01", []uuid.UUID{platform}, mine); err != nil {
 		t.Fatal(err)
 	}
-	if teams, err = GetAgentTeams(db, "web-01", mine); err != nil {
+	if teams, err = GetAgentTeams(t.Context(), db, "web-01", mine); err != nil {
 		t.Fatal(err)
 	}
 	if len(teams) != 1 || teams[0].Name != "platform" {
@@ -57,10 +57,10 @@ func TestSetAgentTeamsReplacesWithinTheOrganisation(t *testing.T) {
 
 	// Detaching from everything is a legitimate call, and it must not be read as
 	// "leave it as it is".
-	if err := SetAgentTeams(db, "web-01", nil, mine); err != nil {
+	if err := SetAgentTeams(t.Context(), db, "web-01", nil, mine); err != nil {
 		t.Fatal(err)
 	}
-	if teams, err = GetAgentTeams(db, "web-01", mine); err != nil {
+	if teams, err = GetAgentTeams(t.Context(), db, "web-01", mine); err != nil {
 		t.Fatal(err)
 	}
 	if len(teams) != 0 {
@@ -77,25 +77,25 @@ func TestSetAgentTeamsRefusesAnotherOrganisation(t *testing.T) {
 	db, mine, theirs := twoOrgs(t, "konfig_queries_agent_team_scope_test")
 	newAgent(t, db, "web-01", mine)
 
-	ourTeam, err := CreateTeam(db, mine, "platform")
+	ourTeam, err := CreateTeam(t.Context(), db, mine, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
-	theirTeam, err := CreateTeam(db, theirs, "theirs")
+	theirTeam, err := CreateTeam(t.Context(), db, theirs, "theirs")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := SetAgentTeams(db, "web-01", []uuid.UUID{ourTeam}, mine); err != nil {
+	if err := SetAgentTeams(t.Context(), db, "web-01", []uuid.UUID{ourTeam}, mine); err != nil {
 		t.Fatal(err)
 	}
 
 	// Attaching a foreign team is skipped rather than refused loudly, so the
 	// assertion is on the attachments rather than on the error.
-	if err := SetAgentTeams(db, "web-01", []uuid.UUID{ourTeam, theirTeam}, mine); err != nil {
+	if err := SetAgentTeams(t.Context(), db, "web-01", []uuid.UUID{ourTeam, theirTeam}, mine); err != nil {
 		t.Fatal(err)
 	}
-	teams, err := GetAgentTeams(db, "web-01", mine)
+	teams, err := GetAgentTeams(t.Context(), db, "web-01", mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,10 +103,10 @@ func TestSetAgentTeamsRefusesAnotherOrganisation(t *testing.T) {
 		t.Errorf("teams = %+v, want only this organisation's: an agent on another tenant's team is targetable from it", teams)
 	}
 
-	if err := SetAgentTeams(db, "web-01", []uuid.UUID{theirTeam}, theirs); err != nil {
+	if err := SetAgentTeams(t.Context(), db, "web-01", []uuid.UUID{theirTeam}, theirs); err != nil {
 		t.Fatal(err)
 	}
-	if teams, err = GetAgentTeams(db, "web-01", mine); err != nil {
+	if teams, err = GetAgentTeams(t.Context(), db, "web-01", mine); err != nil {
 		t.Fatal(err)
 	}
 	if len(teams) != 1 || teams[0].Id != ourTeam {
@@ -121,15 +121,15 @@ func TestAgentTeamReadsAreScoped(t *testing.T) {
 	db, mine, theirs := twoOrgs(t, "konfig_queries_agent_team_read_test")
 	newAgent(t, db, "web-01", mine)
 
-	teamId, err := CreateTeam(db, mine, "platform")
+	teamId, err := CreateTeam(t.Context(), db, mine, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := SetAgentTeams(db, "web-01", []uuid.UUID{teamId}, mine); err != nil {
+	if err := SetAgentTeams(t.Context(), db, "web-01", []uuid.UUID{teamId}, mine); err != nil {
 		t.Fatal(err)
 	}
 
-	teams, err := GetAgentTeams(db, "web-01", theirs)
+	teams, err := GetAgentTeams(t.Context(), db, "web-01", theirs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestAgentTeamReadsAreScoped(t *testing.T) {
 		t.Errorf("another organisation read an agent's teams: %+v", teams)
 	}
 
-	agents, err := ListTeamAgentIds(db, teamId, theirs)
+	agents, err := ListTeamAgentIds(t.Context(), db, teamId, theirs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestAgentTeamReadsAreScoped(t *testing.T) {
 		t.Errorf("another organisation listed a team's agents: %v", agents)
 	}
 
-	ours, err := ListTeamAgentIds(db, teamId, mine)
+	ours, err := ListTeamAgentIds(t.Context(), db, teamId, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,12 +169,12 @@ func TestAgentTeamReadsReturnEmptySlices(t *testing.T) {
 	db, mine, _ := twoOrgs(t, "konfig_queries_agent_team_empty_test")
 	newAgent(t, db, "unattached", mine)
 
-	teamId, err := CreateTeam(db, mine, "empty")
+	teamId, err := CreateTeam(t.Context(), db, mine, "empty")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	teams, err := GetAgentTeams(db, "unattached", mine)
+	teams, err := GetAgentTeams(t.Context(), db, "unattached", mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestAgentTeamReadsReturnEmptySlices(t *testing.T) {
 		t.Errorf("an agent on no teams returned %#v", teams)
 	}
 
-	agents, err := ListTeamAgentIds(db, teamId, mine)
+	agents, err := ListTeamAgentIds(t.Context(), db, teamId, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestAgentTeamReadsReturnEmptySlices(t *testing.T) {
 
 	// An agent that was never registered is not an error either - it is simply on
 	// no teams, which is what the console shows while an enrolment is pending.
-	if teams, err = GetAgentTeams(db, "never-registered", mine); err != nil {
+	if teams, err = GetAgentTeams(t.Context(), db, "never-registered", mine); err != nil {
 		t.Fatal(err)
 	}
 	if len(teams) != 0 {
@@ -209,17 +209,17 @@ func TestAgentTeamAttachmentsGoWithEitherSide(t *testing.T) {
 	newAgent(t, db, "web-01", mine)
 	newAgent(t, db, "web-02", mine)
 
-	teamId, err := CreateTeam(db, mine, "platform")
+	teamId, err := CreateTeam(t.Context(), db, mine, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherTeam, err := CreateTeam(db, mine, "database")
+	otherTeam, err := CreateTeam(t.Context(), db, mine, "database")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	for _, agent := range []string{"web-01", "web-02"} {
-		if err := SetAgentTeams(db, agent, []uuid.UUID{teamId, otherTeam}, mine); err != nil {
+		if err := SetAgentTeams(t.Context(), db, agent, []uuid.UUID{teamId, otherTeam}, mine); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -231,14 +231,14 @@ func TestAgentTeamAttachmentsGoWithEitherSide(t *testing.T) {
 		t.Errorf("%d attachments outlived their agent", got)
 	}
 
-	if err := DeleteTeam(db, teamId, mine); err != nil {
+	if err := DeleteTeam(t.Context(), db, teamId, mine); err != nil {
 		t.Fatal(err)
 	}
 	if got := countRows(t, db, `SELECT COUNT(*) FROM agent_teams WHERE team_id = $1`, teamId); got != 0 {
 		t.Errorf("%d attachments outlived their team", got)
 	}
 
-	teams, err := GetAgentTeams(db, "web-02", mine)
+	teams, err := GetAgentTeams(t.Context(), db, "web-02", mine)
 	if err != nil {
 		t.Fatal(err)
 	}

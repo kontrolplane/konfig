@@ -1,6 +1,7 @@
 package render
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -15,7 +16,9 @@ type manual struct {
 	err   error
 }
 
-func (m manual) GetDesiredState(string) (types.DesiredState, error) { return m.state, m.err }
+func (m manual) GetDesiredState(context.Context, string) (types.DesiredState, error) {
+	return m.state, m.err
+}
 
 // modules resolves a module by name the way the database lookup does, and errors
 // the way it does on a name nothing declares.
@@ -265,7 +268,7 @@ func TestTheManualLayerComesLast(t *testing.T) {
 		Packages: []types.Package{{Name: "nginx", Ensure: "absent"}},
 	}}, nil)
 
-	sources := renderer.Ordered(webAgent(), true)
+	sources := renderer.Ordered(t.Context(), webAgent(), true)
 
 	if len(sources) == 0 {
 		t.Fatal("no layers at all")
@@ -283,7 +286,7 @@ func TestAFailedManualLoadContributesNoLayer(t *testing.T) {
 
 	renderer := New(nil, manual{err: errors.New("store unavailable")}, nil)
 
-	if sources := renderer.Ordered(webAgent(), true); len(sources) != 0 {
+	if sources := renderer.Ordered(t.Context(), webAgent(), true); len(sources) != 0 {
 		t.Errorf("a failed manual load produced %d layer(s): %+v", len(sources), sources)
 	}
 }
@@ -303,11 +306,11 @@ func TestWithoutADatabaseOnlyTheManualLayerRenders(t *testing.T) {
 	agent := webAgent()
 	agent.OrganisationId = uuid.New()
 
-	state := renderer.DesiredState(agent)
+	state := renderer.DesiredState(t.Context(), agent)
 	if len(state.Files) != 1 || state.Files[0].Name != "motd" {
 		t.Errorf("the manual layer did not render: %+v", state)
 	}
-	if values := renderer.Values(agent, true); len(values) != 0 {
+	if values := renderer.Values(t.Context(), agent, true); len(values) != 0 {
 		t.Errorf("values came from nowhere: %v", values)
 	}
 }
@@ -326,7 +329,7 @@ func TestVarsCarryFactsAndIdentity(t *testing.T) {
 		"role": "web", "name": "reported-name",
 	}}
 
-	vars := renderer.Vars(agent, false)
+	vars := renderer.Vars(t.Context(), agent, false)
 
 	if vars["agent_id"] != "web-01" {
 		t.Errorf("agent_id = %v, want the agent's id", vars["agent_id"])
@@ -352,13 +355,13 @@ func TestDisplayAndDispatchRenderTheSameLayers(t *testing.T) {
 	}}, nil)
 	agent := webAgent()
 
-	dispatch := renderer.DesiredStateMode(agent, true)
-	display := renderer.DesiredStateMode(agent, false)
+	dispatch := renderer.DesiredStateMode(t.Context(), agent, true)
+	display := renderer.DesiredStateMode(t.Context(), agent, false)
 
 	if len(dispatch.Packages) != len(display.Packages) {
 		t.Fatalf("dispatch rendered %d packages, display %d", len(dispatch.Packages), len(display.Packages))
 	}
-	if len(Provenance(renderer.Ordered(agent, true))) != len(Provenance(renderer.Ordered(agent, false))) {
+	if len(Provenance(renderer.Ordered(t.Context(), agent, true))) != len(Provenance(renderer.Ordered(t.Context(), agent, false))) {
 		t.Error("the two paths attribute different resources")
 	}
 }

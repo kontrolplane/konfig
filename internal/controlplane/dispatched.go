@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"sync"
@@ -38,11 +39,11 @@ func newDispatchTracker() *dispatchTracker {
 
 // restore seeds the baseline from what was persisted before a restart, so the
 // next config-change converge sends only what changed.
-func (d *dispatchTracker) restore(db *sql.DB) {
+func (d *dispatchTracker) restore(ctx context.Context, db *sql.DB) {
 
 	d.db = db
 
-	states, err := queries.LoadDispatchedStates(db)
+	states, err := queries.LoadDispatchedStates(ctx, db)
 	if err != nil {
 		slog.Error("loading dispatched state baseline failed", slog.Any("error", err))
 		return
@@ -71,14 +72,14 @@ func (d *dispatchTracker) get(agentId string) (types.DesiredState, bool) {
 // set records what was just dispatched.
 // It persists so the diff survives a restart, best effort: a write failure only
 // costs a full converge next time, so it must never block a dispatch.
-func (d *dispatchTracker) set(agentId string, state types.DesiredState) {
+func (d *dispatchTracker) set(ctx context.Context, agentId string, state types.DesiredState) {
 
 	d.mu.Lock()
 	d.states[agentId] = state
 	d.mu.Unlock()
 
 	if d.db != nil {
-		if err := queries.SaveDispatchedState(d.db, agentId, state); err != nil {
+		if err := queries.SaveDispatchedState(ctx, d.db, agentId, state); err != nil {
 			slog.Error("persisting dispatched state for agent failed", slog.String("agent_id", agentId), slog.Any("error", err))
 		}
 	}
@@ -86,14 +87,14 @@ func (d *dispatchTracker) set(agentId string, state types.DesiredState) {
 
 // forget drops an agent's baseline, so its next converge sends everything. Used
 // when an agent is deregistered.
-func (d *dispatchTracker) forget(agentId string) {
+func (d *dispatchTracker) forget(ctx context.Context, agentId string) {
 
 	d.mu.Lock()
 	delete(d.states, agentId)
 	d.mu.Unlock()
 
 	if d.db != nil {
-		if err := queries.DeleteDispatchedState(d.db, agentId); err != nil {
+		if err := queries.DeleteDispatchedState(ctx, d.db, agentId); err != nil {
 			slog.Error("forgetting dispatched state for agent failed", slog.String("agent_id", agentId), slog.Any("error", err))
 		}
 	}

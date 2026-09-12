@@ -1,6 +1,7 @@
 package sshfleet
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 	"sync"
@@ -20,14 +21,14 @@ type recordingTasks struct {
 	updated []types.Task
 }
 
-func (r *recordingTasks) CreateTask(task *types.Task) error {
+func (r *recordingTasks) CreateTask(_ context.Context, task *types.Task) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.created = append(r.created, *task)
 	return nil
 }
 
-func (r *recordingTasks) UpdateTask(task *types.Task) error {
+func (r *recordingTasks) UpdateTask(_ context.Context, task *types.Task) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.updated = append(r.updated, *task)
@@ -58,7 +59,9 @@ type recordingFleet struct {
 	events []event
 }
 
-func (f *recordingFleet) DesiredState(*types.Agent) types.DesiredState { return f.state }
+func (f *recordingFleet) DesiredState(context.Context, *types.Agent) types.DesiredState {
+	return f.state
+}
 
 func (f *recordingFleet) EmitEvent(category, name, agentId string, _ uuid.UUID, data map[string]interface{}) {
 	f.events = append(f.events, event{category, name, agentId, data})
@@ -90,7 +93,7 @@ func TestARunRecordsATaskAndReturnsToTheJob(t *testing.T) {
 	runner := New(nil, fleet, tasks, sshexec.Config{}, "")
 
 	organisationId := uuid.New()
-	runner.Run(host("db-01"), "job-1", organisationId, "ping", nil)
+	runner.Run(t.Context(), host("db-01"), "job-1", organisationId, "ping", nil)
 
 	if len(tasks.created) != 1 {
 		t.Fatalf("the run created %d tasks, want 1", len(tasks.created))
@@ -133,7 +136,7 @@ func TestPingAndCommandRecordDifferentTaskTypes(t *testing.T) {
 		tasks := &recordingTasks{}
 		runner := New(nil, &recordingFleet{}, tasks, sshexec.Config{}, "")
 
-		runner.Run(host("db-01"), "job-1", uuid.New(), taskType, map[string]interface{}{"command": "uptime"})
+		runner.Run(t.Context(), host("db-01"), "job-1", uuid.New(), taskType, map[string]interface{}{"command": "uptime"})
 
 		if got := tasks.last(t).TaskType; got != taskType {
 			t.Errorf("recorded task type %q, want %q", got, taskType)
@@ -156,7 +159,7 @@ func TestAFailedRunScrubsWhatItStores(t *testing.T) {
 		KnownHostsPath: "/nonexistent/known_hosts",
 	}, "")
 
-	runner.Run(host("db-01"), "job-1", uuid.New(), "shell", map[string]interface{}{"command": "echo hi"})
+	runner.Run(t.Context(), host("db-01"), "job-1", uuid.New(), "shell", map[string]interface{}{"command": "echo hi"})
 
 	finished := tasks.last(t)
 	if finished.Status != types.TaskStatusFailed {
@@ -182,7 +185,7 @@ func TestAnApplierTaskThatCannotDialFails(t *testing.T) {
 		KnownHostsPath: "/nonexistent/known_hosts",
 	}, "/nonexistent/konfig-agent")
 
-	runner.Run(host("db-01"), "job-1", uuid.New(), "package", map[string]interface{}{"name": "nginx", "ensure": "present"})
+	runner.Run(t.Context(), host("db-01"), "job-1", uuid.New(), "package", map[string]interface{}{"name": "nginx", "ensure": "present"})
 
 	finished := tasks.last(t)
 	if finished.TaskType != "package" {
@@ -209,7 +212,7 @@ func TestAFailedConvergeScrubsWhatItStores(t *testing.T) {
 		KnownHostsPath: "/nonexistent/known_hosts",
 	}, "")
 
-	runner.Converge(host("db-01"), "job-1", uuid.New())
+	runner.Converge(t.Context(), host("db-01"), "job-1", uuid.New())
 
 	finished := tasks.last(t)
 	if finished.TaskType != "state" {
@@ -239,7 +242,7 @@ func TestFunctionsSSHCannotServeMatchNoHosts(t *testing.T) {
 	}, "/opt/konfig/konfig-agent")
 
 	for _, function := range []string{"restart-the-world", "drain", ""} {
-		if hosts := runner.Matching(uuid.New(), types.Selector{}, function); hosts != nil {
+		if hosts := runner.Matching(t.Context(), uuid.New(), types.Selector{}, function); hosts != nil {
 			t.Errorf("%q matched ssh hosts, but no ssh transport runs it: %v", function, hosts)
 		}
 	}
@@ -259,7 +262,7 @@ func TestUnconfiguredSSHMatchesNoHosts(t *testing.T) {
 		"known_hosts only": {KnownHostsPath: full.KnownHostsPath},
 	} {
 		runner := New(&sql.DB{}, nil, nil, config, "")
-		if hosts := runner.Matching(uuid.New(), types.Selector{}, "ping"); hosts != nil {
+		if hosts := runner.Matching(t.Context(), uuid.New(), types.Selector{}, "ping"); hosts != nil {
 			t.Errorf("%s: ssh hosts matched without a usable identity: %v", name, hosts)
 		}
 	}
@@ -273,7 +276,7 @@ func TestMatchingRequiresAnOrganisation(t *testing.T) {
 		PrivateKeyPath: "/tmp/key", KnownHostsPath: "/tmp/known_hosts",
 	}, "")
 
-	if hosts := runner.Matching(uuid.Nil, types.Selector{}, "ping"); hosts != nil {
+	if hosts := runner.Matching(t.Context(), uuid.Nil, types.Selector{}, "ping"); hosts != nil {
 		t.Errorf("a run with no organisation matched ssh hosts: %v", hosts)
 	}
 }
@@ -291,7 +294,7 @@ func TestInlineFileSourcesLeavesSourcelessFilesAlone(t *testing.T) {
 		{Name: "third", Path: "/c", Content: "three"},
 	}}
 
-	runner.InlineFileSources(uuid.New(), &state)
+	runner.InlineFileSources(t.Context(), uuid.New(), &state)
 
 	if len(state.Files) != 3 {
 		t.Fatalf("got %d files, want all three: %+v", len(state.Files), state.Files)

@@ -19,7 +19,7 @@ func ListSSHHosts(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		hosts, err := queries.ListSSHHosts(db, user.OrganisationId)
+		hosts, err := queries.ListSSHHosts(r.Context(), db, user.OrganisationId)
 		if err != nil {
 			slog.Error("fetching ssh hosts unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)

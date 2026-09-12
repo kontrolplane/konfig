@@ -29,10 +29,10 @@ func TestPlanningTheLiveRefIsEmpty(t *testing.T) {
 
 	cp := &Controlplane{dispatched: newDispatchTracker()}
 
-	live := render.Merge(render.ProfileStates(agent, manifest.Profiles, cp.planVars(agent, manifest.Values), moduleLookup(manifest)))
+	live := render.Merge(render.ProfileStates(agent, manifest.Profiles, cp.planVars(t.Context(), agent, manifest.Values), moduleLookup(manifest)))
 	cp.dispatched.states[agent.Id] = live
 
-	planned := cp.planForAgent(agent, manifest)
+	planned := cp.planForAgent(t.Context(), agent, manifest)
 
 	if planned.Error != "" {
 		t.Fatalf("unexpected error: %s", planned.Error)
@@ -61,7 +61,7 @@ func TestPlanReportsAddedChangedAndRemoved(t *testing.T) {
 
 	cp := &Controlplane{dispatched: newDispatchTracker()}
 
-	baseline := render.Merge(render.ProfileStates(agent, manifest.Profiles, cp.planVars(agent, manifest.Values), moduleLookup(manifest)))
+	baseline := render.Merge(render.ProfileStates(agent, manifest.Profiles, cp.planVars(t.Context(), agent, manifest.Values), moduleLookup(manifest)))
 	baseline.Packages = nil
 	if len(baseline.Files) == 0 {
 		t.Fatal("fixture rendered no files")
@@ -72,7 +72,7 @@ func TestPlanReportsAddedChangedAndRemoved(t *testing.T) {
 	cp.dispatched.states[agent.Id] = baseline
 
 	actions := map[string]string{}
-	for _, change := range cp.planForAgent(agent, manifest).Changes {
+	for _, change := range cp.planForAgent(t.Context(), agent, manifest).Changes {
 		actions[change.Id] = change.Action
 	}
 
@@ -99,7 +99,7 @@ func TestNeverConvergedAgentReportsNoBaselineRatherThanEverything(t *testing.T) 
 	agent := &types.Agent{Id: "fresh-01", Facts: map[string]string{"role": "web"}}
 	cp := &Controlplane{dispatched: newDispatchTracker()}
 
-	planned := cp.planForAgent(agent, planManifest())
+	planned := cp.planForAgent(t.Context(), agent, planManifest())
 
 	if planned.Error == "" {
 		t.Fatal("a never-converged agent produced a diff against nothing")
@@ -139,13 +139,13 @@ func TestASecretDoesNotProduceAPhantomChange(t *testing.T) {
 	t.Setenv("PLAN_TEST_SECRET", "hunter2")
 
 	cp := &Controlplane{dispatched: newDispatchTracker()}
-	dispatched := render.Merge(render.ProfileStates(agent, manifest.Profiles, cp.planVars(agent, manifest.Values), moduleLookup(manifest)))
+	dispatched := render.Merge(render.ProfileStates(agent, manifest.Profiles, cp.planVars(t.Context(), agent, manifest.Values), moduleLookup(manifest)))
 	if len(dispatched.Files) == 0 || !strings.Contains(dispatched.Files[0].Content, "hunter2") {
 		t.Fatalf("the fixture did not resolve the secret, so it proves nothing: %+v", dispatched.Files)
 	}
 	cp.dispatched.states[agent.Id] = dispatched
 
-	planned := cp.planForAgent(agent, manifest)
+	planned := cp.planForAgent(t.Context(), agent, manifest)
 	if len(planned.Changes) != 0 {
 		t.Errorf("an unchanged secret was reported as a change: %v", planned.Changes)
 	}
@@ -175,7 +175,7 @@ func TestThePlanReportCarriesNoContent(t *testing.T) {
 		Files: []types.File{{Name: "app_config", Path: "/etc/app.conf", Content: "password=correcthorse"}},
 	}
 
-	planned := cp.planForAgent(agent, manifest)
+	planned := cp.planForAgent(t.Context(), agent, manifest)
 	if len(planned.Changes) != 1 || planned.Changes[0].Action != "changed" {
 		t.Fatalf("the changed secret was not reported: %v", planned.Changes)
 	}
@@ -201,7 +201,7 @@ func TestPlanValuesMergeByPriority(t *testing.T) {
 		{Name: "low", Priority: 1, Data: map[string]string{"env": "default", "region": "eu"}},
 	}
 
-	data := (&Controlplane{}).planVars(agent, values)["value"].(map[string]string)
+	data := (&Controlplane{}).planVars(t.Context(), agent, values)["value"].(map[string]string)
 	if data["env"] != "production" {
 		t.Errorf("priority was not applied: env = %q, want production", data["env"])
 	}
@@ -223,7 +223,7 @@ func TestPlanValuesRespectSelectors(t *testing.T) {
 		Data: map[string]string{"port": "80"},
 	}}
 
-	if data := (&Controlplane{}).planVars(agent, values)["value"].(map[string]string); data["port"] != "" {
+	if data := (&Controlplane{}).planVars(t.Context(), agent, values)["value"].(map[string]string); data["port"] != "" {
 		t.Errorf("a value for another role leaked into this agent's plan: %v", data)
 	}
 }

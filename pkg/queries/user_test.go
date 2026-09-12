@@ -30,7 +30,7 @@ func TestGetUserCoalescesTheNullableProfileFields(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	user, err := GetUser(db, id)
+	user, err := GetUser(t.Context(), db, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestGetUserReportsNoRowsForAStranger(t *testing.T) {
 
 	db, _, _ := twoOrgs(t, "konfig_queries_user_missing_test")
 
-	_, err := GetUser(db, uuid.New())
+	_, err := GetUser(t.Context(), db, uuid.New())
 	if !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("err = %v, want sql.ErrNoRows so a stale session is a 401 rather than a 500", err)
 	}
@@ -75,7 +75,7 @@ func TestUpdateUserLeavesOmittedFieldsAlone(t *testing.T) {
 	id := newUser(t, db, mine, "ops@example.com", "owner")
 
 	first, last := "Ada", "Lovelace"
-	updated, err := UpdateUser(db, id, UpdateUserParams{FirstName: &first, LastName: &last})
+	updated, err := UpdateUser(t.Context(), db, id, UpdateUserParams{FirstName: &first, LastName: &last})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestUpdateUserLeavesOmittedFieldsAlone(t *testing.T) {
 	}
 
 	colour := "#ff0000"
-	updated, err = UpdateUser(db, id, UpdateUserParams{AvatarColor: &colour})
+	updated, err = UpdateUser(t.Context(), db, id, UpdateUserParams{AvatarColor: &colour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestUpdateUserLeavesOmittedFieldsAlone(t *testing.T) {
 
 	// The read-back has to agree with the value the update returned, or the
 	// console shows one thing and the next page load shows another.
-	stored, err := GetUser(db, id)
+	stored, err := GetUser(t.Context(), db, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,12 +119,12 @@ func TestUpdateUserCanClearAFieldWithAnEmptyString(t *testing.T) {
 	id := newUser(t, db, mine, "ops@example.com", "owner")
 
 	avatar := "https://example.com/a.png"
-	if _, err := UpdateUser(db, id, UpdateUserParams{Avatar: &avatar}); err != nil {
+	if _, err := UpdateUser(t.Context(), db, id, UpdateUserParams{Avatar: &avatar}); err != nil {
 		t.Fatal(err)
 	}
 
 	empty := ""
-	updated, err := UpdateUser(db, id, UpdateUserParams{Avatar: &empty})
+	updated, err := UpdateUser(t.Context(), db, id, UpdateUserParams{Avatar: &empty})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestUpdateUserReportsAMissingUser(t *testing.T) {
 	db, _, _ := twoOrgs(t, "konfig_queries_user_update_missing_test")
 
 	name := "Ada"
-	if _, err := UpdateUser(db, uuid.New(), UpdateUserParams{FirstName: &name}); err == nil {
+	if _, err := UpdateUser(t.Context(), db, uuid.New(), UpdateUserParams{FirstName: &name}); err == nil {
 		t.Error("updating a user that does not exist reported success")
 	}
 }

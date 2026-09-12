@@ -25,7 +25,7 @@ func GetMembers(db *sql.DB) http.HandlerFunc {
 		page := ParsePagination(r, 20, 100)
 		search := SearchQuery(r)
 
-		members, total, err := queries.GetOrganisationMembers(db, user.OrganisationId, search, page.Limit, page.Offset())
+		members, total, err := queries.GetOrganisationMembers(r.Context(), db, user.OrganisationId, search, page.Limit, page.Offset())
 		if err != nil {
 			slog.Error("fetching organisation members unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -75,7 +75,7 @@ func UpdateMemberRole(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		target, err := queries.GetUser(db, memberId)
+		target, err := queries.GetUser(r.Context(), db, memberId)
 		if err != nil || target.OrganisationId != actor.OrganisationId {
 			http.Error(w, "member not found", http.StatusNotFound)
 			return
@@ -85,14 +85,14 @@ func UpdateMemberRole(db *sql.DB) http.HandlerFunc {
 			return
 		}
 		if target.Role == types.RoleOwner && body.Role != types.RoleOwner {
-			others, _ := queries.CountOtherOwners(db, actor.OrganisationId, target.Id)
+			others, _ := queries.CountOtherOwners(r.Context(), db, actor.OrganisationId, target.Id)
 			if others == 0 {
 				http.Error(w, "cannot demote the last owner", http.StatusBadRequest)
 				return
 			}
 		}
 
-		err = queries.UpdateMemberRole(db, memberId, actor.OrganisationId, body.Role)
+		err = queries.UpdateMemberRole(r.Context(), db, memberId, actor.OrganisationId, body.Role)
 		if err != nil {
 			slog.Error("updating member role failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -124,7 +124,7 @@ func RemoveMember(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		target, err := queries.GetUser(db, memberId)
+		target, err := queries.GetUser(r.Context(), db, memberId)
 		if err != nil || target.OrganisationId != actor.OrganisationId {
 			http.Error(w, "member not found", http.StatusNotFound)
 			return
@@ -134,14 +134,14 @@ func RemoveMember(db *sql.DB) http.HandlerFunc {
 				http.Error(w, "only an owner can remove an owner", http.StatusForbidden)
 				return
 			}
-			others, _ := queries.CountOtherOwners(db, actor.OrganisationId, target.Id)
+			others, _ := queries.CountOtherOwners(r.Context(), db, actor.OrganisationId, target.Id)
 			if others == 0 {
 				http.Error(w, "cannot remove the last owner", http.StatusBadRequest)
 				return
 			}
 		}
 
-		err = queries.EjectMember(db, actor.OrganisationId, memberId)
+		err = queries.EjectMember(r.Context(), db, actor.OrganisationId, memberId)
 		if err != nil {
 			slog.Error("removing member failed", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)

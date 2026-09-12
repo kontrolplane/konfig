@@ -20,7 +20,7 @@ func ListReactors(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		reactors, err := queries.ListReactors(db, user.OrganisationId)
+		reactors, err := queries.ListReactors(r.Context(), db, user.OrganisationId)
 		if err != nil {
 			slog.Error("fetching reactors unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -47,7 +47,7 @@ func GetReactor(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		reactor, err := queries.GetReactor(db, reactorId, user.OrganisationId)
+		reactor, err := queries.GetReactor(r.Context(), db, reactorId, user.OrganisationId)
 		if err != nil {
 			http.Error(w, "reactor not found", http.StatusNotFound)
 			return

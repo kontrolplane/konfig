@@ -238,10 +238,10 @@ func TestOrphanedTasksDivergeBetweenBackends(t *testing.T) {
 
 	t.Run("memory accepts it", func(t *testing.T) {
 		memory := NewFake()
-		if err := memory.CreateTask(orphan()); err != nil {
+		if err := memory.CreateTask(t.Context(), orphan()); err != nil {
 			t.Fatalf("Fake refused an orphaned task: %v", err)
 		}
-		tasks, err := memory.RecentStateTasks("never-registered", 10)
+		tasks, err := memory.RecentStateTasks(t.Context(), "never-registered", 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -254,7 +254,7 @@ func TestOrphanedTasksDivergeBetweenBackends(t *testing.T) {
 		db := cascadeDB(t, "konfig_orphan_divergence_test")
 		postgres := &Postgres{db: db}
 
-		if err := postgres.CreateTask(orphan()); err == nil {
+		if err := postgres.CreateTask(t.Context(), orphan()); err == nil {
 			t.Error("postgres accepted a task for an agent that does not exist; migration 0019's foreign key is missing")
 		}
 	})

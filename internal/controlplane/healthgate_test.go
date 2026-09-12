@@ -26,7 +26,7 @@ func onlineAgent(t *testing.T, cp *Controlplane, id string, lastSeen time.Time) 
 	t.Helper()
 
 	agent := &types.Agent{Id: id, Name: id, Status: types.AgentStatusOnline, LastSeen: lastSeen}
-	if err := cp.storage.CreateAgent(agent); err != nil {
+	if err := cp.storage.CreateAgent(t.Context(), agent); err != nil {
 		t.Fatal(err)
 	}
 	return agent
@@ -47,7 +47,7 @@ func recordStateTask(t *testing.T, cp *Controlplane, agentId string, at time.Tim
 		Id: fmt.Sprintf("%s-%d", agentId, at.UnixNano()), AgentId: agentId,
 		TaskType: "state", Status: status, CreatedAt: at, Report: report,
 	}
-	if err := cp.storage.CreateTask(task); err != nil {
+	if err := cp.storage.CreateTask(t.Context(), task); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -67,17 +67,17 @@ func TestAHostAboutToRebootDoesNotSatisfyTheGate(t *testing.T) {
 
 	onlineAgent(t, cp, "web-01", waveFinished.Add(-time.Second))
 
-	if cp.agentHealthy("web-01", types.Wait{For: types.WaitForOnline}, waveFinished) {
+	if cp.agentHealthy(t.Context(), "web-01", types.Wait{For: types.WaitForOnline}, waveFinished) {
 		t.Error("a host last heard from before the wave finished satisfied the gate")
 	}
 
-	agent, _ := cp.storage.GetAgent("web-01")
+	agent, _ := cp.storage.GetAgent(t.Context(), "web-01")
 	agent.LastSeen = waveFinished.Add(30 * time.Second)
-	cp.storage.UpdateAgentStatus("web-01", types.AgentStatusOnline)
-	if err := cp.storage.CreateAgent(agent); err != nil {
+	cp.storage.UpdateAgentStatus(t.Context(), "web-01", types.AgentStatusOnline)
+	if err := cp.storage.CreateAgent(t.Context(), agent); err != nil {
 		t.Fatal(err)
 	}
-	if !cp.agentHealthy("web-01", types.Wait{For: types.WaitForOnline}, waveFinished) {
+	if !cp.agentHealthy(t.Context(), "web-01", types.Wait{For: types.WaitForOnline}, waveFinished) {
 		t.Error("a host that came back and heartbeated did not satisfy the gate")
 	}
 }
@@ -88,9 +88,9 @@ func TestAnOfflineHostDoesNotSatisfyTheGate(t *testing.T) {
 	waveFinished := time.Now()
 
 	onlineAgent(t, cp, "web-01", waveFinished.Add(time.Minute))
-	cp.storage.UpdateAgentStatus("web-01", types.AgentStatusOffline)
+	cp.storage.UpdateAgentStatus(t.Context(), "web-01", types.AgentStatusOffline)
 
-	if cp.agentHealthy("web-01", types.Wait{For: types.WaitForOnline}, waveFinished) {
+	if cp.agentHealthy(t.Context(), "web-01", types.Wait{For: types.WaitForOnline}, waveFinished) {
 		t.Error("an offline host satisfied the gate")
 	}
 }
@@ -102,7 +102,7 @@ func TestAMissingHostDoesNotSatisfyTheGate(t *testing.T) {
 
 	cp := gatedControlplane(t)
 
-	if cp.agentHealthy("never-existed", types.Wait{For: types.WaitForOnline}, time.Now()) {
+	if cp.agentHealthy(t.Context(), "never-existed", types.Wait{For: types.WaitForOnline}, time.Now()) {
 		t.Error("an agent the controlplane cannot find satisfied the gate")
 	}
 }
@@ -173,7 +173,7 @@ func TestConvergedNeedsAGreenConvergeAfterTheWave(t *testing.T) {
 			onlineAgent(t, cp, "web-01", waveFinished.Add(30*time.Second))
 			c.arrange(cp)
 
-			if got := cp.agentHealthy("web-01", gate, waveFinished); got != c.want {
+			if got := cp.agentHealthy(t.Context(), "web-01", gate, waveFinished); got != c.want {
 				t.Errorf("healthy = %v, want %v", got, c.want)
 			}
 		})
@@ -192,11 +192,11 @@ func TestANonConvergeTaskIsNotAConverge(t *testing.T) {
 		Id: "reboot-1", AgentId: "web-01", TaskType: "reboot",
 		Status: types.TaskStatusCompleted, CreatedAt: waveFinished.Add(time.Second),
 	}
-	if err := cp.storage.CreateTask(task); err != nil {
+	if err := cp.storage.CreateTask(t.Context(), task); err != nil {
 		t.Fatal(err)
 	}
 
-	if cp.agentHealthy("web-01", types.Wait{For: types.WaitForConverged}, waveFinished) {
+	if cp.agentHealthy(t.Context(), "web-01", types.Wait{For: types.WaitForConverged}, waveFinished) {
 		t.Error("a completed reboot task was read as a green converge")
 	}
 }
@@ -213,7 +213,7 @@ func TestTheGateReturnsWhenTheWaveIsBack(t *testing.T) {
 		onlineAgent(t, cp, "web-02", waveFinished.Add(time.Second)),
 	}
 
-	if err := cp.awaitWaveHealthy("job-1", wave, types.Wait{For: types.WaitForOnline, Timeout: "5s"}, waveFinished); err != nil {
+	if err := cp.awaitWaveHealthy(t.Context(), "job-1", wave, types.Wait{For: types.WaitForOnline, Timeout: "5s"}, waveFinished); err != nil {
 		t.Errorf("a healthy wave failed its gate: %v", err)
 	}
 }
@@ -231,7 +231,7 @@ func TestTheGateTimesOutNamingTheHostsThatDidNotComeBack(t *testing.T) {
 		onlineAgent(t, cp, "web-02", waveFinished.Add(-time.Minute)),
 	}
 
-	err := cp.awaitWaveHealthy("job-1", wave, types.Wait{For: types.WaitForOnline, Timeout: "1ms"}, waveFinished)
+	err := cp.awaitWaveHealthy(t.Context(), "job-1", wave, types.Wait{For: types.WaitForOnline, Timeout: "1ms"}, waveFinished)
 	if err == nil {
 		t.Fatal("a wave that never came back passed its gate")
 	}
@@ -253,7 +253,7 @@ func TestCancellingAJobEndsTheWait(t *testing.T) {
 
 	cp.cancelJob("job-1")
 
-	err := cp.awaitWaveHealthy("job-1", wave, types.Wait{For: types.WaitForOnline, Timeout: "1h"}, waveFinished)
+	err := cp.awaitWaveHealthy(t.Context(), "job-1", wave, types.Wait{For: types.WaitForOnline, Timeout: "1h"}, waveFinished)
 	if err == nil || !strings.Contains(err.Error(), "cancelled") {
 		t.Errorf("a cancelled job's gate returned %v, want a cancellation", err)
 	}

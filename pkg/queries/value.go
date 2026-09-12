@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -38,7 +39,7 @@ RETURNING id;
 `
 
 // CreateValue inserts a value into the organisation and returns its id.
-func CreateValue(db *sql.DB, args CreateValueParams) (uuid.UUID, error) {
+func CreateValue(ctx context.Context, db *sql.DB, args CreateValueParams) (uuid.UUID, error) {
 
 	selector, err := json.Marshal(args.Selector)
 	if err != nil {
@@ -51,7 +52,7 @@ func CreateValue(db *sql.DB, args CreateValueParams) (uuid.UUID, error) {
 	}
 
 	var id uuid.UUID
-	err = db.QueryRow(createValueQuery,
+	err = db.QueryRowContext(ctx, createValueQuery,
 		args.OrganisationId,
 		args.Name,
 		selector,
@@ -74,9 +75,9 @@ ORDER BY priority ASC, name ASC;
 
 // ListValues returns the organisation's values ordered by priority then name
 // (the order in which their data should be merged, lowest priority first).
-func ListValues(db *sql.DB, organisationId uuid.UUID) ([]types.Value, error) {
+func ListValues(ctx context.Context, db *sql.DB, organisationId uuid.UUID) ([]types.Value, error) {
 
-	rows, err := db.Query(listValuesQuery, organisationId)
+	rows, err := db.QueryContext(ctx, listValuesQuery, organisationId)
 	if err != nil {
 		return nil, fmt.Errorf("listing values: %w", err)
 	}
@@ -113,7 +114,7 @@ WHERE id = $1 AND organisation_id = $2;
 `
 
 // UpdateValue replaces the mutable fields of a value, scoped to the org.
-func UpdateValue(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args UpdateValueParams) error {
+func UpdateValue(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args UpdateValueParams) error {
 
 	selector, err := json.Marshal(args.Selector)
 	if err != nil {
@@ -125,7 +126,7 @@ func UpdateValue(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args Update
 		return err
 	}
 
-	result, err := db.Exec(updateValueQuery,
+	result, err := db.ExecContext(ctx, updateValueQuery,
 		id,
 		organisationId,
 		args.Name,
@@ -153,9 +154,9 @@ DELETE FROM values WHERE id = $1 AND organisation_id = $2;
 `
 
 // DeleteValue removes a value from the organisation.
-func DeleteValue(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
+func DeleteValue(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
 
-	_, err := db.Exec(deleteValueQuery, id, organisationId)
+	_, err := db.ExecContext(ctx, deleteValueQuery, id, organisationId)
 	if err != nil {
 		return fmt.Errorf("deleting value: %w", err)
 	}

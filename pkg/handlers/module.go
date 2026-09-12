@@ -18,7 +18,7 @@ func ListModules(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		modules, err := queries.ListModules(db, user.OrganisationId)
+		modules, err := queries.ListModules(r.Context(), db, user.OrganisationId)
 		if err != nil {
 			slog.Error("fetching modules unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)

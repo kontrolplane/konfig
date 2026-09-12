@@ -31,11 +31,11 @@ func TestRecordOrphansKeepsTheFirstSighting(t *testing.T) {
 	db, mine, _ := twoOrgs(t, "konfig_queries_orphan_test")
 	newAgent(t, db, "web-01", mine)
 
-	if err := RecordOrphans(db, "web-01", []types.OrphanedResource{orphan("file.motd", "file")}); err != nil {
+	if err := RecordOrphans(t.Context(), db, "web-01", []types.OrphanedResource{orphan("file.motd", "file")}); err != nil {
 		t.Fatal(err)
 	}
 
-	first, err := ListOrphans(db, "web-01")
+	first, err := ListOrphans(t.Context(), db, "web-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,11 +50,11 @@ func TestRecordOrphansKeepsTheFirstSighting(t *testing.T) {
 	}
 
 	time.Sleep(2 * time.Millisecond)
-	if err := RecordOrphans(db, "web-01", []types.OrphanedResource{orphan("file.motd", "file")}); err != nil {
+	if err := RecordOrphans(t.Context(), db, "web-01", []types.OrphanedResource{orphan("file.motd", "file")}); err != nil {
 		t.Fatal(err)
 	}
 
-	again, err := ListOrphans(db, "web-01")
+	again, err := ListOrphans(t.Context(), db, "web-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestClearOrphansRemovesRedeclaredResources(t *testing.T) {
 	db, mine, _ := twoOrgs(t, "konfig_queries_orphan_clear_test")
 	newAgent(t, db, "web-01", mine)
 
-	err := RecordOrphans(db, "web-01", []types.OrphanedResource{
+	err := RecordOrphans(t.Context(), db, "web-01", []types.OrphanedResource{
 		orphan("file.motd", "file"),
 		orphan("package.nginx", "package"),
 	})
@@ -82,11 +82,11 @@ func TestClearOrphansRemovesRedeclaredResources(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ClearOrphans(db, "web-01", []string{"file.motd"}); err != nil {
+	if err := ClearOrphans(t.Context(), db, "web-01", []string{"file.motd"}); err != nil {
 		t.Fatal(err)
 	}
 
-	orphans, err := ListOrphans(db, "web-01")
+	orphans, err := ListOrphans(t.Context(), db, "web-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,13 +97,13 @@ func TestClearOrphansRemovesRedeclaredResources(t *testing.T) {
 	// Clearing something that was never there is the cheapest possible no-op, and
 	// it is the common case: the caller passes the ids this converge added, which
 	// is empty on every drift converge.
-	if err := ClearOrphans(db, "web-01", []string{"never-orphaned"}); err != nil {
+	if err := ClearOrphans(t.Context(), db, "web-01", []string{"never-orphaned"}); err != nil {
 		t.Errorf("clearing an id that was never orphaned errored: %v", err)
 	}
-	if err := ClearOrphans(db, "web-01", nil); err != nil {
+	if err := ClearOrphans(t.Context(), db, "web-01", nil); err != nil {
 		t.Errorf("clearing nothing errored: %v", err)
 	}
-	if orphans, err = ListOrphans(db, "web-01"); err != nil {
+	if orphans, err = ListOrphans(t.Context(), db, "web-01"); err != nil {
 		t.Fatal(err)
 	}
 	if len(orphans) != 1 {
@@ -119,7 +119,7 @@ func TestListOrphansOrdersOldestFirst(t *testing.T) {
 	newAgent(t, db, "web-01", mine)
 
 	for _, id := range []string{"first", "second", "third"} {
-		if err := RecordOrphans(db, "web-01", []types.OrphanedResource{orphan(id, "file")}); err != nil {
+		if err := RecordOrphans(t.Context(), db, "web-01", []types.OrphanedResource{orphan(id, "file")}); err != nil {
 			t.Fatal(err)
 		}
 		// CURRENT_TIMESTAMP is per-statement, so without a gap the rows can share
@@ -127,7 +127,7 @@ func TestListOrphansOrdersOldestFirst(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 	}
 
-	orphans, err := ListOrphans(db, "web-01")
+	orphans, err := ListOrphans(t.Context(), db, "web-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestOrphanLedgersAreSeparatePerAgent(t *testing.T) {
 	newAgent(t, db, "web-02", mine)
 	newAgent(t, db, "theirs-01", theirs)
 
-	empty, err := ListOrphans(db, "web-02")
+	empty, err := ListOrphans(t.Context(), db, "web-02")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,21 +160,21 @@ func TestOrphanLedgersAreSeparatePerAgent(t *testing.T) {
 		t.Errorf("an agent with nothing undeclared has %d orphans", len(empty))
 	}
 
-	if err := RecordOrphans(db, "web-01", []types.OrphanedResource{orphan("file.motd", "file")}); err != nil {
+	if err := RecordOrphans(t.Context(), db, "web-01", []types.OrphanedResource{orphan("file.motd", "file")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordOrphans(db, "theirs-01", []types.OrphanedResource{orphan("file.motd", "file")}); err != nil {
+	if err := RecordOrphans(t.Context(), db, "theirs-01", []types.OrphanedResource{orphan("file.motd", "file")}); err != nil {
 		t.Fatal(err)
 	}
 
-	ours, err := ListOrphans(db, "web-01")
+	ours, err := ListOrphans(t.Context(), db, "web-01")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(ours) != 1 {
 		t.Errorf("listed %+v, want only this agent's entry", ours)
 	}
-	if empty, err = ListOrphans(db, "web-02"); err != nil {
+	if empty, err = ListOrphans(t.Context(), db, "web-02"); err != nil {
 		t.Fatal(err)
 	}
 	if len(empty) != 0 {
@@ -183,10 +183,10 @@ func TestOrphanLedgersAreSeparatePerAgent(t *testing.T) {
 
 	// The same resource id on two agents is the normal case - one config change
 	// orphans it everywhere - so clearing it on one must not clear it on the other.
-	if err := ClearOrphans(db, "web-01", []string{"file.motd"}); err != nil {
+	if err := ClearOrphans(t.Context(), db, "web-01", []string{"file.motd"}); err != nil {
 		t.Fatal(err)
 	}
-	still, err := ListOrphans(db, "theirs-01")
+	still, err := ListOrphans(t.Context(), db, "theirs-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,18 +204,18 @@ func TestOrphanLedgerGoesWithItsAgent(t *testing.T) {
 	db, mine, _ := twoOrgs(t, "konfig_queries_orphan_cascade_test")
 	newAgent(t, db, "web-01", mine)
 
-	if err := RecordOrphans(db, "web-01", []types.OrphanedResource{orphan("file.motd", "file")}); err != nil {
+	if err := RecordOrphans(t.Context(), db, "web-01", []types.OrphanedResource{orphan("file.motd", "file")}); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := DeleteOrphans(db, "web-01"); err != nil {
+	if err := DeleteOrphans(t.Context(), db, "web-01"); err != nil {
 		t.Fatal(err)
 	}
 	if got := countRows(t, db, `SELECT COUNT(*) FROM orphaned_state WHERE agent_id = 'web-01'`); got != 0 {
 		t.Errorf("%d entries survived the explicit delete", got)
 	}
 
-	if err := RecordOrphans(db, "web-01", []types.OrphanedResource{orphan("file.motd", "file")}); err != nil {
+	if err := RecordOrphans(t.Context(), db, "web-01", []types.OrphanedResource{orphan("file.motd", "file")}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`DELETE FROM agents WHERE id = 'web-01'`); err != nil {
@@ -225,7 +225,7 @@ func TestOrphanLedgerGoesWithItsAgent(t *testing.T) {
 		t.Errorf("%d entries outlived the agent they belong to", got)
 	}
 
-	if err := RecordOrphans(db, "never-registered", []types.OrphanedResource{orphan("file.motd", "file")}); err == nil {
+	if err := RecordOrphans(t.Context(), db, "never-registered", []types.OrphanedResource{orphan("file.motd", "file")}); err == nil {
 		t.Error("an orphan was recorded for an agent that does not exist")
 	}
 }

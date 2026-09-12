@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
@@ -46,12 +47,12 @@ type AgentIdentityRecord struct {
 
 // GetAgentIdentity returns the recorded identity for an agent id, or
 // sql.ErrNoRows when the agent has never enrolled.
-func GetAgentIdentity(db *sql.DB, agentId string) (AgentIdentityRecord, error) {
+func GetAgentIdentity(ctx context.Context, db *sql.DB, agentId string) (AgentIdentityRecord, error) {
 
 	var record AgentIdentityRecord
 	var acceptedAt sql.NullTime
 
-	err := db.QueryRow(getAgentIdentityQuery, agentId).Scan(
+	err := db.QueryRowContext(ctx, getAgentIdentityQuery, agentId).Scan(
 		&record.AgentId,
 		&record.OrganisationId,
 		&record.PublicKey,
@@ -85,14 +86,14 @@ type EnrolAgentParams struct {
 // EnrolAgent records a new identity. It fails when the agent id is already
 // enrolled, which is the point: re-enrolment is a decision an operator makes by
 // revoking the old identity, not something a host can do by asking twice.
-func EnrolAgent(db *sql.DB, args EnrolAgentParams) error {
+func EnrolAgent(ctx context.Context, db *sql.DB, args EnrolAgentParams) error {
 
 	var acceptedAt interface{}
 	if args.Status == types.EnrolmentAccepted {
 		acceptedAt = time.Now()
 	}
 
-	_, err := db.Exec(insertAgentIdentityQuery,
+	_, err := db.ExecContext(ctx, insertAgentIdentityQuery,
 		args.AgentId, args.OrganisationId, args.PublicKey, args.CredentialHash, args.Status, acceptedAt)
 	if err != nil {
 		return fmt.Errorf("recording agent identity: %w", err)
@@ -108,9 +109,9 @@ WHERE agent_id = $1 AND organisation_id = $2 AND status = $5;`
 // AcceptAgent approves a pending enrolment and stores the credential it is
 // issued. Scoped to the organisation, and conditional on the row still being
 // pending so two approvals cannot issue two credentials for one agent.
-func AcceptAgent(db *sql.DB, agentId string, organisationId uuid.UUID, credentialHash string) error {
+func AcceptAgent(ctx context.Context, db *sql.DB, agentId string, organisationId uuid.UUID, credentialHash string) error {
 
-	result, err := db.Exec(acceptAgentQuery, agentId, organisationId,
+	result, err := db.ExecContext(ctx, acceptAgentQuery, agentId, organisationId,
 		types.EnrolmentAccepted, credentialHash, types.EnrolmentPending)
 	if err != nil {
 		return err
@@ -135,9 +136,9 @@ WHERE agent_id = $1 AND organisation_id = $2;`
 // the key it first presented: same key means the same host, so it recovers a
 // lost credential without an operator, and without the organisation token
 // becoming a way in for anybody else.
-func AcceptAgentIdentity(db *sql.DB, agentId string, organisationId uuid.UUID, credentialHash string) error {
+func AcceptAgentIdentity(ctx context.Context, db *sql.DB, agentId string, organisationId uuid.UUID, credentialHash string) error {
 
-	result, err := db.Exec(setCredentialQuery, agentId, organisationId, types.EnrolmentAccepted, credentialHash)
+	result, err := db.ExecContext(ctx, setCredentialQuery, agentId, organisationId, types.EnrolmentAccepted, credentialHash)
 	if err != nil {
 		return err
 	}
@@ -159,9 +160,9 @@ ORDER BY created_at DESC;`
 
 // ListAgentIdentities lists an organisation's enrolled agents, optionally
 // filtered by status ("" for all). Never returns the credential hash.
-func ListAgentIdentities(db *sql.DB, organisationId uuid.UUID, status string) ([]types.AgentIdentity, error) {
+func ListAgentIdentities(ctx context.Context, db *sql.DB, organisationId uuid.UUID, status string) ([]types.AgentIdentity, error) {
 
-	rows, err := db.Query(listAgentIdentitiesQuery, organisationId, status)
+	rows, err := db.QueryContext(ctx, listAgentIdentitiesQuery, organisationId, status)
 	if err != nil {
 		return nil, fmt.Errorf("listing agent identities: %w", err)
 	}
@@ -189,9 +190,9 @@ DELETE FROM agent_identities WHERE agent_id = $1 AND organisation_id = $2;`
 // RevokeAgentIdentity forgets an agent's identity, so the host must enrol again
 // with the organisation's token. This is how a compromised agent is removed
 // without rotating the credential every other agent holds.
-func RevokeAgentIdentity(db *sql.DB, agentId string, organisationId uuid.UUID) error {
+func RevokeAgentIdentity(ctx context.Context, db *sql.DB, agentId string, organisationId uuid.UUID) error {
 
-	result, err := db.Exec(revokeAgentIdentityQuery, agentId, organisationId)
+	result, err := db.ExecContext(ctx, revokeAgentIdentityQuery, agentId, organisationId)
 	if err != nil {
 		return err
 	}
@@ -227,7 +228,7 @@ LIMIT $3;`
 // Bounded, because the answer is only used to say "this happened, and here is
 // what it collides with": a fleet cloned five hundred times does not need five
 // hundred ids in a log line to make the point.
-func AgentsSharingPublicKey(db *sql.DB, publicKey, excludingAgentId string, limit int) ([]string, error) {
+func AgentsSharingPublicKey(ctx context.Context, db *sql.DB, publicKey, excludingAgentId string, limit int) ([]string, error) {
 
 	if publicKey == "" {
 		return nil, nil
@@ -236,7 +237,7 @@ func AgentsSharingPublicKey(db *sql.DB, publicKey, excludingAgentId string, limi
 		limit = 5
 	}
 
-	rows, err := db.Query(agentsSharingPublicKeyQuery, publicKey, excludingAgentId, limit)
+	rows, err := db.QueryContext(ctx, agentsSharingPublicKeyQuery, publicKey, excludingAgentId, limit)
 	if err != nil {
 		return nil, err
 	}

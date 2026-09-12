@@ -16,6 +16,7 @@ package reactor
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
@@ -64,15 +65,15 @@ type Fleet interface {
 	// JobForTrigger records a one-agent job for automated work and returns its
 	// id, so a reactor's converge is discoverable in /jobs like an operator's.
 	// Returns "" when it could not be recorded, which must not stop the work.
-	JobForTrigger(organisationId uuid.UUID, function, trigger, agentId string) string
+	JobForTrigger(ctx context.Context, organisationId uuid.UUID, function, trigger, agentId string) string
 
 	// ConvergeForJob converges one agent under a job id, with the full check
 	// pass: a reactor fires to fix something now.
-	ConvergeForJob(agentId, jobId string)
+	ConvergeForJob(ctx context.Context, agentId, jobId string)
 
 	// DispatchFunction resolves a fan-out function and dispatches it to one agent
 	// under a job id.
-	DispatchFunction(agentId, jobId, function string, args map[string]interface{}) error
+	DispatchFunction(ctx context.Context, agentId, jobId, function string, args map[string]interface{}) error
 }
 
 // fireWorkers bounds how many reactor actions run at once.
@@ -121,7 +122,7 @@ func NewEngine(db *sql.DB, recorder audit.Recorder, fleet Fleet) *Engine {
 // emitted for a reactor-category trigger, because a reactor declared with no
 // category matches everything, so it would match its own fired event and loop at
 // bus speed - and a webhook action carries no cooldown to slow it.
-func (e *Engine) Handle(event *types.Event) {
+func (e *Engine) Handle(ctx context.Context, event *types.Event) {
 
 	if e.db == nil || event.OrgId == "" {
 		return
@@ -132,7 +133,7 @@ func (e *Engine) Handle(event *types.Event) {
 		return
 	}
 
-	reactors, err := queries.MatchReactors(e.db, organisationId, event.Category, event.Name)
+	reactors, err := queries.MatchReactors(ctx, e.db, organisationId, event.Category, event.Name)
 	if err != nil {
 		slog.Error("reactor match failed", slog.Any("error", err))
 		return
@@ -154,7 +155,7 @@ func (e *Engine) Handle(event *types.Event) {
 			defer panics.Guard("reactor " + fire.Name)
 			e.fires <- struct{}{}
 			defer func() { <-e.fires }()
-			e.Fire(fire, event)
+			e.Fire(ctx, fire, event)
 		}()
 	}
 }
@@ -168,7 +169,7 @@ func (e *Engine) Handle(event *types.Event) {
 // forty converged hosts left forty loose task rows with no record that one rule
 // caused them. The audit entry names the function and never its args, which can
 // carry a command line.
-func (e *Engine) Fire(reactor types.Reactor, event *types.Event) {
+func (e *Engine) Fire(ctx context.Context, reactor types.Reactor, event *types.Event) {
 
 	switch reactor.Action {
 	case types.ReactorActionConverge:
@@ -176,22 +177,22 @@ func (e *Engine) Fire(reactor types.Reactor, event *types.Event) {
 			return
 		}
 		slog.Info("reactor converging agent", slog.String("reactor", reactor.Name), slog.String("agent_id", event.AgentId), slog.String("category", event.Category), slog.String("event", event.Name))
-		e.audit.Machine(reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
+		e.audit.Machine(ctx, reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
 			types.AuditAgentConverge, event.AgentId,
 			map[string]interface{}{"category": event.Category, "event": event.Name})
-		jobId := e.fleet.JobForTrigger(reactor.OrganisationId, "converge", "reactor "+reactor.Name, event.AgentId)
-		e.fleet.ConvergeForJob(event.AgentId, jobId)
+		jobId := e.fleet.JobForTrigger(ctx, reactor.OrganisationId, "converge", "reactor "+reactor.Name, event.AgentId)
+		e.fleet.ConvergeForJob(ctx, event.AgentId, jobId)
 
 	case types.ReactorActionRun:
 		if event.AgentId == "" || !e.Allow(reactor.Id.String(), event.AgentId) {
 			return
 		}
 		slog.Info("reactor running function", slog.String("reactor", reactor.Name), slog.String("function", reactor.Function), slog.String("agent_id", event.AgentId))
-		e.audit.Machine(reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
+		e.audit.Machine(ctx, reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
 			audit.ActionFor(reactor.Function), event.AgentId,
 			map[string]interface{}{"function": reactor.Function, "category": event.Category, "event": event.Name})
-		jobId := e.fleet.JobForTrigger(reactor.OrganisationId, reactor.Function, "reactor "+reactor.Name, event.AgentId)
-		if err := e.fleet.DispatchFunction(event.AgentId, jobId, reactor.Function, reactor.Args); err != nil {
+		jobId := e.fleet.JobForTrigger(ctx, reactor.OrganisationId, reactor.Function, "reactor "+reactor.Name, event.AgentId)
+		if err := e.fleet.DispatchFunction(ctx, event.AgentId, jobId, reactor.Function, reactor.Args); err != nil {
 			slog.Error("reactor dispatch failed", slog.String("reactor", reactor.Name), slog.Any("error", err))
 		}
 

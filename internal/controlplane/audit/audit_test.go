@@ -107,7 +107,7 @@ func TestSilentWithoutADatabase(t *testing.T) {
 
 	recorder := NewRecorder(nil)
 
-	recorder.Machine(uuid.New(), types.ActorSchedule, "nightly_converge",
+	recorder.Machine(t.Context(), uuid.New(), types.ActorSchedule, "nightly_converge",
 		types.AuditAgentConverge, "all agents", nil)
 
 	request := httptest.NewRequest("POST", "/run", nil)
@@ -163,14 +163,14 @@ func TestMachineActorsAreAttributedToTheirRule(t *testing.T) {
 		db.Exec(`DELETE FROM organisations WHERE id = $1`, org)
 	})
 
-	recorder.Machine(org, types.ActorSchedule, "schedule nightly_converge",
+	recorder.Machine(t.Context(), org, types.ActorSchedule, "schedule nightly_converge",
 		types.AuditAgentConverge, "role equals web", map[string]interface{}{"job_id": "j1"})
-	recorder.Machine(org, types.ActorReactor, "reactor restart_nginx",
+	recorder.Machine(t.Context(), org, types.ActorReactor, "reactor restart_nginx",
 		types.AuditRunFunction, "web-01", map[string]interface{}{"event": "service_down"})
-	recorder.Machine(org, types.ActorWebhook, "git-source webhook",
+	recorder.Machine(t.Context(), org, types.ActorWebhook, "git-source webhook",
 		types.AuditGitSourceSync, "main", nil)
 
-	entries, err := queries.ListAudit(db, queries.ListAuditParams{OrganisationId: org})
+	entries, err := queries.ListAudit(t.Context(), db, queries.ListAuditParams{OrganisationId: org})
 	if err != nil {
 		t.Fatal(err)
 	}

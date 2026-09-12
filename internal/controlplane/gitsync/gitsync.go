@@ -57,7 +57,7 @@ type Fleet interface {
 	// ConvergeOrganisation rolls a changed configuration out to the
 	// organisation's online agents and to its ssh inventory, so a merged change
 	// applies immediately instead of waiting for the drift check.
-	ConvergeOrganisation(organisationId uuid.UUID)
+	ConvergeOrganisation(ctx context.Context, organisationId uuid.UUID)
 
 	// EmitEvent publishes a fleet event (config.synced, config.sync_failed).
 	EmitEvent(category, name, agentId string, organisationId uuid.UUID, data map[string]interface{})
@@ -89,11 +89,20 @@ type Syncer struct {
 	// sync cannot interleave with the poll loop's (two concurrent reconciles
 	// could otherwise double-create objects).
 	syncLocks sync.Map
+
+	// background is the context for the work a syncer owns rather than the work
+	// a request asks it for: the poll loop, the bootstraps, and the sync a
+	// webhook starts and does not wait for. A context in a struct is usually a
+	// smell, but that webhook sync outlives the request that triggered it, so
+	// there is no caller left to carry one - and the alternative,
+	// context.Background(), is a sync a shutdown cannot stop.
+	background context.Context
 }
 
 // New returns a Syncer reconciling against db.
-func New(db *sql.DB, cfg variables.ServerServiceConfiguration, app *githubapp.App, recorder audit.Recorder, fleet Fleet, convergeOnSync bool) *Syncer {
+func New(background context.Context, db *sql.DB, cfg variables.ServerServiceConfiguration, app *githubapp.App, recorder audit.Recorder, fleet Fleet, convergeOnSync bool) *Syncer {
 	return &Syncer{
+		background:     background,
 		db:             db,
 		config:         cfg,
 		app:            app,
@@ -117,7 +126,7 @@ const gitSyncInterval = 2 * time.Minute
 // unset, and returns how many org sources changed. Single-fleet assumption:
 // every org gets the same repo, so this suits a self-hosted deployment rather
 // than a multi-tenant one.
-func (sy *Syncer) applyGitSourceEnv() (int64, error) {
+func (sy *Syncer) applyGitSourceEnv(ctx context.Context) (int64, error) {
 
 	repo := strings.TrimSpace(sy.config.GitSourceURL)
 	if repo == "" {
@@ -130,7 +139,7 @@ func (sy *Syncer) applyGitSourceEnv() (int64, error) {
 
 	install := sy.config.GitSourceInstallationId
 
-	res, err := sy.db.Exec(`
+	res, err := sy.db.ExecContext(ctx, `
 INSERT INTO git_sources (organisation_id, repo, branch, webhook_secret, github_installation_id)
 SELECT o.id, $1, $2, gen_random_uuid()::text, $3
 FROM organisations o
@@ -165,7 +174,7 @@ func (sy *Syncer) BootstrapSource() {
 
 	for attempt := 0; attempt < 30; attempt++ {
 		var orgs int
-		if err := sy.db.QueryRow(`SELECT COUNT(*) FROM organisations`).Scan(&orgs); err != nil {
+		if err := sy.db.QueryRowContext(sy.background, `SELECT COUNT(*) FROM organisations`).Scan(&orgs); err != nil {
 			slog.Error("bootstrap git source: counting organisations failed", slog.Any("error", err))
 			return
 		}
@@ -173,7 +182,7 @@ func (sy *Syncer) BootstrapSource() {
 			time.Sleep(2 * time.Second)
 			continue
 		}
-		if n, err := sy.applyGitSourceEnv(); err != nil {
+		if n, err := sy.applyGitSourceEnv(sy.background); err != nil {
 			slog.Error("bootstrap git source failed", slog.Any("error", err))
 		} else if n > 0 {
 			slog.Info("pointed org(s) at GIT_SOURCE_URL", slog.Int64("orgs", n))
@@ -202,7 +211,7 @@ func (sy *Syncer) BootstrapAgentToken() {
 	}
 
 	for attempt := 0; attempt < 30; attempt++ {
-		organisation, claimed, err := queries.ClaimAgentEnrolmentToken(sy.db, token)
+		organisation, claimed, err := queries.ClaimAgentEnrolmentToken(sy.background, sy.db, token)
 		if err != nil {
 			slog.Error("bootstrap agent token failed", slog.Any("error", err))
 			return
@@ -212,7 +221,7 @@ func (sy *Syncer) BootstrapAgentToken() {
 			return
 		}
 		var holders int
-		if err := sy.db.QueryRow(`SELECT COUNT(*) FROM organisations WHERE agent_token = $1`, token).Scan(&holders); err != nil {
+		if err := sy.db.QueryRowContext(sy.background, `SELECT COUNT(*) FROM organisations WHERE agent_token = $1`, token).Scan(&holders); err != nil {
 			slog.Error("bootstrap agent token: counting holders failed", slog.Any("error", err))
 			return
 		}
@@ -233,20 +242,20 @@ func (sy *Syncer) Watch() {
 	defer ticker.Stop()
 
 	for range ticker.C {
-		if n, err := sy.applyGitSourceEnv(); err != nil {
+		if n, err := sy.applyGitSourceEnv(sy.background); err != nil {
 			slog.Error("applying GIT_SOURCE_URL failed", slog.Any("error", err))
 		} else if n > 0 {
 			slog.Info("pointed org(s) at GIT_SOURCE_URL", slog.Int64("orgs", n))
 		}
 
-		sources, err := queries.ListGitSources(sy.db)
+		sources, err := queries.ListGitSources(sy.background, sy.db)
 		if err != nil {
 			slog.Error("listing git sources failed", slog.Any("error", err))
 			continue
 		}
 
 		for _, source := range sources {
-			sy.runGitSync(source)
+			sy.runGitSync(sy.background, source)
 		}
 	}
 }
@@ -257,9 +266,9 @@ func (sy *Syncer) Watch() {
 // Failures are counted as a rate rather than only aged by the gauge: a source
 // failing every attempt and one failing intermittently have the same age and
 // very different causes.
-func (sy *Syncer) runGitSync(source types.GitSource) {
+func (sy *Syncer) runGitSync(ctx context.Context, source types.GitSource) {
 
-	sha, counts, err := sy.Sync(source)
+	sha, counts, err := sy.Sync(ctx, source)
 	sy.fleet.ObserveSync(err)
 
 	syncError := ""
@@ -268,14 +277,14 @@ func (sy *Syncer) runGitSync(source types.GitSource) {
 		slog.Error("git sync failed", slog.Any("organisation_id", source.OrganisationId), slog.Any("error", err))
 	}
 
-	if updateErr := queries.UpdateGitSourceStatus(sy.db, source.OrganisationId, sha, syncError); updateErr != nil {
+	if updateErr := queries.UpdateGitSourceStatus(ctx, sy.db, source.OrganisationId, sha, syncError); updateErr != nil {
 		slog.Error("recording git sync status failed", slog.Any("error", updateErr))
 	}
 
 	sy.emitSyncEvent(source, sha, counts, err)
 
 	if err == nil && counts.changed() && sy.convergeOnSync {
-		sy.fleet.ConvergeOrganisation(source.OrganisationId)
+		sy.fleet.ConvergeOrganisation(ctx, source.OrganisationId)
 	}
 }
 
@@ -484,7 +493,7 @@ func (sy *Syncer) GithubAppSetupHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if installationId != 0 {
-		source, err := queries.GetGitSource(sy.db, organisationId)
+		source, err := queries.GetGitSource(r.Context(), sy.db, organisationId)
 		if err != nil {
 			sy.redirectToSource(w, r, "error", "configure a git source before connecting the github app")
 			return
@@ -501,7 +510,7 @@ func (sy *Syncer) GithubAppSetupHandler(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	if err := queries.SetGitSourceInstallation(sy.db, organisationId, installationId); err != nil {
+	if err := queries.SetGitSourceInstallation(r.Context(), sy.db, organisationId, installationId); err != nil {
 		sy.redirectToSource(w, r, "error", "configure a git source before connecting the github app")
 		return
 	}
@@ -526,7 +535,7 @@ const CloneTimeout = 10 * time.Minute
 // With no recorded installation, after a purged database say, it is resolved
 // from the app itself by the repo's owner and persisted, so the UI shows the
 // connection and later syncs skip the lookup.
-func (sy *Syncer) CloneCredential(source types.GitSource) (string, error) {
+func (sy *Syncer) CloneCredential(ctx context.Context, source types.GitSource) (string, error) {
 
 	installationId := source.GithubInstallationId
 	if installationId == 0 && sy.app.Configured() {
@@ -535,7 +544,7 @@ func (sy *Syncer) CloneCredential(source types.GitSource) (string, error) {
 				slog.Warn("could not resolve github app installation for repo", slog.String("repo", source.Repo), slog.Any("error", err))
 			} else {
 				installationId = resolved
-				if err := queries.SetGitSourceInstallation(sy.db, source.OrganisationId, installationId); err != nil {
+				if err := queries.SetGitSourceInstallation(ctx, sy.db, source.OrganisationId, installationId); err != nil {
 					slog.Warn("recording resolved github app installation failed", slog.Any("error", err))
 				}
 			}
@@ -568,7 +577,7 @@ func (sy *Syncer) CloneCredential(source types.GitSource) (string, error) {
 // rewritten, so a drift sweep in flight cannot keep serving what it read
 // before. Artifacts are uploaded and then the ones the repo no longer carries
 // are pruned: files/ is authoritative, like the manifest.
-func (sy *Syncer) Sync(source types.GitSource) (string, syncCounts, error) {
+func (sy *Syncer) Sync(ctx context.Context, source types.GitSource) (string, syncCounts, error) {
 
 	lock, _ := sy.syncLocks.LoadOrStore(source.OrganisationId, &sync.Mutex{})
 	lock.(*sync.Mutex).Lock()
@@ -582,13 +591,13 @@ func (sy *Syncer) Sync(source types.GitSource) (string, syncCounts, error) {
 	}
 	defer os.RemoveAll(dir)
 
-	ctx, cancel := context.WithTimeout(context.Background(), CloneTimeout)
+	cloneCtx, cancel := context.WithTimeout(ctx, CloneTimeout)
 	defer cancel()
 
-	clone := exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--branch", source.Branch, source.Repo, dir)
+	clone := exec.CommandContext(cloneCtx, "git", "clone", "--depth", "1", "--branch", source.Branch, source.Repo, dir)
 	clone.WaitDelay = 10 * time.Second
 
-	token, err := sy.CloneCredential(source)
+	token, err := sy.CloneCredential(ctx, source)
 	if err != nil {
 		return "", counts, err
 	}
@@ -619,7 +628,7 @@ func (sy *Syncer) Sync(source types.GitSource) (string, syncCounts, error) {
 
 	files := reconcileCounts{}
 
-	existing, err := queries.ListFiles(sy.db, source.OrganisationId)
+	existing, err := queries.ListFiles(ctx, sy.db, source.OrganisationId)
 	if err != nil {
 		return sha, counts, err
 	}
@@ -636,7 +645,7 @@ func (sy *Syncer) Sync(source types.GitSource) (string, syncCounts, error) {
 			continue
 		}
 		upload.OrganisationId = source.OrganisationId
-		if _, err := queries.PutFile(sy.db, upload); err != nil {
+		if _, err := queries.PutFile(ctx, sy.db, upload); err != nil {
 			counts.add("files", files)
 			return sha, counts, fmt.Errorf("storing %q: %w", upload.Name, err)
 		}
@@ -644,7 +653,7 @@ func (sy *Syncer) Sync(source types.GitSource) (string, syncCounts, error) {
 	}
 	for name := range existingHash {
 		if !inRepo[name] {
-			if err := queries.DeleteFile(sy.db, source.OrganisationId, name); err != nil {
+			if err := queries.DeleteFile(ctx, sy.db, source.OrganisationId, name); err != nil {
 				counts.add("files", files)
 				return sha, counts, fmt.Errorf("pruning %q: %w", name, err)
 			}
@@ -654,7 +663,7 @@ func (sy *Syncer) Sync(source types.GitSource) (string, syncCounts, error) {
 	counts.add("files", files)
 
 	if found {
-		if err := sy.reconcileManifestCounts(source.OrganisationId, manifest, counts); err != nil {
+		if err := sy.reconcileManifestCounts(ctx, source.OrganisationId, manifest, counts); err != nil {
 			return sha, counts, err
 		}
 	}
@@ -679,10 +688,10 @@ func reconcileDeletes(existing map[string]uuid.UUID, declared map[string]bool) [
 // ReconcileManifest makes the org's profiles, values, modules, reactors,
 // orchestrations, and schedules match the manifest, reporting whether anything
 // actually changed. See reconcileManifestCounts, which it wraps.
-func (sy *Syncer) ReconcileManifest(org uuid.UUID, manifest config.Manifest) (bool, error) {
+func (sy *Syncer) ReconcileManifest(ctx context.Context, org uuid.UUID, manifest config.Manifest) (bool, error) {
 
 	counts := syncCounts{}
-	err := sy.reconcileManifestCounts(org, manifest, counts)
+	err := sy.reconcileManifestCounts(ctx, org, manifest, counts)
 	return counts.changed(), err
 }
 
@@ -692,45 +701,45 @@ func (sy *Syncer) ReconcileManifest(org uuid.UUID, manifest config.Manifest) (bo
 // into counts (per kind, one entry per kind that moved) is the real change set
 // the sync event reports. Orchestrations reconcile before schedules so a
 // schedule's orchestration name resolves to a live id.
-func (sy *Syncer) reconcileManifestCounts(org uuid.UUID, manifest config.Manifest, counts syncCounts) error {
+func (sy *Syncer) reconcileManifestCounts(ctx context.Context, org uuid.UUID, manifest config.Manifest, counts syncCounts) error {
 
-	profiles, err := sy.reconcileProfiles(org, manifest.Profiles)
+	profiles, err := sy.reconcileProfiles(ctx, org, manifest.Profiles)
 	counts.add("profiles", profiles)
 	if err != nil {
 		return err
 	}
 
-	values, err := sy.reconcileValues(org, manifest.Values)
+	values, err := sy.reconcileValues(ctx, org, manifest.Values)
 	counts.add("values", values)
 	if err != nil {
 		return err
 	}
 
-	modules, err := sy.reconcileModules(org, manifest.Modules)
+	modules, err := sy.reconcileModules(ctx, org, manifest.Modules)
 	counts.add("modules", modules)
 	if err != nil {
 		return err
 	}
 
-	reactors, err := sy.reconcileReactors(org, manifest.Reactors)
+	reactors, err := sy.reconcileReactors(ctx, org, manifest.Reactors)
 	counts.add("reactors", reactors)
 	if err != nil {
 		return err
 	}
 
-	orchestrations, orchestrationIds, err := sy.reconcileOrchestrations(org, manifest.Orchestrations)
+	orchestrations, orchestrationIds, err := sy.reconcileOrchestrations(ctx, org, manifest.Orchestrations)
 	counts.add("orchestrations", orchestrations)
 	if err != nil {
 		return err
 	}
 
-	schedules, err := sy.reconcileSchedules(org, manifest.Schedules, orchestrationIds)
+	schedules, err := sy.reconcileSchedules(ctx, org, manifest.Schedules, orchestrationIds)
 	counts.add("schedules", schedules)
 	if err != nil {
 		return err
 	}
 
-	sshHosts, err := sy.reconcileSSHHosts(org, manifest.SSHHosts)
+	sshHosts, err := sy.reconcileSSHHosts(ctx, org, manifest.SSHHosts)
 	counts.add("ssh_hosts", sshHosts)
 	return err
 }
@@ -740,11 +749,11 @@ func sshHostParams(h types.SSHHost) queries.UpdateSSHHostParams {
 	return queries.UpdateSSHHostParams{Name: h.Name, Address: h.Address, User: h.User, Port: h.Port, Facts: h.Facts}
 }
 
-func (sy *Syncer) reconcileSSHHosts(org uuid.UUID, desired []types.SSHHost) (reconcileCounts, error) {
+func (sy *Syncer) reconcileSSHHosts(ctx context.Context, org uuid.UUID, desired []types.SSHHost) (reconcileCounts, error) {
 
 	counts := reconcileCounts{}
 
-	existing, err := queries.ListSSHHosts(sy.db, org)
+	existing, err := queries.ListSSHHosts(ctx, sy.db, org)
 	if err != nil {
 		return counts, err
 	}
@@ -763,9 +772,9 @@ func (sy *Syncer) reconcileSSHHosts(org uuid.UUID, desired []types.SSHHost) (rec
 			if reflect.DeepEqual(sshHostParams(have), sshHostParams(h)) {
 				continue
 			}
-			err = queries.UpdateSSHHost(sy.db, have.Id, org, sshHostParams(h))
+			err = queries.UpdateSSHHost(ctx, sy.db, have.Id, org, sshHostParams(h))
 		} else {
-			_, err = queries.CreateSSHHost(sy.db, queries.CreateSSHHostParams{
+			_, err = queries.CreateSSHHost(ctx, sy.db, queries.CreateSSHHostParams{
 				OrganisationId: org, Name: h.Name, Address: h.Address, User: h.User, Port: h.Port, Facts: h.Facts,
 			})
 		}
@@ -776,7 +785,7 @@ func (sy *Syncer) reconcileSSHHosts(org uuid.UUID, desired []types.SSHHost) (rec
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
-		if err := queries.DeleteSSHHost(sy.db, id, org); err != nil {
+		if err := queries.DeleteSSHHost(ctx, sy.db, id, org); err != nil {
 			return counts, fmt.Errorf("deleting ssh host %s: %w", id, err)
 		}
 		counts.Deleted++
@@ -792,11 +801,11 @@ func profileParams(p types.Profile) queries.UpdateProfileParams {
 	}
 }
 
-func (sy *Syncer) reconcileProfiles(org uuid.UUID, desired []types.Profile) (reconcileCounts, error) {
+func (sy *Syncer) reconcileProfiles(ctx context.Context, org uuid.UUID, desired []types.Profile) (reconcileCounts, error) {
 
 	counts := reconcileCounts{}
 
-	existing, err := queries.ListProfiles(sy.db, org)
+	existing, err := queries.ListProfiles(ctx, sy.db, org)
 	if err != nil {
 		return counts, err
 	}
@@ -815,9 +824,9 @@ func (sy *Syncer) reconcileProfiles(org uuid.UUID, desired []types.Profile) (rec
 			if reflect.DeepEqual(profileParams(have), profileParams(p)) {
 				continue
 			}
-			err = queries.UpdateProfile(sy.db, have.Id, org, profileParams(p))
+			err = queries.UpdateProfile(ctx, sy.db, have.Id, org, profileParams(p))
 		} else {
-			_, err = queries.CreateProfile(sy.db, queries.CreateProfileParams{
+			_, err = queries.CreateProfile(ctx, sy.db, queries.CreateProfileParams{
 				OrganisationId: org, Name: p.Name, Selector: p.Selector, Document: p.Document, DocumentPath: p.DocumentPath, Includes: p.Includes, Priority: p.Priority,
 			})
 		}
@@ -828,7 +837,7 @@ func (sy *Syncer) reconcileProfiles(org uuid.UUID, desired []types.Profile) (rec
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
-		if err := queries.DeleteProfile(sy.db, id, org); err != nil {
+		if err := queries.DeleteProfile(ctx, sy.db, id, org); err != nil {
 			return counts, fmt.Errorf("deleting profile %s: %w", id, err)
 		}
 		counts.Deleted++
@@ -841,11 +850,11 @@ func valueParams(v types.Value) queries.UpdateValueParams {
 	return queries.UpdateValueParams{Name: v.Name, Selector: v.Selector, Data: v.Data, Priority: v.Priority}
 }
 
-func (sy *Syncer) reconcileValues(org uuid.UUID, desired []types.Value) (reconcileCounts, error) {
+func (sy *Syncer) reconcileValues(ctx context.Context, org uuid.UUID, desired []types.Value) (reconcileCounts, error) {
 
 	counts := reconcileCounts{}
 
-	existing, err := queries.ListValues(sy.db, org)
+	existing, err := queries.ListValues(ctx, sy.db, org)
 	if err != nil {
 		return counts, err
 	}
@@ -864,9 +873,9 @@ func (sy *Syncer) reconcileValues(org uuid.UUID, desired []types.Value) (reconci
 			if reflect.DeepEqual(valueParams(have), valueParams(v)) {
 				continue
 			}
-			err = queries.UpdateValue(sy.db, have.Id, org, valueParams(v))
+			err = queries.UpdateValue(ctx, sy.db, have.Id, org, valueParams(v))
 		} else {
-			_, err = queries.CreateValue(sy.db, queries.CreateValueParams{
+			_, err = queries.CreateValue(ctx, sy.db, queries.CreateValueParams{
 				OrganisationId: org, Name: v.Name, Selector: v.Selector, Data: v.Data, Priority: v.Priority,
 			})
 		}
@@ -877,7 +886,7 @@ func (sy *Syncer) reconcileValues(org uuid.UUID, desired []types.Value) (reconci
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
-		if err := queries.DeleteValue(sy.db, id, org); err != nil {
+		if err := queries.DeleteValue(ctx, sy.db, id, org); err != nil {
 			return counts, fmt.Errorf("deleting value %s: %w", id, err)
 		}
 		counts.Deleted++
@@ -890,11 +899,11 @@ func moduleParams(m types.Module) queries.UpdateModuleParams {
 	return queries.UpdateModuleParams{Name: m.Name, Document: m.Document, DocumentPath: m.DocumentPath, Parameters: m.Parameters}
 }
 
-func (sy *Syncer) reconcileModules(org uuid.UUID, desired []types.Module) (reconcileCounts, error) {
+func (sy *Syncer) reconcileModules(ctx context.Context, org uuid.UUID, desired []types.Module) (reconcileCounts, error) {
 
 	counts := reconcileCounts{}
 
-	existing, err := queries.ListModules(sy.db, org)
+	existing, err := queries.ListModules(ctx, sy.db, org)
 	if err != nil {
 		return counts, err
 	}
@@ -913,9 +922,9 @@ func (sy *Syncer) reconcileModules(org uuid.UUID, desired []types.Module) (recon
 			if reflect.DeepEqual(moduleParams(have), moduleParams(m)) {
 				continue
 			}
-			err = queries.UpdateModule(sy.db, have.Id, org, moduleParams(m))
+			err = queries.UpdateModule(ctx, sy.db, have.Id, org, moduleParams(m))
 		} else {
-			_, err = queries.CreateModule(sy.db, queries.CreateModuleParams{
+			_, err = queries.CreateModule(ctx, sy.db, queries.CreateModuleParams{
 				OrganisationId: org, Name: m.Name, Document: m.Document, DocumentPath: m.DocumentPath, Parameters: m.Parameters,
 			})
 		}
@@ -926,7 +935,7 @@ func (sy *Syncer) reconcileModules(org uuid.UUID, desired []types.Module) (recon
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
-		if err := queries.DeleteModule(sy.db, id, org); err != nil {
+		if err := queries.DeleteModule(ctx, sy.db, id, org); err != nil {
 			return counts, fmt.Errorf("deleting module %s: %w", id, err)
 		}
 		counts.Deleted++
@@ -942,11 +951,11 @@ func reactorParams(r types.Reactor) queries.UpdateReactorParams {
 	}
 }
 
-func (sy *Syncer) reconcileReactors(org uuid.UUID, desired []types.Reactor) (reconcileCounts, error) {
+func (sy *Syncer) reconcileReactors(ctx context.Context, org uuid.UUID, desired []types.Reactor) (reconcileCounts, error) {
 
 	counts := reconcileCounts{}
 
-	existing, err := queries.ListReactors(sy.db, org)
+	existing, err := queries.ListReactors(ctx, sy.db, org)
 	if err != nil {
 		return counts, err
 	}
@@ -965,9 +974,9 @@ func (sy *Syncer) reconcileReactors(org uuid.UUID, desired []types.Reactor) (rec
 			if reflect.DeepEqual(reactorParams(have), reactorParams(r)) {
 				continue
 			}
-			err = queries.UpdateReactor(sy.db, have.Id, org, reactorParams(r))
+			err = queries.UpdateReactor(ctx, sy.db, have.Id, org, reactorParams(r))
 		} else {
-			_, err = queries.CreateReactor(sy.db, queries.CreateReactorParams{
+			_, err = queries.CreateReactor(ctx, sy.db, queries.CreateReactorParams{
 				OrganisationId: org, Name: r.Name, Category: r.Category, Event: r.Event,
 				Action: r.Action, Function: r.Function, Args: r.Args, WebhookURL: r.WebhookURL,
 			})
@@ -979,7 +988,7 @@ func (sy *Syncer) reconcileReactors(org uuid.UUID, desired []types.Reactor) (rec
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
-		if err := queries.DeleteReactor(sy.db, id, org); err != nil {
+		if err := queries.DeleteReactor(ctx, sy.db, id, org); err != nil {
 			return counts, fmt.Errorf("deleting reactor %s: %w", id, err)
 		}
 		counts.Deleted++
@@ -996,11 +1005,11 @@ type orchestrationShape struct {
 
 // reconcileOrchestrations reconciles the org's orchestrations and returns the
 // name-to-id map of everything declared, for schedule target resolution.
-func (sy *Syncer) reconcileOrchestrations(org uuid.UUID, desired []types.Orchestration) (reconcileCounts, map[string]uuid.UUID, error) {
+func (sy *Syncer) reconcileOrchestrations(ctx context.Context, org uuid.UUID, desired []types.Orchestration) (reconcileCounts, map[string]uuid.UUID, error) {
 
 	counts := reconcileCounts{}
 
-	existing, err := queries.ListOrchestrations(sy.db, org)
+	existing, err := queries.ListOrchestrations(ctx, sy.db, org)
 	if err != nil {
 		return counts, nil, err
 	}
@@ -1021,12 +1030,12 @@ func (sy *Syncer) reconcileOrchestrations(org uuid.UUID, desired []types.Orchest
 			if reflect.DeepEqual(orchestrationShape{have.Name, have.Steps}, orchestrationShape{o.Name, o.Steps}) {
 				continue
 			}
-			err = queries.UpdateOrchestration(sy.db, have.Id, org, o.Name, o.Steps)
+			err = queries.UpdateOrchestration(ctx, sy.db, have.Id, org, o.Name, o.Steps)
 			if err != nil {
 				return counts, nil, fmt.Errorf("orchestration %q: %w", o.Name, err)
 			}
 		} else {
-			id, err := queries.CreateOrchestration(sy.db, queries.CreateOrchestrationParams{
+			id, err := queries.CreateOrchestration(ctx, sy.db, queries.CreateOrchestrationParams{
 				OrganisationId: org, Name: o.Name, Steps: o.Steps,
 			})
 			if err != nil {
@@ -1038,7 +1047,7 @@ func (sy *Syncer) reconcileOrchestrations(org uuid.UUID, desired []types.Orchest
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
-		if err := queries.DeleteOrchestration(sy.db, id, org); err != nil {
+		if err := queries.DeleteOrchestration(ctx, sy.db, id, org); err != nil {
 			return counts, nil, fmt.Errorf("deleting orchestration %s: %w", id, err)
 		}
 		counts.Deleted++
@@ -1054,11 +1063,11 @@ func scheduleParams(s types.Schedule) queries.UpdateScheduleParams {
 // reconcileSchedules writes the manifest's schedules. The parser guarantees a
 // referenced orchestration is declared in the same manifest, so it resolves
 // against the just-reconciled set.
-func (sy *Syncer) reconcileSchedules(org uuid.UUID, desired []config.ManifestSchedule, orchestrations map[string]uuid.UUID) (reconcileCounts, error) {
+func (sy *Syncer) reconcileSchedules(ctx context.Context, org uuid.UUID, desired []config.ManifestSchedule, orchestrations map[string]uuid.UUID) (reconcileCounts, error) {
 
 	counts := reconcileCounts{}
 
-	existing, err := queries.ListSchedules(sy.db, org)
+	existing, err := queries.ListSchedules(ctx, sy.db, org)
 	if err != nil {
 		return counts, err
 	}
@@ -1082,9 +1091,9 @@ func (sy *Syncer) reconcileSchedules(org uuid.UUID, desired []config.ManifestSch
 			if reflect.DeepEqual(scheduleParams(have), scheduleParams(s)) {
 				continue
 			}
-			err = queries.UpdateSchedule(sy.db, have.Id, org, scheduleParams(s))
+			err = queries.UpdateSchedule(ctx, sy.db, have.Id, org, scheduleParams(s))
 		} else {
-			_, err = queries.CreateSchedule(sy.db, queries.CreateScheduleParams{
+			_, err = queries.CreateSchedule(ctx, sy.db, queries.CreateScheduleParams{
 				OrganisationId: org, Name: s.Name, Cron: s.Cron, Kind: s.Kind, Target: s.Target,
 			})
 		}
@@ -1095,7 +1104,7 @@ func (sy *Syncer) reconcileSchedules(org uuid.UUID, desired []config.ManifestSch
 	}
 
 	for _, id := range reconcileDeletes(ids, declared) {
-		if err := queries.DeleteSchedule(sy.db, id, org); err != nil {
+		if err := queries.DeleteSchedule(ctx, sy.db, id, org); err != nil {
 			return counts, fmt.Errorf("deleting schedule %s: %w", id, err)
 		}
 		counts.Deleted++
@@ -1220,18 +1229,18 @@ func (sy *Syncer) SyncNowHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	source, err := queries.GetGitSource(sy.db, organisationId)
+	source, err := queries.GetGitSource(r.Context(), sy.db, organisationId)
 	if err != nil {
 		http.Error(w, "no git source configured", http.StatusNotFound)
 		return
 	}
 
-	sha, counts, err := sy.Sync(source)
+	sha, counts, err := sy.Sync(r.Context(), source)
 	syncError := ""
 	if err != nil {
 		syncError = err.Error()
 	}
-	queries.UpdateGitSourceStatus(sy.db, organisationId, sha, syncError)
+	queries.UpdateGitSourceStatus(r.Context(), sy.db, organisationId, sha, syncError)
 
 	outcome := types.AuditSuccess
 	detail := map[string]interface{}{"sha": sha, "changed": counts.changed()}
@@ -1249,7 +1258,7 @@ func (sy *Syncer) SyncNowHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if counts.changed() && sy.convergeOnSync {
-		sy.fleet.ConvergeOrganisation(organisationId)
+		sy.fleet.ConvergeOrganisation(r.Context(), organisationId)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1266,15 +1275,15 @@ func (sy *Syncer) SyncNowHandler(w http.ResponseWriter, r *http.Request) {
 // with the capability URL can start this.
 func (sy *Syncer) WebhookHandler(w http.ResponseWriter, r *http.Request) {
 
-	source, err := queries.GitSourceByWebhookSecret(sy.db, mux.Vars(r)["secret"])
+	source, err := queries.GitSourceByWebhookSecret(r.Context(), sy.db, mux.Vars(r)["secret"])
 	if err != nil {
 		http.Error(w, "unknown webhook", http.StatusNotFound)
 		return
 	}
 
-	sy.audit.Machine(source.OrganisationId, types.ActorWebhook, "git-source webhook",
+	sy.audit.Machine(r.Context(), source.OrganisationId, types.ActorWebhook, "git-source webhook",
 		types.AuditGitSourceSync, source.Branch, nil)
 
-	panics.Go("git sync from webhook", func() { sy.runGitSync(source) })
+	panics.Go("git sync from webhook", func() { sy.runGitSync(sy.background, source) })
 	w.WriteHeader(http.StatusAccepted)
 }

@@ -45,7 +45,7 @@ func TestReconcileManifestRoundTrip(t *testing.T) {
 		Modules:  []types.Module{{Name: "motd", Document: `file "d" { path = "/d" content = "y" }`, Parameters: []types.ModuleParameter{}}},
 	}
 
-	changed, err := sy.ReconcileManifest(org, full)
+	changed, err := sy.ReconcileManifest(t.Context(), org, full)
 	if err != nil {
 		t.Fatalf("reconcile (create): %v", err)
 	}
@@ -54,7 +54,7 @@ func TestReconcileManifestRoundTrip(t *testing.T) {
 	}
 	assertCounts(t, db, org, 1, 1, 1)
 
-	changed, err = sy.ReconcileManifest(org, full)
+	changed, err = sy.ReconcileManifest(t.Context(), org, full)
 	if err != nil {
 		t.Fatalf("reconcile (no-op): %v", err)
 	}
@@ -62,7 +62,7 @@ func TestReconcileManifestRoundTrip(t *testing.T) {
 		t.Fatal("identical reconcile should report unchanged")
 	}
 
-	changed, err = sy.ReconcileManifest(org, config.Manifest{Profiles: full.Profiles})
+	changed, err = sy.ReconcileManifest(t.Context(), org, config.Manifest{Profiles: full.Profiles})
 	if err != nil {
 		t.Fatalf("reconcile (partial): %v", err)
 	}
@@ -71,12 +71,12 @@ func TestReconcileManifestRoundTrip(t *testing.T) {
 	}
 	assertCounts(t, db, org, 1, 0, 0)
 
-	profiles, _ := queries.ListProfiles(db, org)
+	profiles, _ := queries.ListProfiles(t.Context(), db, org)
 	if len(profiles) != 1 || profiles[0].Name != "web" {
 		t.Fatalf("expected the web profile to survive, got %+v", profiles)
 	}
 
-	changed, err = sy.ReconcileManifest(org, config.Manifest{})
+	changed, err = sy.ReconcileManifest(t.Context(), org, config.Manifest{})
 	if err != nil {
 		t.Fatalf("reconcile (wipe): %v", err)
 	}
@@ -88,9 +88,9 @@ func TestReconcileManifestRoundTrip(t *testing.T) {
 
 func assertCounts(t *testing.T, db *sql.DB, org uuid.UUID, profiles, values, modules int) {
 	t.Helper()
-	p, _ := queries.ListProfiles(db, org)
-	v, _ := queries.ListValues(db, org)
-	m, _ := queries.ListModules(db, org)
+	p, _ := queries.ListProfiles(t.Context(), db, org)
+	v, _ := queries.ListValues(t.Context(), db, org)
+	m, _ := queries.ListModules(t.Context(), db, org)
 	if len(p) != profiles || len(v) != values || len(m) != modules {
 		t.Fatalf("counts: got profiles=%d values=%d modules=%d, want %d/%d/%d", len(p), len(v), len(m), profiles, values, modules)
 	}
@@ -131,15 +131,15 @@ func TestReconcileFullManifest(t *testing.T) {
 		SSHHosts: []types.SSHHost{{Name: "legacy", Address: "10.0.0.9", User: "root", Port: 22, Facts: map[string]string{"role": "database"}}},
 	}
 
-	changed, err := sy.ReconcileManifest(org, manifest)
+	changed, err := sy.ReconcileManifest(t.Context(), org, manifest)
 	if err != nil || !changed {
 		t.Fatalf("reconcile create: changed=%v err=%v", changed, err)
 	}
 
-	reactors, _ := queries.ListReactors(db, org)
-	orchestrations, _ := queries.ListOrchestrations(db, org)
-	schedules, _ := queries.ListSchedules(db, org)
-	sshHosts, _ := queries.ListSSHHosts(db, org)
+	reactors, _ := queries.ListReactors(t.Context(), db, org)
+	orchestrations, _ := queries.ListOrchestrations(t.Context(), db, org)
+	schedules, _ := queries.ListSchedules(t.Context(), db, org)
+	sshHosts, _ := queries.ListSSHHosts(t.Context(), db, org)
 	if len(reactors) != 1 || len(orchestrations) != 1 || len(schedules) != 2 || len(sshHosts) != 1 {
 		t.Fatalf("counts: %d reactors, %d orchestrations, %d schedules, %d ssh hosts", len(reactors), len(orchestrations), len(schedules), len(sshHosts))
 	}
@@ -154,15 +154,15 @@ func TestReconcileFullManifest(t *testing.T) {
 		t.Errorf("weekly schedule did not resolve the orchestration id: %q vs %q", orchestrationSchedule.Target.OrchestrationId, orchestrations[0].Id)
 	}
 
-	if changed, err := sy.ReconcileManifest(org, manifest); err != nil || changed {
+	if changed, err := sy.ReconcileManifest(t.Context(), org, manifest); err != nil || changed {
 		t.Fatalf("identical reconcile: changed=%v err=%v", changed, err)
 	}
 
-	if changed, err := sy.ReconcileManifest(org, config.Manifest{}); err != nil || !changed {
+	if changed, err := sy.ReconcileManifest(t.Context(), org, config.Manifest{}); err != nil || !changed {
 		t.Fatalf("wipe reconcile: changed=%v err=%v", changed, err)
 	}
-	reactors, _ = queries.ListReactors(db, org)
-	sshHosts, _ = queries.ListSSHHosts(db, org)
+	reactors, _ = queries.ListReactors(t.Context(), db, org)
+	sshHosts, _ = queries.ListSSHHosts(t.Context(), db, org)
 	if len(reactors) != 0 || len(sshHosts) != 0 {
 		t.Fatalf("wipe left %d reactors, %d ssh hosts", len(reactors), len(sshHosts))
 	}

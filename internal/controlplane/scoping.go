@@ -47,7 +47,7 @@ func (cp *Controlplane) scoped(r *http.Request) (uuid.UUID, bool) {
 // tenant it can be shown to without picking one arbitrarily.
 func (cp *Controlplane) agentInCallerOrg(w http.ResponseWriter, r *http.Request, agentId string) (*types.Agent, bool) {
 
-	agent, err := cp.storage.GetAgent(agentId)
+	agent, err := cp.storage.GetAgent(r.Context(), agentId)
 	if err != nil {
 		http.Error(w, "agent not found", http.StatusNotFound)
 		return nil, false
@@ -70,7 +70,7 @@ func (cp *Controlplane) agentInCallerOrg(w http.ResponseWriter, r *http.Request,
 // the whole fleet when authentication is off.
 func (cp *Controlplane) visibleAgents(r *http.Request) ([]*types.Agent, error) {
 
-	agents, err := cp.storage.ListAgents()
+	agents, err := cp.storage.ListAgents(r.Context())
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +129,7 @@ func (cp *Controlplane) taskInCallerOrg(w http.ResponseWriter, r *http.Request, 
 	}
 
 	name := strings.TrimPrefix(task.AgentId, sshTaskPrefix)
-	hosts, err := queries.ListSSHHosts(cp.authDB, organisationId)
+	hosts, err := queries.ListSSHHosts(r.Context(), cp.authDB, organisationId)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return false

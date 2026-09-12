@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -31,7 +32,7 @@ RETURNING id;
 `
 
 // CreateReactor inserts a reactor into the organisation and returns its id.
-func CreateReactor(db *sql.DB, args CreateReactorParams) (uuid.UUID, error) {
+func CreateReactor(ctx context.Context, db *sql.DB, args CreateReactorParams) (uuid.UUID, error) {
 
 	encodedArgs, err := marshalArgs(args.Args)
 	if err != nil {
@@ -39,7 +40,7 @@ func CreateReactor(db *sql.DB, args CreateReactorParams) (uuid.UUID, error) {
 	}
 
 	var id uuid.UUID
-	err = db.QueryRow(createReactorQuery,
+	err = db.QueryRowContext(ctx, createReactorQuery,
 		args.OrganisationId,
 		args.Name,
 		args.Category,
@@ -64,9 +65,9 @@ func marshalArgs(args map[string]interface{}) ([]byte, error) {
 }
 
 // GetReactor returns the reactor with the given id within the organisation.
-func GetReactor(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.Reactor, error) {
+func GetReactor(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.Reactor, error) {
 
-	row := db.QueryRow(`SELECT `+reactorColumns+` FROM reactors WHERE id = $1 AND organisation_id = $2 LIMIT 1;`, id, organisationId)
+	row := db.QueryRowContext(ctx, `SELECT `+reactorColumns+` FROM reactors WHERE id = $1 AND organisation_id = $2 LIMIT 1;`, id, organisationId)
 
 	reactor, err := scanReactor(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -76,9 +77,9 @@ func GetReactor(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.React
 }
 
 // ListReactors returns the organisation's reactors ordered by name.
-func ListReactors(db *sql.DB, organisationId uuid.UUID) ([]types.Reactor, error) {
+func ListReactors(ctx context.Context, db *sql.DB, organisationId uuid.UUID) ([]types.Reactor, error) {
 
-	rows, err := db.Query(`SELECT `+reactorColumns+` FROM reactors WHERE organisation_id = $1 ORDER BY name ASC;`, organisationId)
+	rows, err := db.QueryContext(ctx, `SELECT `+reactorColumns+` FROM reactors WHERE organisation_id = $1 ORDER BY name ASC;`, organisationId)
 	if err != nil {
 		return nil, fmt.Errorf("listing reactors: %w", err)
 	}
@@ -99,9 +100,9 @@ func ListReactors(db *sql.DB, organisationId uuid.UUID) ([]types.Reactor, error)
 // MatchReactors returns the organisation's reactors whose pattern matches an
 // event of the given category and name. An empty category or event on a reactor
 // is a wildcard for that field.
-func MatchReactors(db *sql.DB, organisationId uuid.UUID, category, event string) ([]types.Reactor, error) {
+func MatchReactors(ctx context.Context, db *sql.DB, organisationId uuid.UUID, category, event string) ([]types.Reactor, error) {
 
-	rows, err := db.Query(`SELECT `+reactorColumns+`
+	rows, err := db.QueryContext(ctx, `SELECT `+reactorColumns+`
 FROM reactors
 WHERE organisation_id = $1
   AND (category = '' OR category = $2)
@@ -143,14 +144,14 @@ WHERE id = $1 AND organisation_id = $2;
 `
 
 // UpdateReactor replaces the mutable fields of a reactor, scoped to the org.
-func UpdateReactor(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args UpdateReactorParams) error {
+func UpdateReactor(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args UpdateReactorParams) error {
 
 	encodedArgs, err := marshalArgs(args.Args)
 	if err != nil {
 		return err
 	}
 
-	result, err := db.Exec(updateReactorQuery,
+	result, err := db.ExecContext(ctx, updateReactorQuery,
 		id,
 		organisationId,
 		args.Name,
@@ -177,9 +178,9 @@ func UpdateReactor(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args Upda
 }
 
 // DeleteReactor removes a reactor from the organisation.
-func DeleteReactor(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
+func DeleteReactor(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
 
-	result, err := db.Exec(`DELETE FROM reactors WHERE id = $1 AND organisation_id = $2;`, id, organisationId)
+	result, err := db.ExecContext(ctx, `DELETE FROM reactors WHERE id = $1 AND organisation_id = $2;`, id, organisationId)
 	if err != nil {
 		return fmt.Errorf("deleting reactor: %w", err)
 	}

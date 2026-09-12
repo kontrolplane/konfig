@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/kontrolplane/konfig/pkg/queries"
@@ -25,7 +26,7 @@ import (
 // fleet. Additions are recorded before the clear, so a resource that left and
 // returned inside one converge - a rename that changed nothing else - does not
 // linger on the ledger until the next config change.
-func (cp *Controlplane) updateOrphanLedger(agentId string, previous, state types.DesiredState) {
+func (cp *Controlplane) updateOrphanLedger(ctx context.Context, agentId string, previous, state types.DesiredState) {
 
 	if cp.authDB == nil {
 		return
@@ -39,7 +40,7 @@ func (cp *Controlplane) updateOrphanLedger(agentId string, previous, state types
 	}
 
 	if len(orphaned) > 0 {
-		if err := queries.RecordOrphans(cp.authDB, agentId, orphaned); err != nil {
+		if err := queries.RecordOrphans(ctx, cp.authDB, agentId, orphaned); err != nil {
 			slog.Error("recording orphaned resources failed",
 				slog.String("agent_id", agentId), slog.Any("error", err))
 		} else {
@@ -49,7 +50,7 @@ func (cp *Controlplane) updateOrphanLedger(agentId string, previous, state types
 	}
 
 	if len(redeclared) > 0 {
-		if err := queries.ClearOrphans(cp.authDB, agentId, redeclared); err != nil {
+		if err := queries.ClearOrphans(ctx, cp.authDB, agentId, redeclared); err != nil {
 			slog.Error("clearing orphaned resources failed",
 				slog.String("agent_id", agentId), slog.Any("error", err))
 		}

@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -26,7 +27,7 @@ RETURNING id;
 `
 
 // CreateSSHHost inserts an SSH host into the organisation and returns its id.
-func CreateSSHHost(db *sql.DB, args CreateSSHHostParams) (uuid.UUID, error) {
+func CreateSSHHost(ctx context.Context, db *sql.DB, args CreateSSHHostParams) (uuid.UUID, error) {
 
 	facts, err := marshalFacts(args.Facts)
 	if err != nil {
@@ -34,7 +35,7 @@ func CreateSSHHost(db *sql.DB, args CreateSSHHostParams) (uuid.UUID, error) {
 	}
 
 	var id uuid.UUID
-	err = db.QueryRow(createSSHHostQuery, args.OrganisationId, args.Name, args.Address, args.User, args.Port, facts).Scan(&id)
+	err = db.QueryRowContext(ctx, createSSHHostQuery, args.OrganisationId, args.Name, args.Address, args.User, args.Port, facts).Scan(&id)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("inserting ssh host: %w", err)
 	}
@@ -57,14 +58,14 @@ WHERE id = $1 AND organisation_id = $2;
 `
 
 // UpdateSSHHost replaces the mutable fields of an SSH host, scoped to the org.
-func UpdateSSHHost(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args UpdateSSHHostParams) error {
+func UpdateSSHHost(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args UpdateSSHHostParams) error {
 
 	facts, err := marshalFacts(args.Facts)
 	if err != nil {
 		return err
 	}
 
-	_, err = db.Exec(updateSSHHostQuery, id, organisationId, args.Name, args.Address, args.User, args.Port, facts)
+	_, err = db.ExecContext(ctx, updateSSHHostQuery, id, organisationId, args.Name, args.Address, args.User, args.Port, facts)
 	if err != nil {
 		return fmt.Errorf("updating ssh host: %w", err)
 	}
@@ -79,9 +80,9 @@ ORDER BY name ASC;
 `
 
 // ListSSHHosts returns the organisation's SSH hosts ordered by name.
-func ListSSHHosts(db *sql.DB, organisationId uuid.UUID) ([]types.SSHHost, error) {
+func ListSSHHosts(ctx context.Context, db *sql.DB, organisationId uuid.UUID) ([]types.SSHHost, error) {
 
-	rows, err := db.Query(listSSHHostsQuery, organisationId)
+	rows, err := db.QueryContext(ctx, listSSHHostsQuery, organisationId)
 	if err != nil {
 		return nil, fmt.Errorf("listing ssh hosts: %w", err)
 	}
@@ -103,9 +104,9 @@ DELETE FROM ssh_hosts WHERE id = $1 AND organisation_id = $2;
 `
 
 // DeleteSSHHost removes an SSH host from the organisation.
-func DeleteSSHHost(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
+func DeleteSSHHost(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
 
-	_, err := db.Exec(deleteSSHHostQuery, id, organisationId)
+	_, err := db.ExecContext(ctx, deleteSSHHostQuery, id, organisationId)
 	if err != nil {
 		return fmt.Errorf("deleting ssh host: %w", err)
 	}
@@ -165,9 +166,9 @@ ORDER BY organisation_id, name ASC;
 //
 // There is no handler that calls this, and there must not be: an operator reading
 // their fleet reads ListSSHHosts.
-func ListAllSSHHosts(db *sql.DB) ([]types.SSHHost, error) {
+func ListAllSSHHosts(ctx context.Context, db *sql.DB) ([]types.SSHHost, error) {
 
-	rows, err := db.Query(listAllSSHHostsQuery)
+	rows, err := db.QueryContext(ctx, listAllSSHHostsQuery)
 	if err != nil {
 		return nil, fmt.Errorf("listing every ssh host: %w", err)
 	}

@@ -39,7 +39,7 @@ func TestMatchingWhatNeedsTheApplier(t *testing.T) {
 	runner := New(nil, nil, nil, sshexec.Config{}, "")
 
 	for _, function := range []string{"converge", "package", "service", "file", "query", "reboot"} {
-		if hosts := runner.Matching(uuid.New(), types.Selector{}, function); hosts != nil {
+		if hosts := runner.Matching(t.Context(), uuid.New(), types.Selector{}, function); hosts != nil {
 			t.Errorf("%q matched ssh hosts with no applier binary configured: %v", function, hosts)
 		}
 	}
@@ -57,7 +57,7 @@ func TestMatchingWithoutADatabase(t *testing.T) {
 
 	runner := New(nil, nil, nil, sshexec.Config{}, "/opt/konfig/konfig-agent")
 
-	if hosts := runner.Matching(uuid.New(), types.Selector{}, "command"); hosts != nil {
+	if hosts := runner.Matching(t.Context(), uuid.New(), types.Selector{}, "command"); hosts != nil {
 		t.Errorf("expected no ssh hosts without a database, got %v", hosts)
 	}
 }
@@ -92,7 +92,7 @@ func TestInlineFileSourcesDropsUnsupported(t *testing.T) {
 		{Name: "bad", Path: "/b", Source: "https://example.com/f"},
 	}}
 
-	runner.InlineFileSources(uuid.New(), &state)
+	runner.InlineFileSources(t.Context(), uuid.New(), &state)
 
 	if len(state.Files) != 1 || state.Files[0].Name != "plain" {
 		t.Errorf("a file with a non-konfig:// source should be dropped, got %v", state.Files)

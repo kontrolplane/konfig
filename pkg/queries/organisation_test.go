@@ -67,14 +67,14 @@ func TestFindOrCreateOAuthUserIssuesAgentTokens(t *testing.T) {
 
 	db := testDB(t, "konfig_queries_token_test")
 
-	if _, _, err := FindOrCreateOAuthUser(db, "github", "1", "first@example.com", "first", "", "configured-token"); err != nil {
+	if _, _, err := FindOrCreateOAuthUser(t.Context(), db, "github", "1", "first@example.com", "first", "", "configured-token"); err != nil {
 		t.Fatal(err)
 	}
 	if got := agentToken(t, db, "first"); got != "configured-token" {
 		t.Errorf("first organisation should claim the configured token, got %q", got)
 	}
 
-	if _, _, err := FindOrCreateOAuthUser(db, "github", "2", "second@example.com", "second", "", "configured-token"); err != nil {
+	if _, _, err := FindOrCreateOAuthUser(t.Context(), db, "github", "2", "second@example.com", "second", "", "configured-token"); err != nil {
 		t.Fatal(err)
 	}
 	second := agentToken(t, db, "second")
@@ -85,7 +85,7 @@ func TestFindOrCreateOAuthUserIssuesAgentTokens(t *testing.T) {
 		t.Error("every organisation should be issued an agent token")
 	}
 
-	if _, _, err := FindOrCreateOAuthUser(db, "github", "1", "first@example.com", "first", "", "configured-token"); err != nil {
+	if _, _, err := FindOrCreateOAuthUser(t.Context(), db, "github", "1", "first@example.com", "first", "", "configured-token"); err != nil {
 		t.Fatal(err)
 	}
 	if got := agentToken(t, db, "first"); got != "configured-token" {
@@ -111,7 +111,7 @@ func TestClaimAgentEnrolmentToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	organisation, claimed, err := ClaimAgentEnrolmentToken(db, "configured-token")
+	organisation, claimed, err := ClaimAgentEnrolmentToken(t.Context(), db, "configured-token")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestClaimAgentEnrolmentToken(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO organisations (name) VALUES ('another')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, claimed, err = ClaimAgentEnrolmentToken(db, "configured-token"); err != nil {
+	if _, claimed, err = ClaimAgentEnrolmentToken(t.Context(), db, "configured-token"); err != nil {
 		t.Fatal(err)
 	}
 	if claimed {
@@ -138,7 +138,7 @@ func TestClaimAgentEnrolmentToken(t *testing.T) {
 		t.Errorf("a second organisation took the token: %q", got)
 	}
 
-	if _, claimed, err = ClaimAgentEnrolmentToken(db, ""); err != nil || claimed {
+	if _, claimed, err = ClaimAgentEnrolmentToken(t.Context(), db, ""); err != nil || claimed {
 		t.Errorf("empty token: claimed=%v err=%v", claimed, err)
 	}
 }

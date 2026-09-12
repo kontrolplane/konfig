@@ -23,7 +23,7 @@ func TestModuleRoundTripKeepsRequiredParameters(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_module_test")
 
-	_, err := CreateModule(db, CreateModuleParams{
+	_, err := CreateModule(t.Context(), db, CreateModuleParams{
 		OrganisationId: mine,
 		Name:           "nginx",
 		Document:       `package "nginx" {}`,
@@ -38,7 +38,7 @@ func TestModuleRoundTripKeepsRequiredParameters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	module, err := GetModuleByName(db, mine, "nginx")
+	module, err := GetModuleByName(t.Context(), db, mine, "nginx")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,11 +66,11 @@ func TestModuleWithNoParametersRoundTrips(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_module_zero_test")
 
-	if _, err := CreateModule(db, CreateModuleParams{OrganisationId: mine, Name: "bare"}); err != nil {
+	if _, err := CreateModule(t.Context(), db, CreateModuleParams{OrganisationId: mine, Name: "bare"}); err != nil {
 		t.Fatal(err)
 	}
 
-	module, err := GetModuleByName(db, mine, "bare")
+	module, err := GetModuleByName(t.Context(), db, mine, "bare")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,14 +89,14 @@ func TestGetModuleByNameIsScoped(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_module_scope_test")
 
-	if _, err := CreateModule(db, CreateModuleParams{OrganisationId: mine, Name: "nginx", Document: "ours"}); err != nil {
+	if _, err := CreateModule(t.Context(), db, CreateModuleParams{OrganisationId: mine, Name: "nginx", Document: "ours"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CreateModule(db, CreateModuleParams{OrganisationId: theirs, Name: "nginx", Document: "theirs"}); err != nil {
+	if _, err := CreateModule(t.Context(), db, CreateModuleParams{OrganisationId: theirs, Name: "nginx", Document: "theirs"}); err != nil {
 		t.Fatalf("two organisations cannot both have a module called nginx: %v", err)
 	}
 
-	module, err := GetModuleByName(db, mine, "nginx")
+	module, err := GetModuleByName(t.Context(), db, mine, "nginx")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestGetModuleByNameIsScoped(t *testing.T) {
 		t.Errorf("resolved %q, which is another organisation's module of the same name", module.Document)
 	}
 
-	modules, err := ListModules(db, mine)
+	modules, err := ListModules(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,10 +120,10 @@ func TestModuleNamesAreUniquePerOrganisation(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_module_unique_test")
 
-	if _, err := CreateModule(db, CreateModuleParams{OrganisationId: mine, Name: "nginx"}); err != nil {
+	if _, err := CreateModule(t.Context(), db, CreateModuleParams{OrganisationId: mine, Name: "nginx"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CreateModule(db, CreateModuleParams{OrganisationId: mine, Name: "nginx"}); err == nil {
+	if _, err := CreateModule(t.Context(), db, CreateModuleParams{OrganisationId: mine, Name: "nginx"}); err == nil {
 		t.Error("the same module name was accepted twice: an include could no longer resolve unambiguously")
 	}
 }
@@ -135,7 +135,7 @@ func TestGetModuleByNameReportsNotFound(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_module_missing_test")
 
-	if _, err := GetModuleByName(db, mine, "never-written"); err == nil {
+	if _, err := GetModuleByName(t.Context(), db, mine, "never-written"); err == nil {
 		t.Error("a module that was never created still reads")
 	}
 }
@@ -144,28 +144,28 @@ func TestModuleUpdateAndDeleteAreScoped(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_module_write_test")
 
-	id, err := CreateModule(db, CreateModuleParams{OrganisationId: mine, Name: "nginx", Document: "ours"})
+	id, err := CreateModule(t.Context(), db, CreateModuleParams{OrganisationId: mine, Name: "nginx", Document: "ours"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := UpdateModule(db, id, theirs, UpdateModuleParams{Name: "nginx", Document: "hijacked"}); err == nil {
+	if err := UpdateModule(t.Context(), db, id, theirs, UpdateModuleParams{Name: "nginx", Document: "hijacked"}); err == nil {
 		t.Error("another organisation updated a module")
 	}
-	if err := DeleteModule(db, id, theirs); err != nil {
+	if err := DeleteModule(t.Context(), db, id, theirs); err != nil {
 		t.Fatal(err)
 	}
-	if module, err := GetModuleByName(db, mine, "nginx"); err != nil || module.Document != "ours" {
+	if module, err := GetModuleByName(t.Context(), db, mine, "nginx"); err != nil || module.Document != "ours" {
 		t.Errorf("the module was changed or removed by another organisation: %+v (%v)", module, err)
 	}
 
-	err = UpdateModule(db, id, mine, UpdateModuleParams{
+	err = UpdateModule(t.Context(), db, id, mine, UpdateModuleParams{
 		Name: "nginx", Document: "updated", Parameters: []types.ModuleParameter{{Name: "port"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	module, err := GetModuleByName(db, mine, "nginx")
+	module, err := GetModuleByName(t.Context(), db, mine, "nginx")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,10 +173,10 @@ func TestModuleUpdateAndDeleteAreScoped(t *testing.T) {
 		t.Errorf("the owner's update did not land: %+v", module)
 	}
 
-	if err := DeleteModule(db, id, mine); err != nil {
+	if err := DeleteModule(t.Context(), db, id, mine); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := GetModuleByName(db, mine, "nginx"); err == nil {
+	if _, err := GetModuleByName(t.Context(), db, mine, "nginx"); err == nil {
 		t.Error("the module survived its own organisation's delete")
 	}
 }
@@ -187,7 +187,7 @@ func TestListModulesOrdersByNameAndNeverReturnsNil(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_module_list_test")
 
-	modules, err := ListModules(db, mine)
+	modules, err := ListModules(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,12 +199,12 @@ func TestListModulesOrdersByNameAndNeverReturnsNil(t *testing.T) {
 	}
 
 	for _, name := range []string{"zulu", "alpha", "mike"} {
-		if _, err := CreateModule(db, CreateModuleParams{OrganisationId: mine, Name: name}); err != nil {
+		if _, err := CreateModule(t.Context(), db, CreateModuleParams{OrganisationId: mine, Name: name}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if modules, err = ListModules(db, mine); err != nil {
+	if modules, err = ListModules(t.Context(), db, mine); err != nil {
 		t.Fatal(err)
 	}
 	if len(modules) != 3 {

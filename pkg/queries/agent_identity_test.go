@@ -35,7 +35,7 @@ func TestEnrolAndReadAnAgentIdentity(t *testing.T) {
 
 	db, mine, _ := identityDB(t)
 
-	err := EnrolAgent(db, EnrolAgentParams{
+	err := EnrolAgent(t.Context(), db, EnrolAgentParams{
 		AgentId:        "web-01",
 		OrganisationId: mine,
 		PublicKey:      "public-key",
@@ -46,7 +46,7 @@ func TestEnrolAndReadAnAgentIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	record, err := GetAgentIdentity(db, "web-01")
+	record, err := GetAgentIdentity(t.Context(), db, "web-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,18 +78,18 @@ func TestEnrolAgentRefusesADuplicateId(t *testing.T) {
 		AgentId: "web-01", OrganisationId: mine,
 		PublicKey: "key", CredentialHash: HashCredential("a"), Status: types.EnrolmentAccepted,
 	}
-	if err := EnrolAgent(db, params); err != nil {
+	if err := EnrolAgent(t.Context(), db, params); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := EnrolAgent(db, params); err == nil {
+	if err := EnrolAgent(t.Context(), db, params); err == nil {
 		t.Error("the same id enrolled twice")
 	}
 
 	foreign := params
 	foreign.OrganisationId = theirs
 	foreign.PublicKey = "another-key"
-	if err := EnrolAgent(db, foreign); err == nil {
+	if err := EnrolAgent(t.Context(), db, foreign); err == nil {
 		t.Error("another organisation took an id already enrolled")
 	}
 }
@@ -98,7 +98,7 @@ func TestGetAgentIdentityReportsNoRowsForAStranger(t *testing.T) {
 
 	db, _, _ := identityDB(t)
 
-	_, err := GetAgentIdentity(db, "never-seen")
+	_, err := GetAgentIdentity(t.Context(), db, "never-seen")
 	if !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("err = %v, want sql.ErrNoRows so the caller can tell 'never enrolled' from a failure", err)
 	}
@@ -113,7 +113,7 @@ func TestAcceptAgentIsScopedAndOnlyOnce(t *testing.T) {
 
 	db, mine, theirs := identityDB(t)
 
-	err := EnrolAgent(db, EnrolAgentParams{
+	err := EnrolAgent(t.Context(), db, EnrolAgentParams{
 		AgentId: "web-01", OrganisationId: mine,
 		PublicKey: "key", Status: types.EnrolmentPending,
 	})
@@ -121,18 +121,18 @@ func TestAcceptAgentIsScopedAndOnlyOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := AcceptAgent(db, "web-01", theirs, HashCredential("theirs")); err == nil {
+	if err := AcceptAgent(t.Context(), db, "web-01", theirs, HashCredential("theirs")); err == nil {
 		t.Error("a foreign organisation approved an agent")
 	}
 
-	if err := AcceptAgent(db, "web-01", mine, HashCredential("first")); err != nil {
+	if err := AcceptAgent(t.Context(), db, "web-01", mine, HashCredential("first")); err != nil {
 		t.Fatal(err)
 	}
-	if err := AcceptAgent(db, "web-01", mine, HashCredential("second")); err == nil {
+	if err := AcceptAgent(t.Context(), db, "web-01", mine, HashCredential("second")); err == nil {
 		t.Error("an accepted agent was approved a second time")
 	}
 
-	record, err := GetAgentIdentity(db, "web-01")
+	record, err := GetAgentIdentity(t.Context(), db, "web-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,12 +151,12 @@ func TestListAgentIdentitiesIsScopedAndFilterable(t *testing.T) {
 		{AgentId: "theirs", OrganisationId: theirs, PublicKey: "k", Status: types.EnrolmentAccepted},
 	}
 	for _, params := range seed {
-		if err := EnrolAgent(db, params); err != nil {
+		if err := EnrolAgent(t.Context(), db, params); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	all, err := ListAgentIdentities(db, mine, "")
+	all, err := ListAgentIdentities(t.Context(), db, mine, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestListAgentIdentitiesIsScopedAndFilterable(t *testing.T) {
 		}
 	}
 
-	pending, err := ListAgentIdentities(db, mine, types.EnrolmentPending)
+	pending, err := ListAgentIdentities(t.Context(), db, mine, types.EnrolmentPending)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestRevokeAgentIdentity(t *testing.T) {
 
 	db, mine, theirs := identityDB(t)
 
-	err := EnrolAgent(db, EnrolAgentParams{
+	err := EnrolAgent(t.Context(), db, EnrolAgentParams{
 		AgentId: "web-01", OrganisationId: mine,
 		PublicKey: "key", CredentialHash: HashCredential("secret"), Status: types.EnrolmentAccepted,
 	})
@@ -196,16 +196,16 @@ func TestRevokeAgentIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := RevokeAgentIdentity(db, "web-01", theirs); err == nil {
+	if err := RevokeAgentIdentity(t.Context(), db, "web-01", theirs); err == nil {
 		t.Error("a foreign organisation revoked an identity")
 	}
-	if err := RevokeAgentIdentity(db, "web-01", mine); err != nil {
+	if err := RevokeAgentIdentity(t.Context(), db, "web-01", mine); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := GetAgentIdentity(db, "web-01"); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := GetAgentIdentity(t.Context(), db, "web-01"); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("the identity survived a revoke: %v", err)
 	}
-	if err := RevokeAgentIdentity(db, "web-01", mine); err == nil {
+	if err := RevokeAgentIdentity(t.Context(), db, "web-01", mine); err == nil {
 		t.Error("revoking an absent identity reported success")
 	}
 }
@@ -216,7 +216,7 @@ func TestIdentitiesCascadeWithTheirOrganisation(t *testing.T) {
 
 	db, mine, _ := identityDB(t)
 
-	err := EnrolAgent(db, EnrolAgentParams{
+	err := EnrolAgent(t.Context(), db, EnrolAgentParams{
 		AgentId: "web-01", OrganisationId: mine,
 		PublicKey: "key", CredentialHash: HashCredential("secret"), Status: types.EnrolmentAccepted,
 	})
@@ -227,7 +227,7 @@ func TestIdentitiesCascadeWithTheirOrganisation(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM organisations WHERE id = $1`, mine); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := GetAgentIdentity(db, "web-01"); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := GetAgentIdentity(t.Context(), db, "web-01"); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("an identity outlived its organisation: %v", err)
 	}
 }

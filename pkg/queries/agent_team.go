@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 
@@ -19,9 +20,9 @@ ORDER BY t.name;
 // GetAgentTeams returns the teams the agent is attached to, scoped to the
 // organisation so an agent id from another tenant yields nothing rather than
 // that tenant's team names.
-func GetAgentTeams(db *sql.DB, agentId string, organisationId uuid.UUID) ([]types.AgentTeam, error) {
+func GetAgentTeams(ctx context.Context, db *sql.DB, agentId string, organisationId uuid.UUID) ([]types.AgentTeam, error) {
 
-	rows, err := db.Query(getAgentTeamsQuery, agentId, organisationId)
+	rows, err := db.QueryContext(ctx, getAgentTeamsQuery, agentId, organisationId)
 	if err != nil {
 		return nil, fmt.Errorf("fetching agent teams: %w", err)
 	}
@@ -55,9 +56,9 @@ WHERE at.team_id = $1 AND t.organisation_id = $2;
 
 // ListTeamAgentIds returns the ids of agents attached to the team, scoped to the
 // organisation so a foreign team id yields nothing.
-func ListTeamAgentIds(db *sql.DB, teamId uuid.UUID, organisationId uuid.UUID) ([]string, error) {
+func ListTeamAgentIds(ctx context.Context, db *sql.DB, teamId uuid.UUID, organisationId uuid.UUID) ([]string, error) {
 
-	rows, err := db.Query(listTeamAgentIdsQuery, teamId, organisationId)
+	rows, err := db.QueryContext(ctx, listTeamAgentIdsQuery, teamId, organisationId)
 	if err != nil {
 		return nil, fmt.Errorf("fetching team agents: %w", err)
 	}
@@ -102,21 +103,21 @@ ON CONFLICT DO NOTHING;
 // SetAgentTeams replaces the agent's team attachments with the given team ids,
 // inside a transaction. Only teams belonging to the given organisation are
 // attached; foreign team ids are silently skipped.
-func SetAgentTeams(db *sql.DB, agentId string, teamIds []uuid.UUID, organisationId uuid.UUID) error {
+func SetAgentTeams(ctx context.Context, db *sql.DB, agentId string, teamIds []uuid.UUID, organisationId uuid.UUID) error {
 
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	_, err = tx.Exec(deleteAgentTeamsQuery, agentId, organisationId)
+	_, err = tx.ExecContext(ctx, deleteAgentTeamsQuery, agentId, organisationId)
 	if err != nil {
 		return fmt.Errorf("clearing agent teams: %w", err)
 	}
 
 	for _, teamId := range teamIds {
-		_, err = tx.Exec(insertAgentTeamQuery, agentId, teamId, organisationId)
+		_, err = tx.ExecContext(ctx, insertAgentTeamQuery, agentId, teamId, organisationId)
 		if err != nil {
 			return fmt.Errorf("attaching agent team: %w", err)
 		}

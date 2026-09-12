@@ -25,13 +25,13 @@ func TestCreateInvitationValidatesItsBody(t *testing.T) {
 	ownerId := newUser(t, db, organisationId, "owner@acme.example", types.RoleOwner)
 	adminId := newUser(t, db, organisationId, "admin@acme.example", types.RoleAdmin)
 
-	teamId, err := queries.CreateTeam(db, organisationId, "platform")
+	teamId, err := queries.CreateTeam(t.Context(), db, organisationId, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	otherOrg := newOrganisation(t, db, "globex")
-	otherTeamId, err := queries.CreateTeam(db, otherOrg, "their-team")
+	otherTeamId, err := queries.CreateTeam(t.Context(), db, otherOrg, "their-team")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestListInvitationsShowsOnlyPendingOnesInTheOrganisation(t *testing.T) {
 	create := func(email string) types.Invitation {
 		t.Helper()
 
-		invitation, err := queries.CreateInvitation(db, queries.CreateInvitationParams{
+		invitation, err := queries.CreateInvitation(t.Context(), db, queries.CreateInvitationParams{
 			OrganisationId:  organisationId,
 			Email:           email,
 			Role:            types.RoleMember,
@@ -173,7 +173,7 @@ func TestListInvitationsShowsOnlyPendingOnesInTheOrganisation(t *testing.T) {
 	create("two@acme.example")
 	create("three@acme.example")
 
-	if err := queries.RevokeInvitation(db, first.Id, organisationId); err != nil {
+	if err := queries.RevokeInvitation(t.Context(), db, first.Id, organisationId); err != nil {
 		t.Fatal(err)
 	}
 
@@ -229,7 +229,7 @@ func TestRevokeInvitation(t *testing.T) {
 	otherOrg := newOrganisation(t, db, "globex")
 	otherOwner := newUser(t, db, otherOrg, "owner@globex.example", types.RoleOwner)
 
-	invitation, err := queries.CreateInvitation(db, queries.CreateInvitationParams{
+	invitation, err := queries.CreateInvitation(t.Context(), db, queries.CreateInvitationParams{
 		OrganisationId:  organisationId,
 		Email:           "new@acme.example",
 		Role:            types.RoleMember,
@@ -298,7 +298,7 @@ func TestGetInvitationByToken(t *testing.T) {
 	organisationId := newOrganisation(t, db, "acme")
 	ownerId := newUser(t, db, organisationId, "owner@acme.example", types.RoleOwner)
 
-	invitation, err := queries.CreateInvitation(db, queries.CreateInvitationParams{
+	invitation, err := queries.CreateInvitation(t.Context(), db, queries.CreateInvitationParams{
 		OrganisationId:  organisationId,
 		Email:           "new@acme.example",
 		Role:            types.RoleAdmin,
@@ -363,7 +363,7 @@ func TestGetInvitationHidesARevokedInvitation(t *testing.T) {
 	organisationId := newOrganisation(t, db, "acme")
 	ownerId := newUser(t, db, organisationId, "owner@acme.example", types.RoleOwner)
 
-	invitation, err := queries.CreateInvitation(db, queries.CreateInvitationParams{
+	invitation, err := queries.CreateInvitation(t.Context(), db, queries.CreateInvitationParams{
 		OrganisationId:  organisationId,
 		Email:           "new@acme.example",
 		Role:            types.RoleMember,
@@ -374,7 +374,7 @@ func TestGetInvitationHidesARevokedInvitation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := queries.RevokeInvitation(db, invitation.Id, organisationId); err != nil {
+	if err := queries.RevokeInvitation(t.Context(), db, invitation.Id, organisationId); err != nil {
 		t.Fatal(err)
 	}
 
@@ -406,7 +406,7 @@ func TestAcceptInvitationRefusesTokensThatAreNoLongerValid(t *testing.T) {
 	issue := func(token string, expiresAt time.Time) types.Invitation {
 		t.Helper()
 
-		invitation, err := queries.CreateInvitation(db, queries.CreateInvitationParams{
+		invitation, err := queries.CreateInvitation(t.Context(), db, queries.CreateInvitationParams{
 			OrganisationId:  acme,
 			Email:           "visitor@globex.example",
 			Role:            types.RoleMember,
@@ -422,7 +422,7 @@ func TestAcceptInvitationRefusesTokensThatAreNoLongerValid(t *testing.T) {
 	}
 
 	revoked := issue("revoked", time.Now().Add(invitationTTL))
-	if err := queries.RevokeInvitation(db, revoked.Id, acme); err != nil {
+	if err := queries.RevokeInvitation(t.Context(), db, revoked.Id, acme); err != nil {
 		t.Fatal(err)
 	}
 	issue("expired", time.Now().Add(-time.Hour))
@@ -466,7 +466,7 @@ func TestAcceptInvitationMovesTheUserAndRemintsTheSession(t *testing.T) {
 
 	acme := newOrganisation(t, db, "acme")
 	acmeOwner := newUser(t, db, acme, "owner@acme.example", types.RoleOwner)
-	teamId, err := queries.CreateTeam(db, acme, "platform")
+	teamId, err := queries.CreateTeam(t.Context(), db, acme, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +475,7 @@ func TestAcceptInvitationMovesTheUserAndRemintsTheSession(t *testing.T) {
 	newUser(t, db, globex, "owner@globex.example", types.RoleOwner)
 	visitorId := newUser(t, db, globex, "visitor@globex.example", types.RoleMember)
 
-	if _, err := queries.CreateInvitation(db, queries.CreateInvitationParams{
+	if _, err := queries.CreateInvitation(t.Context(), db, queries.CreateInvitationParams{
 		OrganisationId:  acme,
 		Email:           "visitor@globex.example",
 		Role:            types.RoleAdmin,
@@ -511,7 +511,7 @@ func TestAcceptInvitationMovesTheUserAndRemintsTheSession(t *testing.T) {
 		t.Errorf("role = %q, want the invited role", role)
 	}
 
-	if member, err := queries.IsTeamMember(db, teamId, visitorId); err != nil || !member {
+	if member, err := queries.IsTeamMember(t.Context(), db, teamId, visitorId); err != nil || !member {
 		t.Error("the invited team was not joined")
 	}
 

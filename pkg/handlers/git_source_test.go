@@ -46,7 +46,7 @@ func TestPutGitSourceRequiresARepo(t *testing.T) {
 		})
 	}
 
-	if _, err := queries.GetGitSource(db, organisationId); err == nil {
+	if _, err := queries.GetGitSource(t.Context(), db, organisationId); err == nil {
 		t.Error("a refused request still configured a git source")
 	}
 }
@@ -127,7 +127,7 @@ func TestGitSourceLifecycle(t *testing.T) {
 			t.Errorf("the organisation has %d git sources; the sync would not know which repo owns it", sources)
 		}
 
-		source, err := queries.GetGitSource(db, organisationId)
+		source, err := queries.GetGitSource(t.Context(), db, organisationId)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,7 +144,7 @@ func TestGitSourceLifecycle(t *testing.T) {
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200: %q", recorder.Code, recorder.Body.String())
 		}
-		if _, err := queries.GetGitSource(db, organisationId); err == nil {
+		if _, err := queries.GetGitSource(t.Context(), db, organisationId); err == nil {
 			t.Error("the git source survived its removal")
 		}
 	})
@@ -180,7 +180,7 @@ func TestGitSourceGatesTheFileStorePerOrganisation(t *testing.T) {
 		t.Fatalf("an organisation with no git source could not upload: %d %q", recorder.Code, recorder.Body.String())
 	}
 
-	if err := queries.PutGitSource(db, acme, "https://github.com/acme/config.git", "main"); err != nil {
+	if err := queries.PutGitSource(t.Context(), db, acme, "https://github.com/acme/config.git", "main"); err != nil {
 		t.Fatal(err)
 	}
 

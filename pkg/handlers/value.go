@@ -18,7 +18,7 @@ func ListValues(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		values, err := queries.ListValues(db, user.OrganisationId)
+		values, err := queries.ListValues(r.Context(), db, user.OrganisationId)
 		if err != nil {
 			slog.Error("fetching values unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)

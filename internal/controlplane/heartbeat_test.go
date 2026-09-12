@@ -66,9 +66,9 @@ func TestHeartbeatAsksAnUnknownAgentForItsFacts(t *testing.T) {
 	cp, asked := heartbeatFixture(t)
 	facts := map[string]string{"role": "application"}
 
-	cp.handleHeartbeat(beat("web-01", facts, false))
+	cp.handleHeartbeat(t.Context(), beat("web-01", facts, false))
 
-	if _, err := cp.storage.GetAgent("web-01"); err == nil {
+	if _, err := cp.storage.GetAgent(t.Context(), "web-01"); err == nil {
 		t.Error("an agent was created from a fingerprint alone, with no facts to create it from")
 	}
 	if len(*asked) != 1 || (*asked)[0] != "web-01" {
@@ -76,9 +76,9 @@ func TestHeartbeatAsksAnUnknownAgentForItsFacts(t *testing.T) {
 	}
 
 	// And the answer registers it, which is the round trip the window replaces.
-	cp.handleHeartbeat(beat("web-01", facts, true))
+	cp.handleHeartbeat(t.Context(), beat("web-01", facts, true))
 
-	agent, err := cp.storage.GetAgent("web-01")
+	agent, err := cp.storage.GetAgent(t.Context(), "web-01")
 	if err != nil {
 		t.Fatalf("the answered request did not register the agent: %v", err)
 	}
@@ -95,14 +95,14 @@ func TestHeartbeatAsksNothingWhenTheFingerprintMatches(t *testing.T) {
 	cp, asked := heartbeatFixture(t)
 	facts := map[string]string{"role": "application"}
 
-	cp.handleHeartbeat(beat("web-01", facts, true))
-	cp.handleHeartbeat(beat("web-01", facts, false))
+	cp.handleHeartbeat(t.Context(), beat("web-01", facts, true))
+	cp.handleHeartbeat(t.Context(), beat("web-01", facts, false))
 
 	if len(*asked) != 0 {
 		t.Errorf("facts requested %d times from an agent that is up to date", len(*asked))
 	}
 
-	agent, err := cp.storage.GetAgent("web-01")
+	agent, err := cp.storage.GetAgent(t.Context(), "web-01")
 	if err != nil {
 		t.Fatalf("agent missing after its own beats: %v", err)
 	}
@@ -118,14 +118,14 @@ func TestHeartbeatAsksWhenTheFingerprintDisagrees(t *testing.T) {
 
 	cp, asked := heartbeatFixture(t)
 
-	cp.handleHeartbeat(beat("web-01", map[string]string{"role": "application"}, true))
-	cp.handleHeartbeat(beat("web-01", map[string]string{"role": "database"}, false))
+	cp.handleHeartbeat(t.Context(), beat("web-01", map[string]string{"role": "application"}, true))
+	cp.handleHeartbeat(t.Context(), beat("web-01", map[string]string{"role": "database"}, false))
 
 	if len(*asked) != 1 {
 		t.Fatalf("facts requested %d times, want once: the controlplane cannot reconcile a difference it cannot see", len(*asked))
 	}
 
-	agent, _ := cp.storage.GetAgent("web-01")
+	agent, _ := cp.storage.GetAgent(t.Context(), "web-01")
 	if agent.Facts["role"] != "application" {
 		t.Errorf("facts = %v, want the stored map untouched until the real one arrives", agent.Facts)
 	}
@@ -139,7 +139,7 @@ func TestHeartbeatAsksWhenTheOrganisationMoved(t *testing.T) {
 	cp, asked := heartbeatFixture(t)
 	facts := map[string]string{"role": "application"}
 
-	cp.storage.CreateAgent(&types.Agent{
+	cp.storage.CreateAgent(t.Context(), &types.Agent{
 		Id:             "web-01",
 		Name:           "web-01",
 		Status:         types.AgentStatusOnline,
@@ -148,7 +148,7 @@ func TestHeartbeatAsksWhenTheOrganisationMoved(t *testing.T) {
 		OrganisationId: uuid.New(),
 	})
 
-	cp.handleHeartbeat(beat("web-01", facts, false))
+	cp.handleHeartbeat(t.Context(), beat("web-01", facts, false))
 
 	if len(*asked) != 1 {
 		t.Fatalf("facts requested %d times, want once: the move cannot be settled without them", len(*asked))
@@ -162,7 +162,7 @@ func TestHeartbeatFromAnAgentWithoutTheFingerprintProtocol(t *testing.T) {
 
 	cp, asked := heartbeatFixture(t)
 
-	cp.handleHeartbeat(&types.Message{
+	cp.handleHeartbeat(t.Context(), &types.Message{
 		Type:    types.MessageTypeHeartbeat,
 		AgentId: "web-01",
 		Payload: map[string]interface{}{
@@ -173,7 +173,7 @@ func TestHeartbeatFromAnAgentWithoutTheFingerprintProtocol(t *testing.T) {
 		Timestamp: time.Now(),
 	})
 
-	if _, err := cp.storage.GetAgent("web-01"); err != nil {
+	if _, err := cp.storage.GetAgent(t.Context(), "web-01"); err != nil {
 		t.Fatalf("an agent on the old protocol was not registered: %v", err)
 	}
 	if len(*asked) != 0 {

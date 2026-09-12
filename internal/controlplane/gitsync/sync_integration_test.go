@@ -77,7 +77,7 @@ func TestSyncGitSourceClonesAndReconciles(t *testing.T) {
 
 	source := types.GitSource{OrganisationId: org, Repo: repo, Branch: "main"}
 
-	sha, counts, err := sy.Sync(source)
+	sha, counts, err := sy.Sync(t.Context(), source)
 	if err != nil {
 		t.Fatalf("sync failed: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestSyncGitSourceClonesAndReconciles(t *testing.T) {
 		t.Error("the first sync of a repo reported no changes")
 	}
 
-	profiles, err := queries.ListProfiles(db, org)
+	profiles, err := queries.ListProfiles(t.Context(), db, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestSyncGitSourceClonesAndReconciles(t *testing.T) {
 		t.Fatalf("profiles = %+v, want the repo's one profile", profiles)
 	}
 
-	artifacts, err := queries.ListFiles(db, org)
+	artifacts, err := queries.ListFiles(t.Context(), db, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestSyncGitSourceClonesAndReconciles(t *testing.T) {
 		t.Errorf("artifacts = %d, want the two under files/", len(artifacts))
 	}
 
-	if _, again, err := sy.Sync(source); err != nil {
+	if _, again, err := sy.Sync(t.Context(), source); err != nil {
 		t.Fatalf("re-sync failed: %v", err)
 	} else if again.changed() {
 		t.Errorf("an unchanged re-sync reported changes: %+v", again)
@@ -139,11 +139,11 @@ func TestSyncGitSourceWritesNothingWhenTheManifestFails(t *testing.T) {
 	})
 	source := types.GitSource{OrganisationId: org, Repo: repo, Branch: "main"}
 
-	if _, _, err := sy.Sync(source); err != nil {
+	if _, _, err := sy.Sync(t.Context(), source); err != nil {
 		t.Fatalf("the good sync failed: %v", err)
 	}
 
-	before, err := queries.ListProfiles(db, org)
+	before, err := queries.ListProfiles(t.Context(), db, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,11 +156,11 @@ func TestSyncGitSourceWritesNothingWhenTheManifestFails(t *testing.T) {
 	})
 	testrepo.Commit(t, repo, "break the manifest")
 
-	if _, _, err := sy.Sync(source); err == nil {
+	if _, _, err := sy.Sync(t.Context(), source); err == nil {
 		t.Fatal("a manifest that does not parse synced successfully")
 	}
 
-	after, err := queries.ListProfiles(db, org)
+	after, err := queries.ListProfiles(t.Context(), db, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,11 +189,11 @@ func TestSyncGitSourceWithoutAManifestIsFilesOnly(t *testing.T) {
 
 	repo := testrepo.Build(t, map[string]string{"files/banner.txt": "hello\n"})
 
-	if _, _, err := sy.Sync(types.GitSource{OrganisationId: org, Repo: repo, Branch: "main"}); err != nil {
+	if _, _, err := sy.Sync(t.Context(), types.GitSource{OrganisationId: org, Repo: repo, Branch: "main"}); err != nil {
 		t.Fatalf("a files-only repo failed to sync: %v", err)
 	}
 
-	artifacts, err := queries.ListFiles(db, org)
+	artifacts, err := queries.ListFiles(t.Context(), db, org)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,7 +21,7 @@ func TestResolveFileSourcesNoAuth(t *testing.T) {
 		{Name: "bad-scheme", Path: "/etc/x", Source: "https://example.com/x"},
 	}}
 
-	cp.resolveFileSources("agent-1", &state)
+	cp.resolveFileSources(t.Context(), "agent-1", &state)
 
 	if len(state.Files) != 1 || state.Files[0].Name != "plain" || state.Files[0].Content != "keep" {
 		t.Fatalf("expected only the plain file to survive, got %+v", state.Files)
@@ -34,7 +34,7 @@ func TestHandleArtifactRequestNoAuth(t *testing.T) {
 
 	cp := NewControlplane(storage.NewFake(), nil)
 
-	reply := cp.handleArtifactRequest(&types.ArtifactRequest{Hash: "abc", Token: "tok"})
+	reply := cp.handleArtifactRequest(t.Context(), &types.ArtifactRequest{Hash: "abc", Token: "tok"})
 
 	if reply.Error == "" {
 		t.Fatal("expected an error reply when the file store is unavailable")

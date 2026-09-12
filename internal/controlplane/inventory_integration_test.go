@@ -65,10 +65,10 @@ func inventoryFixture(t *testing.T, advisory http.Handler) (*Controlplane, uuid.
 		Id: "web-01", Name: "web-01", OrganisationId: org,
 		Status: types.AgentStatusOnline, LastSeen: time.Now(),
 	}
-	if err := cp.storage.CreateAgent(agent); err != nil {
+	if err := cp.storage.CreateAgent(t.Context(), agent); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { queries.DeleteInventory(db, "web-01") })
+	t.Cleanup(func() { queries.DeleteInventory(context.Background(), db, "web-01") })
 
 	return cp, org, server
 }
@@ -169,12 +169,12 @@ func TestAQueryResultBecomesAnExposureAnswer(t *testing.T) {
 		t.Errorf("advisories with no inventory: %+v", empty.Vulnerabilities)
 	}
 
-	cp.recordInventory(&types.Task{
+	cp.recordInventory(t.Context(), &types.Task{
 		AgentId: "web-01", TaskType: "query",
 		Report: packagesReport(debianRow("openssl", "3.0.11-1"), debianRow("curl", "7.88.1-10")),
 	}, org)
 
-	held, err := queries.AgentInventory(cp.authDB, "web-01")
+	held, err := queries.AgentInventory(t.Context(), cp.authDB, "web-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestOnlyAPackagesQueryBecomesAnInventory(t *testing.T) {
 
 	cp, org, _ := inventoryFixture(t, oneAdvisory(t))
 
-	cp.recordInventory(&types.Task{
+	cp.recordInventory(t.Context(), &types.Task{
 		AgentId: "web-01", TaskType: "query",
 		Report: packagesReport(debianRow("openssl", "3.0.11-1")),
 	}, org)
@@ -246,10 +246,10 @@ func TestOnlyAPackagesQueryBecomesAnInventory(t *testing.T) {
 	}
 
 	for _, task := range notInventories {
-		cp.recordInventory(task, org)
+		cp.recordInventory(t.Context(), task, org)
 	}
 
-	held, err := queries.AgentInventory(cp.authDB, "web-01")
+	held, err := queries.AgentInventory(t.Context(), cp.authDB, "web-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestAFailedLookupSaysSoAndKeepsTheCoverage(t *testing.T) {
 		http.Error(w, "down", http.StatusBadGateway)
 	}))
 
-	cp.recordInventory(&types.Task{
+	cp.recordInventory(t.Context(), &types.Task{
 		AgentId: "web-01", TaskType: "query",
 		Report: packagesReport(debianRow("openssl", "3.0.11-1")),
 	}, org)
@@ -355,7 +355,7 @@ func TestAnExposureAnswerIsScopedToItsOrganisation(t *testing.T) {
 	cp, ours, _ := inventoryFixture(t, oneAdvisory(t))
 	theirs := uuid.New()
 
-	cp.recordInventory(&types.Task{
+	cp.recordInventory(t.Context(), &types.Task{
 		AgentId: "web-01", TaskType: "query",
 		Report: packagesReport(debianRow("openssl", "3.0.11-1")),
 	}, ours)

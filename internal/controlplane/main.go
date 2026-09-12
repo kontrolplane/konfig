@@ -121,6 +121,15 @@ type Controlplane struct {
 	// writes its terminal status.
 	stop     chan struct{}
 	stopOnce sync.Once
+	// ctx is the same signal as stop, in the shape the database layer takes. It
+	// is what every query made on konfig's own behalf - a sweep, a schedule, an
+	// agent's heartbeat, the retention prune - carries, so stopping does not just
+	// stop the loops between ticks but cancels the query one of them is sitting
+	// on. Request-driven work carries the request's context instead; this is for
+	// the work no request is waiting for, including the work a request starts and
+	// deliberately does not wait for.
+	ctx    context.Context
+	cancel context.CancelFunc
 	// eventsDone closes when publishEvents has drained the queue, so shutdown can
 	// wait for the events already accepted to actually reach the bus.
 	eventsDone chan struct{}
@@ -162,7 +171,10 @@ const (
 // none of them is nil. The event drain runs for the life of the process, and
 // with no bus (unit tests) emitEvent returns before queueing anything.
 func NewControlplane(store storage.Storage, messageBus *messagebus.MessageBus) *Controlplane {
+	ctx, cancel := context.WithCancel(context.Background())
 	cp := &Controlplane{
+		ctx:        ctx,
+		cancel:     cancel,
 		storage:    store,
 		messageBus: messageBus,
 		events:     make(chan *types.Event, eventQueueSize),
@@ -266,7 +278,7 @@ func (cp *Controlplane) resolver() *orgsecrets.Resolver {
 // "" when it could not be recorded, which must not stop the work). It is what
 // makes a reactor's converge visible in /jobs and on the job event stream rather
 // than only in one agent's task history.
-func (cp *Controlplane) jobForTrigger(organisationId uuid.UUID, function, trigger, agentId string) string {
+func (cp *Controlplane) jobForTrigger(ctx context.Context, organisationId uuid.UUID, function, trigger, agentId string) string {
 
 	job := &types.Job{
 		Id:             uuid.New().String(),
@@ -276,7 +288,7 @@ func (cp *Controlplane) jobForTrigger(organisationId uuid.UUID, function, trigge
 		Targets:        1,
 		CreatedAt:      time.Now(),
 	}
-	if err := cp.storage.CreateJob(job); err != nil {
+	if err := cp.storage.CreateJob(ctx, job); err != nil {
 		slog.Error("recording a job for automated work failed",
 			slog.String("trigger", trigger), slog.String("agent_id", agentId), slog.Any("error", err))
 		return ""
@@ -302,8 +314,8 @@ func (cp *Controlplane) jobForTrigger(organisationId uuid.UUID, function, trigge
 // The outcome is counted here rather than at each refusal path, so a new one
 // cannot be added without being counted: a refused agent is the shape an
 // impersonation attempt takes, and it produces no HTTP status to alert on.
-func (cp *Controlplane) authorizeAgent(agentId string, payload map[string]interface{}) (uuid.UUID, bool) {
-	organisationId, authorized := cp.decideAgentAuth(agentId, payload)
+func (cp *Controlplane) authorizeAgent(ctx context.Context, agentId string, payload map[string]interface{}) (uuid.UUID, bool) {
+	organisationId, authorized := cp.decideAgentAuth(ctx, agentId, payload)
 	cp.metrics.observeAgentAuth(authorized)
 	return organisationId, authorized
 }
@@ -312,11 +324,11 @@ func (cp *Controlplane) authorizeAgent(agentId string, payload map[string]interf
 // in the order authorizeAgent describes. The global-token fallback compares in
 // constant time: the comparison is against a shared secret, and `==` on a
 // secret is the kind of thing that is correct until the secret changes shape.
-func (cp *Controlplane) decideAgentAuth(agentId string, payload map[string]interface{}) (uuid.UUID, bool) {
+func (cp *Controlplane) decideAgentAuth(ctx context.Context, agentId string, payload map[string]interface{}) (uuid.UUID, bool) {
 
 	token, _ := payload["token"].(string)
 
-	if organisationId, enrolled, ok := cp.identityFor(agentId, token); enrolled {
+	if organisationId, enrolled, ok := cp.identityFor(ctx, agentId, token); enrolled {
 		if !ok {
 			slog.Warn("rejecting agent: credential does not match the enrolled identity",
 				slog.String("agent_id", agentId))
@@ -325,7 +337,7 @@ func (cp *Controlplane) decideAgentAuth(agentId string, payload map[string]inter
 	}
 
 	if cp.authDB != nil {
-		organisationId, err := queries.OrganisationByAgentToken(cp.authDB, token)
+		organisationId, err := queries.OrganisationByAgentToken(ctx, cp.authDB, token)
 		if err != nil {
 			slog.Error("resolving agent token failed", slog.Any("error", err))
 		}
@@ -347,14 +359,14 @@ func (cp *Controlplane) EnableAuthentication(db *sql.DB, cfg variables.ServerSer
 	cp.authDB = db
 	cp.authConfig = cfg
 	cp.githubApp = githubapp.New(cfg.GithubAppId, cfg.GithubAppPrivateKey)
-	cp.gitsync = gitsync.New(db, cfg, cp.githubApp, cp.auditor(), cp, cp.config.ConvergeOnSync)
+	cp.gitsync = gitsync.New(cp.ctx, db, cfg, cp.githubApp, cp.auditor(), cp, cp.config.ConvergeOnSync)
 	cp.reactors = reactor.NewEngine(db, cp.auditor(), cp)
 	cp.secrets = orgsecrets.New(db, cp.auditor(), cp.config.MasterKey)
 	cp.ssh = sshfleet.New(db, cp, cp.storage, cp.config.SSH, cp.config.ApplierBinaryPath)
 	cp.render = render.New(db, cp.storage, cp.secrets)
 	cp.advisories = advisories.New()
 
-	cp.dispatched.restore(db)
+	cp.dispatched.restore(cp.ctx, db)
 }
 
 // Start subscribes to agent messages and serves the HTTP API until the server stops.
@@ -364,37 +376,41 @@ func (cp *Controlplane) Start(port string) error {
 	// ingest.go for why. Started here rather than in the constructor so a
 	// controlplane built for a unit test - which calls handleAgentMessage
 	// directly - starts no workers.
-	cp.ingest = startIngest(cp.handleAgentMessage)
+	cp.ingest = startIngest(func(message *types.Message) { cp.handleAgentMessage(cp.ctx, message) })
 
 	err := cp.messageBus.SubscribeControlplane(cp.ingest.submit)
 	if err != nil {
 		return err
 	}
 
-	err = cp.messageBus.RespondArtifacts(cp.handleArtifactRequest)
+	err = cp.messageBus.RespondArtifacts(func(request *types.ArtifactRequest) *types.ArtifactReply {
+		return cp.handleArtifactRequest(cp.ctx, request)
+	})
 	if err != nil {
 		return err
 	}
 
-	err = cp.messageBus.RespondEnrolments(cp.handleEnrolment)
+	err = cp.messageBus.RespondEnrolments(func(request *types.EnrolRequest) *types.EnrolReply {
+		return cp.handleEnrolment(cp.ctx, request)
+	})
 	if err != nil {
 		return err
 	}
 
-	panics.Go("agent liveness watcher", cp.watchAgentLiveness)
+	panics.Go("agent liveness watcher", func() { cp.watchAgentLiveness(cp.ctx) })
 	if cp.config.DriftInterval > 0 {
-		panics.Go("drift watcher", cp.watchDrift)
+		panics.Go("drift watcher", func() { cp.watchDrift(cp.ctx) })
 	} else {
 		slog.Info("drift check disabled (DRIFT_INTERVAL=0); converges run on git sync, reactors, and schedules only")
 	}
-	panics.Go("task timeout watcher", cp.watchTaskTimeouts)
+	panics.Go("task timeout watcher", func() { cp.watchTaskTimeouts(cp.ctx) })
 	if cp.authDB != nil {
 		panics.Go("git sync watcher", cp.gitsync.Watch)
 		panics.Go("git source bootstrap", cp.gitsync.BootstrapSource)
 		panics.Go("agent token bootstrap", cp.gitsync.BootstrapAgentToken)
-		panics.Go("schedule watcher", cp.watchSchedules)
+		panics.Go("schedule watcher", func() { cp.watchSchedules(cp.ctx) })
 		if cp.config.RetentionDays > 0 {
-			panics.Go("retention watcher", cp.watchRetention)
+			panics.Go("retention watcher", func() { cp.watchRetention(cp.ctx) })
 		}
 		if err := cp.startReactorEngine(); err != nil {
 			return err
@@ -485,6 +501,14 @@ const (
 //
 // Safe to call more than once and from more than one goroutine, because the
 // error path in Start calls it and so does the signal path.
+//
+// The context is cancelled last, after the drain rather than with it. A message
+// that reached the ingest queue has already been taken off the bus, so its
+// handler's writes have to be allowed to land - cancelling first would fail
+// every one of them and lose exactly the results the drain exists to keep. What
+// the cancel then covers is the work still running when the grace is up: the
+// query a background loop is sitting on, which used to hold its connection until
+// the process died.
 func (cp *Controlplane) Shutdown(grace time.Duration) {
 	cp.stopOnce.Do(func() {
 		close(cp.stop)
@@ -507,6 +531,8 @@ func (cp *Controlplane) Shutdown(grace time.Duration) {
 	case <-time.After(grace):
 		slog.Warn("the event queue did not drain before the shutdown deadline")
 	}
+
+	cp.cancel()
 }
 
 // buildRouter assembles the HTTP routes. When authentication is enabled, the
@@ -704,7 +730,7 @@ func corsMiddleware(next http.Handler) http.Handler {
 // watchAgentLiveness marks agents offline once they stop heartbeating. An
 // offline event is emitted for each agent about to flip before the bulk mark,
 // so the events name the agents that went away.
-func (cp *Controlplane) watchAgentLiveness() {
+func (cp *Controlplane) watchAgentLiveness(ctx context.Context) {
 
 	ticker := time.NewTicker(livenessCheckInterval)
 	defer ticker.Stop()
@@ -718,7 +744,7 @@ func (cp *Controlplane) watchAgentLiveness() {
 
 		cutoff := time.Now().Add(-agentOfflineAfter)
 
-		if agents, err := cp.storage.ListAgents(); err == nil {
+		if agents, err := cp.storage.ListAgents(ctx); err == nil {
 			for _, agent := range agents {
 				if agent.Status == types.AgentStatusOnline && agent.LastSeen.Before(cutoff) {
 					cp.emitEvent("agent", "offline", agent.Id, agent.OrganisationId, nil)
@@ -726,7 +752,7 @@ func (cp *Controlplane) watchAgentLiveness() {
 			}
 		}
 
-		err := cp.storage.MarkStaleAgentsOffline(cutoff)
+		err := cp.storage.MarkStaleAgentsOffline(ctx, cutoff)
 		if err != nil {
 			slog.Error("failed to mark stale agents offline", slog.Any("error", err))
 		}
@@ -737,7 +763,7 @@ func (cp *Controlplane) watchAgentLiveness() {
 // reported a result: typically because the target agent went away.
 // Such an agent is otherwise invisible in an outcome count, the task having no
 // result to be counted from.
-func (cp *Controlplane) watchTaskTimeouts() {
+func (cp *Controlplane) watchTaskTimeouts(ctx context.Context) {
 
 	ticker := time.NewTicker(taskTimeoutCheckInterval)
 	defer ticker.Stop()
@@ -751,7 +777,7 @@ func (cp *Controlplane) watchTaskTimeouts() {
 
 		cutoff := time.Now().Add(-taskTimeout)
 
-		failed, err := cp.storage.FailStaleTasks(cutoff, "task timed out: no result from agent")
+		failed, err := cp.storage.FailStaleTasks(ctx, cutoff, "task timed out: no result from agent")
 		if err != nil {
 			slog.Error("task timeout sweep failed", slog.Any("error", err))
 			continue
@@ -838,18 +864,18 @@ func (cp *Controlplane) publishEvents() {
 	}
 }
 
-func (cp *Controlplane) handleAgentMessage(message *types.Message) {
+func (cp *Controlplane) handleAgentMessage(ctx context.Context, message *types.Message) {
 	switch message.Type {
 	case types.MessageTypeHeartbeat:
-		cp.handleHeartbeat(message)
+		cp.handleHeartbeat(ctx, message)
 	case types.MessageTypeRegister:
-		cp.handleAgentRegistration(message)
+		cp.handleAgentRegistration(ctx, message)
 	case types.MessageTypeTaskAck:
-		cp.handleTaskAck(message)
+		cp.handleTaskAck(ctx, message)
 	case types.MessageTypeTaskResult:
-		cp.handleTaskResult(message)
+		cp.handleTaskResult(ctx, message)
 	case types.MessageTypeEvent:
-		cp.handleAgentEvent(message)
+		cp.handleAgentEvent(ctx, message)
 	}
 }
 
@@ -857,7 +883,7 @@ func (cp *Controlplane) handleAgentMessage(message *types.Message) {
 // the fleet event stream, scoped to the organisation the agent's token belongs
 // to. The token authorises the event, so an agent can only raise events within
 // its own org.
-func (cp *Controlplane) handleAgentEvent(message *types.Message) {
+func (cp *Controlplane) handleAgentEvent(ctx context.Context, message *types.Message) {
 
 	payload, ok := message.Payload.(map[string]interface{})
 	if !ok {
@@ -865,7 +891,7 @@ func (cp *Controlplane) handleAgentEvent(message *types.Message) {
 		return
 	}
 
-	organisationId, authorized := cp.authorizeAgent(message.AgentId, payload)
+	organisationId, authorized := cp.authorizeAgent(ctx, message.AgentId, payload)
 	if !authorized {
 		slog.Warn("rejecting event from agent: invalid token", slog.String("agent_id", message.AgentId))
 		return
@@ -892,7 +918,7 @@ func (cp *Controlplane) handleAgentEvent(message *types.Message) {
 // its desired state. The dispatch is fast: a reconnect with unchanged state is
 // a no-op the agent can skip, and the drift check catches anything that changed
 // while it was gone.
-func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
+func (cp *Controlplane) handleAgentRegistration(ctx context.Context, message *types.Message) {
 
 	payload, ok := message.Payload.(map[string]interface{})
 	if !ok {
@@ -900,7 +926,7 @@ func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
 		return
 	}
 
-	organisationId, authorized := cp.authorizeAgent(message.AgentId, payload)
+	organisationId, authorized := cp.authorizeAgent(ctx, message.AgentId, payload)
 	if !authorized {
 		slog.Warn("rejecting registration from agent: invalid token", slog.String("agent_id", message.AgentId))
 		return
@@ -924,7 +950,7 @@ func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
 	// "agent registered" used to be logged whether or not the agent was stored,
 	// so the one line an operator greps for when a host is missing from the
 	// console was also the line printed when the host failed to land in it.
-	if err := cp.storage.CreateAgent(agent); err != nil {
+	if err := cp.storage.CreateAgent(ctx, agent); err != nil {
 		slog.Error("could not store a registering agent",
 			slog.String("agent_id", agent.Id), slog.String("error", err.Error()))
 		return
@@ -933,7 +959,7 @@ func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
 
 	cp.emitEvent("agent", "registered", agent.Id, organisationId, map[string]interface{}{"name": name, "facts": agent.Facts})
 
-	cp.converge(agent.Id, dispatchFast)
+	cp.converge(ctx, agent.Id, dispatchFast)
 }
 
 // handleHeartbeat refreshes the agent record. It reconverges only when the
@@ -943,7 +969,7 @@ func (cp *Controlplane) handleAgentRegistration(message *types.Message) {
 // state differs and the agent full-passes anyway, or on the controlplane
 // rediscovering a still-running agent after its own restart, where the state is
 // identical and the agent skips, avoiding a fleet-wide check storm.
-func (cp *Controlplane) handleHeartbeat(message *types.Message) {
+func (cp *Controlplane) handleHeartbeat(ctx context.Context, message *types.Message) {
 
 	payload, ok := message.Payload.(map[string]interface{})
 	if !ok {
@@ -951,7 +977,7 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 		return
 	}
 
-	organisationId, authorized := cp.authorizeAgent(message.AgentId, payload)
+	organisationId, authorized := cp.authorizeAgent(ctx, message.AgentId, payload)
 	if !authorized {
 		slog.Warn("rejecting heartbeat from agent: invalid token", slog.String("agent_id", message.AgentId))
 		return
@@ -960,7 +986,7 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 	name, _ := payload["name"].(string)
 	facts := factsFromPayload(payload)
 
-	existing, err := cp.storage.GetAgent(message.AgentId)
+	existing, err := cp.storage.GetAgent(ctx, message.AgentId)
 
 	// A beat that carries only a fingerprint, from an agent that knows to send
 	// one, and whose fingerprint matches what is stored: nothing about this host
@@ -986,7 +1012,7 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 		if err == nil && existing.OrganisationId == organisationId {
 			if fingerprint == types.FactsFingerprint(existing.Facts) {
 				cameOnline := existing.Status != types.AgentStatusOnline
-				if err := cp.storage.UpdateAgentStatus(message.AgentId, types.AgentStatusOnline); err != nil {
+				if err := cp.storage.UpdateAgentStatus(ctx, message.AgentId, types.AgentStatusOnline); err != nil {
 					slog.Error("could not record agent liveness",
 						slog.String("agent_id", message.AgentId), slog.String("error", err.Error()))
 					return
@@ -996,7 +1022,7 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 					// The controlplane rediscovering a still-running agent: the
 					// same rediscovery the full path dispatches on, and for the
 					// same reason - the state is identical, so the agent skips.
-					cp.converge(message.AgentId, dispatchFast)
+					cp.converge(ctx, message.AgentId, dispatchFast)
 				}
 				return
 			}
@@ -1004,7 +1030,7 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 			// Known agent, fingerprint disagrees, no facts to reconcile with.
 			// Record that it is alive and ask for the map rather than converging
 			// on a difference we cannot yet see.
-			if err := cp.storage.UpdateAgentStatus(message.AgentId, types.AgentStatusOnline); err != nil {
+			if err := cp.storage.UpdateAgentStatus(ctx, message.AgentId, types.AgentStatusOnline); err != nil {
 				slog.Error("could not record agent liveness",
 					slog.String("agent_id", message.AgentId), slog.String("error", err.Error()))
 			}
@@ -1040,7 +1066,7 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 	// requestFacts - so proceeding would emit an "online" event for an agent no
 	// page can list, and the next beat would ask for facts that cannot be kept
 	// either. Say so once per failed beat and stop.
-	if err := cp.storage.CreateAgent(agent); err != nil {
+	if err := cp.storage.CreateAgent(ctx, agent); err != nil {
 		slog.Error("could not store a heartbeat",
 			slog.String("agent_id", agent.Id), slog.String("error", err.Error()))
 		return
@@ -1055,7 +1081,7 @@ func (cp *Controlplane) handleHeartbeat(message *types.Message) {
 	}
 
 	if changed {
-		cp.converge(agent.Id, dispatchFast)
+		cp.converge(ctx, agent.Id, dispatchFast)
 	}
 }
 
@@ -1156,24 +1182,24 @@ func factsFromPayload(payload map[string]interface{}) map[string]string {
 // idempotent on the agent, so unchanged resources report "unchanged".
 // mode selects how the agent's desired state is dispatched (full / fast / partial);
 // see dispatchMode.
-func (cp *Controlplane) converge(agentId string, mode dispatchMode) {
-	cp.convergeForJob(agentId, mode, "")
+func (cp *Controlplane) converge(ctx context.Context, agentId string, mode dispatchMode) {
+	cp.convergeForJob(ctx, agentId, mode, "")
 }
 
 // convergeForJob is converge with the job the work belongs to, so an automated
 // converge's task is discoverable through /jobs rather than only in the agent's
 // own history.
-func (cp *Controlplane) convergeForJob(agentId string, mode dispatchMode, jobId string) {
+func (cp *Controlplane) convergeForJob(ctx context.Context, agentId string, mode dispatchMode, jobId string) {
 
-	agent, err := cp.storage.GetAgent(agentId)
+	agent, err := cp.storage.GetAgent(ctx, agentId)
 	if err != nil {
 		slog.Error("failed to load agent for converge", slog.String("agent_id", agentId), slog.Any("error", err))
 		return
 	}
 
-	state := cp.render.DesiredState(agent)
+	state := cp.render.DesiredState(ctx, agent)
 
-	cp.dispatchDesiredState(agentId, state, mode, jobId, cp.render.SourceSha(agent.OrganisationId))
+	cp.dispatchDesiredState(ctx, agentId, state, mode, jobId, cp.render.SourceSha(ctx, agent.OrganisationId))
 }
 
 // dispatchDesiredState sends an agent's desired state as a single state run, so
@@ -1190,15 +1216,15 @@ func (cp *Controlplane) convergeForJob(agentId string, mode dispatchMode, jobId 
 // sends only what changed since the last dispatch plus its requisite closure,
 // falling through to the full state when there is no baseline: a first
 // dispatch, or one after a restart.
-func (cp *Controlplane) dispatchDesiredState(agentId string, state types.DesiredState, mode dispatchMode, jobId, sourceSha string) []*types.Task {
+func (cp *Controlplane) dispatchDesiredState(ctx context.Context, agentId string, state types.DesiredState, mode dispatchMode, jobId, sourceSha string) []*types.Task {
 
-	cp.resolveFileSources(agentId, &state)
+	cp.resolveFileSources(ctx, agentId, &state)
 
 	previous, hadPrevious := cp.dispatched.get(agentId)
-	cp.dispatched.set(agentId, state)
+	cp.dispatched.set(ctx, agentId, state)
 
 	if hadPrevious {
-		cp.updateOrphanLedger(agentId, previous, state)
+		cp.updateOrphanLedger(ctx, agentId, previous, state)
 	}
 
 	toSend := state
@@ -1210,7 +1236,7 @@ func (cp *Controlplane) dispatchDesiredState(agentId string, state types.Desired
 		return []*types.Task{}
 	}
 
-	task, err := cp.dispatchStateRun(agentId, jobId, toSend, false, mode == dispatchFast, sourceSha)
+	task, err := cp.dispatchStateRun(ctx, agentId, jobId, toSend, false, mode == dispatchFast, sourceSha)
 	if err != nil {
 		slog.Error("failed to dispatch state run to agent", slog.String("agent_id", agentId), slog.Any("error", err))
 		return []*types.Task{}
@@ -1229,9 +1255,9 @@ func (cp *Controlplane) dispatchDesiredState(agentId string, state types.Desired
 // between would credit the host with a commit it never applied, and "synced" is
 // the one direction this must never be wrong in. It is empty for a dry run and
 // for a per-agent apply, neither of which comes from a commit.
-func (cp *Controlplane) dispatchStateRun(agentId, jobId string, state types.DesiredState, test, fast bool, sourceSha string) (*types.Task, error) {
+func (cp *Controlplane) dispatchStateRun(ctx context.Context, agentId, jobId string, state types.DesiredState, test, fast bool, sourceSha string) (*types.Task, error) {
 
-	cp.resolveFileSources(agentId, &state)
+	cp.resolveFileSources(ctx, agentId, &state)
 
 	payload := map[string]interface{}{
 		"state": state,
@@ -1242,7 +1268,7 @@ func (cp *Controlplane) dispatchStateRun(agentId, jobId string, state types.Desi
 		payload["source_sha"] = sourceSha
 	}
 
-	return cp.dispatchTask(agentId, jobId, "state", payload)
+	return cp.dispatchTask(ctx, agentId, jobId, "state", payload)
 }
 
 // resolveFileSources inlines the content of any file resource that references
@@ -1254,7 +1280,7 @@ func (cp *Controlplane) dispatchStateRun(agentId, jobId string, state types.Desi
 // rendered bytes are not the stored artifact and cannot be referenced by the
 // store hash. Everything else is referenced by hash, so the agent fetches and
 // caches it and an unchanged converge transfers nothing over the wire.
-func (cp *Controlplane) resolveFileSources(agentId string, state *types.DesiredState) {
+func (cp *Controlplane) resolveFileSources(ctx context.Context, agentId string, state *types.DesiredState) {
 
 	// Already-resolved files do not count as work.
 	//
@@ -1280,7 +1306,7 @@ func (cp *Controlplane) resolveFileSources(agentId string, state *types.DesiredS
 		return
 	}
 
-	agent, agentErr := cp.storage.GetAgent(agentId)
+	agent, agentErr := cp.storage.GetAgent(ctx, agentId)
 	organisationId := uuid.Nil
 	if agentErr == nil {
 		organisationId = agent.OrganisationId
@@ -1306,7 +1332,7 @@ func (cp *Controlplane) resolveFileSources(agentId string, state *types.DesiredS
 			continue
 		}
 
-		artifact, err := queries.GetFileByName(cp.authDB, organisationId, name)
+		artifact, err := queries.GetFileByName(ctx, cp.authDB, organisationId, name)
 		if err != nil {
 			slog.Error("file source unresolved, dropping", slog.String("file", file.Name), slog.String("source", file.Source), slog.Any("error", err))
 			continue
@@ -1314,7 +1340,7 @@ func (cp *Controlplane) resolveFileSources(agentId string, state *types.DesiredS
 
 		if file.Render {
 			if vars == nil {
-				vars = cp.render.Vars(agent, true)
+				vars = cp.render.Vars(ctx, agent, true)
 			}
 			rendered, err := render.FileTemplate(artifact.Content, vars)
 			if err != nil {
@@ -1339,18 +1365,18 @@ func (cp *Controlplane) resolveFileSources(agentId string, state *types.DesiredS
 // handleArtifactRequest resolves an agent's artifact fetch (over NATS
 // request/reply): it authenticates the caller by its org agent token and returns
 // the artifact's content scoped to that organisation.
-func (cp *Controlplane) handleArtifactRequest(request *types.ArtifactRequest) *types.ArtifactReply {
+func (cp *Controlplane) handleArtifactRequest(ctx context.Context, request *types.ArtifactRequest) *types.ArtifactReply {
 
 	if cp.authDB == nil {
 		return &types.ArtifactReply{Error: "file store unavailable"}
 	}
 
-	organisationId, err := queries.OrganisationByAgentToken(cp.authDB, request.Token)
+	organisationId, err := queries.OrganisationByAgentToken(ctx, cp.authDB, request.Token)
 	if err != nil || organisationId == uuid.Nil {
 		return &types.ArtifactReply{Error: "unauthorized"}
 	}
 
-	artifact, err := queries.GetFileByHash(cp.authDB, organisationId, request.Hash)
+	artifact, err := queries.GetFileByHash(ctx, cp.authDB, organisationId, request.Hash)
 	if err != nil {
 		return &types.ArtifactReply{Error: "artifact not found"}
 	}
@@ -1360,7 +1386,7 @@ func (cp *Controlplane) handleArtifactRequest(request *types.ArtifactRequest) *t
 
 // watchRetention prunes task/job/orchestration-run history older than
 // retentionDays on an hourly sweep. Enabled only when RETENTION_DAYS > 0.
-func (cp *Controlplane) watchRetention() {
+func (cp *Controlplane) watchRetention(ctx context.Context) {
 
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
@@ -1373,7 +1399,7 @@ func (cp *Controlplane) watchRetention() {
 		}
 
 		cutoff := time.Now().AddDate(0, 0, -cp.config.RetentionDays)
-		pruned, err := queries.PruneOldRecords(cp.authDB, cutoff)
+		pruned, err := queries.PruneOldRecords(ctx, cp.authDB, cutoff)
 		if err != nil {
 			slog.Error("retention sweep failed", slog.Any("error", err))
 			continue
@@ -1387,9 +1413,9 @@ func (cp *Controlplane) watchRetention() {
 // handleTaskAck marks a dispatched task as running: the agent picked it up and
 // started executing. A result that raced ahead of the ack wins: an ack never
 // downgrades a terminal status.
-func (cp *Controlplane) handleTaskAck(message *types.Message) {
+func (cp *Controlplane) handleTaskAck(ctx context.Context, message *types.Message) {
 
-	task, err := cp.storage.GetTask(message.TaskId)
+	task, err := cp.storage.GetTask(ctx, message.TaskId)
 	if err != nil {
 		slog.Warn("dropping ack for unknown task", slog.String("task_id", message.TaskId))
 		return
@@ -1400,7 +1426,7 @@ func (cp *Controlplane) handleTaskAck(message *types.Message) {
 	}
 
 	task.Status = types.TaskStatusRunning
-	if err := cp.storage.UpdateTask(task); err != nil {
+	if err := cp.storage.UpdateTask(ctx, task); err != nil {
 		slog.Error("could not mark a task running",
 			slog.String("task_id", task.Id), slog.String("error", err.Error()))
 	}
@@ -1423,7 +1449,7 @@ func (cp *Controlplane) handleTaskAck(message *types.Message) {
 // the host is nowhere. Metrics accumulate as results arrive so a /metrics
 // scrape never walks the task table, timing dispatch to result - the number an
 // operator actually waits on, rather than the agent's own apply time.
-func (cp *Controlplane) handleTaskResult(message *types.Message) {
+func (cp *Controlplane) handleTaskResult(ctx context.Context, message *types.Message) {
 
 	payload, ok := message.Payload.(map[string]interface{})
 	if !ok {
@@ -1431,7 +1457,7 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 		return
 	}
 
-	task, err := cp.storage.GetTask(message.TaskId)
+	task, err := cp.storage.GetTask(ctx, message.TaskId)
 	if err != nil {
 		slog.Warn("task not found", slog.String("task_id", message.TaskId))
 		return
@@ -1463,7 +1489,7 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 	// converge that no page can show. Logged loudly instead: the task stays
 	// unfinished and the timeout sweeper fails it, and this line is the only
 	// place that says the fault was here rather than on the host.
-	if err := cp.storage.UpdateTask(task); err != nil {
+	if err := cp.storage.UpdateTask(ctx, task); err != nil {
 		slog.Error("dropping task result: could not store it",
 			slog.String("task_id", task.Id), slog.String("agent_id", task.AgentId),
 			slog.String("error", err.Error()))
@@ -1471,7 +1497,7 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 	}
 
 	orgId := uuid.Nil
-	if agent, err := cp.storage.GetAgent(task.AgentId); err == nil {
+	if agent, err := cp.storage.GetAgent(ctx, task.AgentId); err == nil {
 		orgId = agent.OrganisationId
 	}
 	status := string(task.Status)
@@ -1480,7 +1506,7 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 			"job_id": task.JobId, "status": status, "result": task.Result, "error": task.Error,
 		})
 	}
-	cp.recordInventory(task, orgId)
+	cp.recordInventory(ctx, task, orgId)
 
 	if task.TaskType == "state" {
 		cp.emitEvent("state", "result", task.AgentId, orgId, map[string]interface{}{
@@ -1489,7 +1515,7 @@ func (cp *Controlplane) handleTaskResult(message *types.Message) {
 
 		if task.Status == types.TaskStatusCompleted {
 			if sha, ok := task.Payload["source_sha"].(string); ok && sha != "" {
-				if err := cp.storage.RecordConvergedSha(task.AgentId, sha); err != nil {
+				if err := cp.storage.RecordConvergedSha(ctx, task.AgentId, sha); err != nil {
 					slog.Error("recording the converged commit failed",
 						slog.String("agent_id", task.AgentId), slog.Any("error", err))
 				}
@@ -1538,7 +1564,7 @@ func (cp *Controlplane) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	task, err := cp.dispatchTask(agentId, "", request.TaskType, request.Payload)
+	task, err := cp.dispatchTask(r.Context(), agentId, "", request.TaskType, request.Payload)
 	if err != nil {
 		http.Error(w, "failed to dispatch task", http.StatusInternalServerError)
 		return
@@ -1578,7 +1604,7 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	templateVars := cp.render.Vars(agent, true)
+	templateVars := cp.render.Vars(r.Context(), agent, true)
 
 	operatorVars, err := parseOperatorVars(r.URL.Query().Get("vars"))
 	if err != nil {
@@ -1595,13 +1621,13 @@ func (cp *Controlplane) applyConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = cp.storage.SetDesiredState(agentId, state)
+	err = cp.storage.SetDesiredState(r.Context(), agentId, state)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	tasks := cp.dispatchDesiredState(agentId, state, dispatchPartial, "", "")
+	tasks := cp.dispatchDesiredState(r.Context(), agentId, state, dispatchPartial, "", "")
 
 	cp.auditor().Request(r, types.AuditAgentApply, agentId, types.AuditSuccess,
 		map[string]interface{}{"bytes": len(document), "tasks": len(tasks)})
@@ -1659,7 +1685,7 @@ func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	orgId := agent.OrganisationId
 
-	err := cp.storage.DeleteAgent(agentId)
+	err := cp.storage.DeleteAgent(r.Context(), agentId)
 	if err != nil {
 		cp.auditor().Request(r, types.AuditAgentDelete, agentId, types.AuditFailure,
 			map[string]interface{}{"error": err.Error()})
@@ -1667,14 +1693,14 @@ func (cp *Controlplane) deleteAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cp.dispatched.forget(agentId)
+	cp.dispatched.forget(r.Context(), agentId)
 	if cp.authDB != nil {
-		if err := queries.DeleteOrphans(cp.authDB, agentId); err != nil {
+		if err := queries.DeleteOrphans(r.Context(), cp.authDB, agentId); err != nil {
 			slog.Error("clearing the orphan ledger failed", slog.String("agent_id", agentId), slog.Any("error", err))
 		}
 	}
 	if cp.authDB != nil {
-		if err := queries.DeleteInventory(cp.authDB, agentId); err != nil {
+		if err := queries.DeleteInventory(r.Context(), cp.authDB, agentId); err != nil {
 			slog.Error("forgetting the package inventory for a deregistered agent failed",
 				slog.String("agent_id", agentId), slog.Any("error", err))
 		}
@@ -1701,7 +1727,7 @@ func (cp *Controlplane) getSealingKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	public, err := cp.resolver().PublicKey(organisationId)
+	public, err := cp.resolver().PublicKey(r.Context(), organisationId)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1739,7 +1765,7 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sources := cp.render.Ordered(agent, false)
+	sources := cp.render.Ordered(r.Context(), agent, false)
 	state := render.Merge(sources)
 
 	if state.Files == nil {
@@ -1787,11 +1813,11 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 
 	provenance := render.Provenance(sources)
 
-	outcomes, convergedAt := cp.latestConvergeOutcomes(agentId, provenance)
+	outcomes, convergedAt := cp.latestConvergeOutcomes(r.Context(), agentId, provenance)
 
 	orphans := []types.OrphanedResource{}
 	if cp.authDB != nil {
-		if recorded, err := queries.ListOrphans(cp.authDB, agentId); err == nil {
+		if recorded, err := queries.ListOrphans(r.Context(), cp.authDB, agentId); err == nil {
 			orphans = recorded
 		} else {
 			slog.Error("reading the orphan ledger failed", slog.String("agent_id", agentId), slog.Any("error", err))
@@ -1810,7 +1836,7 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 		DesiredState: state, Sources: provenance, Outcomes: outcomes, ConvergedAt: convergedAt,
 		Orphans:      orphans,
 		ConvergedSha: agent.ConvergedSha,
-		SourceSha:    cp.render.SourceSha(agent.OrganisationId),
+		SourceSha:    cp.render.SourceSha(r.Context(), agent.OrganisationId),
 	}
 
 	handlers.JSON(w, http.StatusOK, response)
@@ -1825,9 +1851,9 @@ func (cp *Controlplane) getAgentState(w http.ResponseWriter, r *http.Request) {
 // per-resource lines because the agent found the state it received identical to
 // the one it last converged clean, so every resource in it is unchanged - a
 // great deal more useful to show than the empty state tab this used to render.
-func (cp *Controlplane) latestConvergeOutcomes(agentId string, known map[string]types.ResourceSource) (map[string]string, *time.Time) {
+func (cp *Controlplane) latestConvergeOutcomes(ctx context.Context, agentId string, known map[string]types.ResourceSource) (map[string]string, *time.Time) {
 
-	tasks, err := cp.storage.RecentStateTasks(agentId, stateTaskWindow)
+	tasks, err := cp.storage.RecentStateTasks(ctx, agentId, stateTaskWindow)
 	if err != nil {
 		return map[string]string{}, nil
 	}
@@ -1958,7 +1984,7 @@ func convergeCounts(report string) convergeTally {
 // has none to give.
 func (cp *Controlplane) agentsConvergeSummary(w http.ResponseWriter, r *http.Request) {
 
-	tasks, err := cp.storage.RecentStateTasks("", stateTaskWindow)
+	tasks, err := cp.storage.RecentStateTasks(r.Context(), "", stateTaskWindow)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2052,9 +2078,9 @@ func (cp *Controlplane) testAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state := cp.render.DesiredState(agent)
+	state := cp.render.DesiredState(r.Context(), agent)
 
-	task, err := cp.dispatchStateRun(agentId, "", state, true, false, "")
+	task, err := cp.dispatchStateRun(r.Context(), agentId, "", state, true, false, "")
 	if err != nil {
 		http.Error(w, "failed to dispatch test run", http.StatusInternalServerError)
 		return
@@ -2078,7 +2104,7 @@ func (cp *Controlplane) getAgentProfiles(w http.ResponseWriter, r *http.Request)
 	}
 
 	if cp.authDB != nil && agent.OrganisationId != uuid.Nil {
-		profiles, err := cp.render.Profiles(agent.OrganisationId)
+		profiles, err := cp.render.Profiles(r.Context(), agent.OrganisationId)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -2105,7 +2131,7 @@ func (cp *Controlplane) listTeamAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ids, err := queries.ListTeamAgentIds(cp.authDB, teamId, organisationId)
+	ids, err := queries.ListTeamAgentIds(r.Context(), cp.authDB, teamId, organisationId)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2113,7 +2139,7 @@ func (cp *Controlplane) listTeamAgents(w http.ResponseWriter, r *http.Request) {
 
 	agents := []*types.Agent{}
 	for _, id := range ids {
-		agent, err := cp.storage.GetAgent(id)
+		agent, err := cp.storage.GetAgent(r.Context(), id)
 		if err == nil {
 			agents = append(agents, agent)
 		}
@@ -2145,7 +2171,7 @@ func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	profile, err := queries.GetProfile(cp.authDB, profileId, organisationId)
+	profile, err := queries.GetProfile(r.Context(), cp.authDB, profileId, organisationId)
 	if err != nil {
 		http.Error(w, "profile not found", http.StatusNotFound)
 		return
@@ -2153,10 +2179,10 @@ func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) 
 
 	// Every agent this profile matches renders from the same organisation
 	// configuration, so it is read once rather than once per agent.
-	cp.render.BeginSweep()
+	cp.render.BeginSweep(r.Context())
 	defer cp.render.EndSweep()
 
-	agents, err := cp.storage.ListAgents()
+	agents, err := cp.storage.ListAgents(r.Context())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2174,7 +2200,7 @@ func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 
-		cp.converge(agent.Id, dispatchPartial)
+		cp.converge(r.Context(), agent.Id, dispatchPartial)
 		converged++
 	}
 
@@ -2196,16 +2222,16 @@ func (cp *Controlplane) testProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	profile, err := queries.GetProfile(cp.authDB, profileId, organisationId)
+	profile, err := queries.GetProfile(r.Context(), cp.authDB, profileId, organisationId)
 	if err != nil {
 		http.Error(w, "profile not found", http.StatusNotFound)
 		return
 	}
 
-	cp.render.BeginSweep()
+	cp.render.BeginSweep(r.Context())
 	defer cp.render.EndSweep()
 
-	agents, err := cp.storage.ListAgents()
+	agents, err := cp.storage.ListAgents(r.Context())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2220,9 +2246,9 @@ func (cp *Controlplane) testProfile(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		state := cp.render.DesiredState(agent)
+		state := cp.render.DesiredState(r.Context(), agent)
 
-		task, err := cp.dispatchStateRun(agent.Id, "", state, true, false, "")
+		task, err := cp.dispatchStateRun(r.Context(), agent.Id, "", state, true, false, "")
 		if err != nil {
 			slog.Error("failed to dispatch test run to agent", slog.String("agent_id", agent.Id), slog.Any("error", err))
 			continue
@@ -2237,7 +2263,7 @@ func (cp *Controlplane) testProfile(w http.ResponseWriter, r *http.Request) {
 // letting the dashboard roll up fleet convergence health in one request.
 func (cp *Controlplane) listLatestStateTasks(w http.ResponseWriter, r *http.Request) {
 
-	tasks, err := cp.storage.LatestStateTasks()
+	tasks, err := cp.storage.LatestStateTasks(r.Context())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2275,7 +2301,7 @@ func (cp *Controlplane) listAgentTasks(w http.ResponseWriter, r *http.Request) {
 
 	paging := handlers.ParsePagination(r, storage.MaxTasksByAgent, storage.MaxTasksByAgent)
 
-	tasks, total, err := cp.storage.ListTasksByAgent(agentId, paging.Limit, paging.Offset())
+	tasks, total, err := cp.storage.ListTasksByAgent(r.Context(), agentId, paging.Limit, paging.Offset())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2291,7 +2317,7 @@ func (cp *Controlplane) listAgentTasks(w http.ResponseWriter, r *http.Request) {
 // it to running. A publish that fails produces no converge and therefore no
 // converge outcome, so it is counted here: without its own counter the work
 // simply never appears anywhere.
-func (cp *Controlplane) dispatchTask(agentId, jobId, taskType string, payload map[string]interface{}) (*types.Task, error) {
+func (cp *Controlplane) dispatchTask(ctx context.Context, agentId, jobId, taskType string, payload map[string]interface{}) (*types.Task, error) {
 
 	task := &types.Task{
 		Id:        uuid.New().String(),
@@ -2308,7 +2334,7 @@ func (cp *Controlplane) dispatchTask(agentId, jobId, taskType string, payload ma
 	// polls GET /tasks/{id} and would 404 forever, and a fan-out's job report
 	// never reaches Returned >= Targets, so `konfig run` waits out the six-minute
 	// stream and blames the agents for not answering.
-	if err := cp.storage.CreateTask(task); err != nil {
+	if err := cp.storage.CreateTask(ctx, task); err != nil {
 		slog.Error("refusing to dispatch a task that could not be stored",
 			slog.String("agent_id", agentId), slog.String("task_id", task.Id),
 			slog.String("error", err.Error()))
@@ -2328,7 +2354,7 @@ func (cp *Controlplane) dispatchTask(agentId, jobId, taskType string, payload ma
 	if err != nil {
 		task.Status = types.TaskStatusFailed
 		task.Error = err.Error()
-		if updateErr := cp.storage.UpdateTask(task); updateErr != nil {
+		if updateErr := cp.storage.UpdateTask(ctx, task); updateErr != nil {
 			slog.Error("could not record an undispatchable task as failed",
 				slog.String("task_id", task.Id), slog.String("error", updateErr.Error()))
 		}
@@ -2346,7 +2372,7 @@ func (cp *Controlplane) getTask(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	taskId := vars["id"]
 
-	task, err := cp.storage.GetTask(taskId)
+	task, err := cp.storage.GetTask(r.Context(), taskId)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -2456,7 +2482,7 @@ func resolveFunction(function string, args map[string]interface{}) (string, map[
 // execution the way it holds for converge. Both transports carry the resolved
 // task type and payload rather than the function and its args, going through
 // resolveFunction once, so a default it applies cannot differ by transport.
-func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Selector, agentIds []string, function string, args map[string]interface{}, batch string, trigger string) (*types.Job, []*types.Agent, func(*types.Agent) (string, error), int, error) {
+func (cp *Controlplane) prepareJob(ctx context.Context, organisationId uuid.UUID, selector types.Selector, agentIds []string, function string, args map[string]interface{}, batch string, trigger string) (*types.Job, []*types.Agent, func(*types.Agent) (string, error), int, error) {
 
 	converge := function == "converge"
 
@@ -2470,7 +2496,7 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 		taskType, payload = resolvedType, resolvedPayload
 	}
 
-	agents, err := cp.storage.ListAgents()
+	agents, err := cp.storage.ListAgents(ctx)
 	if err != nil {
 		return nil, nil, nil, 0, err
 	}
@@ -2504,7 +2530,7 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 		return nil, nil, nil, 0, err
 	}
 
-	sshHosts := cp.ssh.Matching(organisationId, selector, function)
+	sshHosts := cp.ssh.Matching(ctx, organisationId, selector, function)
 
 	job := &types.Job{
 		Id:             uuid.New().String(),
@@ -2515,7 +2541,7 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 		Targets:        len(online) + len(offlineAgents) + len(sshHosts),
 		CreatedAt:      time.Now(),
 	}
-	if err := cp.storage.CreateJob(job); err != nil {
+	if err := cp.storage.CreateJob(ctx, job); err != nil {
 		return nil, nil, nil, 0, err
 	}
 	cp.metrics.observeJob(function, job.Targets)
@@ -2530,6 +2556,12 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 	//
 	// Still asynchronous as a whole: the handler answers as soon as the job is
 	// recorded, and this drains in the background.
+	//
+	// Which is why the fan-out below, and the dispatch closure after it, carry
+	// the controlplane's context rather than the caller's: both outlive the
+	// request that started them, and a job that was accepted has to reach the
+	// fleet whether or not whoever asked for it is still on the connection.
+	// Shutdown still cancels them.
 	hosts := sshHosts
 	panics.Go("ssh fan-out for job "+job.Id, func() {
 		work := make(chan types.SSHHost)
@@ -2541,9 +2573,9 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 				defer panics.Guard("ssh worker for job " + job.Id)
 				for host := range work {
 					if converge {
-						cp.ssh.Converge(host, job.Id, organisationId)
+						cp.ssh.Converge(cp.ctx, host, job.Id, organisationId)
 					} else {
-						cp.ssh.Run(host, job.Id, organisationId, taskType, payload)
+						cp.ssh.Run(cp.ctx, host, job.Id, organisationId, taskType, payload)
 					}
 				}
 			}()
@@ -2560,7 +2592,7 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 		offlineTaskType = taskType
 	}
 	for _, agent := range offlineAgents {
-		cp.recordOfflineTask(agent.Id, job.Id, offlineTaskType)
+		cp.recordOfflineTask(ctx, agent.Id, job.Id, offlineTaskType)
 		cp.emitEvent("job", "returned", agent.Id, agent.OrganisationId, map[string]interface{}{
 			"job_id": job.Id, "status": string(types.TaskStatusFailed), "error": "agent offline",
 		})
@@ -2568,13 +2600,13 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 
 	dispatch := func(agent *types.Agent) (string, error) {
 		if converge {
-			task, err := cp.dispatchStateRun(agent.Id, job.Id, cp.render.DesiredState(agent), false, false, cp.render.SourceSha(agent.OrganisationId))
+			task, err := cp.dispatchStateRun(cp.ctx, agent.Id, job.Id, cp.render.DesiredState(cp.ctx, agent), false, false, cp.render.SourceSha(cp.ctx, agent.OrganisationId))
 			if err != nil {
 				return "", err
 			}
 			return task.Id, nil
 		}
-		task, err := cp.dispatchTask(agent.Id, job.Id, taskType, payload)
+		task, err := cp.dispatchTask(cp.ctx, agent.Id, job.Id, taskType, payload)
 		if err != nil {
 			return "", err
 		}
@@ -2626,7 +2658,7 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 		organisationId = middlewares.GetOrganisationIdentifier(r.Context())
 	}
 
-	job, online, dispatch, batchSize, err := cp.prepareJob(organisationId, request.Selector, request.Agents, request.Function, request.Args, request.Batch, "")
+	job, online, dispatch, batchSize, err := cp.prepareJob(r.Context(), organisationId, request.Selector, request.Agents, request.Function, request.Args, request.Batch, "")
 	if err != nil {
 		cp.auditor().Request(r, audit.ActionFor(request.Function), audit.SelectorSummary(request.Selector),
 			types.AuditFailure, map[string]interface{}{"function": request.Function, "error": err.Error()})
@@ -2655,7 +2687,7 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		panics.Go("batched rollout for job "+job.Id, func() { cp.runBatched(job.Id, online, batchSize, dispatch, nil) })
+		panics.Go("batched rollout for job "+job.Id, func() { cp.runBatched(cp.ctx, job.Id, online, batchSize, dispatch, nil) })
 	}
 
 	handlers.JSON(w, http.StatusOK, map[string]interface{}{
@@ -2669,7 +2701,7 @@ func (cp *Controlplane) run(w http.ResponseWriter, r *http.Request) {
 // recordOfflineTask stores a failed task for an offline agent so a fleet job
 // reports it as unreachable rather than silently omitting it. The task is not
 // published: the agent is not listening.
-func (cp *Controlplane) recordOfflineTask(agentId, jobId, taskType string) {
+func (cp *Controlplane) recordOfflineTask(ctx context.Context, agentId, jobId, taskType string) {
 
 	task := &types.Task{
 		Id:        uuid.New().String(),
@@ -2684,7 +2716,7 @@ func (cp *Controlplane) recordOfflineTask(agentId, jobId, taskType string) {
 	// unreachable host instead of omitting it, so a write that fails here is the
 	// exact failure the function exists to prevent: the job waits out its stream
 	// on an agent nobody is expecting an answer from.
-	if err := cp.storage.CreateTask(task); err != nil {
+	if err := cp.storage.CreateTask(ctx, task); err != nil {
 		slog.Error("could not record an offline agent's task",
 			slog.String("agent_id", agentId), slog.String("job_id", jobId),
 			slog.String("error", err.Error()))
@@ -2745,7 +2777,7 @@ type gate func(wave []*types.Agent, since time.Time) error
 // one is back. `since` is now rather than when the wave started, so a host that
 // has answered its task and is about to go down cannot satisfy the gate on the
 // heartbeat it sent a moment ago.
-func (cp *Controlplane) runBatched(jobId string, agents []*types.Agent, size int, dispatch func(*types.Agent) (string, error), passes gate) error {
+func (cp *Controlplane) runBatched(ctx context.Context, jobId string, agents []*types.Agent, size int, dispatch func(*types.Agent) (string, error), passes gate) error {
 
 	defer cp.forgetCancellation(jobId)
 
@@ -2776,7 +2808,7 @@ func (cp *Controlplane) runBatched(jobId string, agents []*types.Agent, size int
 		// mid-rollout reaches the waves that have not gone out yet.
 		taskIds := []string{}
 		func() {
-			cp.render.BeginSweep()
+			cp.render.BeginSweep(ctx)
 			defer cp.render.EndSweep()
 
 			for _, agent := range wave {
@@ -2789,7 +2821,7 @@ func (cp *Controlplane) runBatched(jobId string, agents []*types.Agent, size int
 			}
 		}()
 
-		cp.waitForTasks(taskIds, batchWaveTimeout)
+		cp.waitForTasks(ctx, taskIds, batchWaveTimeout)
 
 		if passes == nil {
 			continue
@@ -2849,7 +2881,7 @@ func (cp *Controlplane) rerunJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	job, err := cp.storage.GetJob(jobId)
+	job, err := cp.storage.GetJob(r.Context(), jobId)
 	if err != nil {
 		http.Error(w, "job not found", http.StatusNotFound)
 		return
@@ -2859,7 +2891,7 @@ func (cp *Controlplane) rerunJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tasks, err := cp.storage.ListTasksByJob(jobId)
+	tasks, err := cp.storage.ListTasksByJob(r.Context(), jobId)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2876,7 +2908,7 @@ func (cp *Controlplane) rerunJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rerun, online, dispatch, batchSize, err := cp.prepareJob(
+	rerun, online, dispatch, batchSize, err := cp.prepareJob(r.Context(),
 		job.OrganisationId, types.Selector{}, failed, job.Function, job.Args, "",
 		"rerun of "+jobId)
 	if err != nil {
@@ -2894,7 +2926,7 @@ func (cp *Controlplane) rerunJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		panics.Go("batched rerun for job "+rerun.Id, func() { cp.runBatched(rerun.Id, online, batchSize, dispatch, nil) })
+		panics.Go("batched rerun for job "+rerun.Id, func() { cp.runBatched(cp.ctx, rerun.Id, online, batchSize, dispatch, nil) })
 	}
 
 	handlers.JSON(w, http.StatusAccepted, map[string]interface{}{
@@ -2916,7 +2948,7 @@ func (cp *Controlplane) cancelJobHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	job, err := cp.storage.GetJob(jobId)
+	job, err := cp.storage.GetJob(r.Context(), jobId)
 	if err != nil {
 		http.Error(w, "job not found", http.StatusNotFound)
 		return
@@ -2928,7 +2960,7 @@ func (cp *Controlplane) cancelJobHandler(w http.ResponseWriter, r *http.Request)
 
 	cp.cancelJob(jobId)
 
-	report, err := cp.buildJobReport(job)
+	report, err := cp.buildJobReport(r.Context(), job)
 	dispatched := 0
 	if err == nil {
 		dispatched = len(report.Agents)
@@ -2948,7 +2980,7 @@ func (cp *Controlplane) cancelJobHandler(w http.ResponseWriter, r *http.Request)
 // waitForTasks blocks until every named task has returned (reached a terminal
 // state) or the timeout elapses. The task-timeout sweep is the ultimate backstop
 // against a task that never returns, so a wave always eventually proceeds.
-func (cp *Controlplane) waitForTasks(taskIds []string, timeout time.Duration) {
+func (cp *Controlplane) waitForTasks(ctx context.Context, taskIds []string, timeout time.Duration) {
 
 	deadline := time.Now().Add(timeout)
 	ticker := time.NewTicker(batchPollInterval)
@@ -2964,7 +2996,7 @@ func (cp *Controlplane) waitForTasks(taskIds []string, timeout time.Duration) {
 		// 250 tasks polled five hundred times before the two-minute wave
 		// timeout, which is sixty thousand single-row reads to answer "is
 		// anything still running".
-		open, err := cp.storage.CountOpenTasks(taskIds)
+		open, err := cp.storage.CountOpenTasks(ctx, taskIds)
 		if err != nil {
 			slog.Error("counting a wave's open tasks failed", slog.Any("error", err))
 			continue
@@ -3001,9 +3033,9 @@ type jobReport struct {
 // count: fixed when the job was created: so a batched job (whose later waves'
 // tasks do not exist yet) reports complete only once every target has returned,
 // not merely the tasks dispatched so far.
-func (cp *Controlplane) buildJobReport(job *types.Job) (jobReport, error) {
+func (cp *Controlplane) buildJobReport(ctx context.Context, job *types.Job) (jobReport, error) {
 
-	tasks, err := cp.storage.ListTasksByJob(job.Id)
+	tasks, err := cp.storage.ListTasksByJob(ctx, job.Id)
 	if err != nil {
 		return jobReport{}, err
 	}
@@ -3031,7 +3063,7 @@ func (cp *Controlplane) buildJobReport(job *types.Job) (jobReport, error) {
 // exists in another tenant is the only thing a 403 would add.
 func (cp *Controlplane) getJob(w http.ResponseWriter, r *http.Request) {
 
-	job, err := cp.storage.GetJob(mux.Vars(r)["id"])
+	job, err := cp.storage.GetJob(r.Context(), mux.Vars(r)["id"])
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -3042,7 +3074,7 @@ func (cp *Controlplane) getJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	report, err := cp.buildJobReport(job)
+	report, err := cp.buildJobReport(r.Context(), job)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -3058,7 +3090,7 @@ func (cp *Controlplane) getJob(w http.ResponseWriter, r *http.Request) {
 // controlplane-internal pub/sub.
 func (cp *Controlplane) streamJob(w http.ResponseWriter, r *http.Request) {
 
-	job, err := cp.storage.GetJob(mux.Vars(r)["id"])
+	job, err := cp.storage.GetJob(r.Context(), mux.Vars(r)["id"])
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -3084,7 +3116,7 @@ func (cp *Controlplane) streamJob(w http.ResponseWriter, r *http.Request) {
 	// emit sends a result event for each newly-returned agent and, once the job
 	// is complete, a final done event. It returns true when the stream should end.
 	emit := func() bool {
-		report, err := cp.buildJobReport(job)
+		report, err := cp.buildJobReport(r.Context(), job)
 		if err != nil {
 			return true
 		}
@@ -3246,7 +3278,7 @@ func (cp *Controlplane) listJobs(w http.ResponseWriter, r *http.Request) {
 	paging := handlers.ParsePagination(r, storage.MaxJobs, storage.MaxJobs)
 
 	organisationId, _ := cp.scoped(r)
-	jobs, total, err := cp.storage.ListJobs(storage.ListJobsParams{
+	jobs, total, err := cp.storage.ListJobs(r.Context(), storage.ListJobsParams{
 		OrganisationId: organisationId,
 		Trigger:        r.URL.Query().Get("trigger"),
 		FailedOnly:     r.URL.Query().Get("status") == "failed",
@@ -3262,7 +3294,7 @@ func (cp *Controlplane) listJobs(w http.ResponseWriter, r *http.Request) {
 	for _, job := range jobs {
 		ids = append(ids, job.Id)
 	}
-	summaries, err := cp.storage.JobSummaries(ids)
+	summaries, err := cp.storage.JobSummaries(r.Context(), ids)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

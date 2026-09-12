@@ -24,7 +24,7 @@ func GetGitSource(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		source, err := queries.GetGitSource(db, user.OrganisationId)
+		source, err := queries.GetGitSource(r.Context(), db, user.OrganisationId)
 		if err != nil {
 			http.Error(w, "no git source configured", http.StatusNotFound)
 			return
@@ -53,7 +53,7 @@ func PutGitSource(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if err := queries.PutGitSource(db, actor.OrganisationId, body.Repo, body.Branch); err != nil {
+		if err := queries.PutGitSource(r.Context(), db, actor.OrganisationId, body.Repo, body.Branch); err != nil {
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -71,7 +71,7 @@ func DeleteGitSource(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if err := queries.DeleteGitSource(db, actor.OrganisationId); err != nil {
+		if err := queries.DeleteGitSource(r.Context(), db, actor.OrganisationId); err != nil {
 			http.Error(w, "no git source configured", http.StatusNotFound)
 			return
 		}

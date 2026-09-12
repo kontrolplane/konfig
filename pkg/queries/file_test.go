@@ -20,14 +20,14 @@ func TestFileRoundTripAndListOmitsContent(t *testing.T) {
 	db, mine, _ := twoOrgs(t, "konfig_queries_file_test")
 
 	content := []byte("hello\x00world")
-	id, err := PutFile(db, PutFileParams{
+	id, err := PutFile(t.Context(), db, PutFileParams{
 		OrganisationId: mine, Name: "motd", Hash: "sha256:abc", Size: int64(len(content)), Content: content,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	artifact, err := GetFileByName(db, mine, "motd")
+	artifact, err := GetFileByName(t.Context(), db, mine, "motd")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestFileRoundTripAndListOmitsContent(t *testing.T) {
 		t.Errorf("content = %q, want %q: a byte that does not survive is a byte written wrong on a host", artifact.Content, content)
 	}
 
-	byHash, err := GetFileByHash(db, mine, "sha256:abc")
+	byHash, err := GetFileByHash(t.Context(), db, mine, "sha256:abc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestFileRoundTripAndListOmitsContent(t *testing.T) {
 		t.Error("the content-addressed fetch the agent uses returned a different body")
 	}
 
-	files, err := ListFiles(db, mine)
+	files, err := ListFiles(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,11 +67,11 @@ func TestFileCanBeEmpty(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_file_empty_content_test")
 
-	if _, err := PutFile(db, PutFileParams{OrganisationId: mine, Name: "placeholder", Hash: "h", Size: 0, Content: []byte{}}); err != nil {
+	if _, err := PutFile(t.Context(), db, PutFileParams{OrganisationId: mine, Name: "placeholder", Hash: "h", Size: 0, Content: []byte{}}); err != nil {
 		t.Fatal(err)
 	}
 
-	artifact, err := GetFileByName(db, mine, "placeholder")
+	artifact, err := GetFileByName(t.Context(), db, mine, "placeholder")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,11 +87,11 @@ func TestPutFileReplacesByName(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_file_replace_test")
 
-	first, err := PutFile(db, PutFileParams{OrganisationId: mine, Name: "motd", Hash: "h1", Size: 3, Content: []byte("old")})
+	first, err := PutFile(t.Context(), db, PutFileParams{OrganisationId: mine, Name: "motd", Hash: "h1", Size: 3, Content: []byte("old")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := PutFile(db, PutFileParams{OrganisationId: mine, Name: "motd", Hash: "h2", Size: 3, Content: []byte("new")})
+	second, err := PutFile(t.Context(), db, PutFileParams{OrganisationId: mine, Name: "motd", Hash: "h2", Size: 3, Content: []byte("new")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestPutFileReplacesByName(t *testing.T) {
 		t.Errorf("the replace created a second row (%s then %s): a `file` resource could no longer name one artifact", first, second)
 	}
 
-	artifact, err := GetFileByName(db, mine, "motd")
+	artifact, err := GetFileByName(t.Context(), db, mine, "motd")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestPutFileReplacesByName(t *testing.T) {
 		t.Errorf("artifact = %+v, want the replacement", artifact)
 	}
 
-	files, err := ListFiles(db, mine)
+	files, err := ListFiles(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,14 +123,14 @@ func TestFileReadsAreScopedToTheirOrganisation(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_file_scope_test")
 
-	if _, err := PutFile(db, PutFileParams{OrganisationId: mine, Name: "motd", Hash: "shared-hash", Size: 4, Content: []byte("ours")}); err != nil {
+	if _, err := PutFile(t.Context(), db, PutFileParams{OrganisationId: mine, Name: "motd", Hash: "shared-hash", Size: 4, Content: []byte("ours")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := PutFile(db, PutFileParams{OrganisationId: theirs, Name: "motd", Hash: "shared-hash", Size: 6, Content: []byte("theirs")}); err != nil {
+	if _, err := PutFile(t.Context(), db, PutFileParams{OrganisationId: theirs, Name: "motd", Hash: "shared-hash", Size: 6, Content: []byte("theirs")}); err != nil {
 		t.Fatalf("two organisations cannot both hold a file called motd: %v", err)
 	}
 
-	artifact, err := GetFileByName(db, mine, "motd")
+	artifact, err := GetFileByName(t.Context(), db, mine, "motd")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestFileReadsAreScopedToTheirOrganisation(t *testing.T) {
 
 	// Identical content in two tenants is the normal case - the same base
 	// configuration - so the hash cannot be the only thing the fetch resolves on.
-	byHash, err := GetFileByHash(db, mine, "shared-hash")
+	byHash, err := GetFileByHash(t.Context(), db, mine, "shared-hash")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestFileReadsAreScopedToTheirOrganisation(t *testing.T) {
 		t.Errorf("the agent's content-addressed fetch returned %q, another organisation's artifact", byHash.Content)
 	}
 
-	files, err := ListFiles(db, mine)
+	files, err := ListFiles(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,10 +158,10 @@ func TestFileReadsAreScopedToTheirOrganisation(t *testing.T) {
 
 	// A delete names an artifact by (organisation, name), and both tenants hold
 	// one called motd: deleting theirs must leave ours exactly where it was.
-	if err := DeleteFile(db, theirs, "motd"); err != nil {
+	if err := DeleteFile(t.Context(), db, theirs, "motd"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := GetFileByName(db, mine, "motd"); err != nil {
+	if _, err := GetFileByName(t.Context(), db, mine, "motd"); err != nil {
 		t.Errorf("this organisation's artifact went with another organisation's delete: %v", err)
 	}
 }
@@ -173,13 +173,13 @@ func TestFileNotFoundIsReported(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_file_missing_test")
 
-	if _, err := GetFileByName(db, mine, "absent"); err == nil {
+	if _, err := GetFileByName(t.Context(), db, mine, "absent"); err == nil {
 		t.Error("a file that was never stored still reads")
 	}
-	if _, err := GetFileByHash(db, mine, "no-such-hash"); err == nil {
+	if _, err := GetFileByHash(t.Context(), db, mine, "no-such-hash"); err == nil {
 		t.Error("an unknown hash resolved to an artifact")
 	}
-	if err := DeleteFile(db, mine, "absent"); err == nil {
+	if err := DeleteFile(t.Context(), db, mine, "absent"); err == nil {
 		t.Error("deleting a file that is not there reported success")
 	}
 }
@@ -189,7 +189,7 @@ func TestListFilesOrdersByNameAndNeverReturnsNil(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_file_list_test")
 
-	files, err := ListFiles(db, mine)
+	files, err := ListFiles(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,12 +201,12 @@ func TestListFilesOrdersByNameAndNeverReturnsNil(t *testing.T) {
 	}
 
 	for _, name := range []string{"zulu.conf", "alpha.conf", "mike.conf"} {
-		if _, err := PutFile(db, PutFileParams{OrganisationId: mine, Name: name, Hash: name, Size: 1, Content: []byte("x")}); err != nil {
+		if _, err := PutFile(t.Context(), db, PutFileParams{OrganisationId: mine, Name: name, Hash: name, Size: 1, Content: []byte("x")}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if files, err = ListFiles(db, mine); err != nil {
+	if files, err = ListFiles(t.Context(), db, mine); err != nil {
 		t.Fatal(err)
 	}
 	if len(files) != 3 {

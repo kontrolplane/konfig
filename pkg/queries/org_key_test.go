@@ -32,7 +32,7 @@ func TestEnsureOrgKeypairIssuesOnceAndOpensWhatItSealed(t *testing.T) {
 	db, mine, _ := twoOrgs(t, "konfig_queries_org_key_test")
 	master := masterKey()
 
-	public, err := EnsureOrgKeypair(db, mine, master)
+	public, err := EnsureOrgKeypair(t.Context(), db, mine, master)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestEnsureOrgKeypairIssuesOnceAndOpensWhatItSealed(t *testing.T) {
 		t.Fatal("no public key was issued")
 	}
 
-	again, err := EnsureOrgKeypair(db, mine, master)
+	again, err := EnsureOrgKeypair(t.Context(), db, mine, master)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestEnsureOrgKeypairIssuesOnceAndOpensWhatItSealed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	storedPublic, private, err := OrgPrivateKey(db, mine, master)
+	storedPublic, private, err := OrgPrivateKey(t.Context(), db, mine, master)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,11 +80,11 @@ func TestOrgKeypairsAreDistinctPerOrganisation(t *testing.T) {
 	db, mine, theirs := twoOrgs(t, "konfig_queries_org_key_scope_test")
 	master := masterKey()
 
-	ours, err := EnsureOrgKeypair(db, mine, master)
+	ours, err := EnsureOrgKeypair(t.Context(), db, mine, master)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := EnsureOrgKeypair(db, theirs, master)
+	other, err := EnsureOrgKeypair(t.Context(), db, theirs, master)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestOrgKeypairsAreDistinctPerOrganisation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	theirPublic, theirPrivate, err := OrgPrivateKey(db, theirs, master)
+	theirPublic, theirPrivate, err := OrgPrivateKey(t.Context(), db, theirs, master)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,11 +114,11 @@ func TestOrgPrivateKeyIsEncryptedAtRest(t *testing.T) {
 	db, mine, _ := twoOrgs(t, "konfig_queries_org_key_at_rest_test")
 	master := masterKey()
 
-	if _, err := EnsureOrgKeypair(db, mine, master); err != nil {
+	if _, err := EnsureOrgKeypair(t.Context(), db, mine, master); err != nil {
 		t.Fatal(err)
 	}
 
-	_, private, err := OrgPrivateKey(db, mine, master)
+	_, private, err := OrgPrivateKey(t.Context(), db, mine, master)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestOrgPrivateKeyIsEncryptedAtRest(t *testing.T) {
 
 	wrong := masterKey()
 	wrong[0] ^= 0xff
-	if _, _, err := OrgPrivateKey(db, mine, wrong); err == nil {
+	if _, _, err := OrgPrivateKey(t.Context(), db, mine, wrong); err == nil {
 		t.Error("the wrong master key decrypted the private key")
 	}
 }
@@ -149,10 +149,10 @@ func TestOrgKeypairRefusesWithoutAMasterKey(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_org_key_disabled_test")
 
-	if _, err := EnsureOrgKeypair(db, mine, nil); err == nil {
+	if _, err := EnsureOrgKeypair(t.Context(), db, mine, nil); err == nil {
 		t.Error("a keypair was issued with secrets disabled")
 	}
-	if _, _, err := OrgPrivateKey(db, mine, nil); err == nil {
+	if _, _, err := OrgPrivateKey(t.Context(), db, mine, nil); err == nil {
 		t.Error("a private key was read with secrets disabled")
 	}
 	if got := countRows(t, db, `SELECT COUNT(*) FROM org_keys`); got != 0 {
@@ -167,7 +167,7 @@ func TestOrgPrivateKeyReportsWhenThereIsNone(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_org_key_missing_test")
 
-	if _, _, err := OrgPrivateKey(db, mine, masterKey()); err == nil {
+	if _, _, err := OrgPrivateKey(t.Context(), db, mine, masterKey()); err == nil {
 		t.Error("an organisation with no keypair returned one")
 	}
 }
@@ -191,7 +191,7 @@ func TestAKeypairDoesNotOutliveItsOrganisation(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_org_key_cascade_test")
 
-	if _, err := EnsureOrgKeypair(db, mine, masterKey()); err != nil {
+	if _, err := EnsureOrgKeypair(t.Context(), db, mine, masterKey()); err != nil {
 		t.Fatal(err)
 	}
 

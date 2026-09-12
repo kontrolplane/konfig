@@ -28,7 +28,7 @@ func TestValueRoundTrip(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_value_test")
 
-	id, err := CreateValue(db, CreateValueParams{
+	id, err := CreateValue(t.Context(), db, CreateValueParams{
 		OrganisationId: mine,
 		Name:           "defaults",
 		Selector:       webSelector(),
@@ -39,7 +39,7 @@ func TestValueRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	values, err := ListValues(db, mine)
+	values, err := ListValues(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,11 +66,11 @@ func TestValueZeroValuesRoundTrip(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_value_zero_test")
 
-	if _, err := CreateValue(db, CreateValueParams{OrganisationId: mine, Name: "empty"}); err != nil {
+	if _, err := CreateValue(t.Context(), db, CreateValueParams{OrganisationId: mine, Name: "empty"}); err != nil {
 		t.Fatal(err)
 	}
 
-	values, err := ListValues(db, mine)
+	values, err := ListValues(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,12 +95,12 @@ func TestListValuesOrdersForTheMerge(t *testing.T) {
 		{OrganisationId: mine, Name: "override", Priority: 100, Data: map[string]string{"port": "8443"}},
 	}
 	for _, args := range seed {
-		if _, err := CreateValue(db, args); err != nil {
+		if _, err := CreateValue(t.Context(), db, args); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	values, err := ListValues(db, mine)
+	values, err := ListValues(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,15 +119,15 @@ func TestValuesAreScopedToTheirOrganisation(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_value_scope_test")
 
-	id, err := CreateValue(db, CreateValueParams{OrganisationId: mine, Name: "ours", Data: map[string]string{"secret": "ours"}})
+	id, err := CreateValue(t.Context(), db, CreateValueParams{OrganisationId: mine, Name: "ours", Data: map[string]string{"secret": "ours"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CreateValue(db, CreateValueParams{OrganisationId: theirs, Name: "theirs"}); err != nil {
+	if _, err := CreateValue(t.Context(), db, CreateValueParams{OrganisationId: theirs, Name: "theirs"}); err != nil {
 		t.Fatal(err)
 	}
 
-	ours, err := ListValues(db, mine)
+	ours, err := ListValues(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,16 +135,16 @@ func TestValuesAreScopedToTheirOrganisation(t *testing.T) {
 		t.Errorf("listed %+v, want only this organisation's value", ours)
 	}
 
-	if err := UpdateValue(db, id, theirs, UpdateValueParams{Name: "hijacked"}); err == nil {
+	if err := UpdateValue(t.Context(), db, id, theirs, UpdateValueParams{Name: "hijacked"}); err == nil {
 		t.Error("another organisation updated a value")
 	}
 
 	// DeleteValue reports no error for a row it did not delete, so the check is
 	// that the row survived rather than that the call failed.
-	if err := DeleteValue(db, id, theirs); err != nil {
+	if err := DeleteValue(t.Context(), db, id, theirs); err != nil {
 		t.Fatal(err)
 	}
-	if ours, err = ListValues(db, mine); err != nil {
+	if ours, err = ListValues(t.Context(), db, mine); err != nil {
 		t.Fatal(err)
 	}
 	if _, found := valueByName(ours, "ours"); !found {
@@ -159,7 +159,7 @@ func TestUpdateValueReplacesRatherThanMerges(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_value_update_test")
 
-	id, err := CreateValue(db, CreateValueParams{
+	id, err := CreateValue(t.Context(), db, CreateValueParams{
 		OrganisationId: mine, Name: "defaults",
 		Data: map[string]string{"port": "80", "removed": "yes"},
 	})
@@ -167,14 +167,14 @@ func TestUpdateValueReplacesRatherThanMerges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = UpdateValue(db, id, mine, UpdateValueParams{
+	err = UpdateValue(t.Context(), db, id, mine, UpdateValueParams{
 		Name: "defaults", Data: map[string]string{"port": "8443"}, Priority: 3,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	values, err := ListValues(db, mine)
+	values, err := ListValues(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,14 +199,14 @@ func TestUpdateValueReportsNotFound(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_value_missing_test")
 
-	id, err := CreateValue(db, CreateValueParams{OrganisationId: mine, Name: "gone"})
+	id, err := CreateValue(t.Context(), db, CreateValueParams{OrganisationId: mine, Name: "gone"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := DeleteValue(db, id, mine); err != nil {
+	if err := DeleteValue(t.Context(), db, id, mine); err != nil {
 		t.Fatal(err)
 	}
-	if err := UpdateValue(db, id, mine, UpdateValueParams{Name: "gone"}); err == nil {
+	if err := UpdateValue(t.Context(), db, id, mine, UpdateValueParams{Name: "gone"}); err == nil {
 		t.Error("updating a deleted value reported success")
 	}
 }
@@ -217,7 +217,7 @@ func TestListValuesReturnsAnEmptySlice(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_value_empty_test")
 
-	values, err := ListValues(db, mine)
+	values, err := ListValues(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}

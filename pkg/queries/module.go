@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -31,7 +32,7 @@ RETURNING id;
 `
 
 // CreateModule inserts a module into the organisation and returns its id.
-func CreateModule(db *sql.DB, args CreateModuleParams) (uuid.UUID, error) {
+func CreateModule(ctx context.Context, db *sql.DB, args CreateModuleParams) (uuid.UUID, error) {
 
 	parameters, err := marshalParameters(args.Parameters)
 	if err != nil {
@@ -39,7 +40,7 @@ func CreateModule(db *sql.DB, args CreateModuleParams) (uuid.UUID, error) {
 	}
 
 	var id uuid.UUID
-	err = db.QueryRow(createModuleQuery,
+	err = db.QueryRowContext(ctx, createModuleQuery,
 		args.OrganisationId,
 		args.Name,
 		args.Document,
@@ -70,9 +71,9 @@ LIMIT 1;
 `
 
 // GetModuleByName returns the organisation's module with the given name.
-func GetModuleByName(db *sql.DB, organisationId uuid.UUID, name string) (types.Module, error) {
+func GetModuleByName(ctx context.Context, db *sql.DB, organisationId uuid.UUID, name string) (types.Module, error) {
 
-	row := db.QueryRow(getModuleByNameQuery, organisationId, name)
+	row := db.QueryRowContext(ctx, getModuleByNameQuery, organisationId, name)
 
 	module, err := scanModule(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -89,9 +90,9 @@ ORDER BY name ASC;
 `
 
 // ListModules returns the organisation's modules ordered by name.
-func ListModules(db *sql.DB, organisationId uuid.UUID) ([]types.Module, error) {
+func ListModules(ctx context.Context, db *sql.DB, organisationId uuid.UUID) ([]types.Module, error) {
 
-	rows, err := db.Query(listModulesQuery, organisationId)
+	rows, err := db.QueryContext(ctx, listModulesQuery, organisationId)
 	if err != nil {
 		return nil, fmt.Errorf("listing modules: %w", err)
 	}
@@ -128,14 +129,14 @@ WHERE id = $1 AND organisation_id = $2;
 `
 
 // UpdateModule replaces the mutable fields of a module, scoped to the org.
-func UpdateModule(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args UpdateModuleParams) error {
+func UpdateModule(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args UpdateModuleParams) error {
 
 	parameters, err := marshalParameters(args.Parameters)
 	if err != nil {
 		return err
 	}
 
-	result, err := db.Exec(updateModuleQuery,
+	result, err := db.ExecContext(ctx, updateModuleQuery,
 		id,
 		organisationId,
 		args.Name,
@@ -163,9 +164,9 @@ DELETE FROM modules WHERE id = $1 AND organisation_id = $2;
 `
 
 // DeleteModule removes a module from the organisation.
-func DeleteModule(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
+func DeleteModule(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
 
-	_, err := db.Exec(deleteModuleQuery, id, organisationId)
+	_, err := db.ExecContext(ctx, deleteModuleQuery, id, organisationId)
 	if err != nil {
 		return fmt.Errorf("deleting module: %w", err)
 	}

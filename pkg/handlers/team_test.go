@@ -146,7 +146,7 @@ func TestRenameTeamRequiresAName(t *testing.T) {
 
 	db, organisationId, ownerId := teamFixture(t, "konfig_handlers_rename_team_test")
 
-	teamId, err := queries.CreateTeam(db, organisationId, "platform")
+	teamId, err := queries.CreateTeam(t.Context(), db, organisationId, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestRenameTeamStoresTheNewName(t *testing.T) {
 
 	db, organisationId, ownerId := teamFixture(t, "konfig_handlers_rename_team_ok_test")
 
-	teamId, err := queries.CreateTeam(db, organisationId, "platform")
+	teamId, err := queries.CreateTeam(t.Context(), db, organisationId, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestListTeamsPaginatesAndSearches(t *testing.T) {
 	db, organisationId, ownerId := teamFixture(t, "konfig_handlers_list_teams_test")
 
 	for _, name := range []string{"alpha", "beta", "gamma", "delta", "epsilon"} {
-		if _, err := queries.CreateTeam(db, organisationId, name); err != nil {
+		if _, err := queries.CreateTeam(t.Context(), db, organisationId, name); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -274,7 +274,7 @@ func TestAddTeamMemberChecksBothSidesOfTheBoundary(t *testing.T) {
 
 	db, organisationId, ownerId := teamFixture(t, "konfig_handlers_add_member_test")
 
-	teamId, err := queries.CreateTeam(db, organisationId, "platform")
+	teamId, err := queries.CreateTeam(t.Context(), db, organisationId, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestAddTeamMemberChecksBothSidesOfTheBoundary(t *testing.T) {
 	otherOrg := newOrganisation(t, db, "globex")
 	strangerId := newUser(t, db, otherOrg, "stranger@globex.example", types.RoleMember)
 
-	otherTeamId, err := queries.CreateTeam(db, otherOrg, "their-team")
+	otherTeamId, err := queries.CreateTeam(t.Context(), db, otherOrg, "their-team")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestAddTeamMemberIsIdempotent(t *testing.T) {
 
 	db, organisationId, ownerId := teamFixture(t, "konfig_handlers_add_member_twice_test")
 
-	teamId, err := queries.CreateTeam(db, organisationId, "platform")
+	teamId, err := queries.CreateTeam(t.Context(), db, organisationId, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,12 +374,12 @@ func TestRemoveTeamMember(t *testing.T) {
 
 	db, organisationId, ownerId := teamFixture(t, "konfig_handlers_remove_member_test")
 
-	teamId, err := queries.CreateTeam(db, organisationId, "platform")
+	teamId, err := queries.CreateTeam(t.Context(), db, organisationId, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
 	colleagueId := newUser(t, db, organisationId, "colleague@acme.example", types.RoleMember)
-	if err := queries.AddTeamMember(db, teamId, colleagueId); err != nil {
+	if err := queries.AddTeamMember(t.Context(), db, teamId, colleagueId); err != nil {
 		t.Fatal(err)
 	}
 
@@ -393,7 +393,7 @@ func TestRemoveTeamMember(t *testing.T) {
 	if recorder.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404 for another tenant's team", recorder.Code)
 	}
-	if member, err := queries.IsTeamMember(db, teamId, colleagueId); err != nil || !member {
+	if member, err := queries.IsTeamMember(t.Context(), db, teamId, colleagueId); err != nil || !member {
 		t.Error("another tenant removed the member")
 	}
 
@@ -404,7 +404,7 @@ func TestRemoveTeamMember(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %q", recorder.Code, recorder.Body.String())
 	}
-	if member, err := queries.IsTeamMember(db, teamId, colleagueId); err != nil || member {
+	if member, err := queries.IsTeamMember(t.Context(), db, teamId, colleagueId); err != nil || member {
 		t.Error("the member is still in the team")
 	}
 }
@@ -415,7 +415,7 @@ func TestListTeamMembersAnswersAnEmptyArray(t *testing.T) {
 
 	db, organisationId, ownerId := teamFixture(t, "konfig_handlers_empty_members_test")
 
-	teamId, err := queries.CreateTeam(db, organisationId, "platform")
+	teamId, err := queries.CreateTeam(t.Context(), db, organisationId, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,12 +440,12 @@ func TestTeamRosterIsReadableByAMemberButNotWritable(t *testing.T) {
 
 	db, organisationId, _ := teamFixture(t, "konfig_handlers_member_roster_test")
 
-	teamId, err := queries.CreateTeam(db, organisationId, "platform")
+	teamId, err := queries.CreateTeam(t.Context(), db, organisationId, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
 	memberId := newUser(t, db, organisationId, "member@acme.example", types.RoleMember)
-	if err := queries.AddTeamMember(db, teamId, memberId); err != nil {
+	if err := queries.AddTeamMember(t.Context(), db, teamId, memberId); err != nil {
 		t.Fatal(err)
 	}
 

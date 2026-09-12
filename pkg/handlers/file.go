@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -35,9 +36,9 @@ const maxFileSize = 10 << 20
 // 409 rather than 403: the caller has the right to do this, and would on an
 // organisation without a git source. What refuses it is the state of this
 // one, which is what a conflict means.
-func gitManaged(db *sql.DB, w http.ResponseWriter, organisationId uuid.UUID) bool {
+func gitManaged(ctx context.Context, db *sql.DB, w http.ResponseWriter, organisationId uuid.UUID) bool {
 
-	source, err := queries.GetGitSource(db, organisationId)
+	source, err := queries.GetGitSource(ctx, db, organisationId)
 	if err != nil || source.Repo == "" {
 		return false
 	}
@@ -56,7 +57,7 @@ func ListFiles(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		files, err := queries.ListFiles(db, user.OrganisationId)
+		files, err := queries.ListFiles(r.Context(), db, user.OrganisationId)
 		if err != nil {
 			slog.Error("fetching files unsuccessful", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -77,7 +78,7 @@ func GetFile(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		artifact, err := queries.GetFileByName(db, user.OrganisationId, mux.Vars(r)["name"])
+		artifact, err := queries.GetFileByName(r.Context(), db, user.OrganisationId, mux.Vars(r)["name"])
 		if err != nil {
 			http.Error(w, "file not found", http.StatusNotFound)
 			return
@@ -99,7 +100,7 @@ func UploadFile(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if gitManaged(db, w, actor.OrganisationId) {
+		if gitManaged(r.Context(), db, w, actor.OrganisationId) {
 			return
 		}
 
@@ -118,7 +119,7 @@ func UploadFile(db *sql.DB) http.HandlerFunc {
 		sum := sha256.Sum256(content)
 		hash := hex.EncodeToString(sum[:])
 
-		id, err := queries.PutFile(db, queries.PutFileParams{
+		id, err := queries.PutFile(r.Context(), db, queries.PutFileParams{
 			OrganisationId: actor.OrganisationId,
 			Name:           name,
 			Hash:           hash,
@@ -144,11 +145,11 @@ func DeleteFile(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if gitManaged(db, w, actor.OrganisationId) {
+		if gitManaged(r.Context(), db, w, actor.OrganisationId) {
 			return
 		}
 
-		err := queries.DeleteFile(db, actor.OrganisationId, mux.Vars(r)["name"])
+		err := queries.DeleteFile(r.Context(), db, actor.OrganisationId, mux.Vars(r)["name"])
 		if err != nil {
 			http.Error(w, "file not found", http.StatusNotFound)
 			return

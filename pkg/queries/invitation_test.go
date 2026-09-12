@@ -24,13 +24,13 @@ func TestInvitationRoundTripCarriesTheNames(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_invitation_test")
 
-	teamId, err := CreateTeam(db, mine, "platform")
+	teamId, err := CreateTeam(t.Context(), db, mine, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
 	inviter := newUser(t, db, mine, "owner@example.com", "owner")
 
-	invitation, err := CreateInvitation(db, CreateInvitationParams{
+	invitation, err := CreateInvitation(t.Context(), db, CreateInvitationParams{
 		OrganisationId:  mine,
 		Email:           "new@example.com",
 		Role:            "member",
@@ -69,7 +69,7 @@ func TestInvitationWithoutATeam(t *testing.T) {
 
 	inviter := newUser(t, db, mine, "owner@example.com", "owner")
 
-	invitation, err := CreateInvitation(db, CreateInvitationParams{
+	invitation, err := CreateInvitation(t.Context(), db, CreateInvitationParams{
 		OrganisationId: mine, Email: "new@example.com", Role: "member",
 		Token: "token-no-team", InvitedByUserId: inviter, ExpiresAt: inviteExpiry(),
 	})
@@ -93,19 +93,19 @@ func TestGetInvitationByTokenIsExact(t *testing.T) {
 	db, mine, _ := twoOrgs(t, "konfig_queries_invitation_token_test")
 
 	inviter := newUser(t, db, mine, "owner@example.com", "owner")
-	if _, err := CreateInvitation(db, CreateInvitationParams{
+	if _, err := CreateInvitation(t.Context(), db, CreateInvitationParams{
 		OrganisationId: mine, Email: "new@example.com", Role: "member",
 		Token: "the-real-token", InvitedByUserId: inviter, ExpiresAt: inviteExpiry(),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := GetInvitationByToken(db, "the-real-token"); err != nil {
+	if _, err := GetInvitationByToken(t.Context(), db, "the-real-token"); err != nil {
 		t.Fatal(err)
 	}
 
 	for _, token := range []string{"", "the-real-toke", "THE-REAL-TOKEN"} {
-		if _, err := GetInvitationByToken(db, token); !errors.Is(err, sql.ErrNoRows) {
+		if _, err := GetInvitationByToken(t.Context(), db, token); !errors.Is(err, sql.ErrNoRows) {
 			t.Errorf("token %q returned %v, want sql.ErrNoRows unwrapped so the handler can 404", token, err)
 		}
 	}
@@ -124,13 +124,13 @@ func TestInvitationTokensAreUnique(t *testing.T) {
 		OrganisationId: mine, Email: "new@example.com", Role: "member",
 		Token: "shared", InvitedByUserId: mineInviter, ExpiresAt: inviteExpiry(),
 	}
-	if _, err := CreateInvitation(db, args); err != nil {
+	if _, err := CreateInvitation(t.Context(), db, args); err != nil {
 		t.Fatal(err)
 	}
 
 	args.OrganisationId = theirs
 	args.InvitedByUserId = theirInviter
-	if _, err := CreateInvitation(db, args); err == nil {
+	if _, err := CreateInvitation(t.Context(), db, args); err == nil {
 		t.Error("two organisations issued the same invitation token: the join is ambiguous about which one the person lands in")
 	}
 }
@@ -147,7 +147,7 @@ func TestListInvitationsShowsOnlyThisOrganisationsPendingOnes(t *testing.T) {
 
 	var revokable uuid.UUID
 	for index, email := range []string{"alpha@example.com", "bravo@example.com", "charlie@example.com"} {
-		invitation, err := CreateInvitation(db, CreateInvitationParams{
+		invitation, err := CreateInvitation(t.Context(), db, CreateInvitationParams{
 			OrganisationId: mine, Email: email, Role: "member",
 			Token: "token-" + email, InvitedByUserId: mineInviter, ExpiresAt: inviteExpiry(),
 		})
@@ -160,14 +160,14 @@ func TestListInvitationsShowsOnlyThisOrganisationsPendingOnes(t *testing.T) {
 		// created_at orders the list, and CURRENT_TIMESTAMP is per-statement.
 		time.Sleep(2 * time.Millisecond)
 	}
-	if _, err := CreateInvitation(db, CreateInvitationParams{
+	if _, err := CreateInvitation(t.Context(), db, CreateInvitationParams{
 		OrganisationId: theirs, Email: "theirs@example.com", Role: "member",
 		Token: "token-theirs", InvitedByUserId: theirInviter, ExpiresAt: inviteExpiry(),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	invitations, total, err := ListInvitations(db, mine, "", 50, 0)
+	invitations, total, err := ListInvitations(t.Context(), db, mine, "", 50, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,17 +184,17 @@ func TestListInvitationsShowsOnlyThisOrganisationsPendingOnes(t *testing.T) {
 	}
 
 	t.Run("revoking removes it from the list but keeps the record", func(t *testing.T) {
-		if err := RevokeInvitation(db, revokable, mine); err != nil {
+		if err := RevokeInvitation(t.Context(), db, revokable, mine); err != nil {
 			t.Fatal(err)
 		}
-		invitations, total, err := ListInvitations(db, mine, "", 50, 0)
+		invitations, total, err := ListInvitations(t.Context(), db, mine, "", 50, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(invitations) != 2 || total != 2 {
 			t.Errorf("listed %d of %d after a revoke, want two", len(invitations), total)
 		}
-		revoked, err := GetInvitationByToken(db, "token-alpha@example.com")
+		revoked, err := GetInvitationByToken(t.Context(), db, "token-alpha@example.com")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -204,16 +204,16 @@ func TestListInvitationsShowsOnlyThisOrganisationsPendingOnes(t *testing.T) {
 	})
 
 	t.Run("another organisation cannot revoke", func(t *testing.T) {
-		invitation, err := GetInvitationByToken(db, "token-bravo@example.com")
+		invitation, err := GetInvitationByToken(t.Context(), db, "token-bravo@example.com")
 		if err != nil {
 			t.Fatal(err)
 		}
 		// RevokeInvitation reports no error for a row it did not touch, so the
 		// assertion is on the status.
-		if err := RevokeInvitation(db, invitation.Id, theirs); err != nil {
+		if err := RevokeInvitation(t.Context(), db, invitation.Id, theirs); err != nil {
 			t.Fatal(err)
 		}
-		if again, err := GetInvitationByToken(db, "token-bravo@example.com"); err != nil {
+		if again, err := GetInvitationByToken(t.Context(), db, "token-bravo@example.com"); err != nil {
 			t.Fatal(err)
 		} else if again.Status != "pending" {
 			t.Errorf("another organisation revoked an invitation: status is now %q", again.Status)
@@ -221,7 +221,7 @@ func TestListInvitationsShowsOnlyThisOrganisationsPendingOnes(t *testing.T) {
 	})
 
 	t.Run("a search matching nothing returns an empty slice", func(t *testing.T) {
-		invitations, total, err := ListInvitations(db, mine, "nobody@example.com", 50, 0)
+		invitations, total, err := ListInvitations(t.Context(), db, mine, "nobody@example.com", 50, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -242,7 +242,7 @@ func TestAcceptInvitationMovesTheUser(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_invitation_accept_test")
 
-	teamId, err := CreateTeam(db, mine, "platform")
+	teamId, err := CreateTeam(t.Context(), db, mine, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,14 +253,14 @@ func TestAcceptInvitationMovesTheUser(t *testing.T) {
 	joiner := newUser(t, db, theirs, "joiner@example.com", "member")
 	newUser(t, db, theirs, "stays@example.com", "owner")
 
-	if _, err := CreateInvitation(db, CreateInvitationParams{
+	if _, err := CreateInvitation(t.Context(), db, CreateInvitationParams{
 		OrganisationId: mine, Email: "joiner@example.com", Role: "member", TeamId: &teamId,
 		Token: "join-token", InvitedByUserId: inviter, ExpiresAt: inviteExpiry(),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	accepted, err := AcceptInvitation(db, "join-token", joiner)
+	accepted, err := AcceptInvitation(t.Context(), db, "join-token", joiner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestAcceptInvitationMovesTheUser(t *testing.T) {
 		t.Errorf("accepted invitation names organisation %s, want %s", accepted.OrganisationId, mine)
 	}
 
-	user, err := GetUser(db, joiner)
+	user, err := GetUser(t.Context(), db, joiner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestAcceptInvitationMovesTheUser(t *testing.T) {
 		t.Errorf("role = %q, want the one the invitation granted", user.Role)
 	}
 
-	member, err := IsTeamMember(db, teamId, joiner)
+	member, err := IsTeamMember(t.Context(), db, teamId, joiner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestAcceptInvitationMovesTheUser(t *testing.T) {
 
 	// The token is spent. Replaying it would let one invitation move any number
 	// of people, which is the whole point of marking it accepted.
-	if _, err := AcceptInvitation(db, "join-token", joiner); err == nil {
+	if _, err := AcceptInvitation(t.Context(), db, "join-token", joiner); err == nil {
 		t.Error("an accepted invitation was accepted again")
 	}
 }
@@ -307,53 +307,53 @@ func TestAcceptInvitationRefusals(t *testing.T) {
 	insider := newUser(t, db, mine, "insider@example.com", "member")
 
 	t.Run("an expired invitation", func(t *testing.T) {
-		if _, err := CreateInvitation(db, CreateInvitationParams{
+		if _, err := CreateInvitation(t.Context(), db, CreateInvitationParams{
 			OrganisationId: mine, Email: "joiner@example.com", Role: "member",
 			Token: "expired", InvitedByUserId: inviter, ExpiresAt: time.Now().Add(-time.Hour),
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := AcceptInvitation(db, "expired", joiner); err == nil {
+		if _, err := AcceptInvitation(t.Context(), db, "expired", joiner); err == nil {
 			t.Error("an expired invitation was accepted: the expiry is what bounds the capability")
 		}
 	})
 
 	t.Run("a revoked invitation", func(t *testing.T) {
-		invitation, err := CreateInvitation(db, CreateInvitationParams{
+		invitation, err := CreateInvitation(t.Context(), db, CreateInvitationParams{
 			OrganisationId: mine, Email: "joiner@example.com", Role: "member",
 			Token: "revoked", InvitedByUserId: inviter, ExpiresAt: inviteExpiry(),
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := RevokeInvitation(db, invitation.Id, mine); err != nil {
+		if err := RevokeInvitation(t.Context(), db, invitation.Id, mine); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := AcceptInvitation(db, "revoked", joiner); err == nil {
+		if _, err := AcceptInvitation(t.Context(), db, "revoked", joiner); err == nil {
 			t.Error("a revoked invitation was accepted: revoking is how an operator takes the capability back")
 		}
 	})
 
 	t.Run("an unknown token", func(t *testing.T) {
-		if _, err := AcceptInvitation(db, "never-issued", joiner); err == nil {
+		if _, err := AcceptInvitation(t.Context(), db, "never-issued", joiner); err == nil {
 			t.Error("an invitation that was never issued was accepted")
 		}
 	})
 
 	t.Run("already a member", func(t *testing.T) {
-		if _, err := CreateInvitation(db, CreateInvitationParams{
+		if _, err := CreateInvitation(t.Context(), db, CreateInvitationParams{
 			OrganisationId: mine, Email: "insider@example.com", Role: "owner",
 			Token: "already-in", InvitedByUserId: inviter, ExpiresAt: inviteExpiry(),
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := AcceptInvitation(db, "already-in", insider); err == nil {
+		if _, err := AcceptInvitation(t.Context(), db, "already-in", insider); err == nil {
 			t.Error("a user accepted an invitation to the organisation they are already in: this is a role change disguised as a join")
 		}
 	})
 
 	// Nothing above may have moved the user.
-	user, err := GetUser(db, joiner)
+	user, err := GetUser(t.Context(), db, joiner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,14 +375,14 @@ func TestAcceptInvitationEnforcesTheLastOwnerRule(t *testing.T) {
 	lastOwner := newUser(t, db, theirs, "last@example.com", "owner")
 	stranded := newUser(t, db, theirs, "stranded@example.com", "member")
 
-	if _, err := CreateInvitation(db, CreateInvitationParams{
+	if _, err := CreateInvitation(t.Context(), db, CreateInvitationParams{
 		OrganisationId: mine, Email: "last@example.com", Role: "member",
 		Token: "poach-the-owner", InvitedByUserId: inviter, ExpiresAt: inviteExpiry(),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := AcceptInvitation(db, "poach-the-owner", lastOwner); err == nil {
+	if _, err := AcceptInvitation(t.Context(), db, "poach-the-owner", lastOwner); err == nil {
 		t.Fatal("the last owner left a non-empty organisation: its remaining members are now in a tenant nobody can administer")
 	}
 
@@ -391,11 +391,11 @@ func TestAcceptInvitationEnforcesTheLastOwnerRule(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM users WHERE id = $1`, stranded); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := AcceptInvitation(db, "poach-the-owner", lastOwner); err != nil {
+	if _, err := AcceptInvitation(t.Context(), db, "poach-the-owner", lastOwner); err != nil {
 		t.Fatalf("the last owner of an empty organisation could not leave: %v", err)
 	}
 
-	user, err := GetUser(db, lastOwner)
+	user, err := GetUser(t.Context(), db, lastOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,18 +456,18 @@ func TestAcceptInvitationDisposesOfAConfiguredOrganisation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := CreateInvitation(db, CreateInvitationParams{
+	if _, err := CreateInvitation(t.Context(), db, CreateInvitationParams{
 		OrganisationId: mine, Email: "solo@example.com", Role: "member",
 		Token: "configured-org-token", InvitedByUserId: inviter, ExpiresAt: inviteExpiry(),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := AcceptInvitation(db, "configured-org-token", joiner); err != nil {
+	if _, err := AcceptInvitation(t.Context(), db, "configured-org-token", joiner); err != nil {
 		t.Fatalf("accepting the invitation failed: %v", err)
 	}
 
-	user, err := GetUser(db, joiner)
+	user, err := GetUser(t.Context(), db, joiner)
 	if err != nil {
 		t.Fatal(err)
 	}

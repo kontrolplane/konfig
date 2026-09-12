@@ -83,10 +83,10 @@ func TestMergeAndProvenanceAgree(t *testing.T) {
 func TestGetAgentStateResponseIncludesSources(t *testing.T) {
 
 	store := storage.NewFake()
-	if err := store.CreateAgent(&types.Agent{Id: "agent-1"}); err != nil {
+	if err := store.CreateAgent(t.Context(), &types.Agent{Id: "agent-1"}); err != nil {
 		t.Fatalf("CreateAgent: %v", err)
 	}
-	if err := store.SetDesiredState("agent-1", types.DesiredState{
+	if err := store.SetDesiredState(t.Context(), "agent-1", types.DesiredState{
 		Files: []types.File{{Name: "motd", Path: "/etc/motd", Content: "hi"}},
 	}); err != nil {
 		t.Fatalf("SetDesiredState: %v", err)

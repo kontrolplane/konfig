@@ -5,7 +5,7 @@
 // deliberate rather than historical. Everything an organisation *declares* -
 // profiles, values, modules, reactors, orchestrations, schedules, teams, users,
 // audit - is reconciled from git and read through pkg/queries as plain functions
-// over a *sql.DB. What lives here is the state konfig *observes*: it changes on
+// over a context and a *sql.DB. What lives here is the state konfig *observes*: it changes on
 // every heartbeat and every dispatch, it is what a test has to drive to exercise
 // a converge, and it is the only part worth being able to fake.
 //
@@ -20,6 +20,7 @@
 package storage
 
 import (
+	"context"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,39 +49,39 @@ type JobSummary struct {
 }
 
 type Storage interface {
-	CreateAgent(agent *types.Agent) error
-	GetAgent(id string) (*types.Agent, error)
-	DeleteAgent(id string) error
-	UpdateAgentStatus(id string, status types.AgentStatus) error
-	RecordConvergedSha(id, sha string) error
-	MarkStaleAgentsOffline(cutoff time.Time) error
-	ListAgents() ([]*types.Agent, error)
-	CreateTask(task *types.Task) error
-	UpdateTask(task *types.Task) error
-	GetTask(id string) (*types.Task, error)
+	CreateAgent(ctx context.Context, agent *types.Agent) error
+	GetAgent(ctx context.Context, id string) (*types.Agent, error)
+	DeleteAgent(ctx context.Context, id string) error
+	UpdateAgentStatus(ctx context.Context, id string, status types.AgentStatus) error
+	RecordConvergedSha(ctx context.Context, id, sha string) error
+	MarkStaleAgentsOffline(ctx context.Context, cutoff time.Time) error
+	ListAgents(ctx context.Context) ([]*types.Agent, error)
+	CreateTask(ctx context.Context, task *types.Task) error
+	UpdateTask(ctx context.Context, task *types.Task) error
+	GetTask(ctx context.Context, id string) (*types.Task, error)
 	// Paged, newest first: limit/offset in, plus the total so a caller can say
 	// "500 of 9,000" rather than truncating in silence.
-	ListTasksByAgent(agentId string, limit, offset int) ([]*types.Task, int, error)
-	ListTasksByJob(jobId string) ([]*types.Task, error)
-	LatestStateTasks() ([]*types.Task, error)
-	RecentStateTasks(agentId string, limit int) ([]*types.Task, error)
-	FailStaleTasks(cutoff time.Time, reason string) (int, error)
+	ListTasksByAgent(ctx context.Context, agentId string, limit, offset int) ([]*types.Task, int, error)
+	ListTasksByJob(ctx context.Context, jobId string) ([]*types.Task, error)
+	LatestStateTasks(ctx context.Context) ([]*types.Task, error)
+	RecentStateTasks(ctx context.Context, agentId string, limit int) ([]*types.Task, error)
+	FailStaleTasks(ctx context.Context, cutoff time.Time, reason string) (int, error)
 	// CountOpenTasks counts how many of the given tasks have not reached a
 	// terminal status. One query for a whole wave: the batched rollout polls
 	// this every 500ms, and asking per task meant a 25% wave over a thousand
 	// agents issued up to sixty thousand single-row reads to answer one
 	// yes-or-no question.
-	CountOpenTasks(taskIds []string) (int, error)
-	CreateJob(job *types.Job) error
-	GetJob(id string) (*types.Job, error)
+	CountOpenTasks(ctx context.Context, taskIds []string) (int, error)
+	CreateJob(ctx context.Context, job *types.Job) error
+	GetJob(ctx context.Context, id string) (*types.Job, error)
 	// Paged, filtered and organisation-scoped in the query rather than after it:
 	// filtering a page in Go returns short pages and a total that describes
 	// something the caller cannot see.
-	ListJobs(args ListJobsParams) ([]*types.Job, int, error)
+	ListJobs(ctx context.Context, args ListJobsParams) ([]*types.Job, int, error)
 	// JobSummaries counts returns and failures for many jobs in one query. The
 	// list used to run a task query per job - 288 jobs a day means 8,601 queries
 	// after a month - which is the whole reason job history was unsearchable.
-	JobSummaries(jobIds []string) (map[string]JobSummary, error)
-	SetDesiredState(agentId string, state types.DesiredState) error
-	GetDesiredState(agentId string) (types.DesiredState, error)
+	JobSummaries(ctx context.Context, jobIds []string) (map[string]JobSummary, error)
+	SetDesiredState(ctx context.Context, agentId string, state types.DesiredState) error
+	GetDesiredState(ctx context.Context, agentId string) (types.DesiredState, error)
 }

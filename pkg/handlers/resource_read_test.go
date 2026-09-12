@@ -59,15 +59,15 @@ func TestSingleResourceReadsReturnTheRow(t *testing.T) {
 	organisationId := newOrganisation(t, db, "acme")
 	ownerId := newUser(t, db, organisationId, "owner@acme.example", types.RoleOwner)
 
-	orchestrationId, err := queries.CreateOrchestration(db, queries.CreateOrchestrationParams{OrganisationId: organisationId, Name: "rollout"})
+	orchestrationId, err := queries.CreateOrchestration(t.Context(), db, queries.CreateOrchestrationParams{OrganisationId: organisationId, Name: "rollout"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reactorId, err := queries.CreateReactor(db, queries.CreateReactorParams{OrganisationId: organisationId, Name: "notify", Category: "task", Event: "failed", Action: "webhook"})
+	reactorId, err := queries.CreateReactor(t.Context(), db, queries.CreateReactorParams{OrganisationId: organisationId, Name: "notify", Category: "task", Event: "failed", Action: "webhook"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	scheduleId, err := queries.CreateSchedule(db, queries.CreateScheduleParams{OrganisationId: organisationId, Name: "nightly", Cron: "0 0 * * *", Kind: "orchestration"})
+	scheduleId, err := queries.CreateSchedule(t.Context(), db, queries.CreateScheduleParams{OrganisationId: organisationId, Name: "nightly", Cron: "0 0 * * *", Kind: "orchestration"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
@@ -54,7 +55,7 @@ RETURNING id;
 `
 
 // CreateProfile inserts a profile into the organisation and returns its id.
-func CreateProfile(db *sql.DB, args CreateProfileParams) (uuid.UUID, error) {
+func CreateProfile(ctx context.Context, db *sql.DB, args CreateProfileParams) (uuid.UUID, error) {
 
 	selector, err := json.Marshal(args.Selector)
 	if err != nil {
@@ -67,7 +68,7 @@ func CreateProfile(db *sql.DB, args CreateProfileParams) (uuid.UUID, error) {
 	}
 
 	var id uuid.UUID
-	err = db.QueryRow(createProfileQuery,
+	err = db.QueryRowContext(ctx, createProfileQuery,
 		args.OrganisationId,
 		args.Name,
 		selector,
@@ -102,9 +103,9 @@ LIMIT 1;
 `
 
 // GetProfile returns the profile with the given id within the organisation.
-func GetProfile(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.Profile, error) {
+func GetProfile(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (types.Profile, error) {
 
-	row := db.QueryRow(getProfileQuery, id, organisationId)
+	row := db.QueryRowContext(ctx, getProfileQuery, id, organisationId)
 
 	profile, err := scanProfile(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -122,9 +123,9 @@ ORDER BY priority ASC, name ASC;
 
 // ListProfiles returns the organisation's profiles ordered by priority then
 // name. This is also the order Merge expects (lowest priority first).
-func ListProfiles(db *sql.DB, organisationId uuid.UUID) ([]types.Profile, error) {
+func ListProfiles(ctx context.Context, db *sql.DB, organisationId uuid.UUID) ([]types.Profile, error) {
 
-	rows, err := db.Query(listProfilesQuery, organisationId)
+	rows, err := db.QueryContext(ctx, listProfilesQuery, organisationId)
 	if err != nil {
 		return nil, fmt.Errorf("listing profiles: %w", err)
 	}
@@ -165,7 +166,7 @@ WHERE id = $1 AND organisation_id = $2;
 `
 
 // UpdateProfile replaces the mutable fields of a profile, scoped to the org.
-func UpdateProfile(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args UpdateProfileParams) error {
+func UpdateProfile(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args UpdateProfileParams) error {
 
 	selector, err := json.Marshal(args.Selector)
 	if err != nil {
@@ -177,7 +178,7 @@ func UpdateProfile(db *sql.DB, id uuid.UUID, organisationId uuid.UUID, args Upda
 		return err
 	}
 
-	result, err := db.Exec(updateProfileQuery,
+	result, err := db.ExecContext(ctx, updateProfileQuery,
 		id,
 		organisationId,
 		args.Name,
@@ -207,9 +208,9 @@ DELETE FROM profiles WHERE id = $1 AND organisation_id = $2;
 `
 
 // DeleteProfile removes a profile from the organisation.
-func DeleteProfile(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
+func DeleteProfile(ctx context.Context, db *sql.DB, id uuid.UUID, organisationId uuid.UUID) error {
 
-	_, err := db.Exec(deleteProfileQuery, id, organisationId)
+	_, err := db.ExecContext(ctx, deleteProfileQuery, id, organisationId)
 	if err != nil {
 		return fmt.Errorf("deleting profile: %w", err)
 	}
@@ -258,14 +259,14 @@ SELECT id FROM organisations WHERE agent_token = $1 LIMIT 1;
 
 // OrganisationByAgentToken resolves an agent enrolment token to its
 // organisation id, or uuid.Nil when no organisation owns the token.
-func OrganisationByAgentToken(db *sql.DB, token string) (uuid.UUID, error) {
+func OrganisationByAgentToken(ctx context.Context, db *sql.DB, token string) (uuid.UUID, error) {
 
 	if token == "" {
 		return uuid.Nil, nil
 	}
 
 	var organisationId uuid.UUID
-	err := db.QueryRow(organisationByAgentTokenQuery, token).Scan(&organisationId)
+	err := db.QueryRowContext(ctx, organisationByAgentTokenQuery, token).Scan(&organisationId)
 	if errors.Is(err, sql.ErrNoRows) {
 		return uuid.Nil, nil
 	}
@@ -281,10 +282,10 @@ SELECT COALESCE(agent_token, '') FROM organisations WHERE id = $1 LIMIT 1;
 `
 
 // GetAgentToken returns the organisation's current agent enrolment token.
-func GetAgentToken(db *sql.DB, organisationId uuid.UUID) (string, error) {
+func GetAgentToken(ctx context.Context, db *sql.DB, organisationId uuid.UUID) (string, error) {
 
 	var token string
-	err := db.QueryRow(getAgentTokenQuery, organisationId).Scan(&token)
+	err := db.QueryRowContext(ctx, getAgentTokenQuery, organisationId).Scan(&token)
 	if err != nil {
 		return "", fmt.Errorf("fetching agent token: %w", err)
 	}
@@ -298,14 +299,14 @@ UPDATE organisations SET agent_token = $2, updated_at = CURRENT_TIMESTAMP WHERE 
 
 // RegenerateAgentToken generates a fresh enrolment token for the organisation
 // and returns it.
-func RegenerateAgentToken(db *sql.DB, organisationId uuid.UUID) (string, error) {
+func RegenerateAgentToken(ctx context.Context, db *sql.DB, organisationId uuid.UUID) (string, error) {
 
 	token, err := randomToken()
 	if err != nil {
 		return "", err
 	}
 
-	_, err = db.Exec(setAgentTokenQuery, organisationId, token)
+	_, err = db.ExecContext(ctx, setAgentTokenQuery, organisationId, token)
 	if err != nil {
 		return "", fmt.Errorf("storing agent token: %w", err)
 	}

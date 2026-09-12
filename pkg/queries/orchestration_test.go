@@ -28,7 +28,7 @@ func TestOrchestrationRoundTrip(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_orchestration_test")
 
-	id, err := CreateOrchestration(db, CreateOrchestrationParams{
+	id, err := CreateOrchestration(t.Context(), db, CreateOrchestrationParams{
 		OrganisationId: mine,
 		Name:           "rollout",
 		Steps:          []types.Step{rollingStep("database"), rollingStep("web")},
@@ -37,7 +37,7 @@ func TestOrchestrationRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	orchestration, err := GetOrchestration(db, id, mine)
+	orchestration, err := GetOrchestration(t.Context(), db, id, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,12 +65,12 @@ func TestOrchestrationWithNoStepsRoundTrips(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_orchestration_zero_test")
 
-	id, err := CreateOrchestration(db, CreateOrchestrationParams{OrganisationId: mine, Name: "draft"})
+	id, err := CreateOrchestration(t.Context(), db, CreateOrchestrationParams{OrganisationId: mine, Name: "draft"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	orchestration, err := GetOrchestration(db, id, mine)
+	orchestration, err := GetOrchestration(t.Context(), db, id, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,22 +86,22 @@ func TestOrchestrationIsScopedToItsOrganisation(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_orchestration_scope_test")
 
-	id, err := CreateOrchestration(db, CreateOrchestrationParams{OrganisationId: mine, Name: "rollout"})
+	id, err := CreateOrchestration(t.Context(), db, CreateOrchestrationParams{OrganisationId: mine, Name: "rollout"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := GetOrchestration(db, id, theirs); err == nil {
+	if _, err := GetOrchestration(t.Context(), db, id, theirs); err == nil {
 		t.Error("another organisation read an orchestration")
 	}
-	if err := UpdateOrchestration(db, id, theirs, "hijacked", nil); err == nil {
+	if err := UpdateOrchestration(t.Context(), db, id, theirs, "hijacked", nil); err == nil {
 		t.Error("another organisation updated an orchestration")
 	}
-	if err := DeleteOrchestration(db, id, theirs); err == nil {
+	if err := DeleteOrchestration(t.Context(), db, id, theirs); err == nil {
 		t.Error("another organisation deleted an orchestration")
 	}
 
-	orchestration, err := GetOrchestration(db, id, mine)
+	orchestration, err := GetOrchestration(t.Context(), db, id, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,10 +109,10 @@ func TestOrchestrationIsScopedToItsOrganisation(t *testing.T) {
 		t.Errorf("the orchestration was renamed anyway: %q", orchestration.Name)
 	}
 
-	if _, err := CreateOrchestration(db, CreateOrchestrationParams{OrganisationId: theirs, Name: "theirs"}); err != nil {
+	if _, err := CreateOrchestration(t.Context(), db, CreateOrchestrationParams{OrganisationId: theirs, Name: "theirs"}); err != nil {
 		t.Fatal(err)
 	}
-	listed, err := ListOrchestrations(db, mine)
+	listed, err := ListOrchestrations(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,21 +125,21 @@ func TestOrchestrationReportsNotFound(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_orchestration_missing_test")
 
-	id, err := CreateOrchestration(db, CreateOrchestrationParams{OrganisationId: mine, Name: "rollout"})
+	id, err := CreateOrchestration(t.Context(), db, CreateOrchestrationParams{OrganisationId: mine, Name: "rollout"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := DeleteOrchestration(db, id, mine); err != nil {
+	if err := DeleteOrchestration(t.Context(), db, id, mine); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := GetOrchestration(db, id, mine); err == nil {
+	if _, err := GetOrchestration(t.Context(), db, id, mine); err == nil {
 		t.Error("a deleted orchestration still reads")
 	}
-	if err := UpdateOrchestration(db, id, mine, "x", nil); err == nil {
+	if err := UpdateOrchestration(t.Context(), db, id, mine, "x", nil); err == nil {
 		t.Error("updating a deleted orchestration reported success")
 	}
-	if err := DeleteOrchestration(db, id, mine); err == nil {
+	if err := DeleteOrchestration(t.Context(), db, id, mine); err == nil {
 		t.Error("deleting an orchestration twice reported success the second time")
 	}
 }
@@ -148,7 +148,7 @@ func TestListOrchestrationsOrdersByNameAndNeverReturnsNil(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_orchestration_list_test")
 
-	listed, err := ListOrchestrations(db, mine)
+	listed, err := ListOrchestrations(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,12 +157,12 @@ func TestListOrchestrationsOrdersByNameAndNeverReturnsNil(t *testing.T) {
 	}
 
 	for _, name := range []string{"zulu", "alpha", "mike"} {
-		if _, err := CreateOrchestration(db, CreateOrchestrationParams{OrganisationId: mine, Name: name}); err != nil {
+		if _, err := CreateOrchestration(t.Context(), db, CreateOrchestrationParams{OrganisationId: mine, Name: name}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if listed, err = ListOrchestrations(db, mine); err != nil {
+	if listed, err = ListOrchestrations(t.Context(), db, mine); err != nil {
 		t.Fatal(err)
 	}
 	if len(listed) != 3 {
@@ -181,12 +181,12 @@ func TestOrchestrationRunProgressesAndIsScoped(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_orchestration_run_test")
 
-	orchestrationId, err := CreateOrchestration(db, CreateOrchestrationParams{OrganisationId: mine, Name: "rollout"})
+	orchestrationId, err := CreateOrchestration(t.Context(), db, CreateOrchestrationParams{OrganisationId: mine, Name: "rollout"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	runId, err := CreateOrchestrationRun(db, types.OrchestrationRun{
+	runId, err := CreateOrchestrationRun(t.Context(), db, types.OrchestrationRun{
 		OrganisationId:  mine,
 		OrchestrationId: orchestrationId,
 		Name:            "rollout",
@@ -197,7 +197,7 @@ func TestOrchestrationRunProgressesAndIsScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	run, err := GetOrchestrationRun(db, runId, mine)
+	run, err := GetOrchestrationRun(t.Context(), db, runId, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestOrchestrationRunProgressesAndIsScoped(t *testing.T) {
 		t.Errorf("steps = %+v, want the first wave as it was recorded", run.Steps)
 	}
 
-	err = UpdateOrchestrationRun(db, runId, types.OrchestrationRunSucceeded, []types.StepResult{
+	err = UpdateOrchestrationRun(t.Context(), db, runId, types.OrchestrationRunSucceeded, []types.StepResult{
 		{Name: "database", JobId: "j-1", Status: "succeeded", Returned: 4, Total: 4},
 		{Name: "web", JobId: "j-2", Status: "succeeded", Returned: 8, Total: 8},
 	})
@@ -216,7 +216,7 @@ func TestOrchestrationRunProgressesAndIsScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if run, err = GetOrchestrationRun(db, runId, mine); err != nil {
+	if run, err = GetOrchestrationRun(t.Context(), db, runId, mine); err != nil {
 		t.Fatal(err)
 	}
 	if run.Status != types.OrchestrationRunSucceeded {
@@ -226,7 +226,7 @@ func TestOrchestrationRunProgressesAndIsScoped(t *testing.T) {
 		t.Errorf("the final step results did not land: %+v", run.Steps)
 	}
 
-	if _, err := GetOrchestrationRun(db, runId, theirs); err == nil {
+	if _, err := GetOrchestrationRun(t.Context(), db, runId, theirs); err == nil {
 		t.Error("another organisation read a run")
 	}
 }
@@ -237,12 +237,12 @@ func TestListOrchestrationRunsOrdersNewestFirst(t *testing.T) {
 
 	db, mine, theirs := twoOrgs(t, "konfig_queries_orchestration_run_order_test")
 
-	orchestrationId, err := CreateOrchestration(db, CreateOrchestrationParams{OrganisationId: mine, Name: "rollout"})
+	orchestrationId, err := CreateOrchestration(t.Context(), db, CreateOrchestrationParams{OrganisationId: mine, Name: "rollout"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	runs, err := ListOrchestrationRuns(db, mine)
+	runs, err := ListOrchestrationRuns(t.Context(), db, mine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestListOrchestrationRunsOrdersNewestFirst(t *testing.T) {
 	}
 
 	for _, name := range []string{"first", "second", "third"} {
-		if _, err := CreateOrchestrationRun(db, types.OrchestrationRun{
+		if _, err := CreateOrchestrationRun(t.Context(), db, types.OrchestrationRun{
 			OrganisationId: mine, OrchestrationId: orchestrationId, Name: name, Status: types.OrchestrationRunSucceeded,
 		}); err != nil {
 			t.Fatal(err)
@@ -263,13 +263,13 @@ func TestListOrchestrationRunsOrdersNewestFirst(t *testing.T) {
 		// share a created_at and the order becomes undefined.
 		time.Sleep(2 * time.Millisecond)
 	}
-	if _, err := CreateOrchestrationRun(db, types.OrchestrationRun{
+	if _, err := CreateOrchestrationRun(t.Context(), db, types.OrchestrationRun{
 		OrganisationId: theirs, OrchestrationId: orchestrationId, Name: "theirs", Status: types.OrchestrationRunSucceeded,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	if runs, err = ListOrchestrationRuns(db, mine); err != nil {
+	if runs, err = ListOrchestrationRuns(t.Context(), db, mine); err != nil {
 		t.Fatal(err)
 	}
 	if len(runs) != 3 {

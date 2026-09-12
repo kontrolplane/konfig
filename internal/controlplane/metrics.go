@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"sort"
@@ -602,7 +603,7 @@ func (cp *Controlplane) metricsHandler(w http.ResponseWriter, r *http.Request) {
 	metric(out, "konfig_build_info", "gauge", "Build information; always 1.")
 	fmt.Fprintf(out, "konfig_build_info{version=%q,commit=%q,go=%q} 1\n", build.Version, build.Commit, build.Go)
 
-	counts := cp.metrics.agentCounts(cp.storage.ListAgents)
+	counts := cp.metrics.agentCounts(func() ([]*types.Agent, error) { return cp.storage.ListAgents(r.Context()) })
 	metric(out, "konfig_agents", "gauge", "Number of enrolled agents by status.")
 	statuses := make([]string, 0, len(counts))
 	for status := range counts {
@@ -629,7 +630,7 @@ func (cp *Controlplane) metricsHandler(w http.ResponseWriter, r *http.Request) {
 		metric(out, "konfig_db_wait_total", "counter", "Times a query waited for a free connection.")
 		fmt.Fprintf(out, "konfig_db_wait_total %d\n", stats.WaitCount)
 
-		cp.writeGitSourceMetrics(out)
+		cp.writeGitSourceMetrics(r.Context(), out)
 	}
 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
@@ -639,9 +640,9 @@ func (cp *Controlplane) metricsHandler(w http.ResponseWriter, r *http.Request) {
 // writeGitSourceMetrics reports how long ago each organisation last synced and
 // how many sources are currently failing. Counts and ages only: no repo url and
 // no organisation label, since the endpoint is public.
-func (cp *Controlplane) writeGitSourceMetrics(out *strings.Builder) {
+func (cp *Controlplane) writeGitSourceMetrics(ctx context.Context, out *strings.Builder) {
 
-	sources, err := queries.ListGitSources(cp.authDB)
+	sources, err := queries.ListGitSources(ctx, cp.authDB)
 	if err != nil {
 		return
 	}

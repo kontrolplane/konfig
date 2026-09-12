@@ -176,27 +176,27 @@ func TestOrganisationScopedReadsRefuseAnotherTenantsRows(t *testing.T) {
 	globex := newOrganisation(t, db, "globex")
 	globexOwner := newUser(t, db, globex, "owner@globex.example", types.RoleOwner)
 
-	orchestrationId, err := queries.CreateOrchestration(db, queries.CreateOrchestrationParams{OrganisationId: acme, Name: "rollout"})
+	orchestrationId, err := queries.CreateOrchestration(t.Context(), db, queries.CreateOrchestrationParams{OrganisationId: acme, Name: "rollout"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reactorId, err := queries.CreateReactor(db, queries.CreateReactorParams{OrganisationId: acme, Name: "notify", Category: "task", Event: "failed", Action: "webhook"})
+	reactorId, err := queries.CreateReactor(t.Context(), db, queries.CreateReactorParams{OrganisationId: acme, Name: "notify", Category: "task", Event: "failed", Action: "webhook"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	scheduleId, err := queries.CreateSchedule(db, queries.CreateScheduleParams{OrganisationId: acme, Name: "nightly", Cron: "0 0 * * *", Kind: "orchestration"})
+	scheduleId, err := queries.CreateSchedule(t.Context(), db, queries.CreateScheduleParams{OrganisationId: acme, Name: "nightly", Cron: "0 0 * * *", Kind: "orchestration"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	teamId, err := queries.CreateTeam(db, acme, "platform")
+	teamId, err := queries.CreateTeam(t.Context(), db, acme, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = queries.PutFile(db, queries.PutFileParams{OrganisationId: acme, Name: "secret.conf", Hash: "hash", Size: 6, Content: []byte("secret")})
+	_, err = queries.PutFile(t.Context(), db, queries.PutFileParams{OrganisationId: acme, Name: "secret.conf", Hash: "hash", Size: 6, Content: []byte("secret")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := queries.PutGitSource(db, acme, "https://github.com/acme/config.git", "main"); err != nil {
+	if err := queries.PutGitSource(t.Context(), db, acme, "https://github.com/acme/config.git", "main"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -244,28 +244,28 @@ func TestOrganisationScopedListsAreEmptyForAnotherTenant(t *testing.T) {
 	globex := newOrganisation(t, db, "globex")
 	globexOwner := newUser(t, db, globex, "owner@globex.example", types.RoleOwner)
 
-	if _, err := queries.CreateValue(db, queries.CreateValueParams{OrganisationId: acme, Name: "timezone", Data: map[string]string{"tz": "UTC"}}); err != nil {
+	if _, err := queries.CreateValue(t.Context(), db, queries.CreateValueParams{OrganisationId: acme, Name: "timezone", Data: map[string]string{"tz": "UTC"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := queries.CreateProfile(db, queries.CreateProfileParams{OrganisationId: acme, Name: "base", Document: "{}"}); err != nil {
+	if _, err := queries.CreateProfile(t.Context(), db, queries.CreateProfileParams{OrganisationId: acme, Name: "base", Document: "{}"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := queries.CreateModule(db, queries.CreateModuleParams{OrganisationId: acme, Name: "nginx", Document: "{}"}); err != nil {
+	if _, err := queries.CreateModule(t.Context(), db, queries.CreateModuleParams{OrganisationId: acme, Name: "nginx", Document: "{}"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := queries.CreateSSHHost(db, queries.CreateSSHHostParams{OrganisationId: acme, Name: "db-1", Address: "10.0.0.1", User: "root", Port: 22}); err != nil {
+	if _, err := queries.CreateSSHHost(t.Context(), db, queries.CreateSSHHostParams{OrganisationId: acme, Name: "db-1", Address: "10.0.0.1", User: "root", Port: 22}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := queries.CreateOrchestration(db, queries.CreateOrchestrationParams{OrganisationId: acme, Name: "rollout"}); err != nil {
+	if _, err := queries.CreateOrchestration(t.Context(), db, queries.CreateOrchestrationParams{OrganisationId: acme, Name: "rollout"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := queries.CreateReactor(db, queries.CreateReactorParams{OrganisationId: acme, Name: "notify", Category: "task", Event: "failed", Action: "webhook"}); err != nil {
+	if _, err := queries.CreateReactor(t.Context(), db, queries.CreateReactorParams{OrganisationId: acme, Name: "notify", Category: "task", Event: "failed", Action: "webhook"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := queries.CreateSchedule(db, queries.CreateScheduleParams{OrganisationId: acme, Name: "nightly", Cron: "0 0 * * *", Kind: "orchestration"}); err != nil {
+	if _, err := queries.CreateSchedule(t.Context(), db, queries.CreateScheduleParams{OrganisationId: acme, Name: "nightly", Cron: "0 0 * * *", Kind: "orchestration"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := queries.PutFile(db, queries.PutFileParams{OrganisationId: acme, Name: "app.conf", Hash: "hash", Size: 1, Content: []byte("x")}); err != nil {
+	if _, err := queries.PutFile(t.Context(), db, queries.PutFileParams{OrganisationId: acme, Name: "app.conf", Hash: "hash", Size: 1, Content: []byte("x")}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -322,7 +322,7 @@ func TestOrganisationScopedWritesDoNotTouchAnotherTenant(t *testing.T) {
 	globex := newOrganisation(t, db, "globex")
 	globexOwner := newUser(t, db, globex, "owner@globex.example", types.RoleOwner)
 
-	teamId, err := queries.CreateTeam(db, acme, "platform")
+	teamId, err := queries.CreateTeam(t.Context(), db, acme, "platform")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestOrganisationScopedWritesDoNotTouchAnotherTenant(t *testing.T) {
 
 	t.Run("delete file", func(t *testing.T) {
 
-		if _, err := queries.PutFile(db, queries.PutFileParams{OrganisationId: acme, Name: "app.conf", Hash: "hash", Size: 1, Content: []byte("x")}); err != nil {
+		if _, err := queries.PutFile(t.Context(), db, queries.PutFileParams{OrganisationId: acme, Name: "app.conf", Hash: "hash", Size: 1, Content: []byte("x")}); err != nil {
 			t.Fatal(err)
 		}
 
@@ -387,7 +387,7 @@ func TestOrganisationScopedWritesDoNotTouchAnotherTenant(t *testing.T) {
 			t.Fatalf("status = %d, want the upload to land in the caller's own tenant", recorder.Code)
 		}
 
-		artifact, err := queries.GetFileByName(db, acme, "app.conf")
+		artifact, err := queries.GetFileByName(t.Context(), db, acme, "app.conf")
 		if err != nil {
 			t.Fatal(err)
 		}

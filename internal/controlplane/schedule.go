@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"log/slog"
 	"time"
 
@@ -33,7 +34,7 @@ const (
 // and dedup misfires. The write is the claim: whoever updates the row fires and
 // everyone else steps aside, without which two sweeps overlapping a restart
 // could both read a due schedule and both dispatch it.
-func (cp *Controlplane) watchSchedules() {
+func (cp *Controlplane) watchSchedules(ctx context.Context) {
 
 	ticker := time.NewTicker(scheduleCheckInterval)
 	defer ticker.Stop()
@@ -47,7 +48,7 @@ func (cp *Controlplane) watchSchedules() {
 
 		now := time.Now()
 
-		schedules, err := queries.ListAllSchedules(cp.authDB)
+		schedules, err := queries.ListAllSchedules(ctx, cp.authDB)
 		if err != nil {
 			slog.Error("schedule sweep failed", slog.Any("error", err))
 			continue
@@ -66,7 +67,7 @@ func (cp *Controlplane) watchSchedules() {
 				continue
 			}
 
-			claimed, err := queries.TouchScheduleLastRun(cp.authDB, schedule.Id, now.UTC())
+			claimed, err := queries.TouchScheduleLastRun(ctx, cp.authDB, schedule.Id, now.UTC())
 			if err != nil {
 				slog.Error("recording schedule last run failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
 				continue
@@ -75,7 +76,7 @@ func (cp *Controlplane) watchSchedules() {
 				continue
 			}
 
-			panics.Go("schedule "+schedule.Name, func() { cp.fireSchedule(schedule) })
+			panics.Go("schedule "+schedule.Name, func() { cp.fireSchedule(ctx, schedule) })
 		}
 	}
 }
@@ -88,7 +89,7 @@ func (cp *Controlplane) watchSchedules() {
 // rather than only announcing intent, and it records the selector and target
 // count but not the args - the same rule the request-path fan-out follows, for
 // the same reason.
-func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
+func (cp *Controlplane) fireSchedule(ctx context.Context, schedule types.Schedule) {
 
 	slog.Info("schedule firing", slog.String("schedule", schedule.Name), slog.Any("kind", schedule.Kind))
 
@@ -100,13 +101,13 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 			cp.emitScheduleFailed(schedule, err)
 			return
 		}
-		orchestration, err := queries.GetOrchestration(cp.authDB, orchestrationId, schedule.OrganisationId)
+		orchestration, err := queries.GetOrchestration(ctx, cp.authDB, orchestrationId, schedule.OrganisationId)
 		if err != nil {
 			slog.Error("schedule failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
 			cp.emitScheduleFailed(schedule, err)
 			return
 		}
-		run, err := cp.startOrchestrationRun(schedule.OrganisationId, orchestration)
+		run, err := cp.startOrchestrationRun(ctx, schedule.OrganisationId, orchestration)
 		if err != nil {
 			slog.Error("starting scheduled run failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
 			cp.emitScheduleFailed(schedule, err)
@@ -116,12 +117,12 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 		data["orchestration"] = orchestration.Name
 		data["run_id"] = run.Id.String()
 		cp.emitEvent("schedule", "fired", "", schedule.OrganisationId, data)
-		cp.auditor().Machine(schedule.OrganisationId, types.ActorSchedule, "schedule "+schedule.Name,
+		cp.auditor().Machine(ctx, schedule.OrganisationId, types.ActorSchedule, "schedule "+schedule.Name,
 			types.AuditOrchestrateRun, orchestration.Name,
 			map[string]interface{}{"run_id": run.Id.String(), "cron": schedule.Cron})
 
 	case types.ScheduleKindRun:
-		job, online, dispatch, batchSize, err := cp.prepareJob(schedule.OrganisationId, schedule.Target.Selector, nil, schedule.Target.Function, schedule.Target.Args, schedule.Target.Batch, "schedule "+schedule.Name)
+		job, online, dispatch, batchSize, err := cp.prepareJob(ctx, schedule.OrganisationId, schedule.Target.Selector, nil, schedule.Target.Function, schedule.Target.Args, schedule.Target.Batch, "schedule "+schedule.Name)
 		if err != nil {
 			slog.Error("schedule failed", slog.String("schedule", schedule.Name), slog.Any("error", err))
 			cp.emitScheduleFailed(schedule, err)
@@ -132,7 +133,7 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 		data["job_id"] = job.Id
 		data["targets"] = job.Targets
 		cp.emitEvent("schedule", "fired", "", schedule.OrganisationId, data)
-		cp.auditor().Machine(schedule.OrganisationId, types.ActorSchedule, "schedule "+schedule.Name,
+		cp.auditor().Machine(ctx, schedule.OrganisationId, types.ActorSchedule, "schedule "+schedule.Name,
 			audit.ActionFor(schedule.Target.Function), audit.SelectorSummary(schedule.Target.Selector),
 			map[string]interface{}{"function": schedule.Target.Function, "job_id": job.Id, "targets": job.Targets})
 
@@ -143,7 +144,7 @@ func (cp *Controlplane) fireSchedule(schedule types.Schedule) {
 				}
 			}
 		} else {
-			panics.Go("batched rollout for schedule "+schedule.Name, func() { cp.runBatched(job.Id, online, batchSize, dispatch, nil) })
+			panics.Go("batched rollout for schedule "+schedule.Name, func() { cp.runBatched(ctx, job.Id, online, batchSize, dispatch, nil) })
 		}
 	}
 }

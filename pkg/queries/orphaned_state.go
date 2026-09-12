@@ -1,6 +1,7 @@
 package queries
 
 import (
+	"context"
 	"database/sql"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -33,7 +34,7 @@ import (
 // unnest makes the whole batch one statement, which postgres applies or rejects
 // as a unit, so the ledger either records this converge's orphans or records
 // none of them and returns an error saying so.
-func RecordOrphans(db *sql.DB, agentId string, orphans []types.OrphanedResource) error {
+func RecordOrphans(ctx context.Context, db *sql.DB, agentId string, orphans []types.OrphanedResource) error {
 
 	if len(orphans) == 0 {
 		return nil
@@ -46,7 +47,7 @@ func RecordOrphans(db *sql.DB, agentId string, orphans []types.OrphanedResource)
 		kinds = append(kinds, orphan.Kind)
 	}
 
-	_, err := db.Exec(
+	_, err := db.ExecContext(ctx,
 		`INSERT INTO orphaned_state (agent_id, resource_id, kind)
 		 SELECT $1, entry.resource_id, entry.kind
 		 FROM unnest($2::text[], $3::text[]) AS entry(resource_id, kind)
@@ -66,10 +67,10 @@ func RecordOrphans(db *sql.DB, agentId string, orphans []types.OrphanedResource)
 // on every drift converge, and deleting a row that was never there is the
 // cheapest possible no-op. Building it as an array parameter would buy nothing
 // and add a driver-specific encoding to the one path that must not break.
-func ClearOrphans(db *sql.DB, agentId string, ids []string) error {
+func ClearOrphans(ctx context.Context, db *sql.DB, agentId string, ids []string) error {
 
 	for _, id := range ids {
-		if _, err := db.Exec(`DELETE FROM orphaned_state WHERE agent_id = $1 AND resource_id = $2`, agentId, id); err != nil {
+		if _, err := db.ExecContext(ctx, `DELETE FROM orphaned_state WHERE agent_id = $1 AND resource_id = $2`, agentId, id); err != nil {
 			return err
 		}
 	}
@@ -79,9 +80,9 @@ func ClearOrphans(db *sql.DB, agentId string, ids []string) error {
 // ListOrphans returns an agent's ledger, oldest first: the entry that has been
 // undeclared longest is the one most likely to be genuine rather than a config
 // change still in flight.
-func ListOrphans(db *sql.DB, agentId string) ([]types.OrphanedResource, error) {
+func ListOrphans(ctx context.Context, db *sql.DB, agentId string) ([]types.OrphanedResource, error) {
 
-	rows, err := db.Query(
+	rows, err := db.QueryContext(ctx,
 		`SELECT resource_id, kind, orphaned_at FROM orphaned_state WHERE agent_id = $1 ORDER BY orphaned_at, resource_id`,
 		agentId,
 	)
@@ -103,7 +104,7 @@ func ListOrphans(db *sql.DB, agentId string) ([]types.OrphanedResource, error) {
 
 // DeleteOrphans forgets an agent's whole ledger (on deregister), beside the
 // dispatched state it was derived from.
-func DeleteOrphans(db *sql.DB, agentId string) error {
-	_, err := db.Exec(`DELETE FROM orphaned_state WHERE agent_id = $1`, agentId)
+func DeleteOrphans(ctx context.Context, db *sql.DB, agentId string) error {
+	_, err := db.ExecContext(ctx, `DELETE FROM orphaned_state WHERE agent_id = $1`, agentId)
 	return err
 }
