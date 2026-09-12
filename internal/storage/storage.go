@@ -65,6 +65,12 @@ type Storage interface {
 	LatestStateTasks() ([]*types.Task, error)
 	RecentStateTasks(agentId string, limit int) ([]*types.Task, error)
 	FailStaleTasks(cutoff time.Time, reason string) (int, error)
+	// CountOpenTasks counts how many of the given tasks have not reached a
+	// terminal status. One query for a whole wave: the batched rollout polls
+	// this every 500ms, and asking per task meant a 25% wave over a thousand
+	// agents issued up to sixty thousand single-row reads to answer one
+	// yes-or-no question.
+	CountOpenTasks(taskIds []string) (int, error)
 	CreateJob(job *types.Job) error
 	GetJob(id string) (*types.Job, error)
 	// Paged, filtered and organisation-scoped in the query rather than after it:

@@ -947,3 +947,32 @@ func (p *Postgres) GetDesiredState(agentId string) (types.DesiredState, error) {
 
 	return state, nil
 }
+
+// countOpenTasksQuery counts the non-terminal tasks among a set of ids.
+//
+// = ANY($1) rather than a generated IN list: the ids come from one rollout wave,
+// so the set has a different size on nearly every call, and a generated list
+// means a different statement text each time - which defeats the statement cache
+// and fills postgres's plan cache with one entry per wave size. An array
+// parameter is one statement whatever the wave holds.
+//
+// The two statuses are literals for the same reason FailStaleTasks inlines them:
+// it lets the planner prove the partial index on the open set applies.
+const countOpenTasksQuery = `
+SELECT count(*) FROM tasks
+WHERE id = ANY($1) AND status IN ('pending', 'running')`
+
+// CountOpenTasks counts how many of the given tasks are still pending or
+// running.
+func (p *Postgres) CountOpenTasks(taskIds []string) (int, error) {
+
+	if len(taskIds) == 0 {
+		return 0, nil
+	}
+
+	var open int
+	if err := p.db.QueryRow(countOpenTasksQuery, taskIds).Scan(&open); err != nil {
+		return 0, err
+	}
+	return open, nil
+}

@@ -400,6 +400,25 @@ func (m *Fake) FailStaleTasks(cutoff time.Time, reason string) (int, error) {
 	return failed, nil
 }
 
+// CountOpenTasks counts how many of the given tasks are still pending or
+// running.
+func (m *Fake) CountOpenTasks(taskIds []string) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	open := 0
+	for _, id := range taskIds {
+		task, ok := m.tasks[id]
+		if !ok {
+			continue
+		}
+		if task.Status == types.TaskStatusRunning || task.Status == types.TaskStatusPending {
+			open++
+		}
+	}
+	return open, nil
+}
+
 // SetDesiredState replaces the desired resources for the given agent.
 func (m *Fake) SetDesiredState(agentId string, state types.DesiredState) error {
 	m.mu.Lock()

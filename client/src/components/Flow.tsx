@@ -59,16 +59,23 @@ export function Flow({ stages, className }: { stages: FlowStage[]; className?: s
         )
 
         return (
+          // The arrow trails its stage rather than leading the next one. Both
+          // draw the same strip on one line, but this chain wraps on a narrow
+          // window and on the longer subjects, and a leading arrow wraps *with*
+          // the stage it points at - so the second line opened with a floating
+          // arrow and the chips no longer lined up with the first line's left
+          // edge. Trailing, the break lands after the arrow: the line ends
+          // pointing onward, which is what the wrap means.
           <li key={i} className="flex min-w-0 items-center gap-1.5">
-            {i > 0 && (
-              <ArrowRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground/50" />
-            )}
             {stage.to ? (
               <Link to={stage.to} params={stage.params} className={className}>
                 {body}
               </Link>
             ) : (
               <span className={className}>{body}</span>
+            )}
+            {i < stages.length - 1 && (
+              <ArrowRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground/50" />
             )}
           </li>
         )

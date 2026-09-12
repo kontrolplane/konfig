@@ -95,7 +95,13 @@ func (cp *Controlplane) planRef(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Ref string `json:"ref"`
 	}
-	json.NewDecoder(r.Body).Decode(&request)
+	// The decode error was discarded, so a malformed body reported "plan needs a
+	// ref" - which sends whoever wrote the request looking for a missing field
+	// that is right there in what they sent.
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "could not read the request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 	if request.Ref == "" {
 		http.Error(w, "plan needs a ref (a branch, tag or sha)", http.StatusBadRequest)
 		return
@@ -111,7 +117,7 @@ func (cp *Controlplane) planRef(w http.ResponseWriter, r *http.Request) {
 	lock.(*sync.Mutex).Lock()
 	defer lock.(*sync.Mutex).Unlock()
 
-	manifest, sha, err := cp.manifestAtRef(source, request.Ref)
+	manifest, sha, err := cp.manifestAtRef(r.Context(), source, request.Ref)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -301,7 +307,7 @@ func resourceBodies(state types.DesiredState) map[string]string {
 // often a pull request's head sha, which a shallow clone of the tracked branch
 // would not contain. A failure to resolve is almost always a ref that does not
 // exist, which reads better as the checkout error than as a separate lookup.
-func (cp *Controlplane) manifestAtRef(source types.GitSource, ref string) (config.Manifest, string, error) {
+func (cp *Controlplane) manifestAtRef(parent context.Context, source types.GitSource, ref string) (config.Manifest, string, error) {
 
 	dir, err := os.MkdirTemp("", "konfig-plan-")
 	if err != nil {
@@ -309,7 +315,14 @@ func (cp *Controlplane) manifestAtRef(source types.GitSource, ref string) (confi
 	}
 	defer os.RemoveAll(dir)
 
-	ctx, cancel := context.WithTimeout(context.Background(), gitsync.CloneTimeout)
+	// The request's context, not a fresh background one.
+	//
+	// A plan is usually run by CI, and CI gives up. With context.Background the
+	// clone ran to completion long after the only caller had disconnected, and
+	// because the handler holds the organisation's plan lock across this, the
+	// next plan queued behind a clone nobody was waiting for. The timeout is
+	// still here: it bounds a caller who waits forever.
+	ctx, cancel := context.WithTimeout(parent, gitsync.CloneTimeout)
 	defer cancel()
 
 	token, err := cp.gitsync.CloneCredential(source)

@@ -399,7 +399,7 @@ func (cp *Controlplane) Start(port string) error {
 	// a stuck response is eventually reclaimed.
 	server := &http.Server{
 		Addr:              ":" + port,
-		Handler:           cp.instrument(router, middlewares.Recover(corsMiddleware(router))),
+		Handler:           cp.instrument(router, middlewares.Recover(middlewares.LimitBody(corsMiddleware(router)))),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
@@ -1164,7 +1164,7 @@ func (cp *Controlplane) convergeForJob(agentId string, mode dispatchMode, jobId 
 // konfig:// sources are resolved up front so the state tracked as the baseline
 // carries source_hash, making a changed artifact read as a changed resource in
 // the next partial diff; dispatchStateRun resolves again, which is idempotent
-// and a no-op when there are no sources. The baseline is recorded before the
+// and - now that a resolved file is recognised as resolved - actually a no-op. The baseline is recorded before the
 // early return, because a converge whose only change is a removal has nothing
 // to send and is exactly the one that must be recorded. A partial dispatch
 // sends only what changed since the last dispatch plus its requisite closure,
@@ -1236,14 +1236,27 @@ func (cp *Controlplane) dispatchStateRun(agentId, jobId string, state types.Desi
 // caches it and an unchanged converge transfers nothing over the wire.
 func (cp *Controlplane) resolveFileSources(agentId string, state *types.DesiredState) {
 
-	hasSource := false
+	// Already-resolved files do not count as work.
+	//
+	// This runs twice per dispatch - dispatchDesiredState calls it, then
+	// dispatchStateRun calls it again - on the claim that the second pass is a
+	// no-op. It was not. The non-render branch records a SourceHash and clears
+	// the content but leaves Source set, which is deliberate (the agent reports
+	// where a file came from), so the second pass saw the same sourced files, ran
+	// GetAgent again and re-read every artifact from the file store. A host with
+	// ten sourced files cost three agent reads and twenty file reads where one
+	// and ten would do, on every converge of every host, every drift interval.
+	//
+	// SourceHash is written nowhere else, so it is an exact marker for "this file
+	// has been through here".
+	unresolved := false
 	for _, file := range state.Files {
-		if file.Source != "" {
-			hasSource = true
+		if file.Source != "" && file.SourceHash == "" {
+			unresolved = true
 			break
 		}
 	}
-	if !hasSource {
+	if !unresolved {
 		return
 	}
 
@@ -1256,7 +1269,8 @@ func (cp *Controlplane) resolveFileSources(agentId string, state *types.DesiredS
 	var vars map[string]any
 	resolved := make([]types.File, 0, len(state.Files))
 	for _, file := range state.Files {
-		if file.Source == "" {
+		// Nothing to source, or sourced and already resolved by the earlier pass.
+		if file.Source == "" || file.SourceHash != "" {
 			resolved = append(resolved, file)
 			continue
 		}
@@ -2925,18 +2939,17 @@ func (cp *Controlplane) waitForTasks(taskIds []string, timeout time.Duration) {
 			return
 		}
 
-		pending := false
-		for _, id := range taskIds {
-			task, err := cp.storage.GetTask(id)
-			if err != nil {
-				continue
-			}
-			if task.Status == types.TaskStatusRunning || task.Status == types.TaskStatusPending {
-				pending = true
-				break
-			}
+		// One query for the whole wave. This used to read every task in the
+		// wave individually, every tick: a 25% batch over a thousand agents is
+		// 250 tasks polled five hundred times before the two-minute wave
+		// timeout, which is sixty thousand single-row reads to answer "is
+		// anything still running".
+		open, err := cp.storage.CountOpenTasks(taskIds)
+		if err != nil {
+			slog.Error("counting a wave's open tasks failed", slog.Any("error", err))
+			continue
 		}
-		if !pending {
+		if open == 0 {
 			return
 		}
 	}
