@@ -402,6 +402,7 @@ func (cp *Controlplane) Start(port string) error {
 	}
 
 	router := cp.buildRouter()
+	cors := corsMiddleware(allowedOrigins(cp.authConfig))
 
 	// A configured server rather than http.ListenAndServe.
 	//
@@ -419,7 +420,7 @@ func (cp *Controlplane) Start(port string) error {
 	// a stuck response is eventually reclaimed.
 	server := &http.Server{
 		Addr:              ":" + port,
-		Handler:           cp.instrument(router, middlewares.Recover(middlewares.LimitBody(corsMiddleware(router)))),
+		Handler:           cp.instrument(router, middlewares.Recover(middlewares.LimitBody(cors(router)))),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
@@ -676,29 +677,72 @@ func (cp *Controlplane) registerAgentRoutes(router *mux.Router) {
 }
 
 // corsMiddleware allows the browser client to call the API from another origin.
+//
 // Cookie-based auth needs a concrete origin rather than "*", plus credentials,
-// so the caller's Origin is echoed when present. Authorization is allowed
-// because the browser's username/password sign-in is HTTP Basic: without it the
-// preflight fails and the console has no way in on a deployment with no GitHub
-// OAuth app.
-func corsMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin == "" {
-			origin = "*"
+// and Authorization has to be an allowed header because the browser's
+// username/password sign-in is HTTP Basic - without it the preflight fails and
+// the console has no way in on a deployment with no GitHub OAuth app.
+//
+// What it no longer does is echo whatever Origin it was sent. Reflecting an
+// arbitrary origin alongside Access-Control-Allow-Credentials names every
+// website on the internet as a trusted caller for authenticated requests. The
+// browser's SameSite default blocks the obvious version of that attack today,
+// which is the only reason this was not already being exploited - a policy that
+// depends on a browser default is one browser release away from not holding.
+//
+// The console's origin is known: FRONTEND_URL is already configured, because the
+// OAuth flow redirects back to it. Anything else gets no CORS headers at all,
+// which is a refusal the browser enforces rather than one this has to police.
+func corsMiddleware(allowed []string) func(http.Handler) http.Handler {
+	permitted := map[string]bool{}
+	for _, origin := range allowed {
+		if trimmed := strings.TrimRight(strings.TrimSpace(origin), "/"); trimmed != "" {
+			permitted[trimmed] = true
 		}
-		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Allow-Credentials", "true")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+	}
 
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := strings.TrimRight(r.Header.Get("Origin"), "/")
+
+			// No Origin at all is a non-browser caller - curl, the cli, an agent
+			// - which CORS does not apply to and which needs no headers.
+			if origin != "" && permitted[origin] {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+				// Caches key on the origin, so a response for one is never
+				// served to another.
+				w.Header().Add("Vary", "Origin")
+			}
+
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// allowedOrigins is where the console is served from.
+//
+// FRONTEND_URL is the deployment's answer and is always included. The dev stack
+// serves the console from vite on another port than the one FRONTEND_URL names
+// in some setups, so KONFIG_EXTRA_ORIGINS takes a comma-separated list for
+// deployments that genuinely have more than one - naming them beats going back
+// to reflecting anything that asks.
+func allowedOrigins(config variables.ServerServiceConfiguration) []string {
+
+	origins := []string{config.FrontendURL}
+	for _, extra := range strings.Split(os.Getenv("KONFIG_EXTRA_ORIGINS"), ",") {
+		if trimmed := strings.TrimSpace(extra); trimmed != "" {
+			origins = append(origins, trimmed)
 		}
-
-		next.ServeHTTP(w, r)
-	})
+	}
+	return origins
 }
 
 // watchAgentLiveness marks agents offline once they stop heartbeating. An

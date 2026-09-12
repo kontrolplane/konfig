@@ -123,13 +123,7 @@ func GithubCallback(cfg variables.ServerServiceConfiguration, db *sql.DB) http.H
 			return
 		}
 
-		http.SetCookie(w, &http.Cookie{
-			Name:     "Authorization",
-			Value:    jwtToken,
-			Path:     "/",
-			Expires:  time.Now().Add(time.Hour * time.Duration(cfg.JwtTokenExpiry)),
-			HttpOnly: false,
-		})
+		http.SetCookie(w, sessionCookie(cfg, jwtToken))
 		http.SetCookie(w, &http.Cookie{Name: oauthStateCookieName, Value: "", Path: "/", MaxAge: -1})
 
 		http.Redirect(w, r, strings.TrimRight(cfg.FrontendURL, "/")+"/", http.StatusFound)

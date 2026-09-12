@@ -185,3 +185,50 @@ func TestLogoutExpiresTheAuthorizationCookie(t *testing.T) {
 		t.Errorf("body = %v, want the success envelope the console waits on", body)
 	}
 }
+
+// The session cookie's attributes, pinned.
+//
+// Two of these are decisions and one is a known exposure, and all three are
+// worth failing a build over if they change by accident.
+func TestSessionCookieAttributes(t *testing.T) {
+
+	t.Run("lax and insecure on an http console", func(t *testing.T) {
+		cookie := sessionCookie(variables.ServerServiceConfiguration{
+			FrontendURL:    "http://localhost:5173",
+			JwtTokenExpiry: 1,
+		}, "a-token")
+
+		if cookie.SameSite != http.SameSiteLaxMode {
+			t.Errorf("SameSite = %v, want Lax: unset leaves the policy to whatever the browser defaults to", cookie.SameSite)
+		}
+		if cookie.Secure {
+			t.Error("Secure on an http deployment: the browser discards the cookie and nobody can sign in")
+		}
+	})
+
+	t.Run("secure on an https console", func(t *testing.T) {
+		cookie := sessionCookie(variables.ServerServiceConfiguration{
+			FrontendURL:    "https://konfig.example.com",
+			JwtTokenExpiry: 1,
+		}, "a-token")
+
+		if !cookie.Secure {
+			t.Error("not Secure on an https deployment: the session token would travel in clear on any downgraded request")
+		}
+		if cookie.SameSite != http.SameSiteLaxMode {
+			t.Errorf("SameSite = %v, want Lax", cookie.SameSite)
+		}
+	})
+
+	// Not HttpOnly, deliberately and temporarily: the console decodes this cookie
+	// for its own account and clears it on sign-out. This asserts the current
+	// state rather than endorsing it - whoever moves the account onto an endpoint
+	// and gives the server a logout should change this line and the comment on
+	// sessionCookie together.
+	t.Run("readable by the console, which is the open exposure", func(t *testing.T) {
+		cookie := sessionCookie(variables.ServerServiceConfiguration{JwtTokenExpiry: 1}, "a-token")
+		if cookie.HttpOnly {
+			t.Error("HttpOnly is now set: if the console no longer reads the cookie, update the comment on sessionCookie too")
+		}
+	})
+}

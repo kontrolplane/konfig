@@ -186,13 +186,7 @@ func AcceptInvitation(cfg variables.ServerServiceConfiguration, db *sql.DB) http
 		if err == nil {
 			token, tokenErr := issueToken(cfg, user.Id.String(), user.OrganisationId.String(), user.Email, user.FirstName, user.LastName, user.Role)
 			if tokenErr == nil {
-				http.SetCookie(w, &http.Cookie{
-					Name:     "Authorization",
-					Value:    token,
-					Path:     "/",
-					Expires:  time.Now().Add(time.Hour * time.Duration(cfg.JwtTokenExpiry)),
-					HttpOnly: false,
-				})
+				http.SetCookie(w, sessionCookie(cfg, token))
 			}
 		}
 

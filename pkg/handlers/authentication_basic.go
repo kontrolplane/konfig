@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"log/slog"
 	"net/http"
-	"time"
 
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/variables"
@@ -62,13 +61,7 @@ func BasicLogin(cfg variables.ServerServiceConfiguration, db *sql.DB) http.Handl
 			return
 		}
 
-		http.SetCookie(w, &http.Cookie{
-			Name:     "Authorization",
-			Value:    token,
-			Path:     "/",
-			Expires:  time.Now().Add(time.Hour * time.Duration(cfg.JwtTokenExpiry)),
-			HttpOnly: false,
-		})
+		http.SetCookie(w, sessionCookie(cfg, token))
 
 		err = JSON(w, http.StatusOK, map[string]string{"token": token})
 		if err != nil {
