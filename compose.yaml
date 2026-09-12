@@ -29,7 +29,7 @@ services:
       - ${SERVER_PORT}:${SERVER_PORT}
     environment:
       - PORT=${SERVER_PORT}
-      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - NATS_URL=nats://controlplane:${NATS_CONTROLPLANE_PASSWORD}@messagebus:4222
       - DATABASE_URL=postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@database:5432/${DATABASE_NAME}?sslmode=disable
       # Task, job, orchestration-run and audit history older than this is pruned
       # on an hourly sweep. The binary defaults to 0 (keep everything) and stays
@@ -160,7 +160,7 @@ services:
     environment:
       - AGENT_ID=kontrolplane-application-01
       - AGENT_NAME=kontrolplane-application-01
-      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - NATS_URL=nats://agent:${NATS_AGENT_PASSWORD}@messagebus:4222
       - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
       - AGENT_FACTS=role=application,environment=production
       # The patch posture: off unless asked for, because it forks a package
@@ -175,7 +175,7 @@ services:
     environment:
       - AGENT_ID=kontrolplane-postgresql-01
       - AGENT_NAME=kontrolplane-postgresql-01
-      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - NATS_URL=nats://agent:${NATS_AGENT_PASSWORD}@messagebus:4222
       - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
       - AGENT_FACTS=role=database,environment=production
       - KONFIG_PATCH_FACTS_ENABLED=${KONFIG_PATCH_FACTS_ENABLED:-}
@@ -199,7 +199,7 @@ services:
     environment:
       - AGENT_ID=kontrolplane-monitoring-01
       - AGENT_NAME=kontrolplane-monitoring-01
-      - NATS_URL=nats://${NATS_TOKEN}@messagebus:4222
+      - NATS_URL=nats://agent:${NATS_AGENT_PASSWORD}@messagebus:4222
       - AGENT_TOKEN=${AGENT_ENROLMENT_TOKEN:-${EXAMPLE_AGENT_TOKEN:-enapt-wample-retoss-grin}}
       - AGENT_FACTS=role=monitoring,environment=production
       - KONFIG_PATCH_FACTS_ENABLED=${KONFIG_PATCH_FACTS_ENABLED:-}
@@ -226,7 +226,17 @@ services:
     image: nats:2.14.6
     # -js enables JetStream, which backs the events stream (replay/history on the
     # events page); without it events are live-only.
-    command: ["-js", "--auth", "${NATS_TOKEN}"]
+    #
+    # The config file is what carries subject permissions: --auth takes a single
+    # token for everybody, which is how one compromised managed host could read
+    # every organisation's events and push desired state to any other host. See
+    # packaging/nats/nats.conf, including what it does not yet close.
+    command: ["-js", "-c", "/etc/nats/nats.conf"]
+    volumes:
+      - ./packaging/nats/nats.conf:/etc/nats/nats.conf:ro
+    environment:
+      - NATS_CONTROLPLANE_PASSWORD=${NATS_CONTROLPLANE_PASSWORD}
+      - NATS_AGENT_PASSWORD=${NATS_AGENT_PASSWORD}
     ports:
       - 4222:4222
       - 8222:8222

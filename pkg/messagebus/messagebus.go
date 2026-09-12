@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/kontrolplane/konfig/pkg/panics"
 	"github.com/kontrolplane/konfig/pkg/types"
 	"github.com/nats-io/nats.go"
 )
@@ -29,6 +31,11 @@ const enrolSubject = "agents.enrol"
 
 type MessageBus struct {
 	conn *nats.Conn
+	// subscriptions is every subscription this bus opened, so Drain can finish
+	// the messages already delivered to their callbacks rather than dropping
+	// them with the connection.
+	subsMu        sync.Mutex
+	subscriptions []*nats.Subscription
 	// closing distinguishes a shutdown this process asked for from a connection
 	// that died on its own. Only the second is fatal; see the ClosedHandler.
 	closing atomic.Bool
@@ -76,11 +83,40 @@ func connectOptions(name string, closing *atomic.Bool) []nats.Option {
 		nats.ReconnectWait(2 * time.Second),
 		nats.ReconnectJitter(500*time.Millisecond, 2*time.Second),
 		nats.ReconnectBufSize(8 * 1024 * 1024),
+		// Keepalive, which the option set above was missing.
+		//
+		// Everything here closes the half of the problem where the connection is
+		// known to be gone. This closes the other half: a connection that is gone
+		// without anybody saying so. A NAT or a stateful firewall drops an idle
+		// flow silently, and the library's defaults - a ping every two minutes,
+		// two outstanding before it gives up - mean the agent notices about four
+		// minutes later. For those four minutes it is "connected", heartbeating
+		// into nothing, and green in the console, which is exactly the state the
+		// comment above says this option set exists to make impossible.
+		//
+		// Twenty seconds with three outstanding puts detection at about a minute,
+		// comfortably inside the offline threshold the controlplane applies.
+		nats.PingInterval(20 * time.Second),
+		nats.MaxPingsOutstanding(3),
+		// The initial dial. Unset, nats.go waits two seconds per server; naming
+		// it means a boot against an unreachable broker fails predictably rather
+		// than depending on a default.
+		nats.Timeout(5 * time.Second),
+		// Drain is how a graceful stop finishes in-flight work. Without a
+		// timeout the library uses its own default, and a drain that outlives
+		// the supervisor's patience is a SIGKILL, which is what draining exists
+		// to avoid.
+		nats.DrainTimeout(5 * time.Second),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
 			slog.Warn("message bus disconnected, reconnecting", slog.Any("error", err))
 		}),
 		nats.ReconnectHandler(func(conn *nats.Conn) {
-			slog.Info("message bus reconnected", slog.String("url", conn.ConnectedUrl()))
+			// Redacted, because NATS_URL carries the token as userinfo
+			// (nats://<token>@host:4222) and ConnectedUrl does not strip it. This
+			// line runs on every broker blip, so the unredacted form put the
+			// fleet-wide bus credential into every agent's journald and into
+			// whatever ships those logs.
+			slog.Info("message bus reconnected", slog.String("url", conn.ConnectedUrlRedacted()))
 		}),
 		nats.ClosedHandler(func(conn *nats.Conn) {
 			if closing != nil && closing.Load() {
@@ -152,6 +188,79 @@ func (mb *MessageBus) initEventStream() {
 	mb.js = js
 }
 
+// pendingMessages and pendingBytes bound what one subscription may buffer.
+//
+// nats.go defaults a subscription to 512k messages or 64MB, whichever comes
+// first, and then drops as a slow consumer. On the agent that is a ceiling of
+// 64MB of queued work on a process budgeted at ten, reached while a converge
+// holds the dispatch goroutine for its fifteen-minute deadline. On the
+// controlplane it is the fleet's entire inbound stream. Neither number was
+// chosen by anybody; naming smaller ones makes the drop threshold a decision,
+// and the slow-consumer handler already reports when it is hit.
+const (
+	pendingMessages = 4096
+	pendingBytes    = 16 * 1024 * 1024
+)
+
+// track records a subscription and applies the pending limits.
+func (mb *MessageBus) track(subscription *nats.Subscription) {
+	if subscription == nil {
+		return
+	}
+	if err := subscription.SetPendingLimits(pendingMessages, pendingBytes); err != nil {
+		slog.Warn("could not bound a subscription's pending queue",
+			slog.String("subject", subscription.Subject), slog.Any("error", err))
+	}
+
+	mb.subsMu.Lock()
+	defer mb.subsMu.Unlock()
+	mb.subscriptions = append(mb.subscriptions, subscription)
+}
+
+// guarded wraps a subscription callback so a panic inside it does not end the
+// process.
+//
+// nats.go does not recover around callbacks, and every handler here runs code
+// that parses something the other side sent. On an agent that means a desired
+// state which panics one host panics every host it targets: systemd restarts
+// them, the controlplane re-issues desired state on register, and the fleet
+// enters a five-second crash loop until somebody changes the git config. On the
+// controlplane it means one malformed agent message takes down the fleet's
+// control loop. The recover belongs here rather than at each call site because
+// here it cannot be forgotten by the next subscription.
+func guarded(subject string, callback func(*nats.Msg)) func(*nats.Msg) {
+	return func(msg *nats.Msg) {
+		defer panics.Guard("message bus handler for " + subject)
+		callback(msg)
+	}
+}
+
+// Drain stops accepting new messages and finishes the ones already delivered.
+//
+// Close drops them. A converge mid-apply and a task result sitting in the write
+// buffer are both real work that a deliberate restart should not discard - and
+// the agent's own upgrade path is a converge that restarts the agent, so this is
+// the common case rather than an edge one.
+func (mb *MessageBus) Drain() error {
+	mb.closing.Store(true)
+
+	mb.subsMu.Lock()
+	subscriptions := make([]*nats.Subscription, len(mb.subscriptions))
+	copy(subscriptions, mb.subscriptions)
+	mb.subsMu.Unlock()
+
+	for _, subscription := range subscriptions {
+		if err := subscription.Drain(); err != nil {
+			slog.Warn("draining a subscription failed",
+				slog.String("subject", subscription.Subject), slog.Any("error", err))
+		}
+	}
+
+	// Drains the connection's own buffers, including publishes still queued, and
+	// then closes it. Bounded by nats.DrainTimeout.
+	return mb.conn.Drain()
+}
+
 func (mb *MessageBus) PublishToAgent(agentId string, message *types.Message) error {
 	data, err := json.Marshal(message)
 	if err != nil {
@@ -171,26 +280,36 @@ func (mb *MessageBus) PublishToControlplane(message *types.Message) error {
 
 func (mb *MessageBus) SubscribeAgent(agentId string, handler func(*types.Message)) error {
 	subject := fmt.Sprintf("agent.%s", agentId)
-	_, err := mb.conn.Subscribe(subject, func(msg *nats.Msg) {
+	subscription, err := mb.conn.Subscribe(subject, guarded(subject, func(msg *nats.Msg) {
 		var message types.Message
 		if err := json.Unmarshal(msg.Data, &message); err != nil {
 			slog.Error("unmarshaling message failed", slog.Any("error", err))
 			return
 		}
 		handler(&message)
-	})
+	}))
+	mb.track(subscription)
 	return err
 }
 
+// SubscribeControlplane receives every agent's inbound messages.
+//
+// Queue-subscribed, like the two request/reply responders below and for the same
+// reason they give: more than one controlplane is a supported deployment, and a
+// plain subscription means every replica receives every heartbeat, ack and
+// result and runs the whole handler - the database writes and the job accounting
+// included. This was the one subject that had been left out, and it is the
+// busiest.
 func (mb *MessageBus) SubscribeControlplane(handler func(*types.Message)) error {
-	_, err := mb.conn.Subscribe("controlplane", func(msg *nats.Msg) {
+	subscription, err := mb.conn.QueueSubscribe("controlplane", "controlplane", guarded("controlplane", func(msg *nats.Msg) {
 		var message types.Message
 		if err := json.Unmarshal(msg.Data, &message); err != nil {
 			slog.Error("unmarshaling message failed", slog.Any("error", err))
 			return
 		}
 		handler(&message)
-	})
+	}))
+	mb.track(subscription)
 	return err
 }
 
@@ -218,7 +337,7 @@ func (mb *MessageBus) RequestArtifact(request *types.ArtifactRequest, timeout ti
 // a reply, which is sent back to the requester. A queue group means only one
 // controlplane instance answers each request.
 func (mb *MessageBus) RespondArtifacts(handler func(*types.ArtifactRequest) *types.ArtifactReply) error {
-	_, err := mb.conn.QueueSubscribe(artifactSubject, "controlplane", func(msg *nats.Msg) {
+	subscription, err := mb.conn.QueueSubscribe(artifactSubject, "controlplane", guarded(artifactSubject, func(msg *nats.Msg) {
 		reply := &types.ArtifactReply{}
 
 		var request types.ArtifactRequest
@@ -233,10 +352,31 @@ func (mb *MessageBus) RespondArtifacts(handler func(*types.ArtifactRequest) *typ
 			slog.Error("marshaling artifact reply failed", slog.Any("error", err))
 			return
 		}
+
+		// An artifact too big for the bus is answered, not dropped.
+		//
+		// Content is []byte and JSON-encodes as base64, so the real ceiling is
+		// about three quarters of max_payload - roughly 786KB against the 1MB
+		// default, not the 1MB the constant suggests. Over it, Respond fails,
+		// the failure was logged only here, and the agent learned nothing until
+		// its fifteen-second request timeout elapsed. An operator then saw
+		// "nats: timeout" for a file that was simply too large, on a converge
+		// that will fail again identically every five minutes.
+		if limit := mb.conn.MaxPayload(); limit > 0 && int64(len(data)) > limit {
+			oversize, marshalErr := json.Marshal(&types.ArtifactReply{
+				Error: fmt.Sprintf("artifact is %d bytes encoded, over this deployment's message bus limit of %d", len(data), limit),
+			})
+			if marshalErr != nil {
+				return
+			}
+			data = oversize
+		}
+
 		if err := msg.Respond(data); err != nil {
 			slog.Error("responding to artifact request failed", slog.Any("error", err))
 		}
-	})
+	}))
+	mb.track(subscription)
 	return err
 }
 
@@ -264,7 +404,7 @@ func (mb *MessageBus) RequestEnrolment(request *types.EnrolRequest, timeout time
 // controlplane instance answers each, which also makes the "this id is already
 // enrolled" check meaningful under more than one replica.
 func (mb *MessageBus) RespondEnrolments(handler func(*types.EnrolRequest) *types.EnrolReply) error {
-	_, err := mb.conn.QueueSubscribe(enrolSubject, "controlplane", func(msg *nats.Msg) {
+	subscription, err := mb.conn.QueueSubscribe(enrolSubject, "controlplane", guarded(enrolSubject, func(msg *nats.Msg) {
 		reply := &types.EnrolReply{}
 
 		var request types.EnrolRequest
@@ -282,7 +422,8 @@ func (mb *MessageBus) RespondEnrolments(handler func(*types.EnrolRequest) *types
 		if err := msg.Respond(data); err != nil {
 			slog.Error("responding to enrolment request failed", slog.Any("error", err))
 		}
-	})
+	}))
+	mb.track(subscription)
 	return err
 }
 
@@ -364,16 +505,22 @@ func (mb *MessageBus) ReplayEvents(pattern string, limit int) ([]*types.Event, e
 // "events.>" for the whole fleet or "events.<org>.>" for one org) to the
 // handler, and returns a function that ends the subscription.
 func (mb *MessageBus) SubscribeEvents(pattern string, handler func(*types.Event)) (func(), error) {
-	sub, err := mb.conn.Subscribe(pattern, func(msg *nats.Msg) {
+	sub, err := mb.conn.Subscribe(pattern, guarded(pattern, func(msg *nats.Msg) {
 		var event types.Event
 		if err := json.Unmarshal(msg.Data, &event); err != nil {
 			slog.Error("unmarshaling event failed", slog.Any("error", err))
 			return
 		}
 		handler(&event)
-	})
+	}))
 	if err != nil {
 		return nil, err
+	}
+	// Not tracked for draining: this one is per SSE connection and the caller
+	// unsubscribes when the stream ends, so it is already bounded by something
+	// shorter-lived than the process.
+	if err := sub.SetPendingLimits(pendingMessages, pendingBytes); err != nil {
+		slog.Warn("could not bound an event subscription's pending queue", slog.Any("error", err))
 	}
 	return func() { sub.Unsubscribe() }, nil
 }

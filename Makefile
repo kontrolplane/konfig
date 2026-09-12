@@ -187,8 +187,16 @@ bench: ## fan-out benchmark against postgres (what people deploy)
 # default would mean every deployment of the README's on-ramp shares one
 # publicly known key, and anyone with the repo could open anyone's secrets.
 # Generated per deployment, once, and never printed.
-env: ## write a KONFIG_MASTER_KEY into .env
+env: ## write the generated secrets into .env
 	@test -f .env || cp .env.example .env
 	@grep -qE '^KONFIG_MASTER_KEY=.+' .env || { \
 		printf '\nKONFIG_MASTER_KEY=%s\n' "$$(head -c 32 /dev/urandom | base64)" >> .env; \
 		echo 'generated KONFIG_MASTER_KEY into .env: it wraps this deployment'"'"'s sealed secrets, so keep it, back it up, and do not commit it'; }
+	@grep -qE '^NATS_CONTROLPLANE_PASSWORD=.+' .env || \
+		printf '\nNATS_CONTROLPLANE_PASSWORD=%s\n' "$$(head -c 24 /dev/urandom | base64 | tr -d '=+/')" >> .env
+	@grep -qE '^NATS_AGENT_PASSWORD=.+' .env || \
+		printf 'NATS_AGENT_PASSWORD=%s\n' "$$(head -c 24 /dev/urandom | base64 | tr -d '=+/')" >> .env
+	@grep -qE '^NATS_AGENT_PASSWORD=.+' .env && grep -qE '^NATS_CONTROLPLANE_PASSWORD=.+' .env && \
+		echo 'message bus credentials present: the controlplane and the agents authenticate as different users, so an agent cannot publish to another agent or read the event stream (packaging/nats/nats.conf)'
+	@grep -qE '^NATS_TOKEN=' .env && \
+		echo 'note: NATS_TOKEN is no longer used; the two NATS_*_PASSWORD values replace it and it can be removed from .env' || true

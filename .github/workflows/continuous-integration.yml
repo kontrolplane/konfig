@@ -94,8 +94,29 @@ jobs:
           docker logs nats
           exit 1
 
+      # A second broker running the authorization config the deployment ships,
+      # so the subject permissions are tested for what they refuse rather than
+      # read for what they say. Without this the file could stop enforcing
+      # anything and every other test would still pass.
+      - name: start nats with the deployed authorization config
+        run: |
+          docker run -d --name nats-authz -p 44223:4222 \
+            -e NATS_CONTROLPLANE_PASSWORD=cp-secret \
+            -e NATS_AGENT_PASSWORD=agent-secret \
+            -v "$PWD/packaging/nats/nats.conf:/etc/nats/nats.conf:ro" \
+            nats:2.14.6 -js -c /etc/nats/nats.conf
+          for _ in $(seq 1 30); do
+            docker logs nats-authz 2>&1 | grep -q "Server is ready" && exit 0
+            sleep 1
+          done
+          echo "the authorization nats did not become ready"
+          docker logs nats-authz
+          exit 1
+
       - name: go test
         run: go test -race ./...
+        env:
+          KONFIG_TEST_AUTHZ_NATS_URL: localhost:44223
 
       - name: install client dependencies
         working-directory: client
@@ -106,7 +127,7 @@ jobs:
 
       # The stack publishes its own nats on 4222.
       - name: stop nats
-        run: docker rm -f nats
+        run: docker rm -f nats nats-authz
 
       - name: configure the stack
         run: |
