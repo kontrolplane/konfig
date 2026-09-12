@@ -154,19 +154,85 @@ func TestDistinctPackagesAsksOneQuestionPerVersion(t *testing.T) {
 		t.Fatalf("got %d distinct packages, want 3 (two openssl versions and one curl): %+v", len(distinct), distinct)
 	}
 
-	behind, err := HostsWithPackage(db, org, "Debian:12", "openssl", "3.0.10-1")
+	hosts, err := HostsForPackages(db, org, distinct)
 	if err != nil {
 		t.Fatal(err)
 	}
+	behind := hosts[debian("openssl", "3.0.10-1")]
 	if len(behind) != 1 || behind[0] != "web-03" {
 		t.Errorf("hosts on the old openssl = %v, want just web-03", behind)
 	}
-	current, err := HostsWithPackage(db, org, "Debian:12", "openssl", "3.0.11-1")
+	if current := hosts[debian("openssl", "3.0.11-1")]; len(current) != 2 {
+		t.Errorf("hosts on the current openssl = %v, want the other two", current)
+	}
+}
+
+// The whole matched set is one question, not one question per package.
+//
+// The exposure answer asks this about every package an advisory matched, and it
+// used to ask per package: a fleet matching hundreds of them paid hundreds of
+// sequential round trips inside one API request. What the grouped read has to
+// keep is what the loop gave: each package's own hosts, nobody else's, sorted by
+// agent id so the report is stable across reads - and a package nothing holds
+// simply absent, which is what lets the caller drop a row it cannot act on.
+//
+// A package asked about twice is asked about here deliberately: the join
+// multiplies, so without the DISTINCT a repeated tuple would report every host
+// on it twice and inflate the "most affected" ordering the report sorts by.
+func TestHostsForPackagesAnswersTheWholeSetAtOnce(t *testing.T) {
+
+	db := testDB(t, "konfig_queries_inventory_hosts_test")
+	org := fleet(t, db, "web-02", "web-01", "db-01")
+
+	for _, host := range []string{"web-01", "web-02"} {
+		if err := ReplaceInventory(db, host, org, []types.InstalledPackage{
+			debian("openssl", "3.0.11-1"),
+			debian("curl", "7.88.1-10"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { DeleteInventory(db, host) })
+	}
+	if err := ReplaceInventory(db, "db-01", org, []types.InstalledPackage{debian("curl", "7.88.1-10")}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { DeleteInventory(db, "db-01") })
+
+	hosts, err := HostsForPackages(db, org, []types.InstalledPackage{
+		debian("openssl", "3.0.11-1"),
+		debian("curl", "7.88.1-10"),
+		debian("curl", "7.88.1-10"),
+		debian("nothing-holds-this", "1.0"),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(current) != 2 {
-		t.Errorf("hosts on the current openssl = %v, want the other two", current)
+
+	if got := hosts[debian("openssl", "3.0.11-1")]; len(got) != 2 || got[0] != "web-01" || got[1] != "web-02" {
+		t.Errorf("openssl hosts = %v, want [web-01 web-02] in that order", got)
+	}
+	if got := hosts[debian("curl", "7.88.1-10")]; len(got) != 3 {
+		t.Errorf("curl hosts = %v, want all three exactly once despite being asked about twice", got)
+	}
+	if _, present := hosts[debian("nothing-holds-this", "1.0")]; present {
+		t.Errorf("a package no host holds came back as a key: %v", hosts)
+	}
+}
+
+// Asking about nothing is not a query. An advisory lookup that matched nothing
+// would otherwise send an empty array to postgres to be told what it already
+// knows.
+func TestHostsForNoPackagesAsksNothing(t *testing.T) {
+
+	db := testDB(t, "konfig_queries_inventory_nohosts_test")
+	org := fleet(t, db)
+
+	hosts, err := HostsForPackages(db, org, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hosts) != 0 {
+		t.Errorf("hosts = %v, want empty", hosts)
 	}
 }
 
@@ -219,12 +285,12 @@ func TestInventoryIsScopedToItsOrganisation(t *testing.T) {
 	}
 	t.Cleanup(func() { DeleteInventory(db, "ours-01"); DeleteInventory(db, "theirs-01") })
 
-	hosts, err := HostsWithPackage(db, ours, "Debian:12", "openssl", "3.0.11-1")
+	hosts, err := HostsForPackages(db, ours, []types.InstalledPackage{debian("openssl", "3.0.11-1")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hosts) != 1 || hosts[0] != "ours-01" {
-		t.Errorf("hosts = %v, want only our own", hosts)
+	if held := hosts[debian("openssl", "3.0.11-1")]; len(held) != 1 || held[0] != "ours-01" {
+		t.Errorf("hosts = %v, want only our own", held)
 	}
 }
 

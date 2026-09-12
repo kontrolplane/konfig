@@ -10,6 +10,28 @@
 //
 // -max-first / -max-complete turn the medians into pass/fail thresholds, so CI
 // can fail on a fan-out latency regression.
+//
+// What the numbers measure, and what they do not.
+//
+// The fleet is simulated: N agent identities in one process, answering instantly.
+// By default they all share a single nats connection, one subscription per
+// agent, which is what the figures quoted in the README were measured on. So a
+// "1000 agent" run is 1000 subjects, 1000 subscriptions and 1000 results
+// arriving over one TCP connection - it measures the controlplane's dispatch and
+// the broker's subject fan-out, and nothing about per-connection cost: 1000
+// sockets, 1000 read and write buffer pairs, 1000 ping cycles, the kernel's
+// accept path, and the reconnect storm a real fleet produces when a broker
+// restarts are all absent. Nor is any resource executed, which is the point:
+// what is left is what konfig itself adds.
+//
+// -connections opens that many real connections and spreads the agents over
+// them, so the per-connection cost can be put back in deliberately (-agents 1000
+// -connections 1000 is a fleet's worth of sockets). It defaults to 1 so an
+// existing number stays comparable with the ones already published, and the
+// report line says which it was. Against a broker without JetStream, which is
+// what `make bench` starts, each connection logs one "events are live-only"
+// line, so a large -connections run is noisy on stderr; the measurements are on
+// stdout.
 package main
 
 import (
@@ -49,6 +71,7 @@ func main() {
 	agents := flag.Int("agents", 100, "number of simulated agents")
 	runs := flag.Int("runs", 5, "samples per measurement")
 	natsURL := flag.String("nats", "nats://localhost:4222", "NATS URL")
+	connections := flag.Int("connections", 1, "real NATS connections to spread the agents over (1: every agent shares one, as the published numbers were measured)")
 	controlplane := flag.String("controlplane", "http://localhost:10720", "controlplane base URL")
 	maxFirst := flag.Duration("max-first", 0, "fail when the median time to first result exceeds this (0 disables)")
 	maxComplete := flag.Duration("max-complete", 0, "fail when the median time to completion exceeds this (0 disables)")
@@ -65,22 +88,38 @@ func main() {
 		agentToken = fetched
 	}
 
-	bus, err := messagebus.NewMessageBus(*natsURL)
-	if err != nil {
-		fatalf("connecting to NATS: %v", err)
+	if *connections < 1 {
+		*connections = 1
 	}
-	defer bus.Close()
+	if *connections > *agents {
+		*connections = *agents
+	}
 
-	ids := startAgents(bus, *agents)
+	buses := make([]*messagebus.MessageBus, 0, *connections)
+	for i := 0; i < *connections; i++ {
+		bus, err := messagebus.NewMessageBus(*natsURL)
+		if err != nil {
+			fatalf("connecting to NATS (connection %d of %d): %v", i+1, *connections, err)
+		}
+		buses = append(buses, bus)
+	}
+	defer func() {
+		for _, bus := range buses {
+			bus.Close()
+		}
+	}()
+
+	fleet := startAgents(buses, *agents)
+	ids := identifiers(fleet)
 	defer cleanupAgents(*controlplane, ids)
 
 	if err := waitOnline(*controlplane, *agents); err != nil {
 		fatalf("%v", err)
 	}
-	fmt.Printf("%d simulated agents online\n", *agents)
+	fmt.Printf("%d simulated agents online over %d nats connection(s)\n", *agents, *connections)
 
 	pingFirst, pingComplete := sampleJobs(*controlplane, "ping", *runs)
-	report("ping fan-out", *agents, pingFirst, pingComplete)
+	report("ping fan-out", *agents, *connections, pingFirst, pingComplete)
 
 	document := []byte("file \"bench\" {\n  path = \"/tmp/konfig-bench\"\n  content = \"bench ${hostname}\"\n}\n")
 	for _, id := range ids {
@@ -90,7 +129,7 @@ func main() {
 	}
 
 	convergeFirst, convergeComplete := sampleJobs(*controlplane, "converge", *runs)
-	report("converge fan-out", *agents, convergeFirst, convergeComplete)
+	report("converge fan-out", *agents, *connections, convergeFirst, convergeComplete)
 
 	failed := false
 	if *maxFirst > 0 && median(pingFirst) > *maxFirst {
@@ -106,18 +145,42 @@ func main() {
 	}
 }
 
-// startAgents registers count simulated agents on the bus and returns their
-// ids. Each subscribes to its task subject and answers instantly: ack, then a
-// canned result.
+// simulatedAgent is one bench agent and the connection it lives on. A real
+// agent is a process with a connection to itself, so which connection carried a
+// message has to stay attached to the agent: the heartbeat and the results have
+// to travel the same way the task did, or -connections would measure the
+// dispatch on one connection and the answers on another.
+type simulatedAgent struct {
+	id  string
+	bus *messagebus.MessageBus
+}
+
+// identifiers is the fleet's agent ids, for the api calls that only need those.
+func identifiers(fleet []simulatedAgent) []string {
+	ids := make([]string, 0, len(fleet))
+	for _, agent := range fleet {
+		ids = append(ids, agent.id)
+	}
+	return ids
+}
+
+// startAgents registers count simulated agents, spread round-robin over the
+// given connections, and returns them. Each subscribes to its task subject and
+// answers instantly: ack, then a canned result.
+//
+// Round-robin rather than contiguous blocks, so a run with fewer connections
+// than agents still spreads one job's fan-out across all of them rather than
+// aiming it at whichever connection happens to hold the matching ids.
 //
 // Keep the fleet online: without heartbeats agents drop offline after 30s,
 // which a longer run at 1000 agents would hit and undercount the fan-out.
-func startAgents(bus *messagebus.MessageBus, count int) []string {
+func startAgents(buses []*messagebus.MessageBus, count int) []simulatedAgent {
 
-	ids := make([]string, 0, count)
+	fleet := make([]simulatedAgent, 0, count)
 	for i := 0; i < count; i++ {
 		id := fmt.Sprintf("bench-%04d", i)
-		ids = append(ids, id)
+		bus := buses[i%len(buses)]
+		fleet = append(fleet, simulatedAgent{id: id, bus: bus})
 
 		agentId := id
 		err := bus.SubscribeAgent(agentId, func(message *types.Message) {
@@ -148,24 +211,25 @@ func startAgents(bus *messagebus.MessageBus, count int) []string {
 		})
 	}
 
-	go heartbeat(bus, ids)
+	go heartbeat(fleet)
 
-	return ids
+	return fleet
 }
 
 // heartbeat refreshes every simulated agent's last-seen on a 10-second beat, the
-// same cadence the real agent uses, so the fleet stays online for the run.
-func heartbeat(bus *messagebus.MessageBus, ids []string) {
+// same cadence the real agent uses, so the fleet stays online for the run. Each
+// beat goes out over that agent's own connection, like a real one's would.
+func heartbeat(fleet []simulatedAgent) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for range ticker.C {
-		for _, id := range ids {
-			bus.PublishToControlplane(&types.Message{
-				Type: types.MessageTypeHeartbeat, AgentId: id,
+		for _, agent := range fleet {
+			agent.bus.PublishToControlplane(&types.Message{
+				Type: types.MessageTypeHeartbeat, AgentId: agent.id,
 				Payload: map[string]interface{}{
-					"name":  id,
+					"name":  agent.id,
 					"token": agentToken,
-					"facts": map[string]interface{}{"role": benchFact, "hostname": id},
+					"facts": map[string]interface{}{"role": benchFact, "hostname": agent.id},
 				},
 				Timestamp: time.Now(),
 			})
@@ -327,9 +391,13 @@ func do(method, url string, body []byte) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func report(name string, agents int, first, complete []time.Duration) {
-	fmt.Printf("%-18s %d agents: first result median %v (max %v), complete median %v (max %v)\n",
-		name, agents, median(first), max(first), median(complete), max(complete))
+// report prints one measurement, and names the number of connections beside the
+// number of agents. A fan-out figure without it is not reproducible: the same
+// 1000 agents over 1 connection and over 1000 are different measurements, and
+// the published figures are the first.
+func report(name string, agents, connections int, first, complete []time.Duration) {
+	fmt.Printf("%-18s %d agents over %d connection(s): first result median %v (max %v), complete median %v (max %v)\n",
+		name, agents, connections, median(first), max(first), median(complete), max(complete))
 }
 
 func median(samples []time.Duration) time.Duration {
