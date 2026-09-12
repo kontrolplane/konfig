@@ -471,7 +471,26 @@ func (mb *MessageBus) ReplayEvents(pattern string, limit int) ([]*types.Event, e
 		return nil, nil
 	}
 
-	sub, err := mb.js.PullSubscribe(pattern, "", nats.DeliverAll())
+	// Started near the end of the stream rather than at the beginning.
+	//
+	// DeliverAll fetched and JSON-decoded everything the stream held - up to ten
+	// thousand messages - and then threw away all but the last `limit` of them.
+	// That ran once per SSE connection, which is once per console tab and once
+	// per reconnect, to show the fifty most recent events.
+	//
+	// The sequence arithmetic is deliberately generous: a stream filtered by
+	// subject means the last `limit` *messages* are not necessarily the last
+	// `limit` matching ones, so this starts further back than it strictly needs
+	// and trims at the end. Wrong only in the direction of reading a few extra,
+	// never of showing fewer than exist.
+	options := []nats.SubOpt{nats.DeliverAll()}
+	if info, err := mb.js.StreamInfo(eventStreamName); err == nil && info != nil {
+		if start := int64(info.State.LastSeq) - int64(limit)*replayOverscan; start > int64(info.State.FirstSeq) {
+			options = []nats.SubOpt{nats.StartSequence(uint64(start))}
+		}
+	}
+
+	sub, err := mb.js.PullSubscribe(pattern, "", options...)
 	if err != nil {
 		return nil, err
 	}
@@ -481,7 +500,14 @@ func (mb *MessageBus) ReplayEvents(pattern string, limit int) ([]*types.Event, e
 	for {
 		msgs, err := sub.Fetch(256, nats.MaxWait(500*time.Millisecond))
 		if err != nil {
-			break
+			// A timeout is how a pull subscription says "nothing more", which is
+			// the normal end of this loop. Anything else is a real failure, and
+			// returning it means the caller can tell a short history from a
+			// broken one - a bare break reported both as success.
+			if errors.Is(err, nats.ErrTimeout) {
+				break
+			}
+			return events, fmt.Errorf("replaying events: %w", err)
 		}
 		for _, msg := range msgs {
 			var event types.Event
@@ -500,6 +526,10 @@ func (mb *MessageBus) ReplayEvents(pattern string, limit int) ([]*types.Event, e
 	}
 	return events, nil
 }
+
+// replayOverscan is how many times the requested history to read back through,
+// so a subject filter that matches a minority of the stream still finds enough.
+const replayOverscan = 4
 
 // SubscribeEvents delivers every event matching the subject pattern (e.g.
 // "events.>" for the whole fleet or "events.<org>.>" for one org) to the

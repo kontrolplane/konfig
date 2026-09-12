@@ -62,8 +62,22 @@ func (cp *Controlplane) awaitWaveHealthy(jobId string, wave []*types.Agent, gate
 		slog.String("job_id", jobId), slog.Int("hosts", len(wave)),
 		slog.String("for", gate.For), slog.Duration("timeout", timeout))
 
+	// Only the hosts still outstanding are re-checked.
+	//
+	// Every poll used to walk the whole wave and ask the database about every
+	// host in it - an agent read plus, for a converge gate, a twenty-row task
+	// listing - including the hosts that had already come back. A 250-host wave
+	// polled every five seconds for up to fifteen minutes is on the order of
+	// ninety thousand queries to answer a question that shrinks with every pass.
+	//
+	// Latching healthy is also the more correct reading of the gate: it asks
+	// whether the wave came back, and a host that came back green and then blipped
+	// half a minute later has answered it. Re-checking would let an unrelated
+	// wobble fail a rollout that had already succeeded.
+	pending := wave
+
 	for {
-		unhealthy := cp.unhealthyInWave(wave, gate, since)
+		unhealthy := cp.unhealthyInWave(pending, gate, since)
 		if len(unhealthy) == 0 {
 			slog.Info("the wave is healthy", slog.String("job_id", jobId), slog.Int("hosts", len(wave)))
 			return nil
@@ -77,6 +91,17 @@ func (cp *Controlplane) awaitWaveHealthy(jobId string, wave []*types.Agent, gate
 			return fmt.Errorf("%d of %d host(s) did not become %s within %s: %s",
 				len(unhealthy), len(wave), gate.For, timeout, nameSome(unhealthy, 5))
 		}
+
+		outstanding := make([]*types.Agent, 0, len(unhealthy))
+		for _, agent := range pending {
+			for _, id := range unhealthy {
+				if agent.Id == id {
+					outstanding = append(outstanding, agent)
+					break
+				}
+			}
+		}
+		pending = outstanding
 
 		time.Sleep(min(gatePollInterval, time.Until(deadline)))
 	}
