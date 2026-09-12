@@ -80,7 +80,7 @@ func TestBeaconDiskTransition(t *testing.T) {
 // absent from the new set is forgotten.
 func TestBeaconConfigurePreservesState(t *testing.T) {
 
-	manager := newBeaconManager(nil, "agent-1", "")
+	manager := newBeaconManager(nil, "agent-1", staticToken(""))
 	beacon := types.Beacon{Name: "s", Type: "service", Service: "traefik"}
 
 	manager.configure([]types.Beacon{beacon})

@@ -53,7 +53,7 @@ const factsSenderVersion = 1
 type Agent struct {
 	id         string
 	name       string
-	token      string
+	token      func() string
 	messageBus *messagebus.MessageBus
 
 	// What the controlplane is believed to hold, and when it was last sent in
@@ -86,7 +86,7 @@ type Agent struct {
 // NewAgent creates an agent that communicates over the given message bus. The
 // token, when non-empty, is sent with register and heartbeat messages so the
 // controlplane can reject agents that do not share the secret.
-func NewAgent(id, name, token string, messageBus *messagebus.MessageBus) *Agent {
+func NewAgent(id, name string, token func() string, messageBus *messagebus.MessageBus) *Agent {
 	return &Agent{
 		id:         id,
 		name:       name,
@@ -178,7 +178,7 @@ func (a *Agent) register() {
 		AgentId: a.id,
 		Payload: types.MustPayload(map[string]interface{}{
 			"name":  a.name,
-			"token": a.token,
+			"token": a.token(),
 			"facts": collectFacts(),
 		}),
 		Timestamp: time.Now(),
@@ -614,16 +614,32 @@ func Run(args []string) int {
 
 	self := loadIdentity()
 	self.enrol(messageBus, agentId, agentName, agentToken)
-	token := self.token(agentToken)
+
+	// Read live rather than copied, so a credential issued by the retry below is
+	// the one presented from then on.
+	token := self.tokenSource(agentToken)
 
 	cleanStateHash.persistIn(self.dir)
 
 	activeFileSource = newFileSource(messageBus, token)
 
 	activeBeacons = newBeaconManager(messageBus, agentId, token)
-	go activeBeacons.start()
 
 	agent := NewAgent(agentId, agentName, token, messageBus)
+
+	panics.Go("beacons", activeBeacons.start)
+
+	// Enrolment gets one attempt at startup and then keeps trying, because the
+	// way it fails is that the controlplane is a few seconds behind the broker -
+	// and an agent that gave up stayed on the organisation's shared token for the
+	// life of the process.
+	if !self.enrolled() {
+		slog.Warn("running on the organisation's enrolment token; retrying for a credential of this agent's own",
+			slog.String("agent_id", agentId))
+		panics.Go("enrolment retry", func() {
+			self.keepEnrolling(messageBus, agentId, agentName, agentToken, agent.stop)
+		})
+	}
 	if err := agent.Start(); err != nil {
 		slog.Error("running agent failed", slog.Any("error", err))
 		return 1

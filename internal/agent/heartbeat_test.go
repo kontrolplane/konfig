@@ -11,7 +11,7 @@ import (
 // map, and the ones after it carry only the hash.
 func TestHeartbeatSendsFactsOnceThenOnlyTheFingerprint(t *testing.T) {
 
-	agent := NewAgent("web-01", "web-01", "token", nil)
+	agent := NewAgent("web-01", "web-01", staticToken("token"), nil)
 
 	first := agent.heartbeatPayload(false)
 	if _, carried := first["facts"]; !carried {
@@ -42,7 +42,7 @@ func TestHeartbeatSendsFactsOnceThenOnlyTheFingerprint(t *testing.T) {
 // after the sign-in that claimed their token.
 func TestHeartbeatResendsFactsWhenTheControlplaneAsks(t *testing.T) {
 
-	agent := NewAgent("web-01", "web-01", "token", nil)
+	agent := NewAgent("web-01", "web-01", staticToken("token"), nil)
 
 	agent.heartbeatPayload(false)
 
@@ -57,7 +57,7 @@ func TestHeartbeatResendsFactsWhenTheControlplaneAsks(t *testing.T) {
 // without anything having to notice.
 func TestHeartbeatResendsFactsAfterTheWindow(t *testing.T) {
 
-	agent := NewAgent("web-01", "web-01", "token", nil)
+	agent := NewAgent("web-01", "web-01", staticToken("token"), nil)
 
 	agent.heartbeatPayload(false)
 
@@ -74,7 +74,7 @@ func TestHeartbeatResendsFactsAfterTheWindow(t *testing.T) {
 // Changed facts travel on the next beat, window or no window.
 func TestHeartbeatSendsFactsWhenTheyChange(t *testing.T) {
 
-	agent := NewAgent("web-01", "web-01", "token", nil)
+	agent := NewAgent("web-01", "web-01", staticToken("token"), nil)
 
 	agent.heartbeatPayload(false)
 
@@ -86,4 +86,11 @@ func TestHeartbeatSendsFactsWhenTheyChange(t *testing.T) {
 	if _, carried := changed["facts"]; !carried {
 		t.Error("a changed fact did not travel: targeting would stay stale until the resend window")
 	}
+}
+
+// staticToken is the token source a test wants: fixed, because these tests are
+// about what is sent rather than about enrolment swapping the credential
+// underneath it.
+func staticToken(token string) func() string {
+	return func() string { return token }
 }

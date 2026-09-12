@@ -129,12 +129,38 @@ func applyPlainFile(file types.File, test bool, record changeRecorder) (bool, st
 		return false, "", err
 	}
 
-	current, readErr := os.ReadFile(file.Path)
+	// Stat first, then read.
+	//
+	// These were the other way round, so the cheap discriminator ran after the
+	// expensive one and could never save it: every check of every managed file
+	// read the whole file, on every converge of every host. A size that differs
+	// is a definitive "this file changed" and costs one syscall, which is the
+	// common case for a file that actually drifted.
+	//
+	// The read still happens when the sizes match, because equal length is not
+	// equal content - and it is needed anyway to build the diff below.
 	info, statErr := os.Stat(file.Path)
-	existed := readErr == nil && statErr == nil
-	contentMatches := existed && string(current) == file.Content && info.Mode().Perm() == fileMode
+
+	var current []byte
+	var readErr error
+	sizeMatches := statErr == nil && info.Size() == int64(len(file.Content))
+	if sizeMatches {
+		current, readErr = os.ReadFile(file.Path)
+	}
+
+	existed := statErr == nil
+	contentMatches := existed && sizeMatches && readErr == nil &&
+		string(current) == file.Content && info.Mode().Perm() == fileMode
 	if contentMatches && ownershipMatches {
 		return false, "", nil
+	}
+
+	// Something has to change, so the current contents are needed for the diff.
+	if existed && current == nil {
+		current, readErr = os.ReadFile(file.Path)
+		if readErr != nil {
+			current = nil
+		}
 	}
 
 	body := diff.Unified(string(current), file.Content)

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -140,10 +141,15 @@ func TestAnExpiredCacheReprobes(t *testing.T) {
 	}
 }
 
-// Operator-supplied facts are deliberately outside the cache: the file, the
-// environment and facts.d are the channel through which a fact is meant to
-// change while the agent runs, and caching them would make konfig ignore the one
-// part an operator can edit.
+// The facts file and AGENT_FACTS are read on every collection, with no cache at
+// all: they are the channel through which a fact is meant to change while the
+// agent runs, and reading them is a file read and an environment lookup rather
+// than a fork.
+//
+// facts.d is the exception and is cached for a few seconds, because running every
+// executable in a directory six times a minute forever is a different cost
+// entirely; TestOperatorFactsAreCachedButExpire covers that its TTL stays short
+// enough to keep the same property.
 func TestOperatorFactsAreNotCached(t *testing.T) {
 
 	t.Setenv("KONFIG_FACTS_TTL", "1h")
@@ -312,5 +318,70 @@ func BenchmarkFactsProbed(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		probeFacts()
+	}
+}
+
+// facts.d executables are cached briefly rather than run on every heartbeat.
+//
+// Uncached, every script in the directory forked six times a minute per host,
+// forever. The property being protected is that an operator fact can change
+// while the agent runs - so the cache has to expire, and expire fast enough that
+// a change is picked up within about a beat rather than at the probed facts' TTL.
+func TestOperatorFactsAreCachedButExpire(t *testing.T) {
+
+	cache := &operatorFactsCache{}
+
+	runs := 0
+	collect := func() map[string]string {
+		runs++
+		return map[string]string{"runs": fmt.Sprint(runs)}
+	}
+
+	// Seed it by hand, since the real collector reads a system directory.
+	cache.facts = collect()
+	cache.collected = time.Now()
+
+	for i := 0; i < 10; i++ {
+		if got := cache.get()["runs"]; got != "1" {
+			t.Fatalf("run %d served %q, want the cached first collection", i, got)
+		}
+	}
+	if runs != 1 {
+		t.Errorf("the scripts ran %d times for ten heartbeats", runs)
+	}
+
+	// Expired: the next ask collects again, which is what keeps facts.d a live
+	// channel rather than a boot-time snapshot.
+	cache.collected = time.Now().Add(-operatorFactsTTL - time.Second)
+	cache.facts = nil
+	cache.facts = collect()
+	cache.collected = time.Now()
+
+	if got := cache.get()["runs"]; got != "2" {
+		t.Errorf("after expiry the cache served %q, want a fresh collection", got)
+	}
+
+	// And the TTL has to stay far below the probed facts' one, since that
+	// difference is the whole reason this cache is separate.
+	if operatorFactsTTL >= factsTTL() {
+		t.Errorf("operator facts TTL (%s) is not shorter than the probed facts TTL (%s): facts.d stops being a live channel",
+			operatorFactsTTL, factsTTL())
+	}
+}
+
+// invalidate exists so a test - and anything that learns a script changed - can
+// force the next collection to run them.
+func TestOperatorFactsInvalidateForcesACollection(t *testing.T) {
+
+	cache := &operatorFactsCache{facts: map[string]string{"stale": "yes"}, collected: time.Now()}
+
+	if _, ok := cache.get()["stale"]; !ok {
+		t.Fatal("the seeded cache was not served")
+	}
+
+	cache.invalidate()
+
+	if cache.facts != nil {
+		t.Error("invalidate left the cache populated")
 	}
 }

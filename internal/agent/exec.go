@@ -187,6 +187,13 @@ func probeOutput(name string, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, name, args...)
 	command.WaitDelay = 5 * time.Second
 
+	// Its own process group, for the reason runCommandOutput needs one: the kill
+	// on the deadline has to reach what the command started, not only the command.
+	// Mostly theoretical for a probe, which is a direct binary - except that
+	// factsFromDirectory runs operator-supplied executables through probeOutput on
+	// every heartbeat, and a fact script is very plausibly a shell that forks.
+	killWholeGroup(command)
+
 	output, err := command.Output()
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return output, fmt.Errorf("%s %s: timed out after %s", name, strings.Join(args, " "), probeTimeout)
@@ -204,6 +211,13 @@ func probeSucceeds(name string, args ...string) bool {
 	command := exec.CommandContext(ctx, name, args...)
 	command.WaitDelay = 5 * time.Second
 
+	// Its own process group, for the reason runCommandOutput needs one: the kill
+	// on the deadline has to reach what the command started, not only the command.
+	// Mostly theoretical for a probe, which is a direct binary - except that
+	// factsFromDirectory runs operator-supplied executables through probeOutput on
+	// every heartbeat, and a fact script is very plausibly a shell that forks.
+	killWholeGroup(command)
+
 	return command.Run() == nil
 }
 
@@ -216,6 +230,13 @@ func probeCombined(name string, args ...string) ([]byte, error) {
 
 	command := exec.CommandContext(ctx, name, args...)
 	command.WaitDelay = 5 * time.Second
+
+	// Its own process group, for the reason runCommandOutput needs one: the kill
+	// on the deadline has to reach what the command started, not only the command.
+	// Mostly theoretical for a probe, which is a direct binary - except that
+	// factsFromDirectory runs operator-supplied executables through probeOutput on
+	// every heartbeat, and a fact script is very plausibly a shell that forks.
+	killWholeGroup(command)
 
 	output, err := command.CombinedOutput()
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {

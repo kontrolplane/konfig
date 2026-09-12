@@ -26,15 +26,29 @@ type artifactRequester interface {
 // which case sourced files cannot be resolved.
 type fileSource struct {
 	requester artifactRequester
-	token     string
-	cacheDir  string
+	// token is read at request time rather than captured, so a credential issued
+	// by a retried enrolment is the one actually presented.
+	token    func() string
+	cacheDir string
 }
 
 // activeFileSource is set at startup; package-level so the stateless
 // applyFileResource path can reach it without threading it through.
 var activeFileSource *fileSource
 
-func newFileSource(requester artifactRequester, token string) *fileSource {
+// currentToken reads the token, tolerating a source built without one.
+//
+// A nil accessor here would be a panic on the converge path - the one place an
+// agent must not crash - so it degrades to the empty token the controlplane
+// already knows how to refuse.
+func (f *fileSource) currentToken() string {
+	if f == nil || f.token == nil {
+		return ""
+	}
+	return f.token()
+}
+
+func newFileSource(requester artifactRequester, token func() string) *fileSource {
 	if requester == nil {
 		return nil
 	}
@@ -110,7 +124,7 @@ func (f *fileSource) content(hash string) ([]byte, error) {
 func (f *fileSource) fetch(hash string) ([]byte, error) {
 
 	reply, err := f.requester.RequestArtifact(
-		&types.ArtifactRequest{Hash: hash, Token: f.token},
+		&types.ArtifactRequest{Hash: hash, Token: f.currentToken()},
 		artifactRequestTimeout,
 	)
 	if err != nil {

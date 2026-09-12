@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -127,7 +126,7 @@ func lineMatcher(line types.LineInFile) (func(string) bool, error) {
 		return func(candidate string) bool { return candidate == line.Line }, nil
 	}
 
-	pattern, err := regexp.Compile(line.Regexp)
+	pattern, err := compilePattern(line.Regexp)
 	if err != nil {
 		return nil, fmt.Errorf("line_in_file resource %q has an invalid regexp %q: %w", line.Name, line.Regexp, err)
 	}
@@ -163,7 +162,7 @@ func insertLine(existing []string, line types.LineInFile) ([]string, error) {
 		if anchor.pattern == "" {
 			continue
 		}
-		compiled, err := regexp.Compile(anchor.pattern)
+		compiled, err := compilePattern(anchor.pattern)
 		if err != nil {
 			return nil, fmt.Errorf("line_in_file resource %q has an invalid %s pattern %q: %w", line.Name, anchor.field, anchor.pattern, err)
 		}

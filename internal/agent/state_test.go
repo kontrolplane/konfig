@@ -740,7 +740,7 @@ func TestAFastNoOpStillConfiguresBeacons(t *testing.T) {
 		activeBeacons = nil
 	})
 
-	activeBeacons = newBeaconManager(nil, "agent-1", "token")
+	activeBeacons = newBeaconManager(nil, "agent-1", staticToken("token"))
 
 	cleanStateHash.reset()
 	cleanStateHash.persistIn(dir)
@@ -750,7 +750,7 @@ func TestAFastNoOpStillConfiguresBeacons(t *testing.T) {
 
 	cleanStateHash.reset()
 	cleanStateHash.persistIn(dir)
-	activeBeacons = newBeaconManager(nil, "agent-1", "token")
+	activeBeacons = newBeaconManager(nil, "agent-1", staticToken("token"))
 
 	report, err := applyState(fastPayload)
 	if err != nil {
@@ -776,7 +776,7 @@ func TestADryRunDoesNotReconfigureBeacons(t *testing.T) {
 	desired.Beacons = []types.Beacon{{Name: "disk", Type: "disk", MountPoint: "/", Threshold: 90}}
 
 	t.Cleanup(func() { activeBeacons = nil })
-	activeBeacons = newBeaconManager(nil, "agent-1", "token")
+	activeBeacons = newBeaconManager(nil, "agent-1", staticToken("token"))
 
 	if _, err := applyState(statePayload(map[string]interface{}{"state": desired, "test": true})); err != nil {
 		t.Fatal(err)

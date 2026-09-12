@@ -6,9 +6,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	mathrand "math/rand"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kontrolplane/konfig/pkg/messagebus"
@@ -44,6 +46,10 @@ type identity struct {
 	// credential is issued by the controlplane and presented on every message.
 	// Empty until enrolment succeeds, in which case the agent falls back to its
 	// configured token, exactly as it behaved before identity existed.
+	//
+	// Guarded because enrolment retries in the background: it is written by that
+	// loop and read by every publish the agent makes.
+	mu         sync.RWMutex
 	credential string
 	dir        string
 }
@@ -137,7 +143,10 @@ func (i *identity) generate(path string) {
 
 // saveCredential persists an issued credential, 0600.
 func (i *identity) saveCredential(credential string) {
+	i.mu.Lock()
 	i.credential = credential
+	i.mu.Unlock()
+
 	path := filepath.Join(i.dir, "agent.credential")
 	if err := os.WriteFile(path, []byte(credential+"\n"), 0o600); err != nil {
 		slog.Warn("cannot persist the agent credential; it will re-enrol on restart",
@@ -158,7 +167,7 @@ func (i *identity) saveCredential(credential string) {
 // hostname or something claiming this agent's identity.
 func (i *identity) enrol(bus *messagebus.MessageBus, agentId, name, token string) {
 
-	if i.credential != "" || i.publicKey == "" || token == "" {
+	if i.enrolled() || i.publicKey == "" || token == "" {
 		return
 	}
 
@@ -189,8 +198,74 @@ func (i *identity) enrol(bus *messagebus.MessageBus, agentId, name, token string
 // token is what the agent presents on every message: its own credential once it
 // has one, and the configured organisation token until then.
 func (i *identity) token(configured string) string {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+
 	if i.credential != "" {
 		return i.credential
 	}
 	return configured
 }
+
+// tokenSource returns a function that reads the current token every time it is
+// called.
+//
+// The token used to be read once at startup and copied into the file source, the
+// beacon manager and the agent, which meant an enrolment that succeeded later
+// changed nothing: the process went on presenting the organisation's token for
+// its whole life. A live read is what makes the retry below worth having.
+func (i *identity) tokenSource(configured string) func() string {
+	return func() string { return i.token(configured) }
+}
+
+// enrolled reports whether this agent has a credential of its own.
+func (i *identity) enrolled() bool {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.credential != ""
+}
+
+// keepEnrolling retries enrolment until it succeeds.
+//
+// One attempt was all it got, and the trigger for that attempt failing is
+// ordinary: NATS is up - so the connection succeeded - while the controlplane is
+// still starting or its database is not ready yet, which is exactly what happens
+// when compose or a fleet deploy brings both up together. The agent then used
+// the organisation's enrolment token for the rest of the process's life, which
+// means the property the whole identity design exists for - that the org token
+// stops being a way to speak as any host in the fleet - quietly did not hold,
+// announced by nothing louder than an Info line.
+//
+// Backoff with jitter, because the failure this recovers from is usually a
+// controlplane that a whole fleet is waiting on at once.
+func (i *identity) keepEnrolling(bus *messagebus.MessageBus, agentId, name, token string, stop <-chan struct{}) {
+
+	if i.publicKey == "" || token == "" {
+		return
+	}
+
+	wait := enrolRetryMinimum
+	for !i.enrolled() {
+		select {
+		case <-stop:
+			return
+		case <-time.After(wait + time.Duration(mathrand.Int63n(int64(enrolRetryJitter)))):
+		}
+
+		i.enrol(bus, agentId, name, token)
+
+		if wait *= 2; wait > enrolRetryMaximum {
+			wait = enrolRetryMaximum
+		}
+	}
+}
+
+// The retry schedule. The first retry is quick because the common failure is a
+// controlplane that is seconds from being ready; the ceiling is low enough that
+// an agent unenrolled through a long outage picks up its credential soon after
+// the controlplane returns, rather than at the next restart.
+const (
+	enrolRetryMinimum = 5 * time.Second
+	enrolRetryMaximum = 2 * time.Minute
+	enrolRetryJitter  = 3 * time.Second
+)

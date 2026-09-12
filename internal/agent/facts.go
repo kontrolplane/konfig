@@ -97,7 +97,7 @@ func collectFacts() map[string]string {
 	for key, value := range parseFacts(readFactsFile()) {
 		facts[key] = value
 	}
-	for key, value := range factsFromDirectory() {
+	for key, value := range directoryFacts.get() {
 		facts[key] = value
 	}
 	for key, value := range parseFacts(os.Getenv("AGENT_FACTS")) {
@@ -115,6 +115,52 @@ func collectFacts() map[string]string {
 	}
 
 	return facts
+}
+
+// operatorFactsTTL bounds how often the executables in facts.d are run.
+//
+// They were deliberately uncached, and the argument for that is real: operator
+// facts are the channel through which a fact is meant to change while the agent
+// runs, so caching them the way probed facts are cached - minutes - would make
+// that channel useless. But uncached meant forking every script in the directory
+// on every heartbeat, which is six times a minute per script, forever, on every
+// host in the fleet.
+//
+// A few seconds keeps the property and removes most of the cost: a fact that
+// changes is still picked up within one beat of the change, and the fork rate
+// drops by most of a factor of six. It is deliberately much shorter than the
+// probed facts' TTL, because that is the difference the original comment was
+// actually protecting.
+const operatorFactsTTL = 25 * time.Second
+
+// directoryFacts caches what the facts.d executables reported.
+var directoryFacts = &operatorFactsCache{}
+
+type operatorFactsCache struct {
+	mutex     sync.Mutex
+	facts     map[string]string
+	collected time.Time
+}
+
+func (c *operatorFactsCache) get() map[string]string {
+
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	if c.facts != nil && time.Since(c.collected) < operatorFactsTTL {
+		return c.facts
+	}
+
+	c.facts = factsFromDirectory()
+	c.collected = time.Now()
+	return c.facts
+}
+
+// invalidate drops the cache, so the next collection runs the scripts again.
+func (c *operatorFactsCache) invalidate() {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	c.facts = nil
 }
 
 // get returns the probed facts, re-probing only when the cache has expired.

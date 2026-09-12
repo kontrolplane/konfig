@@ -49,14 +49,14 @@ type beaconObservation struct {
 type beaconManager struct {
 	messageBus *messagebus.MessageBus
 	agentId    string
-	token      string
+	token      func() string
 
 	mu      sync.Mutex
 	beacons []types.Beacon
 	state   map[string]*beaconState
 }
 
-func newBeaconManager(messageBus *messagebus.MessageBus, agentId, token string) *beaconManager {
+func newBeaconManager(messageBus *messagebus.MessageBus, agentId string, token func() string) *beaconManager {
 	return &beaconManager{
 		messageBus: messageBus,
 		agentId:    agentId,
@@ -108,6 +108,24 @@ func (b *beaconManager) poll(now time.Time) {
 	}
 	var emits []pending
 
+	// Which beacons are due is decided under the lock; observing them is not.
+	//
+	// observeBeacon shells out - `systemctl is-active` for a service beacon,
+	// through a PATH walk to find the manager - and that ran with b.mu held. A
+	// wedged systemd therefore blocked configure() for up to the thirty-second
+	// probe timeout, and configure() is called by every converge, on the message
+	// dispatch goroutine. The comment justifying the held lock reasoned about a
+	// slow publish and moved those outside it; the exec is the slow part.
+	//
+	// Marking lastChecked before releasing is what keeps this correct: poll runs
+	// on a 250ms ticker, so a beacon still being observed must not be picked up
+	// again by the next tick.
+	type due struct {
+		beacon types.Beacon
+		state  *beaconState
+	}
+	var ready []due
+
 	b.mu.Lock()
 	for _, beacon := range b.beacons {
 		state := b.state[beacon.Name]
@@ -125,12 +143,21 @@ func (b *beaconManager) poll(now time.Time) {
 		}
 		state.lastChecked = now
 
-		event, data := state.transition(beacon, observeBeacon(beacon))
-		if event != "" {
-			emits = append(emits, pending{event, beacon.Name, data})
-		}
+		ready = append(ready, due{beacon: beacon, state: state})
 	}
 	b.mu.Unlock()
+
+	for _, item := range ready {
+		observation := observeBeacon(item.beacon)
+
+		b.mu.Lock()
+		event, data := item.state.transition(item.beacon, observation)
+		b.mu.Unlock()
+
+		if event != "" {
+			emits = append(emits, pending{event, item.beacon.Name, data})
+		}
+	}
 
 	for _, e := range emits {
 		b.emit(e.event, e.beacon, e.data)
@@ -235,7 +262,7 @@ func (b *beaconManager) emit(event, beacon string, data map[string]interface{}) 
 		Type:    types.MessageTypeEvent,
 		AgentId: b.agentId,
 		Payload: types.MustPayload(map[string]interface{}{
-			"token":  b.token,
+			"token":  b.token(),
 			"event":  event,
 			"beacon": beacon,
 			"data":   data,
