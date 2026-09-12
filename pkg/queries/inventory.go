@@ -36,20 +36,39 @@ func ReplaceInventory(db *sql.DB, agentId string, organisationId uuid.UUID, pack
 		return err
 	}
 
-	statement, err := transaction.Prepare(
-		`INSERT INTO agent_inventory (agent_id, organisation_id, ecosystem, package, version)
-		 VALUES ($1, $2, $3, $4, $5)
-		 ON CONFLICT (agent_id, package, version) DO NOTHING`)
-	if err != nil {
-		return err
-	}
-	defer statement.Close()
-
+	// One statement for the whole inventory, not one per package.
+	//
+	// A Debian host reports somewhere between five hundred and several thousand
+	// installed packages, and this used to be a prepared statement executed once
+	// per row: that many sequential network round trips, with a write transaction
+	// open and holding locks on the rows the DELETE above just removed for the
+	// whole duration. Across a fleet answering `run query packages` at once, each
+	// of those transactions also pins a pool connection for as long as it takes.
+	//
+	// unnest turns the three parallel arrays back into rows inside the database,
+	// so the semantics are unchanged - same conflict clause, same transaction,
+	// same atomic swap - and the cost is one round trip. pgx encodes a Go
+	// []string as a postgres text[] natively, so the arrays need no marshalling.
+	ecosystems := make([]string, 0, len(packages))
+	names := make([]string, 0, len(packages))
+	versions := make([]string, 0, len(packages))
 	for _, installed := range packages {
 		if installed.Package == "" || installed.Version == "" {
 			continue
 		}
-		if _, err := statement.Exec(agentId, organisationId, installed.Ecosystem, installed.Package, installed.Version); err != nil {
+		ecosystems = append(ecosystems, installed.Ecosystem)
+		names = append(names, installed.Package)
+		versions = append(versions, installed.Version)
+	}
+
+	if len(names) > 0 {
+		_, err = transaction.Exec(
+			`INSERT INTO agent_inventory (agent_id, organisation_id, ecosystem, package, version)
+			 SELECT $1, $2, entry.ecosystem, entry.package, entry.version
+			 FROM unnest($3::text[], $4::text[], $5::text[]) AS entry(ecosystem, package, version)
+			 ON CONFLICT (agent_id, package, version) DO NOTHING`,
+			agentId, organisationId, ecosystems, names, versions)
+		if err != nil {
 			return err
 		}
 	}

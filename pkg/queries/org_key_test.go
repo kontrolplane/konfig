@@ -172,19 +172,22 @@ func TestOrgPrivateKeyReportsWhenThereIsNone(t *testing.T) {
 	}
 }
 
-// A keypair holds an organisation open. org_keys references organisations
-// without ON DELETE CASCADE, so the delete is refused rather than orphaning a
-// private key that still decrypts and that nobody owns any more.
+// A keypair does not outlive its organisation.
 //
-// Refusing is the safe half of the behaviour and is what this pins. The
-// unsafe half is above the database: AcceptInvitation disposes of an
-// organisation whose last member left, and it deletes only that organisation's
-// invitations and teams first - the keypair, and every profile, value, module,
-// file, reactor, schedule, orchestration and ssh_host, all reference
-// organisations the same way. The delete then fails exactly as it does here, and
-// the return is not checked, so the organisation is silently left behind. That
-// is reported as a bug rather than asserted here as correct.
-func TestAnOrganisationHoldingAKeypairCannotBeDeleted(t *testing.T) {
+// This used to be pinned the other way round: org_keys referenced organisations
+// with no ON DELETE clause, so the delete was refused, and refusing was the safe
+// half of a behaviour whose unsafe half lived above the database. AcceptInvitation
+// disposes of an organisation whose last member left, and every declarative
+// table - the keypair, and every profile, value, module, file, reactor, schedule,
+// orchestration and ssh_host - held it open exactly as this did. The error was
+// discarded, so what actually happened was that the whole accept rolled back.
+//
+// 0024 made these cascade, which is the third option and the right one: the
+// keypair is neither orphaned nor an obstacle, it is destroyed with the
+// organisation it belonged to. What matters is that it does not survive, because
+// a private key that still decrypts and that nobody owns any more is the outcome
+// worth refusing a delete over.
+func TestAKeypairDoesNotOutliveItsOrganisation(t *testing.T) {
 
 	db, mine, _ := twoOrgs(t, "konfig_queries_org_key_cascade_test")
 
@@ -192,19 +195,10 @@ func TestAnOrganisationHoldingAKeypairCannotBeDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := db.Exec(`DELETE FROM organisations WHERE id = $1`, mine); err == nil {
-		t.Fatal("the organisation was deleted while its keypair still referenced it")
-	}
-	if got := countRows(t, db, `SELECT COUNT(*) FROM org_keys WHERE organisation_id = $1`, mine); got != 1 {
-		t.Errorf("the keypair went anyway: %d rows", got)
-	}
-
-	// Removing the keypair first is what makes the organisation disposable, and
-	// this is the sequence any correct disposal has to follow.
-	if _, err := db.Exec(`DELETE FROM org_keys WHERE organisation_id = $1`, mine); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := db.Exec(`DELETE FROM organisations WHERE id = $1`, mine); err != nil {
-		t.Errorf("the organisation could not be deleted once its keypair was gone: %v", err)
+		t.Fatalf("the organisation could not be deleted: %v", err)
+	}
+	if got := countRows(t, db, `SELECT COUNT(*) FROM org_keys WHERE organisation_id = $1`, mine); got != 0 {
+		t.Errorf("the keypair outlived its organisation: %d rows still decrypt for a tenant that is gone", got)
 	}
 }

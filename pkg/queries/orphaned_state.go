@@ -21,18 +21,39 @@ import (
 // Refreshing it on every converge would make a resource that has been
 // undeclared for a month read as noticed on this sweep, and the age is the whole
 // reason an operator would act on one entry before another.
+// One statement, and here that is about atomicity rather than speed.
+//
+// A resource's disappearance is observable exactly once - the converge that
+// computes it overwrites the baseline it was computed from - so a write that
+// fails halfway does not leave a partial ledger to be completed on the next
+// sweep. It permanently loses the orphans it had not reached yet, because
+// nothing will ever compute them again. A statement per orphan meant a
+// connection reset in the middle was exactly that.
+//
+// unnest makes the whole batch one statement, which postgres applies or rejects
+// as a unit, so the ledger either records this converge's orphans or records
+// none of them and returns an error saying so.
 func RecordOrphans(db *sql.DB, agentId string, orphans []types.OrphanedResource) error {
 
-	for _, orphan := range orphans {
-		if _, err := db.Exec(
-			`INSERT INTO orphaned_state (agent_id, resource_id, kind) VALUES ($1, $2, $3)
-			 ON CONFLICT (agent_id, resource_id) DO NOTHING`,
-			agentId, orphan.Id, orphan.Kind,
-		); err != nil {
-			return err
-		}
+	if len(orphans) == 0 {
+		return nil
 	}
-	return nil
+
+	ids := make([]string, 0, len(orphans))
+	kinds := make([]string, 0, len(orphans))
+	for _, orphan := range orphans {
+		ids = append(ids, orphan.Id)
+		kinds = append(kinds, orphan.Kind)
+	}
+
+	_, err := db.Exec(
+		`INSERT INTO orphaned_state (agent_id, resource_id, kind)
+		 SELECT $1, entry.resource_id, entry.kind
+		 FROM unnest($2::text[], $3::text[]) AS entry(resource_id, kind)
+		 ON CONFLICT (agent_id, resource_id) DO NOTHING`,
+		agentId, ids, kinds,
+	)
+	return err
 }
 
 // ClearOrphans removes ids from an agent's ledger, for resources the

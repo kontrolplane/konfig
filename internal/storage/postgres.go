@@ -5,16 +5,68 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kontrolplane/konfig/pkg/types"
 
 	"github.com/google/uuid"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 var _ Storage = (*Postgres)(nil)
+
+// Pool defaults. One *sql.DB backs the whole controlplane - this package,
+// pkg/queries, the render sweep, gitsync and the auth handlers all draw from it
+// - and database/sql's own defaults are the wrong shape for a fan-out at both
+// ends.
+//
+// Unlimited open connections is not a lack of a limit, it is a limit set by
+// Postgres instead: a thousand-agent converge lands heartbeats, acks and results
+// concurrently, and the pool opens connections until the server answers "sorry,
+// too many clients already" - which fails the heartbeats that decide whether a
+// live agent is marked offline. Stock postgres allows 100, so the cap belongs
+// here and it belongs below that number, divided by however many controlplanes
+// share the database. DATABASE_MAX_CONNS is the knob for that.
+//
+// Two idle connections is the same mistake pointed the other way. Every burst
+// past two opened a connection, ran one query and closed it, paying a TCP
+// handshake plus startup plus authentication per query at exactly the moment the
+// fleet is busiest. Idle matches open so a burst reuses rather than churns, and
+// ConnMaxIdleTime hands the connections back when the fleet goes quiet.
+const (
+	defaultMaxConns     = 25
+	connMaxLifetime     = 30 * time.Minute
+	connMaxIdleTime     = 5 * time.Minute
+	maxConnsEnvironment = "DATABASE_MAX_CONNS"
+)
+
+// Session defaults applied to every pooled connection.
+//
+// Nothing in pkg/queries or this package passes a context, so until it does
+// these are the only bound on a query: without them a runaway plan runs until
+// Postgres or the operating system stops it, holding a pool connection the whole
+// time. A slow query and a small pool is the pair that turns one bad plan into a
+// fleet-wide outage, so the two are fixed together.
+//
+// They are defaults rather than overrides - a DSN that names any of them is left
+// alone, because an operator who set one has a reason.
+var sessionDefaults = map[string]string{
+	// Long enough for the heaviest legitimate listing, short enough that a
+	// sequential scan on a grown table surfaces as an error someone reads
+	// rather than as a connection that never comes back.
+	"statement_timeout": "15000",
+	// A converge write blocked behind a retention sweep should fail and be
+	// retried, not queue.
+	"lock_timeout": "5000",
+	// A transaction left open by a panic between Begin and Commit otherwise
+	// holds its locks and its xmin horizon until the process dies.
+	"idle_in_transaction_session_timeout": "30000",
+}
 
 type Postgres struct {
 	db *sql.DB
@@ -23,21 +75,68 @@ type Postgres struct {
 // NewPostgres connects to the postgres database at the given URL and applies the schema.
 func NewPostgres(url string) (*Postgres, error) {
 
-	db, err := sql.Open("pgx", url)
+	config, err := pgx.ParseConfig(url)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parsing the database url: %w", err)
 	}
+
+	if config.RuntimeParams == nil {
+		config.RuntimeParams = map[string]string{}
+	}
+	for parameter, value := range sessionDefaults {
+		if _, set := config.RuntimeParams[parameter]; !set {
+			config.RuntimeParams[parameter] = value
+		}
+	}
+
+	db := stdlib.OpenDB(*config)
+
+	maxConns := poolSize()
+	db.SetMaxOpenConns(maxConns)
+	db.SetMaxIdleConns(maxConns)
+	db.SetConnMaxLifetime(connMaxLifetime)
+	db.SetConnMaxIdleTime(connMaxIdleTime)
 
 	err = db.Ping()
 	if err != nil {
+		db.Close()
 		return nil, err
 	}
 
 	if err := Migrate(db); err != nil {
+		db.Close()
 		return nil, err
 	}
 
+	slog.Info("database connected",
+		slog.Int("max_connections", maxConns),
+		slog.String("statement_timeout", config.RuntimeParams["statement_timeout"]))
+
 	return &Postgres{db: db}, nil
+}
+
+// poolSize reads DATABASE_MAX_CONNS, falling back to a default that suits a
+// single controlplane against a stock postgres.
+//
+// The floor is two rather than one, and that is not a style choice: the
+// migration runner holds a session-level advisory lock on one connection and
+// migrates on it, and reads the applied versions through the pool. A pool that
+// can only ever hand out one connection makes that run wait on itself forever.
+func poolSize() int {
+	configured := os.Getenv(maxConnsEnvironment)
+	if configured == "" {
+		return defaultMaxConns
+	}
+
+	size, err := strconv.Atoi(configured)
+	if err != nil || size < 2 {
+		slog.Warn("ignoring an unusable "+maxConnsEnvironment,
+			slog.String("value", configured),
+			slog.Int("using", defaultMaxConns))
+		return defaultMaxConns
+	}
+
+	return size
 }
 
 // Close closes the underlying database connection pool.
@@ -351,17 +450,33 @@ func (p *Postgres) saveTask(task *types.Task) error {
 		return err
 	}
 
-	// Written first and in its own statement: the task's foreign key requires the
-	// state to exist, and ON CONFLICT DO NOTHING makes the common case - the
-	// hundredth converge of an unchanged configuration - touch no rows at all
-	// rather than rewrite the same document.
+	// Two statements, in one transaction.
+	//
+	// The state is written first because the task's foreign key requires it to
+	// exist, and separately because ON CONFLICT DO NOTHING makes the common case
+	// - the hundredth converge of an unchanged configuration - touch no rows at
+	// all rather than rewrite the same document.
+	//
+	// The transaction is what closes the gap between them. Nothing references a
+	// freshly inserted state until the task lands, which is exactly the condition
+	// the retention sweep's anti-join deletes on: a sweep landing between these
+	// two statements removed the row the second one is about to point at, and the
+	// insert then failed on tasks_state_hash_fkey. A microsecond window against an
+	// hourly sweep is rare rather than theoretical, and the two writes were always
+	// one fact.
+	transaction, err := p.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer transaction.Rollback()
+
 	if state != nil {
-		if _, err := p.db.Exec(upsertTaskStateQuery, state); err != nil {
+		if _, err := transaction.Exec(upsertTaskStateQuery, state); err != nil {
 			return err
 		}
 	}
 
-	_, err = p.db.Exec(upsertTaskQuery,
+	_, err = transaction.Exec(upsertTaskQuery,
 		task.Id,
 		task.AgentId,
 		task.JobId,
@@ -374,7 +489,11 @@ func (p *Postgres) saveTask(task *types.Task) error {
 		task.CreatedAt,
 		nullableJSON(state),
 	)
-	return err
+	if err != nil {
+		return err
+	}
+
+	return transaction.Commit()
 }
 
 const getTaskQuery = `
@@ -601,16 +720,27 @@ func scanTask(row rowScanner) (*types.Task, error) {
 	return task, nil
 }
 
+// The two statuses are written out rather than bound, and that is what lets
+// this use the index built for it.
+//
+// 0008 added `tasks (created_at) WHERE status IN ('pending', 'running')` for
+// this statement specifically. Postgres can only choose a partial index when it
+// can prove the query's predicate implies the index's, and a proof over two
+// literals is trivial where a proof over two Param nodes is impossible. Bound,
+// the implication held only while the planner was building custom plans - and
+// this statement runs every thirty seconds forever on a cached prepared
+// statement, which is exactly the shape that eventually switches to a generic
+// plan and starts sequentially scanning the whole task history on every sweep.
 const failStaleTasksQuery = `
 UPDATE tasks
 SET status = $1, error = $2
-WHERE status IN ($3, $4) AND created_at < $5`
+WHERE status IN ('pending', 'running') AND created_at < $3`
 
 // FailStaleTasks marks non-terminal (pending or running) tasks created before
 // the cutoff as failed, returning how many were affected.
 func (p *Postgres) FailStaleTasks(cutoff time.Time, reason string) (int, error) {
 
-	result, err := p.db.Exec(failStaleTasksQuery, types.TaskStatusFailed, reason, types.TaskStatusPending, types.TaskStatusRunning, cutoff)
+	result, err := p.db.Exec(failStaleTasksQuery, types.TaskStatusFailed, reason, cutoff)
 	if err != nil {
 		return 0, err
 	}

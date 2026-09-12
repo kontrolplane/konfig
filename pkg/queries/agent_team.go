@@ -39,6 +39,9 @@ func GetAgentTeams(db *sql.DB, agentId string, organisationId uuid.UUID) ([]type
 		}
 		teams = append(teams, team)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading agent teams: %w", err)
+	}
 
 	return teams, nil
 }
@@ -67,6 +70,12 @@ func ListTeamAgentIds(db *sql.DB, teamId uuid.UUID, organisationId uuid.UUID) ([
 			return nil, fmt.Errorf("scanning team agent: %w", err)
 		}
 		ids = append(ids, id)
+	}
+	// A short read here silently under-targets a fan-out: these ids are the
+	// hosts a team-scoped run reaches, so ending early on a connection reset
+	// would run the command on some of the team and report success.
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading team agents: %w", err)
 	}
 
 	return ids, nil

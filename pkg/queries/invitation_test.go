@@ -406,3 +406,83 @@ func TestAcceptInvitationEnforcesTheLastOwnerRule(t *testing.T) {
 		t.Error("the emptied organisation was left behind: an organisation with no members is one nobody can ever reach or delete")
 	}
 }
+
+// A solo owner leaving a configured organisation.
+//
+// This is the case that could not complete. The organisation being left is
+// disposed of because nobody is left in it, and before 0024 that DELETE raised a
+// foreign key violation from git_sources and org_keys - the two tables any real
+// organisation has rows in, one for being pointed at a repository and one for
+// having ever sealed a secret. The violation poisoned the transaction, so the
+// commit failed and the accept rolled back; because every error in that block
+// was discarded, what the member saw was a driver message about an aborted
+// transaction on an action that looked unrelated.
+//
+// The assertion is therefore not only that the accept succeeds, but that the
+// configuration went with the organisation rather than outliving it.
+func TestAcceptInvitationDisposesOfAConfiguredOrganisation(t *testing.T) {
+
+	db, mine, theirs := twoOrgs(t, "konfig_queries_invitation_configured_org_test")
+
+	inviter := newUser(t, db, mine, "owner@example.com", "owner")
+
+	// The joiner owns "theirs" alone, so leaving empties it.
+	joiner := newUser(t, db, theirs, "solo@example.com", "owner")
+
+	// The rows that made the delete fail: a repository and a sealing keypair.
+	if _, err := db.Exec(
+		`INSERT INTO git_sources (organisation_id, repo, branch, webhook_secret) VALUES ($1, 'git@example.com:org/config.git', 'main', 'secret')`,
+		theirs,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO org_keys (organisation_id, public_key, encrypted_private_key) VALUES ($1, '\x00', '\x00')`,
+		theirs,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// And one of each cascading table, to prove the sweep is complete rather
+	// than just complete enough for the constraint to pass.
+	if _, err := db.Exec(
+		`INSERT INTO profiles (organisation_id, name, document) VALUES ($1, 'all', '')`, theirs,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO teams (organisation_id, name) VALUES ($1, 'platform')`, theirs,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := CreateInvitation(db, CreateInvitationParams{
+		OrganisationId: mine, Email: "solo@example.com", Role: "member",
+		Token: "configured-org-token", InvitedByUserId: inviter, ExpiresAt: inviteExpiry(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := AcceptInvitation(db, "configured-org-token", joiner); err != nil {
+		t.Fatalf("accepting the invitation failed: %v", err)
+	}
+
+	user, err := GetUser(db, joiner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.OrganisationId != mine {
+		t.Errorf("the user is in organisation %s, want %s", user.OrganisationId, mine)
+	}
+
+	if left := countRows(t, db, `SELECT COUNT(*) FROM organisations WHERE id = $1`, theirs); left != 0 {
+		t.Errorf("the emptied organisation is still there (%d rows): the delete was rolled back", left)
+	}
+
+	for _, table := range []string{"git_sources", "org_keys", "profiles", "teams"} {
+		query := `SELECT COUNT(*) FROM ` + table + ` WHERE organisation_id = $1`
+		if left := countRows(t, db, query, theirs); left != 0 {
+			t.Errorf("%s kept %d row(s) for the deleted organisation: the cascade does not reach it", table, left)
+		}
+	}
+}

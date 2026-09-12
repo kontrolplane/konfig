@@ -61,6 +61,19 @@ func migrate(db *sql.DB, upTo string) error {
 	}
 	defer connection.Close()
 
+	// Pooled connections carry a statement_timeout and a lock_timeout, which are
+	// there to stop one runaway query from pinning a connection forever. A
+	// migration is the one thing on this database that is allowed to take as
+	// long as it takes: rewriting a table or building an index over a fleet's
+	// worth of history legitimately exceeds a bound set for a listing, and a
+	// migration killed halfway is a worse outcome than a slow boot. Same for the
+	// lock wait - an ALTER queued behind a converge write should wait for it, not
+	// abandon the run. This is why the whole migration runs on its own
+	// connection.
+	if _, err := connection.ExecContext(context.Background(), `SET statement_timeout = 0; SET lock_timeout = 0; SET idle_in_transaction_session_timeout = 0;`); err != nil {
+		return fmt.Errorf("clearing the session timeouts for the migration run: %w", err)
+	}
+
 	if _, err := connection.ExecContext(context.Background(), `SELECT pg_advisory_lock($1);`, migrationLockId); err != nil {
 		slog.Warn("advisory lock unavailable, migrating without it", slog.Any("error", err))
 	} else {
@@ -83,6 +96,14 @@ func migrate(db *sql.DB, upTo string) error {
 			return err
 		}
 		applied[version] = true
+	}
+	// A read that ends early here reports a migration as unapplied, and the run
+	// then tries to apply it again: the statements themselves are idempotent, but
+	// the schema_migrations insert is not, so the boot dies on a primary key
+	// violation naming a version that was already there.
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("reading applied migrations: %w", err)
 	}
 	rows.Close()
 

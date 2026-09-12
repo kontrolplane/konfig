@@ -202,10 +202,27 @@ func GetOrchestrationRun(db *sql.DB, id uuid.UUID, organisationId uuid.UUID) (ty
 	return run, err
 }
 
-// ListOrchestrationRuns returns the org's runs, newest first.
+// MaxOrchestrationRuns bounds one read of the run history.
+//
+// This listing had no limit at all, which made it the last unbounded read in the
+// layer after tasks and jobs were capped. The table is on the same growth curve
+// as those two - 0009's header works through a schedule firing an orchestration
+// every few minutes - and RETENTION_DAYS defaults to keeping everything, so
+// "every run this organisation has ever recorded" is a number that only goes up.
+// Each row also carries a steps blob holding every step's result, so the cost is
+// not one row per run but one result set per run.
+//
+// Newest first and capped, which is the question the endpoint is actually asked.
+// Paging it the way ListTasksByAgent is paged would change the response body
+// from an array to an envelope, so that is a console change rather than
+// something to do quietly here.
+const MaxOrchestrationRuns = 500
+
+// ListOrchestrationRuns returns the org's most recent runs, newest first, at
+// most MaxOrchestrationRuns of them.
 func ListOrchestrationRuns(db *sql.DB, organisationId uuid.UUID) ([]types.OrchestrationRun, error) {
 
-	rows, err := db.Query(`SELECT `+orchestrationRunColumns+` FROM orchestration_runs WHERE organisation_id = $1 ORDER BY created_at DESC;`, organisationId)
+	rows, err := db.Query(`SELECT `+orchestrationRunColumns+` FROM orchestration_runs WHERE organisation_id = $1 ORDER BY created_at DESC LIMIT $2;`, organisationId, MaxOrchestrationRuns)
 	if err != nil {
 		return nil, fmt.Errorf("listing orchestration runs: %w", err)
 	}

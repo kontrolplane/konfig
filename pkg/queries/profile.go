@@ -23,6 +23,16 @@ type CreateProfileParams struct {
 	Priority       int
 }
 
+// Upsert on (organisation_id, name) rather than a plain insert.
+//
+// 0025 made that pair unique, which is what stops a duplicate profile becoming
+// undeletable through the reconciler. The constraint alone would turn a race
+// that used to produce a duplicate into a race that produces an error: each
+// reconcile step is its own autocommit statement, and the syncer has both a poll
+// loop and a webhook, so two syncs can each read an organisation without a
+// profile and each try to create it. Converging on conflict makes the loser of
+// that race write the same row the winner did, which is the outcome a reconciler
+// wants - the declared state is the declared state regardless of who applied it.
 const createProfileQuery = `
 INSERT INTO profiles (
 	organisation_id,
@@ -33,6 +43,13 @@ INSERT INTO profiles (
 	includes,
 	priority
 ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (organisation_id, name) DO UPDATE SET
+	selector      = EXCLUDED.selector,
+	document      = EXCLUDED.document,
+	document_path = EXCLUDED.document_path,
+	includes      = EXCLUDED.includes,
+	priority      = EXCLUDED.priority,
+	updated_at    = CURRENT_TIMESTAMP
 RETURNING id;
 `
 

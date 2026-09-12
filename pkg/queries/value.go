@@ -18,6 +18,9 @@ type CreateValueParams struct {
 	Priority       int
 }
 
+// Upserts on (organisation_id, name) for the same reason CreateProfile does:
+// 0025 made the pair unique, and a reconciler losing a race should converge on
+// the declared state rather than fail.
 const createValueQuery = `
 INSERT INTO values (
 	organisation_id,
@@ -26,6 +29,11 @@ INSERT INTO values (
 	data,
 	priority
 ) VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (organisation_id, name) DO UPDATE SET
+	selector   = EXCLUDED.selector,
+	data       = EXCLUDED.data,
+	priority   = EXCLUDED.priority,
+	updated_at = CURRENT_TIMESTAMP
 RETURNING id;
 `
 

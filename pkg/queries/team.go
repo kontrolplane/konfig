@@ -69,6 +69,9 @@ func ListTeams(db *sql.DB, organisationId uuid.UUID, search string, limit, offse
 		}
 		teams = append(teams, team)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("reading teams: %w", err)
+	}
 
 	return teams, total, nil
 }
@@ -174,6 +177,9 @@ func ListTeamMembers(db *sql.DB, teamId uuid.UUID) ([]types.TeamMember, error) {
 			return nil, fmt.Errorf("scanning team member: %w", err)
 		}
 		members = append(members, member)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading team members: %w", err)
 	}
 
 	return members, nil

@@ -194,6 +194,11 @@ func GetOrganisationMembers(db *sql.DB, organisationId uuid.UUID, search string,
 		}
 		members = append(members, member)
 	}
+	// An owner reads this list to decide who still has access, so a read that
+	// ends early must not look like an organisation with fewer people in it.
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("reading organisation members: %w", err)
+	}
 
 	return members, total, nil
 }

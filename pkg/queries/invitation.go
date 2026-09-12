@@ -118,6 +118,9 @@ func ListInvitations(db *sql.DB, organisationId uuid.UUID, search string, limit,
 		}
 		invitations = append(invitations, invitation)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("reading invitations: %w", err)
+	}
 
 	return invitations, total, nil
 }
@@ -178,10 +181,8 @@ const countOrganisationUsersQuery = `SELECT COUNT(*) FROM users WHERE organisati
 
 const markInvitationAcceptedQuery = `UPDATE invitations SET status = 'accepted' WHERE id = $1`
 
-const deleteOrganisationInvitationsQuery = `DELETE FROM invitations WHERE organisation_id = $1`
-
-const deleteOrganisationTeamsQuery = `DELETE FROM teams WHERE organisation_id = $1`
-
+// The invitations and teams this used to delete by hand now go with the
+// organisation through the cascades added in 0024.
 const deleteOrganisationQuery = `DELETE FROM organisations WHERE id = $1`
 
 // AcceptInvitation reassigns the user to the inviting org (single-org model),
@@ -242,12 +243,22 @@ func AcceptInvitation(db *sql.DB, token string, userId uuid.UUID) (types.Invitat
 		return types.Invitation{}, fmt.Errorf("you are already a member of this organisation")
 	}
 
+	// Every count below decides something destructive or something that guards
+	// against it, and a discarded Scan error leaves the count at zero - which is
+	// the permissive answer in both cases. A failed read here used to mean "no
+	// other owners, no other members", letting the last owner walk out of a
+	// populated organisation, and then "no users left" a few lines down, which is
+	// the value that disposes of it.
 	if role == types.RoleOwner {
 		var otherOwners int
-		tx.QueryRow(countOtherOrganisationOwnersQuery, oldOrganisationId, userId).Scan(&otherOwners)
+		if err := tx.QueryRow(countOtherOrganisationOwnersQuery, oldOrganisationId, userId).Scan(&otherOwners); err != nil {
+			return types.Invitation{}, fmt.Errorf("counting the other owners of the organisation being left: %w", err)
+		}
 		if otherOwners == 0 {
 			var otherMembers int
-			tx.QueryRow(countOtherOrganisationMembersQuery, oldOrganisationId, userId).Scan(&otherMembers)
+			if err := tx.QueryRow(countOtherOrganisationMembersQuery, oldOrganisationId, userId).Scan(&otherMembers); err != nil {
+				return types.Invitation{}, fmt.Errorf("counting the other members of the organisation being left: %w", err)
+			}
 			if otherMembers > 0 {
 				return types.Invitation{}, fmt.Errorf("you are the last owner of a non-empty organisation; transfer ownership or remove its members before joining another")
 			}
@@ -276,12 +287,29 @@ func AcceptInvitation(db *sql.DB, token string, userId uuid.UUID) (types.Invitat
 		return types.Invitation{}, err
 	}
 
+	// The member who just left was the last one, so the organisation they left
+	// has nobody who could ever sign in to it again.
+	//
+	// This delete could not succeed before 0024. profiles, values, modules,
+	// files, reactors, orchestrations, schedules, ssh_hosts, git_sources and
+	// org_keys all referenced organisations with no ON DELETE clause, so any
+	// organisation that had been pointed at a repository or had ever sealed a
+	// secret raised a foreign key violation here - and an error inside a
+	// transaction poisons it, so the Commit below failed too and took the whole
+	// accept with it. The errors were discarded, which is why it surfaced as a
+	// raw driver message on an unrelated action rather than as this.
+	//
+	// One statement now: the cascades carry invitations, teams, and through teams
+	// their memberships, so listing them here again would only be a second place
+	// to forget a table.
 	var remaining int
-	tx.QueryRow(countOrganisationUsersQuery, oldOrganisationId).Scan(&remaining)
+	if err := tx.QueryRow(countOrganisationUsersQuery, oldOrganisationId).Scan(&remaining); err != nil {
+		return types.Invitation{}, fmt.Errorf("counting the members left in the organisation: %w", err)
+	}
 	if remaining == 0 {
-		tx.Exec(deleteOrganisationInvitationsQuery, oldOrganisationId)
-		tx.Exec(deleteOrganisationTeamsQuery, oldOrganisationId)
-		tx.Exec(deleteOrganisationQuery, oldOrganisationId)
+		if _, err := tx.Exec(deleteOrganisationQuery, oldOrganisationId); err != nil {
+			return types.Invitation{}, fmt.Errorf("disposing of the emptied organisation: %w", err)
+		}
 	}
 
 	err = tx.Commit()
