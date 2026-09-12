@@ -129,6 +129,7 @@ type Controlplane struct {
 	authConfig variables.ServerServiceConfiguration
 
 	reactors   *reactor.Engine
+	ingest     *ingest
 	dispatched *dispatchTracker
 	planLocks  sync.Map
 	gitsync    *gitsync.Syncer
@@ -339,7 +340,13 @@ func (cp *Controlplane) EnableAuthentication(db *sql.DB, cfg variables.ServerSer
 // Start subscribes to agent messages and serves the HTTP API until the server stops.
 func (cp *Controlplane) Start(port string) error {
 
-	err := cp.messageBus.SubscribeControlplane(cp.handleAgentMessage)
+	// Agent messages are queued rather than handled on the bus goroutine; see
+	// ingest.go for why. Started here rather than in the constructor so a
+	// controlplane built for a unit test - which calls handleAgentMessage
+	// directly - starts no workers.
+	cp.ingest = startIngest(cp.handleAgentMessage)
+
+	err := cp.messageBus.SubscribeControlplane(cp.ingest.submit)
 	if err != nil {
 		return err
 	}
@@ -461,6 +468,13 @@ const (
 func (cp *Controlplane) Shutdown(grace time.Duration) {
 	cp.stopOnce.Do(func() {
 		close(cp.stop)
+
+		// Drained before the event queue closes, because handling a result can
+		// emit an event: closing the queue first would drop the events belonging
+		// to the messages still being handled.
+		if cp.ingest != nil {
+			cp.ingest.stop()
+		}
 
 		// Closing the queue is what ends publishEvents, after it has drained
 		// whatever is still in it. emitEvent checks stop before queueing, so
@@ -2103,6 +2117,11 @@ func (cp *Controlplane) convergeProfile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Every agent this profile matches renders from the same organisation
+	// configuration, so it is read once rather than once per agent.
+	cp.render.BeginSweep()
+	defer cp.render.EndSweep()
+
 	agents, err := cp.storage.ListAgents()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -2148,6 +2167,9 @@ func (cp *Controlplane) testProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "profile not found", http.StatusNotFound)
 		return
 	}
+
+	cp.render.BeginSweep()
+	defer cp.render.EndSweep()
 
 	agents, err := cp.storage.ListAgents()
 	if err != nil {
@@ -2708,15 +2730,30 @@ func (cp *Controlplane) runBatched(jobId string, agents []*types.Agent, size int
 
 		wave := agents[start:end]
 
+		// One sweep per wave, rather than one around the whole rollout.
+		//
+		// The agents in a wave are dispatched back to back and render from the
+		// same organisation configuration, so reading it once is the same win the
+		// drift sweep gets. Scoping it to the wave rather than the job is what
+		// keeps that safe: a batched rollout can run for many minutes, and a
+		// cache held across all of it would serve later waves - and any drift
+		// converge overlapping them - configuration read before the rollout
+		// started. Between waves the cache is dropped, so a git sync landing
+		// mid-rollout reaches the waves that have not gone out yet.
 		taskIds := []string{}
-		for _, agent := range wave {
-			id, err := dispatch(agent)
-			if err != nil {
-				slog.Error("batch job dispatch to agent failed", slog.String("job_id", jobId), slog.String("agent_id", agent.Id), slog.Any("error", err))
-				continue
+		func() {
+			cp.render.BeginSweep()
+			defer cp.render.EndSweep()
+
+			for _, agent := range wave {
+				id, err := dispatch(agent)
+				if err != nil {
+					slog.Error("batch job dispatch to agent failed", slog.String("job_id", jobId), slog.String("agent_id", agent.Id), slog.Any("error", err))
+					continue
+				}
+				taskIds = append(taskIds, id)
 			}
-			taskIds = append(taskIds, id)
-		}
+		}()
 
 		cp.waitForTasks(taskIds, batchWaveTimeout)
 

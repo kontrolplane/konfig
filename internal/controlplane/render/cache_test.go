@@ -6,6 +6,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kontrolplane/konfig/internal/testdb"
+	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
@@ -44,7 +46,7 @@ func TestConfigCacheIsInvalidatedByAWrite(t *testing.T) {
 
 	organisationId := uuid.New()
 	cached := renderer.cache
-	cached.profiles[organisationId] = []types.Profile{{Name: "stale"}}
+	cached.profiles[organisationId] = preloaded([]types.Profile{{Name: "stale"}})
 
 	renderer.Invalidate()
 
@@ -103,7 +105,7 @@ func TestTheCacheDoesNotHandOutItsOwnSlice(t *testing.T) {
 
 	stored := make([]types.Profile, 1, 4)
 	stored[0] = types.Profile{Name: "web"}
-	cache.profiles[organisationId] = stored
+	cache.profiles[organisationId] = preloaded(stored)
 
 	first, err := cache.listProfiles(organisationId)
 	if err != nil {
@@ -121,5 +123,111 @@ func TestTheCacheDoesNotHandOutItsOwnSlice(t *testing.T) {
 	}
 	if second[0].Name != "web" {
 		t.Errorf("a write through one caller's copy reached another: %q", second[0].Name)
+	}
+}
+
+// preloaded builds a cache entry that is already resolved, so a test can seed
+// the cache without a database behind it.
+func preloaded[T any](value T) *entry[T] {
+	seeded := &entry[T]{}
+	seeded.load(func() (T, error) { return value, nil })
+	return seeded
+}
+
+// Modules are read once per sweep, not once per include.
+//
+// This was the gap the cache had: profiles, values and the source sha were
+// memoised, and the module every profile include resolves went straight to the
+// database each time. A fleet of a thousand agents, each matching two profiles
+// with two includes, issued four thousand GetModuleByName queries per sweep for
+// what is a handful of rows - inside the sweep whose entire purpose is to read
+// an organisation's configuration once.
+//
+// Proved by deleting the module out from under the sweep. The second resolve can
+// only succeed if it never went back to the database.
+func TestModulesAreReadOncePerSweep(t *testing.T) {
+
+	db := testdb.Open(t)
+
+	var organisationId uuid.UUID
+	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('module-cache') RETURNING id`).Scan(&organisationId); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Exec(`DELETE FROM organisations WHERE id = $1`, organisationId) })
+
+	if _, err := queries.CreateModule(db, queries.CreateModuleParams{
+		OrganisationId: organisationId,
+		Name:           "monitoring",
+		Document:       `package "node_exporter" { ensure = "present" }`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	renderer := New(db, nil, nil)
+	renderer.BeginSweep()
+	t.Cleanup(renderer.EndSweep)
+
+	first, err := renderer.ModuleByName(organisationId, "monitoring")
+	if err != nil {
+		t.Fatalf("resolving the module: %v", err)
+	}
+	if first.Name != "monitoring" {
+		t.Fatalf("resolved %q, want monitoring", first.Name)
+	}
+
+	if _, err := db.Exec(`DELETE FROM modules WHERE organisation_id = $1`, organisationId); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := renderer.ModuleByName(organisationId, "monitoring")
+	if err != nil {
+		t.Fatalf("the second resolve went back to the database: %v", err)
+	}
+	if second.Name != "monitoring" {
+		t.Errorf("resolved %q on the second call, want monitoring", second.Name)
+	}
+
+	// And the sweep ending puts it back to reading the database, so a cache is
+	// never what a converge outside a sweep is trusting.
+	renderer.EndSweep()
+	if _, err := renderer.ModuleByName(organisationId, "monitoring"); err == nil {
+		t.Error("the module resolved after the sweep ended, so the cache outlived it")
+	}
+	renderer.BeginSweep()
+}
+
+// A profile including a module that does not exist has to say so identically
+// whether or not a sweep is running, because that error is what stops the
+// include being rendered as an empty state.
+func TestAMissingModuleFailsTheSameWayInsideASweep(t *testing.T) {
+
+	db := testdb.Open(t)
+
+	var organisationId uuid.UUID
+	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('module-missing') RETURNING id`).Scan(&organisationId); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Exec(`DELETE FROM organisations WHERE id = $1`, organisationId) })
+
+	renderer := New(db, nil, nil)
+
+	uncached, outside := renderer.ModuleByName(organisationId, "absent")
+	if outside == nil {
+		t.Fatal("a missing module resolved outside a sweep")
+	}
+
+	renderer.BeginSweep()
+	defer renderer.EndSweep()
+
+	cached, inside := renderer.ModuleByName(organisationId, "absent")
+	if inside == nil {
+		t.Fatal("a missing module resolved inside a sweep")
+	}
+
+	if uncached.Name != cached.Name {
+		t.Errorf("the two paths returned different modules: %+v and %+v", uncached, cached)
+	}
+	if outside.Error() != inside.Error() {
+		t.Errorf("the sweep reports a missing module as %q, the database path as %q", inside, outside)
 	}
 }

@@ -3,6 +3,7 @@ package render
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/google/uuid"
@@ -12,15 +13,35 @@ import (
 )
 
 // BeginSweep turns the sweep cache on; EndSweep turns it off.
+//
+// Reference counted, because there is no longer one sweep. The cache was
+// installed by the drift check alone, which meant every other fleet-wide
+// path - a converge after a git sync, a profile converge, an operator's `run
+// converge` - re-read and re-parsed an organisation's whole configuration once
+// per agent. Wrapping those in a sweep too means two can legitimately overlap: a
+// merged pull request converging the fleet while the drift interval comes
+// round. Counting keeps the inner one from tearing the cache out from under the
+// outer one halfway through.
 func (r *Renderer) BeginSweep() {
 	r.cacheMu.Lock()
 	defer r.cacheMu.Unlock()
-	r.cache = newConfigCache(r.db)
+
+	r.sweeps++
+	if r.cache == nil {
+		r.cache = newConfigCache(r.db)
+	}
 }
+
 func (r *Renderer) EndSweep() {
 	r.cacheMu.Lock()
 	defer r.cacheMu.Unlock()
-	r.cache = nil
+
+	if r.sweeps > 0 {
+		r.sweeps--
+	}
+	if r.sweeps == 0 {
+		r.cache = nil
+	}
 }
 
 // Invalidate drops whatever the current sweep has cached. Called
@@ -61,6 +82,19 @@ func (r *Renderer) ConfigValues(organisationId uuid.UUID) ([]types.Value, error)
 		return cache.listValues(organisationId)
 	}
 	return queries.ListValues(r.db, organisationId)
+}
+
+// ModuleByName is Profiles for a single module, resolving a profile's include.
+func (r *Renderer) ModuleByName(organisationId uuid.UUID, name string) (types.Module, error) {
+
+	r.cacheMu.RLock()
+	cache := r.cache
+	r.cacheMu.RUnlock()
+
+	if cache != nil {
+		return cache.moduleByName(organisationId, name)
+	}
+	return queries.GetModuleByName(r.db, organisationId, name)
 }
 
 // SourceSha returns the commit an organisation's configuration was last
@@ -127,6 +161,27 @@ func handout[T any](cached []T) []T {
 	return copied
 }
 
+// entry is one cached read, loaded at most once however many agents ask for it.
+//
+// The Once is what keeps the database read off the cache's mutex. Holding a
+// single lock across a query meant every worker in the sweep - twenty of them -
+// queued behind whoever missed first, so a slow database stalled the sweep on a
+// lock rather than on the query, and twenty goroutines waited for a read that
+// only one of them needed. Now the map lock is held just long enough to hand
+// back the entry, and the waiting happens on the entry itself: still exactly one
+// read per organisation, but only the callers who want *that* organisation wait
+// for it.
+type entry[T any] struct {
+	once  sync.Once
+	value T
+	err   error
+}
+
+func (e *entry[T]) load(read func() (T, error)) (T, error) {
+	e.once.Do(func() { e.value, e.err = read() })
+	return e.value, e.err
+}
+
 // configCache holds one sweep's organisation config, so a fleet of a thousand
 // agents in one organisation reads its profiles once rather than a thousand
 // times.
@@ -134,18 +189,34 @@ type configCache struct {
 	db *sql.DB
 
 	mu       sync.Mutex
-	profiles map[uuid.UUID][]types.Profile
-	values   map[uuid.UUID][]types.Value
-	shas     map[uuid.UUID]string
+	profiles map[uuid.UUID]*entry[[]types.Profile]
+	values   map[uuid.UUID]*entry[[]types.Value]
+	modules  map[uuid.UUID]*entry[map[string]types.Module]
+	shas     map[uuid.UUID]*entry[string]
 }
 
 func newConfigCache(db *sql.DB) *configCache {
 	return &configCache{
 		db:       db,
-		profiles: map[uuid.UUID][]types.Profile{},
-		values:   map[uuid.UUID][]types.Value{},
-		shas:     map[uuid.UUID]string{},
+		profiles: map[uuid.UUID]*entry[[]types.Profile]{},
+		values:   map[uuid.UUID]*entry[[]types.Value]{},
+		modules:  map[uuid.UUID]*entry[map[string]types.Module]{},
+		shas:     map[uuid.UUID]*entry[string]{},
 	}
+}
+
+// slot returns the entry for an organisation, creating it if this is the first
+// ask. The map lock covers only this.
+func slot[T any](mu *sync.Mutex, into map[uuid.UUID]*entry[T], organisationId uuid.UUID) *entry[T] {
+	mu.Lock()
+	defer mu.Unlock()
+
+	found, ok := into[organisationId]
+	if !ok {
+		found = &entry[T]{}
+		into[organisationId] = found
+	}
+	return found
 }
 
 // listProfiles returns the organisation's profiles, reading them once per sweep.
@@ -159,17 +230,12 @@ func (c *configCache) listProfiles(organisationId uuid.UUID) ([]types.Profile, e
 		return nil, errNoConfigDatabase
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if cached, ok := c.profiles[organisationId]; ok {
-		return handout(cached), nil
-	}
-
-	profiles, err := queries.ListProfiles(c.db, organisationId)
+	profiles, err := slot(&c.mu, c.profiles, organisationId).load(func() ([]types.Profile, error) {
+		return queries.ListProfiles(c.db, organisationId)
+	})
 	if err != nil {
 		return nil, err
 	}
-	c.profiles[organisationId] = profiles
 	return handout(profiles), nil
 }
 
@@ -180,18 +246,55 @@ func (c *configCache) listValues(organisationId uuid.UUID) ([]types.Value, error
 		return nil, errNoConfigDatabase
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if cached, ok := c.values[organisationId]; ok {
-		return handout(cached), nil
-	}
-
-	values, err := queries.ListValues(c.db, organisationId)
+	values, err := slot(&c.mu, c.values, organisationId).load(func() ([]types.Value, error) {
+		return queries.ListValues(c.db, organisationId)
+	})
 	if err != nil {
 		return nil, err
 	}
-	c.values[organisationId] = values
 	return handout(values), nil
+}
+
+// moduleByName resolves one of the organisation's modules, having read all of
+// them once per sweep.
+//
+// This is the read the cache was missing. A profile's includes are resolved per
+// include, per profile, per agent, and each one used to be its own
+// GetModuleByName - so the sweep this cache exists to flatten still issued
+// thousands of queries for what is a handful of rows. Reading the whole set once
+// and indexing it costs one query per organisation and answers every include
+// from memory.
+func (c *configCache) moduleByName(organisationId uuid.UUID, name string) (types.Module, error) {
+
+	if c == nil || c.db == nil {
+		return types.Module{}, errNoConfigDatabase
+	}
+
+	byName, err := slot(&c.mu, c.modules, organisationId).load(func() (map[string]types.Module, error) {
+		modules, err := queries.ListModules(c.db, organisationId)
+		if err != nil {
+			return nil, err
+		}
+		indexed := make(map[string]types.Module, len(modules))
+		for _, module := range modules {
+			indexed[module.Name] = module
+		}
+		return indexed, nil
+	})
+	if err != nil {
+		return types.Module{}, err
+	}
+
+	module, found := byName[name]
+	if !found {
+		// Worded exactly as GetModuleByName words it, so a profile including a
+		// module that does not exist reports the same thing whether or not a
+		// sweep is running - that error reaches an operator's log, and it must
+		// not change depending on what else the controlplane happened to be
+		// doing at the time.
+		return types.Module{}, fmt.Errorf("module %q not found", name)
+	}
+	return module, nil
 }
 
 // sourceSha returns the organisation's last reconciled commit, reading it once
@@ -204,13 +307,8 @@ func (c *configCache) sourceSha(organisationId uuid.UUID) string {
 		return ""
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if cached, ok := c.shas[organisationId]; ok {
-		return cached
-	}
-
-	sha := sourceShaFrom(c.db, organisationId)
-	c.shas[organisationId] = sha
+	sha, _ := slot(&c.mu, c.shas, organisationId).load(func() (string, error) {
+		return sourceShaFrom(c.db, organisationId), nil
+	})
 	return sha
 }

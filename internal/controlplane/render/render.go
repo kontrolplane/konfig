@@ -31,7 +31,6 @@ import (
 
 	"github.com/kontrolplane/konfig/internal/controlplane/orgsecrets"
 	"github.com/kontrolplane/konfig/pkg/config"
-	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/targeting"
 	"github.com/kontrolplane/konfig/pkg/types"
 )
@@ -59,6 +58,9 @@ type Renderer struct {
 	// or nil outside a sweep.
 	cacheMu sync.RWMutex
 	cache   *configCache
+	// sweeps counts the BeginSweep calls currently in flight, so overlapping
+	// fleet-wide operations share one cache instead of dropping each other's.
+	sweeps int
 }
 
 // New returns a Renderer. A nil db means no organisation configuration is
@@ -125,7 +127,7 @@ func (r *Renderer) MatchedProfileStates(agent *types.Agent, reveal bool) []Sourc
 	}
 
 	return ProfileStates(agent, profiles, r.Vars(agent, reveal), func(name string) (types.Module, error) {
-		return queries.GetModuleByName(r.db, agent.OrganisationId, name)
+		return r.ModuleByName(agent.OrganisationId, name)
 	})
 }
 

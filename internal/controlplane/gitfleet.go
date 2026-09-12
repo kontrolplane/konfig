@@ -30,6 +30,19 @@ import (
 // triggered it should not wait on the whole inventory.
 func (cp *Controlplane) ConvergeOrganisation(organisationId uuid.UUID) {
 
+	// Under a sweep, like the drift check.
+	//
+	// This is the path a merged pull request takes, which makes it the most
+	// fleet-wide operation the controlplane performs - and it was the one
+	// rendering without a cache. Every agent in the loop below re-read the
+	// organisation's profiles, values, modules and git source, and re-parsed
+	// every matching profile's HCL, to produce state identical to the agent
+	// before it. For a thousand agents that is thousands of queries and
+	// thousands of parses, all of them on the sync goroutine, holding up every
+	// other organisation's sync for the duration.
+	cp.render.BeginSweep()
+	defer cp.render.EndSweep()
+
 	agents, err := cp.storage.ListAgents()
 	if err != nil {
 		slog.Error("listing agents for converge on sync failed", slog.Any("error", err))
