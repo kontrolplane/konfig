@@ -139,9 +139,14 @@ func (cp *Controlplane) driftSweep() {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			defer panics.Guard("drift worker")
+			// Per agent rather than per worker: a panic on one host's converge
+			// must not take the worker with it and strand the rest of the sweep
+			// on a blocked send.
 			for agent := range work {
-				cp.converge(agent.Id, dispatchFull)
+				func() {
+					defer panics.Guard("drift converge for " + agent.Id)
+					cp.converge(agent.Id, dispatchFull)
+				}()
 			}
 		}()
 	}
@@ -225,9 +230,11 @@ func (cp *Controlplane) sshDriftSweep() {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			defer panics.Guard("ssh drift worker")
 			for host := range work {
-				cp.ssh.Converge(host, "", host.OrganisationId)
+				func() {
+					defer panics.Guard("ssh drift converge for " + host.Name)
+					cp.ssh.Converge(host, "", host.OrganisationId)
+				}()
 			}
 		}()
 	}
@@ -274,9 +281,11 @@ func (cp *Controlplane) convergeOrganisationSSH(org uuid.UUID) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			defer panics.Guard("ssh converge worker")
 			for host := range work {
-				cp.ssh.Converge(host, "", org)
+				func() {
+					defer panics.Guard("ssh converge for " + host.Name)
+					cp.ssh.Converge(host, "", org)
+				}()
 			}
 		}()
 	}

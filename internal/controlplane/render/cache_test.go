@@ -2,7 +2,10 @@ package render
 
 import (
 	"database/sql"
+	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -229,5 +232,98 @@ func TestAMissingModuleFailsTheSameWayInsideASweep(t *testing.T) {
 	}
 	if outside.Error() != inside.Error() {
 		t.Errorf("the sweep reports a missing module as %q, the database path as %q", inside, outside)
+	}
+}
+
+// A read that fails is not remembered.
+//
+// This is the difference between a blip costing one agent and a blip
+// unconfiguring an organisation. The consumer of a failed profile read treats it
+// as "this organisation declares nothing" and renders a state with every
+// profile-managed resource removed, and a sweep spans the whole drift interval -
+// so a memoised error would do that to every agent in the org until the sweep
+// ended.
+func TestAFailedReadIsNotCached(t *testing.T) {
+
+	slot := &entry[[]types.Profile]{}
+
+	attempts := 0
+	read := func() ([]types.Profile, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, errors.New("connection reset by peer")
+		}
+		return []types.Profile{{Name: "web"}}, nil
+	}
+
+	if _, err := slot.load(read); err == nil {
+		t.Fatal("the first read was meant to fail")
+	}
+
+	profiles, err := slot.load(read)
+	if err != nil {
+		t.Fatalf("the failure was cached, so every later agent inherits it: %v", err)
+	}
+	if len(profiles) != 1 || profiles[0].Name != "web" {
+		t.Errorf("the retry returned %+v, want the profiles the second read found", profiles)
+	}
+	if attempts != 2 {
+		t.Errorf("read attempts = %d, want the failure retried exactly once", attempts)
+	}
+}
+
+// A successful read is remembered, which is the whole point of the cache: a
+// thousand agents in one organisation must not be a thousand queries.
+func TestASuccessfulReadIsCached(t *testing.T) {
+
+	slot := &entry[[]types.Profile]{}
+
+	reads := 0
+	read := func() ([]types.Profile, error) {
+		reads++
+		return []types.Profile{{Name: "web"}}, nil
+	}
+
+	for i := 0; i < 50; i++ {
+		if _, err := slot.load(read); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if reads != 1 {
+		t.Errorf("the database was read %d times for fifty agents, want once", reads)
+	}
+}
+
+// Concurrent callers still produce exactly one read, which is what keeps the
+// sweep from stampeding the database when a wave of workers starts together.
+func TestConcurrentCallersShareOneRead(t *testing.T) {
+
+	slot := &entry[[]types.Profile]{}
+
+	var mu sync.Mutex
+	reads := 0
+	read := func() ([]types.Profile, error) {
+		mu.Lock()
+		reads++
+		mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+		return []types.Profile{{Name: "web"}}, nil
+	}
+
+	var workers sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			slot.load(read)
+		}()
+	}
+	workers.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if reads != 1 {
+		t.Errorf("twenty concurrent callers caused %d reads, want one", reads)
 	}
 }

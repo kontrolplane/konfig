@@ -134,9 +134,14 @@ func (b *boundedBuffer) Write(data []byte) (int, error) {
 
 	written := len(data)
 
+	// A write of exactly the limit into an empty buffer loses nothing, so it must
+	// not be reported as truncated - a "truncated" notice on complete output
+	// would have a reader looking for the rest of a log that is all there.
 	if len(data) >= b.limit {
+		if len(data) > b.limit || len(b.buffer) > 0 {
+			b.overflow = true
+		}
 		b.buffer = append(b.buffer[:0], data[len(data)-b.limit:]...)
-		b.overflow = true
 		return written, nil
 	}
 

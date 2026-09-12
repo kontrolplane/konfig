@@ -161,25 +161,56 @@ func handout[T any](cached []T) []T {
 	return copied
 }
 
-// entry is one cached read, loaded at most once however many agents ask for it.
+// entry is one cached read, shared by however many agents ask for it.
 //
-// The Once is what keeps the database read off the cache's mutex. Holding a
+// Its own lock is what keeps the database read off the cache's mutex. Holding a
 // single lock across a query meant every worker in the sweep - twenty of them -
 // queued behind whoever missed first, so a slow database stalled the sweep on a
 // lock rather than on the query, and twenty goroutines waited for a read that
-// only one of them needed. Now the map lock is held just long enough to hand
-// back the entry, and the waiting happens on the entry itself: still exactly one
-// read per organisation, but only the callers who want *that* organisation wait
-// for it.
+// only one of them needed. The map lock is now held just long enough to hand
+// back the entry, and the waiting happens here: still one read per organisation,
+// but only the callers who want *that* organisation wait for it.
+//
+// A failure is never cached, and that is the important half.
+//
+// sync.Once would have been the obvious way to write this, and it is wrong here:
+// Once memoises the error too. The consumer of a failed read treats it as "this
+// organisation declares nothing" - MatchedProfileStates logs and returns nil -
+// so an empty profile set becomes a desired state with every profile-managed
+// resource removed, and removal is a real converge operation. Cached, one
+// connection reset or one statement timeout on one agent's read would do that to
+// every agent in the organisation for the rest of the sweep, and a sweep spans
+// the whole drift interval by design. Before this cache existed the same blip
+// cost exactly one agent, and the next one re-read successfully.
+//
+// So a failed read leaves the entry unresolved and the next caller tries again,
+// while a successful one is shared by everybody who asked. The cost of getting
+// that wrong is a fleet unconfiguring itself; the cost of retrying is a second
+// query.
 type entry[T any] struct {
-	once  sync.Once
-	value T
-	err   error
+	mu       sync.Mutex
+	resolved bool
+	value    T
 }
 
 func (e *entry[T]) load(read func() (T, error)) (T, error) {
-	e.once.Do(func() { e.value, e.err = read() })
-	return e.value, e.err
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if e.resolved {
+		return e.value, nil
+	}
+
+	value, err := read()
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+
+	e.value = value
+	e.resolved = true
+	return e.value, nil
 }
 
 // configCache holds one sweep's organisation config, so a fleet of a thousand

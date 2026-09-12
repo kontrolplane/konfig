@@ -191,3 +191,31 @@ func TestBoundedBufferLeavesSmallOutputAlone(t *testing.T) {
 		t.Errorf("output = %q, want it unchanged", got)
 	}
 }
+
+// Output that exactly fills the limit is not truncated, and must not claim to
+// be: a reader told the log was cut short goes looking for a part that does not
+// exist.
+func TestBoundedBufferDoesNotCryTruncationOnAnExactFit(t *testing.T) {
+
+	buffer := &boundedBuffer{limit: 10}
+	if _, err := buffer.Write([]byte("0123456789")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := string(buffer.Bytes()); got != "0123456789" {
+		t.Errorf("output = %q, want it unchanged and unannotated", got)
+	}
+}
+
+// One byte over, and it is truncated and says so.
+func TestBoundedBufferReportsAnActualTruncation(t *testing.T) {
+
+	buffer := &boundedBuffer{limit: 10}
+	if _, err := buffer.Write([]byte("x0123456789")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := string(buffer.Bytes()); !strings.Contains(got, "truncated") {
+		t.Errorf("output = %q, want a truncation notice", got)
+	}
+}

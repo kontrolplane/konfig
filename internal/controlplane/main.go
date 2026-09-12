@@ -124,6 +124,9 @@ type Controlplane struct {
 	// eventsDone closes when publishEvents has drained the queue, so shutdown can
 	// wait for the events already accepted to actually reach the bus.
 	eventsDone chan struct{}
+	// eventsMu guards sending on and closing the queue. See emitEvent.
+	eventsMu     sync.RWMutex
+	eventsClosed bool
 
 	authDB     *sql.DB
 	authConfig variables.ServerServiceConfiguration
@@ -492,19 +495,37 @@ const (
 // error path in Start calls it and so does the signal path.
 func (cp *Controlplane) Shutdown(grace time.Duration) {
 	cp.stopOnce.Do(func() {
+		// The order here is the whole of it, and each step exists because the
+		// one after it would otherwise destroy work the one before it saved.
+		//
+		// 1. Stop the background loops, so nothing new is started.
 		close(cp.stop)
 
-		// Drained before the event queue closes, because handling a result can
-		// emit an event: closing the queue first would drop the events belonging
-		// to the messages still being handled.
+		// 2. Stop inbound delivery and let the callbacks already running finish.
+		//    Subscriptions only - the connection has to stay open, because step 4
+		//    still has events to publish on it.
+		//
+		//    Without this the shards below were closed while nats.go was still
+		//    delivering, so every heartbeat and result arriving during the
+		//    shutdown window hit a send on a closed channel: recovered by the
+		//    handler guard, logged as a stack trace, and lost - which is exactly
+		//    what draining was added to prevent.
+		if cp.messageBus != nil {
+			cp.messageBus.DrainSubscriptions(grace)
+		}
+
+		// 3. Finish the messages already queued. Handling a result emits events,
+		//    so this has to happen while the event queue is still open.
 		if cp.ingest != nil {
 			cp.ingest.stop()
 		}
 
-		// Closing the queue is what ends publishEvents, after it has drained
-		// whatever is still in it. emitEvent checks stop before queueing, so
-		// nothing sends on a closed channel.
+		// 4. Close the event queue, which is what ends publishEvents once it has
+		//    drained. Under the lock, so a producer cannot be mid-send.
+		cp.eventsMu.Lock()
+		cp.eventsClosed = true
 		close(cp.events)
+		cp.eventsMu.Unlock()
 	})
 
 	select {
@@ -847,14 +868,24 @@ func (cp *Controlplane) emitEvent(category, name, agentId string, orgId uuid.UUI
 		Data:      data,
 		Timestamp: time.Now(),
 	}
-	// Checked before the send, because Shutdown closes this queue and a send on a
-	// closed channel is a panic rather than an error. A handler still finishing
-	// as the process stops is exactly when this races, which is the case the
-	// drain exists to handle gracefully.
-	select {
-	case <-cp.stop:
+	// Held while sending, not checked before it.
+	//
+	// Shutdown closes this queue, and a send on a closed channel is a panic
+	// rather than an error. A check-then-send would still be a race - every
+	// goroutine Shutdown does not wait for, which is most of them, can pass the
+	// check and then be preempted while the close happens - and checking cp.stop
+	// specifically was worse than useless: stop is closed first, so it dropped
+	// precisely the events belonging to the in-flight messages that the drain
+	// ordering exists to preserve.
+	//
+	// A read lock instead. Producers hold it across the send, Shutdown takes the
+	// write lock to close, so the two cannot interleave. Cheap: the send is
+	// non-blocking, so the lock is held for a channel op and nothing else.
+	cp.eventsMu.RLock()
+	defer cp.eventsMu.RUnlock()
+
+	if cp.eventsClosed {
 		return
-	default:
 	}
 
 	select {
@@ -2602,13 +2633,19 @@ func (cp *Controlplane) prepareJob(organisationId uuid.UUID, selector types.Sele
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
-				defer panics.Guard("ssh worker for job " + job.Id)
+				// Guarded per host, not per worker. A Guard outside the loop
+				// makes one panicking converge kill this worker for the rest of
+				// the job, and with four of them four bad hosts leave the
+				// producer blocked on an unbuffered send forever.
 				for host := range work {
-					if converge {
-						cp.ssh.Converge(host, job.Id, organisationId)
-					} else {
-						cp.ssh.Run(host, job.Id, organisationId, taskType, payload)
-					}
+					func() {
+						defer panics.Guard("ssh converge for " + host.Name)
+						if converge {
+							cp.ssh.Converge(host, job.Id, organisationId)
+						} else {
+							cp.ssh.Run(host, job.Id, organisationId, taskType, payload)
+						}
+					}()
 				}
 			}()
 		}

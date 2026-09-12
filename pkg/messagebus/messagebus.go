@@ -242,6 +242,41 @@ func guarded(subject string, callback func(*nats.Msg)) func(*nats.Msg) {
 	}
 }
 
+// DrainSubscriptions stops inbound delivery and lets the callbacks already
+// running finish, while leaving the connection open to publish on.
+//
+// The distinction from Drain matters at shutdown. A controlplane draining its
+// inbound subscriptions still has work to flush outward - the events belonging
+// to the very messages it is finishing - and Drain closes the connection, so
+// doing that first would leave those events with nowhere to go. The order a
+// clean stop needs is: stop listening, finish what arrived, publish what that
+// produced, and only then close the connection.
+func (mb *MessageBus) DrainSubscriptions(grace time.Duration) {
+
+	mb.subsMu.Lock()
+	subscriptions := make([]*nats.Subscription, len(mb.subscriptions))
+	copy(subscriptions, mb.subscriptions)
+	mb.subsMu.Unlock()
+
+	for _, subscription := range subscriptions {
+		if err := subscription.Drain(); err != nil {
+			slog.Warn("draining a subscription failed",
+				slog.String("subject", subscription.Subject), slog.Any("error", err))
+		}
+	}
+
+	// Drain is asynchronous: it returns once the drain has started, and the
+	// subscription stays valid until the buffered messages have been handed to
+	// the callback. Waiting for that is the point - returning early would put us
+	// back to closing the queues underneath a callback that is still running.
+	deadline := time.Now().Add(grace)
+	for _, subscription := range subscriptions {
+		for subscription.IsValid() && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
 // Drain stops accepting new messages and finishes the ones already delivered.
 //
 // Close drops them. A converge mid-apply and a task result sitting in the write

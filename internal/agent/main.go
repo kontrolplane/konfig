@@ -80,7 +80,8 @@ type Agent struct {
 	tasks chan *types.Message
 	// running closes when the task worker has finished, so a drain can wait for
 	// work in flight.
-	running chan struct{}
+	running      chan struct{}
+	shutdownOnce sync.Once
 }
 
 // NewAgent creates an agent that communicates over the given message bus. The
@@ -142,9 +143,37 @@ func (a *Agent) Start() error {
 const shutdownGrace = 30 * time.Second
 
 // Shutdown ends the loops, waits for a task already running, and drains the bus.
+//
+// Guarded by a Once because it is exported and the signal path is not the only
+// caller a future one could have: closing a closed channel is a panic, and this
+// runs at exactly the moment a panic is least likely to be noticed.
 func (a *Agent) Shutdown() error {
 
+	var err error
+	a.shutdownOnce.Do(func() { err = a.shutdown() })
+	return err
+}
+
+func (a *Agent) shutdown() error {
+
+	// Order, and each step is here because the next one would otherwise break it.
+	//
+	// 1. Stop the heartbeat loop.
 	close(a.stop)
+
+	// 2. Stop inbound delivery before closing the task queue. handleMessage runs
+	//    on the subscription goroutine and is the only producer, and a select
+	//    with a send case on a closed channel does not skip that case - it is
+	//    ready, and chosen at random against the others. Closing first meant
+	//    roughly a coin flip, per task arriving in the shutdown window, between
+	//    being queued and panicking. A drift converge dispatched during a
+	//    thirty-second stop is entirely ordinary.
+	if a.messageBus != nil {
+		a.messageBus.DrainSubscriptions(shutdownGrace)
+	}
+
+	// 3. Now nothing can be produced, so closing ends the worker after it has
+	//    finished what it already has.
 	close(a.tasks)
 
 	select {
@@ -154,8 +183,8 @@ func (a *Agent) Shutdown() error {
 			slog.String("agent_id", a.id))
 	}
 
-	// Drained rather than closed, so the result the task just published leaves
-	// the write buffer before the connection goes.
+	// 4. Drained rather than closed, so the result the task just published leaves
+	//    the write buffer before the connection goes.
 	return a.messageBus.Drain()
 }
 

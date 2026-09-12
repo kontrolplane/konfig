@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"fmt"
 	"log/slog"
@@ -73,6 +74,33 @@ func migrate(db *sql.DB, upTo string) error {
 	if _, err := connection.ExecContext(context.Background(), `SET statement_timeout = 0; SET lock_timeout = 0; SET idle_in_transaction_session_timeout = 0;`); err != nil {
 		return fmt.Errorf("clearing the session timeouts for the migration run: %w", err)
 	}
+
+	// Put them back before the connection goes back in the pool.
+	//
+	// sql.Conn.Close returns the connection to the pool rather than closing it,
+	// and pgx's ResetSession checks liveness and transaction status without
+	// issuing a DISCARD or a RESET - so a session-level SET made here survives
+	// into whatever query picks that connection up next. Migrate runs at boot,
+	// when the pool holds one or two connections, which makes the leaked session
+	// the hottest one in the deployment: the runaway-query bound this file
+	// deliberately clears for itself would have stayed cleared for ordinary
+	// traffic until ConnMaxLifetime recycled it, half an hour later.
+	//
+	// DEFAULT rather than the literal values, so this cannot drift from the
+	// RuntimeParams that set them: it restores whatever the connection was
+	// opened with.
+	defer func() {
+		_, err := connection.ExecContext(context.Background(),
+			`SET statement_timeout = DEFAULT; SET lock_timeout = DEFAULT; SET idle_in_transaction_session_timeout = DEFAULT;`)
+		if err != nil {
+			// The connection cannot be handed back safely, so do not hand it
+			// back: discarding it costs one reconnect and keeps the pool's
+			// guarantee true.
+			slog.Error("could not restore the session timeouts after migrating; discarding the connection",
+				slog.Any("error", err))
+			connection.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
 
 	if _, err := connection.ExecContext(context.Background(), `SELECT pg_advisory_lock($1);`, migrationLockId); err != nil {
 		slog.Warn("advisory lock unavailable, migrating without it", slog.Any("error", err))

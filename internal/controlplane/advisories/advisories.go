@@ -394,21 +394,28 @@ func (c *Client) resolveDetails(ctx context.Context, ids map[string]bool) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			defer panics.Guard("advisory detail fetch")
 
 			for id := range work {
-				// A detail that could not be fetched is still recorded, as an
-				// entry carrying only its id: the advisory is real - something
-				// named it - and dropping it would under-report exposure, which
-				// is the one direction this package must never be wrong in.
-				detail, err := c.fetchDetail(ctx, id)
-				if err != nil {
-					detail = types.Vulnerability{Id: id}
-				}
+				// Guarded per advisory rather than per worker: a panic outside
+				// this loop would end the worker, and with the producer on an
+				// unbuffered send, enough of those leave it blocked forever.
+				func() {
+					defer panics.Guard("advisory detail " + id)
 
-				c.mutex.Lock()
-				c.details[id] = detail
-				c.mutex.Unlock()
+					// A detail that could not be fetched is still recorded, as
+					// an entry carrying only its id: the advisory is real -
+					// something named it - and dropping it would under-report
+					// exposure, which is the one direction this package must
+					// never be wrong in.
+					detail, err := c.fetchDetail(ctx, id)
+					if err != nil {
+						detail = types.Vulnerability{Id: id}
+					}
+
+					c.mutex.Lock()
+					c.details[id] = detail
+					c.mutex.Unlock()
+				}()
 			}
 		}()
 	}
