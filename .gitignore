@@ -60,3 +60,6 @@ client/dist/.DS_Store
 
 # macOS finder metadata
 .DS_Store
+
+# agent worktrees, which are git repositories of their own
+.claude/worktrees/
