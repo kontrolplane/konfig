@@ -18,9 +18,10 @@ export function Login() {
   return (
     <main className="flex min-h-svh items-center justify-center p-4 md:p-6">
       <div className="w-full max-w-sm">
-        {/* The card's visible "welcome back" title is a div, not a heading, so
-            without this the first screen anyone reaches has no h1 to land on. */}
-        <h1 className="sr-only">sign in to konfig</h1>
+        {/* No sr-only h1 here: the card's "welcome back" title is the h1 now
+            (CardTitle asChild), so a hidden second one would be two headings
+            saying the same thing, one of them invisible to everyone but a
+            screen reader. */}
         <LoginForm />
       </div>
     </main>

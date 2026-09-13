@@ -25,6 +25,7 @@ export function HintTooltip({
   contentClassName,
   underline = true,
   passthrough = false,
+  verbatim = false,
 }: {
   hint: ReactNode
   children: ReactNode
@@ -34,6 +35,16 @@ export function HintTooltip({
   contentClassName?: string
   // Off for a trigger that already reads as interactive (a badge, an icon).
   underline?: boolean
+  // Whether the trigger and the panel hold data somebody else owns.
+  //
+  // index.css lowercases the console's chrome as a brand-voice decision, and
+  // both `button` and `[data-slot='tooltip-content']` are in that selector list
+  // - so a hint carrying a hostname, a sha, a package version or an error
+  // string off a host was being rewritten on its way to the reader. That is the
+  // exact failure the rule's own comment says must not happen: the voice is
+  // ours, the data is not. Stamping both copies, because the value appears in
+  // the trigger, in the sr-only tail and in the panel.
+  verbatim?: boolean
   // Whether a click should fall through to the row underneath.
   //
   // Default false is right for a hint attached to a small piece of a row - a
@@ -50,6 +61,7 @@ export function HintTooltip({
       <TooltipTrigger asChild>
         <button
           type="button"
+          data-verbatim={verbatim ? '' : undefined}
           data-hint-passthrough={passthrough ? '' : undefined}
           className={cn(
             'focus-ring cursor-default rounded-sm text-left',
@@ -59,10 +71,15 @@ export function HintTooltip({
           )}
         >
           {children}
-          <span className="sr-only"> ({hint})</span>
+          {/* Skipped when the hint IS the visible content - two call sites pass
+              the same value as both, and the tail turned "3 changed" into
+              "3 changed (3 changed)" for a screen reader. */}
+          {hint !== children && <span className="sr-only"> ({hint})</span>}
         </button>
       </TooltipTrigger>
-      <TooltipContent className={contentClassName}>{hint}</TooltipContent>
+      <TooltipContent data-verbatim={verbatim ? '' : undefined} className={contentClassName}>
+        {hint}
+      </TooltipContent>
     </Tooltip>
   )
 }

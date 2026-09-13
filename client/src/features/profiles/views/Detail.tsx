@@ -536,7 +536,7 @@ export function View() {
         <>
           {/* Preview then apply, in that order and in one place. */}
           <ProfileDryRunDialog profileId={profile.id} name={profile.name} />
-          <ConvergeNowButton profileId={profile.id} label={profile.name} />
+          <ConvergeNowButton profileId={profile.id} label={profile.name} count={matched.length} />
         </>
       }
       meta={[
