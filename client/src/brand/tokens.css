@@ -1,0 +1,160 @@
+/* THE BRAND LAYER — colour, type, motion, elevation
+ *
+ * GENERATED — do not edit. every value here comes from tokens/ in
+ * kontrolplane/assets and is written again on each build; an edit made in a
+ * consuming repository is erased by the next `npm update`.
+ *
+ * to change a value, change it at the source:
+ * https://github.com/kontrolplane/assets
+ */
+/* TWO INKS, NOTHING ELSE. every colour in the system is one of these two, or
+   one of them mixed into the other — the way a duotone print job works: a
+   single plate of ink on a single stock. there is no third hue anywhere, and
+   `make check` proves it: every value below carries the recipe that produced
+   it, and the build recomputes the recipe and fails if the stated hex has
+   drifted from it. */
+
+@import './fonts.css';
+
+@theme {
+  /* ── colour ────────────────────────────────────────────────────────── */
+
+  /* THE INK. the single dark plate. this is the one navy — the readme banners
+     used to paint #143464, a second navy nobody had noticed, and that value is
+     now generated from this token. */
+  --color-navy: #14325c;
+
+  /* THE STOCK. the single light ground. every page and every plate sits on
+     this or on navy; there is no white in the system. */
+  --color-cream: #f4e8c1;
+
+  /* NAVY OVER CREAM — 100%. headings and anything that has to carry the page. */
+  --color-ink: #14325c;
+
+  /* NAVY OVER CREAM — 90%. body copy. hierarchy here is a tint of the one ink,
+     never a second colour and never a grey. */
+  --color-ink-2: #2a4466;
+
+  /* NAVY OVER CREAM — 86%. labels and meta, which set in mono at small sizes
+     and so want a touch less weight than body copy. */
+  --color-ink-3: #334b6a;
+
+  /* NAVY OVER CREAM — 70%. inactive controls. the lightest step that still
+     clears 4.5:1, so it is the floor for anything a user has to read. */
+  --color-ink-4: #57697a;
+
+  /* the only "lift" a duotone has on paper is a tint of the ink — so a raised
+     surface is 5% navy, not a grey fill. */
+  --color-tint: rgba(20, 50, 92, 0.05);
+
+  /* hairlines and table borders on cream. */
+  --color-rule: rgba(20, 50, 92, 0.12);
+
+  /* a rule that has to read as a division rather than a seam. */
+  --color-rule-strong: rgba(20, 50, 92, 0.26);
+
+  /* CREAM OVER NAVY — the same ladder inverted, for the dark plates. body
+     copy. */
+  --color-paper-2: rgba(244, 232, 193, 0.92);
+
+  /* CREAM OVER NAVY — labels and meta. */
+  --color-paper-3: rgba(244, 232, 193, 0.84);
+
+  /* a raised surface on a navy plate. */
+  --color-tint-on-navy: rgba(244, 232, 193, 0.07);
+
+  /* hairlines on a navy plate. */
+  --color-rule-on-navy: rgba(244, 232, 193, 0.16);
+
+  /* a division on a navy plate. */
+  --color-rule-on-navy-strong: rgba(244, 232, 193, 0.38);
+
+  /* ── families ──────────────────────────────────────────────────────── */
+
+  /* headings, body, interface. shipped as one variable woff2 per subset, so
+     300 through 700 costs one request rather than four. */
+  --font-sans: 'Space Grotesk', sans-serif;
+
+  /* labels, navigation, eyebrows, buttons, code. the mono is a voice in this
+     system, not a fallback for code blocks — it carries every piece of small
+     type that names or marks something. */
+  --font-mono: 'JetBrains Mono', monospace;
+
+  /* ── type scale ────────────────────────────────────────────────────── */
+
+  /* the sentence under a section head. */
+  --fs-lead: clamp(17px, 1.3vw, 20px);
+
+  /* long-form reading size, set on the 720px measure. */
+  --fs-prose: 17.5px;
+
+  /* headings inside prose, which sit on the reading measure and so cannot use
+     the section ladder. */
+  --fs-prose-h2: 28px;
+  --fs-prose-h3: 20px;
+
+  /* paragraphs inside a page section. */
+  --fs-body-lg: 17px;
+
+  /* list descriptions, bios, the default. */
+  --fs-body: 16px;
+
+  /* dense supporting copy. */
+  --fs-body-sm: 15px;
+
+  /* mono — primary navigation. */
+  --fs-nav: 14px;
+
+  /* mono — the label that introduces a section. */
+  --fs-eyebrow: 13px;
+
+  /* mono — buttons and inline links. */
+  --fs-ui: 12.5px;
+
+  /* mono — every label and every piece of meta. */
+  --fs-label: 12px;
+
+  /* mono — terminals and code panels. */
+  --fs-code: 13px;
+
+  /* ── leading ───────────────────────────────────────────────────────── */
+  /* four roles instead of the twenty-two ad-hoc values that preceded them:
+     display sets solid, headings just off it, body open, long-form reading the
+     most open. */
+  --lh-display: 1;
+  --lh-heading: 1.15;
+  --lh-body: 1.6;
+  --lh-prose: 1.75;
+
+  /* ── measure ───────────────────────────────────────────────────────── */
+
+  /* body copy inside a list or block. a measure token rather than a max-width
+     per component, because the line length is a property of the typeface and
+     the reading size, not of the component. */
+  --measure: 62ch;
+
+  /* ── motion ────────────────────────────────────────────────────────── */
+
+  /* colour, opacity, border — a state change the eye should not have to wait
+     for. */
+  --dur-fast: 200ms;
+
+  /* transform and size — anything that travels. */
+  --dur: 300ms;
+
+  /* ── easing ────────────────────────────────────────────────────────── */
+
+  /* one easing for the whole system. leaves quickly, arrives slowly; reads as
+     weight settling rather than as a timed animation. */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* ── elevation ─────────────────────────────────────────────────────── */
+
+  /* a control lifting under the cursor. */
+  --shadow-soft: 0 2px 10px -3px rgba(20, 50, 92, 0.22);
+
+  /* a panel sitting above the page: a contact shadow for the edge and a long
+     one for the lift. two layers because one blur cannot do both without
+     reading as fog. */
+  --shadow-panel: 0 1px 2px 0 rgba(20, 50, 92, 0.08), 0 18px 44px -22px rgba(20, 50, 92, 0.45);
+}

@@ -3,12 +3,50 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" type="image/png" sizes="16x16" href="/favicons/favicon-16x16.png" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicons/favicon-32x32.png" />
-    <link rel="icon" type="image/png" sizes="96x96" href="/favicons/favicon-96x96.png" />
-    <link rel="icon" type="image/png" sizes="196x196" href="/favicons/favicon-196x196.png" />
-    <link rel="apple-touch-icon" sizes="128x128" href="/favicons/favicon-128x128.png" />
+    <!--
+      The brand favicons, generated in kontrolplane/assets and vendored by
+      `make brand.sync`. The .ico carries 16/32/48 in one file, so the four
+      separate PNG links these replace were redundant; the SVG is what a modern
+      browser prefers; 180 is the size iOS actually asks for, where the old
+      apple-touch-icon was a 128. The 192/512 belong in the manifest rather than
+      in link tags. The artwork these replace was the retired three-bar mark.
+
+      The manifest is manifest.json, deliberately not site.webmanifest: the
+      console is served by cmd/console through http.ServeFileFS, which types
+      responses with mime.TypeByExtension, and Go's builtin table has .json but
+      not .webmanifest - on alpine with no /etc/mime.types to fall back on, a
+      .webmanifest would be served as text/plain.
+    -->
+    <link rel="icon" href="/favicons/favicon.ico" sizes="32x32" />
+    <link rel="icon" type="image/svg+xml" href="/favicons/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicons/favicon-180x180.png" />
+    <link rel="manifest" href="/manifest.json" />
+    <!-- Unconditional rather than a prefers-color-scheme pair: the console
+         defaults to dark regardless of the OS, so a light theme-color for a
+         light-OS visitor would disagree with the page they are about to see. -->
+    <meta name="theme-color" content="#14325C" />
     <title>konfig</title>
+
+    <!--
+      The plate, before the stylesheet arrives. src/index.css paints the body
+      via `@apply bg-background`, which is a separate <link> in a production
+      build, so until it lands the browser paints its own white. That was
+      invisible while the light theme was white; under the brand it is a flash
+      of white before cream in the light theme and before navy in the dark one.
+
+      These two hexes are the only place outside src/brand/ that names a colour.
+      They are the two inks - navy and cream - and nothing else can appear here.
+      Keep them in step with src/brand/tokens.json (color.navy, color.cream);
+      `make brand.check` will not catch a drift in this file.
+    -->
+    <style>
+      html {
+        background: #f4e8c1;
+      }
+      html.dark {
+        background: #14325c;
+      }
+    </style>
 
     <!--
       Per-deployment configuration, read by src/lib/runtime-config.ts before the

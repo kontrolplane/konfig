@@ -100,6 +100,35 @@ types.check: ## fail if the generated client types are stale
 		git --no-pager diff -- client/src/lib/api/generated.ts; \
 		exit 1; }
 
+.PHONY: brand.sync brand.check
+# The brand - palette, typefaces and logo - is authored in kontrolplane/assets
+# and generated from tokens/ there. It is vendored into client/src/brand rather
+# than installed, because @kontrolplane/brand is not published yet and the
+# console's docker build has no access to a sibling checkout. Every file under
+# client/src/brand carries the generating build's "GENERATED - do not edit"
+# header; the one here is brand.check, which fails when the vendored bytes stop
+# matching what assets currently produces. Same idea as types.check above.
+#
+# When the package is published this collapses to a dependency: delete
+# client/src/brand, point the two import specifiers at @kontrolplane/brand, and
+# drop these targets.
+ASSETS ?= ../assets
+BRAND_FILES := app.css tokens.css fonts.css tokens.json fonts logo favicon
+
+brand.sync: ## regenerate client/src/brand from the assets repo
+	@test -d $(ASSETS) || { echo 'assets checkout not found at $(ASSETS); set ASSETS=/path/to/assets'; exit 1; }
+	$(MAKE) -C $(ASSETS) build
+	@rm -rf client/src/brand && mkdir -p client/src/brand
+	@cd $(ASSETS)/packages/brand/dist && cp -R $(BRAND_FILES) $(CURDIR)/client/src/brand/
+	@echo 'client/src/brand is up to date with $(ASSETS)'
+
+brand.check: ## fail if the vendored brand is stale
+	@$(MAKE) --no-print-directory brand.sync >/dev/null
+	@git diff --quiet -- client/src/brand || { \
+		echo 'the vendored brand is stale: run `make brand.sync` and commit the result'; \
+		git --no-pager diff --stat -- client/src/brand; \
+		exit 1; }
+
 ##@ stack
 
 # The batteries-included stack: seeds an example organisation with a

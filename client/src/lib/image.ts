@@ -22,13 +22,20 @@ export async function fileToAvatarDataUrl(file: File, size = 256): Promise<strin
   }
 }
 
-// Pick black or white text for a hex background so initials stay readable.
+// Pick one of the two inks for text over a hex background so initials stay
+// readable. Cream on a dark swatch, navy on a light one - the console's palette
+// is a duotone and has no white or black in it, so the pure #fff/#000 this used
+// to return were the only two off-palette colours the interface painted.
+// Kept in step with src/brand/tokens.json (color.navy, color.cream).
+const INK = '#14325C'
+const PAPER = '#F4E8C1'
+
 export function readableTextColor(hex: string): string {
   const h = hex.replace('#', '')
-  if (h.length < 6) return '#ffffff'
+  if (h.length < 6) return PAPER
   const r = parseInt(h.slice(0, 2), 16)
   const g = parseInt(h.slice(2, 4), 16)
   const b = parseInt(h.slice(4, 6), 16)
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255
-  return luminance > 0.6 ? '#000000' : '#ffffff'
+  return luminance > 0.6 ? INK : PAPER
 }

@@ -67,9 +67,15 @@ describe('UserAvatar', () => {
 
     // The point of letting someone pick a background is that the initials stay
     // legible on it, which a fixed foreground colour cannot promise.
+    //
+    // The two inks rather than #000/#fff: the console's palette is a duotone,
+    // and the pure black and white this used to return were the only two
+    // off-palette colours the interface painted. The swatches on /account are
+    // navy and cream for the same reason, so those are the two asserted here -
+    // a light swatch still takes the dark ink and a dark one the light.
     it('picks a readable foreground for the colour that was chosen', () => {
-      expect(html({ name: 'Ada', color: '#ffffff' })).toContain('color:#000')
-      expect(html({ name: 'Ada', color: '#000000' })).toContain('color:#fff')
+      expect(html({ name: 'Ada', color: '#F4E8C1' })).toContain('color:#14325C')
+      expect(html({ name: 'Ada', color: '#14325C' })).toContain('color:#F4E8C1')
     })
 
     it('leaves the background alone when no colour was chosen', () => {

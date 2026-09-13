@@ -40,9 +40,15 @@ type ProfileValues = z.infer<typeof profileSchema>
 
 // These hex values are the choice itself (the operator is picking the literal
 // colour behind their initials), so they are inline rather than themed tokens.
+//
+// The *offered set* is chrome, though, and the console's palette is a duotone:
+// black and white are not in it, so a black avatar sat as the only pure black
+// on a cream page. These are the two inks, which is also why the pair still
+// works as a light/dark choice - navy is the dark plate and cream is the stock.
+// Kept in step with src/brand/tokens.json (color.navy, color.cream).
 const BACKGROUNDS = [
-  { value: '#000000', label: 'black' },
-  { value: '#ffffff', label: 'white' },
+  { value: '#14325C', label: 'navy' },
+  { value: '#F4E8C1', label: 'cream' },
 ] as const
 
 // Both picture mutations write the same avatar, so one line reports whichever
@@ -144,7 +150,7 @@ export function View() {
 
       <SettingsSection
         title="picture"
-        description="upload a square image, or pick a black or white background for your initials."
+        description="upload a square image, or pick a navy or cream background for your initials."
       >
         <div className="flex flex-wrap items-center gap-5">
           <UserAvatar
