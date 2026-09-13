@@ -91,17 +91,38 @@ function list(parts: string[]): string {
 // phrasings ("at 03:00") take it before, so both compose into one sentence.
 type Time = { text: string; kind: 'rate' | 'clock' }
 
+// Whether `*/n` is honestly a rate.
+//
+// A step only repeats evenly if it divides the field's range: `*/7` on minutes
+// fires at :00 through :56 and then waits four minutes across the hour
+// boundary, and `*/45` fires twice an hour, not every forty-five minutes. Both
+// were being phrased as rates, so the console confidently described a schedule
+// that was not the one that would run - the worst kind of wrong for a sentence
+// whose entire job is to save the reader from parsing the expression.
+//
+// When it does not divide, there is no short honest phrase, so we return null
+// and the caller falls back to showing the raw expression.
+function divides(step: number, range: number): boolean {
+  return range % step === 0
+}
+
 // Past this point the minute must be a single moment: "at 03:00 and 03:30" is a
 // list of times the expression writes more clearly itself.
 function describeTime(minute: Field, hour: Field): Time | null {
   if (minute.star && hour.star) return { text: 'every minute', kind: 'rate' }
-  if (minute.step && hour.star) return { text: `every ${minute.step} minutes`, kind: 'rate' }
+  if (minute.step && hour.star) {
+    if (!divides(minute.step, 60)) return null
+    return { text: `every ${minute.step} minutes`, kind: 'rate' }
+  }
 
   if (minute.values.length !== 1) return null
   const at = minute.values[0]
 
   if (hour.star) return { text: `every hour at :${pad(at)}`, kind: 'rate' }
-  if (hour.step) return { text: `every ${hour.step} hours at :${pad(at)}`, kind: 'rate' }
+  if (hour.step) {
+    if (!divides(hour.step, 24)) return null
+    return { text: `every ${hour.step} hours at :${pad(at)}`, kind: 'rate' }
+  }
   if (hour.values.length > MAX_LISTED) return null
 
   return {

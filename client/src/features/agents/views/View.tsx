@@ -127,7 +127,27 @@ function AgentCard({
 // check and put a "NaN applied" legend under an unfillable bar. Missing counts
 // leave the total at zero, and the card hides itself as it does before any
 // converge.
-function FleetConvergence({ summaries }: { summaries: Record<string, ConvergeSummary> }) {
+//
+// `fleetSize` is the whole fleet, not the number of summaries. The controlplane
+// only returns a summary for an agent that converged inside its recent-task
+// window (agentsConvergeSummary skips an agent whose window holds no converge),
+// so a host that has gone silent is absent from this map entirely. Counting
+// `Object.values(summaries).length` as the denominator therefore divided the
+// converged agents by the agents we had recently heard from - and a fleet where
+// half the machines had stopped reporting read "48/48 agents fully converged".
+// The one number an operator would trust to mean "the fleet is fine" was at its
+// most reassuring exactly when it was least true.
+//
+// The silent ones are named rather than folded into the count: they are not
+// converged and they are not un-converged, they are unknown, and the two
+// failures want different actions.
+function FleetConvergence({
+  summaries,
+  fleetSize,
+}: {
+  summaries: Record<string, ConvergeSummary>
+  fleetSize: number
+}) {
   const list = Object.values(summaries)
   let applied = 0
   let notApplied = 0
@@ -138,6 +158,7 @@ function FleetConvergence({ summaries }: { summaries: Record<string, ConvergeSum
     if ((s.not_applied ?? 0) === 0) converged += 1
   }
   const total = applied + notApplied
+  const unreported = Math.max(0, fleetSize - list.length)
   if (total === 0) return null
 
   return (
@@ -145,7 +166,15 @@ function FleetConvergence({ summaries }: { summaries: Record<string, ConvergeSum
       <div className="mb-2.5 flex items-baseline justify-between gap-3">
         <h2 className={labelClass}>fleet convergence</h2>
         <span className="text-ui tabular-nums text-muted-foreground">
-          {converged}/{list.length} agents fully converged
+          {converged}/{fleetSize} agents fully converged
+          {unreported > 0 && (
+            <>
+              {' '}
+              <span className="text-warning">
+                ({unreported} {unreported === 1 ? 'has' : 'have'} not reported)
+              </span>
+            </>
+          )}
         </span>
       </div>
       {/* The bar is a second reading of the counts spelled out underneath it, so
@@ -250,7 +279,7 @@ export function View() {
           summarises. It used to come fourth, below the flow diagram, the search
           box and the clear-filters link - a summary an operator reached after
           scrolling past the controls for the thing being summarised. */}
-      {!isLoading && summaries && <FleetConvergence summaries={summaries} />}
+      {!isLoading && summaries && <FleetConvergence summaries={summaries} fleetSize={all.length} />}
 
       <FleetFlow subject="agents" className="mb-6" />
 

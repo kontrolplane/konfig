@@ -120,6 +120,17 @@ export const AUDIT_WINDOWS = [
 
 export type AuditWindow = (typeof AUDIT_WINDOWS)[number]['value']
 
+// Floored to the minute, which is what makes this safe to call during a render.
+//
+// It is read straight into the query key (`auditQuery({ since: ... })`), and an
+// unfloored `new Date()` produces a different millisecond on every render: the
+// key changed, react-query fetched, the fetch re-rendered, and the window
+// filters put the page into a refetch loop that also grew a cache entry per
+// pass. Only the `all` window escaped it, by returning undefined.
+//
+// A minute is the right granularity for a log that is read after an incident
+// rather than during one - the boundary moves once a minute instead of once a
+// frame, and the extra second of range costs a reviewer nothing.
 export function windowSince(window: AuditWindow, now = new Date()): string | undefined {
   const hours: Record<Exclude<AuditWindow, 'all'>, number> = {
     '24h': 24,
@@ -127,5 +138,6 @@ export function windowSince(window: AuditWindow, now = new Date()): string | und
     '30d': 24 * 30,
   }
   if (window === 'all') return undefined
-  return new Date(now.getTime() - hours[window] * 60 * 60 * 1000).toISOString()
+  const floored = Math.floor(now.getTime() / 60_000) * 60_000
+  return new Date(floored - hours[window] * 60 * 60 * 1000).toISOString()
 }

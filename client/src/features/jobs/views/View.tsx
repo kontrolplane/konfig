@@ -48,8 +48,19 @@ const LIMIT = 25
 // `default` is the solid primary pill, so an in-flight job used to be the
 // loudest thing on the page - louder than a failure - and `destructive` sat
 // outside the family every other failure badge belongs to.
+//
+// The count comes from `job.failed`, not from `job.agents`. The list endpoint
+// sends `Agents: nil` deliberately (listJobs serves the bare record plus
+// summaries) and sends the roll-up in `failed` instead, so counting the agent
+// array here always produced zero and the "N failed" branch below was
+// unreachable on this page. A job where twelve of forty hosts failed rendered
+// as a grey "complete" - the intent was in the code, only the wiring was
+// missing. `agents` is still preferred when it is present, because the detail
+// page passes the same shape through with the array populated.
 function completion(job: Job): { label: string; variant: 'error' | 'secondary' | 'info' } {
-  const failed = job.agents?.filter((agent) => agent.status === 'failed').length ?? 0
+  const failed = job.agents
+    ? job.agents.filter((agent) => agent.status === 'failed').length
+    : (job.failed ?? 0)
   if (failed > 0) return { label: `${failed} failed`, variant: 'error' }
   if (job.complete) return { label: 'complete', variant: 'secondary' }
   return { label: `${job.returned}/${job.total}`, variant: 'info' }

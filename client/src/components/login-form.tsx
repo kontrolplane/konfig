@@ -1,4 +1,4 @@
-import type { ComponentProps } from 'react'
+import { useState, type ComponentProps } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useForm } from 'react-hook-form'
@@ -16,8 +16,9 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Logo } from '@/components/Logo'
-import { api } from '@/lib/api'
+import { api, ApiError } from '@/lib/api'
 
 // Which doors this controlplane actually has. GitHub OAuth needs an app
 // configured; username/password needs BASIC_AUTH_USER/PASSWORD. Until the answer
@@ -63,20 +64,46 @@ function PasswordForm() {
     defaultValues: { username: '', password: '' },
     mode: 'onTouched',
   })
+  // Everything that is not a rejected credential. Held outside react-hook-form
+  // because it is not about a field.
+  const [failure, setFailure] = useState<string | null>(null)
 
+  // Only a 401 means the credentials were wrong.
+  //
+  // A bare catch reported every failure that way - an unreachable controlplane,
+  // a 500, a TLS error - so the one person whose backend was down was told to go
+  // and reset a password that was never the problem. The two cases want
+  // different words and different placement: a rejected credential belongs on
+  // the field, and everything else is about the server rather than about
+  // anything the operator typed, so it goes above the form where it is not
+  // mistaken for a validation message.
   async function submit(values: CredentialValues) {
+    setFailure(null)
     try {
       await api.authentication.login(values.username, values.password)
       window.location.assign('/')
-    } catch {
-      form.setError('username', { message: '' })
-      form.setError('password', { message: 'that username and password did not match' })
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        form.setError('username', { message: '' })
+        form.setError('password', { message: 'that username and password did not match' })
+        return
+      }
+      setFailure(
+        error instanceof ApiError
+          ? `the controlplane refused the sign-in (${error.status}). ${error.message}`
+          : 'could not reach the controlplane. check that it is running and try again.',
+      )
     }
   }
 
   return (
     <Form {...form}>
       <form onSubmit={form.handleSubmit(submit)} className="flex flex-col gap-4" noValidate>
+        {failure && (
+          <Alert variant="destructive" role="alert">
+            <AlertDescription data-verbatim>{failure}</AlertDescription>
+          </Alert>
+        )}
         <FormField
           control={form.control}
           name="username"

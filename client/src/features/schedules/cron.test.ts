@@ -52,3 +52,27 @@ describe('describeCron', () => {
     expect(describeCron('0 3 * * 0')).toBe(describeCron('0 3 * * 7'))
   })
 })
+
+// A `*/n` step is only a rate if it divides its field's range. These three all
+// used to be phrased as rates, each describing a schedule that is not the one
+// that runs: */7 waits four minutes across the hour boundary, */45 fires twice
+// an hour rather than every 45 minutes, and 0 */5 * * * waits four hours across
+// midnight. A sentence whose whole job is to spare the reader the expression has
+// to be right or absent.
+describe('describeCron and uneven steps', () => {
+  it('does not phrase a minute step that does not divide 60 as a rate', () => {
+    expect(describeCron('*/7 * * * *')).toBeNull()
+    expect(describeCron('*/45 * * * *')).toBeNull()
+  })
+
+  it('does not phrase an hour step that does not divide 24 as a rate', () => {
+    expect(describeCron('0 */5 * * *')).toBeNull()
+    expect(describeCron('0 */7 * * *')).toBeNull()
+  })
+
+  it('still phrases the steps that do divide evenly', () => {
+    expect(describeCron('*/15 * * * *')).toBe('every 15 minutes')
+    expect(describeCron('*/30 * * * *')).toBe('every 30 minutes')
+    expect(describeCron('0 */6 * * *')).toBe('every 6 hours at :00')
+  })
+})

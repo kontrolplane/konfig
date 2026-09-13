@@ -111,4 +111,21 @@ describe('windowSince', () => {
     expect(windowSince('7d', now)).toBe('2026-08-09T12:00:00.000Z')
     expect(windowSince('30d', now)).toBe('2026-07-17T12:00:00.000Z')
   })
+
+  // The value goes straight into a react-query key, so two calls inside the same
+  // minute have to be the same string. They were not: an unfloored `new Date()`
+  // moved every millisecond, so selecting a window changed the key on every
+  // render and the page refetched itself in a loop, leaking a cache entry each
+  // pass.
+  it('is stable within the minute, so the query key does not move', () => {
+    const early = new Date('2026-08-16T12:00:00.001Z')
+    const late = new Date('2026-08-16T12:00:59.999Z')
+    expect(windowSince('24h', early)).toBe(windowSince('24h', late))
+  })
+
+  it('still advances once the minute turns over', () => {
+    const before = new Date('2026-08-16T12:00:59.999Z')
+    const after = new Date('2026-08-16T12:01:00.000Z')
+    expect(windowSince('24h', before)).not.toBe(windowSince('24h', after))
+  })
 })
