@@ -2,51 +2,45 @@ import { Link, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
 import { orchestrationRunQuery, orchestrationsQuery } from '@/features/orchestrations/queries'
-import type { OrchestrationRunStatus, StepResult, StepStatus } from '@/lib/api/types'
-import { cn } from '@/lib/utils'
+import { durationBetween, formatDuration } from '@/features/orchestrations/duration'
+import { StepProgress } from '@/features/orchestrations/StepProgress'
+import type { Step, StepResult } from '@/lib/api/types'
+import { selectorSummary } from '@/lib/selector'
 import { DateTooltip } from '@/components/DateTooltip'
+import { RunStatusBadge, StepStatusBadge } from '@/components/StatusBadge'
 import {
   DetailCard,
   DetailColumns,
   DetailEmpty,
+  DetailError,
   DetailNotFound,
   DetailPage,
   DetailSection,
   DetailSkeleton,
 } from '@/components/Detail'
-import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 
-const runVariant: Record<OrchestrationRunStatus, 'success' | 'info' | 'error'> = {
-  succeeded: 'success',
-  running: 'info',
-  failed: 'error',
-}
+// The run and step badges go through the shared StatusBadge components.
+// This page carried its own copy of both maps, and they had already drifted:
+// `skipped` was amber here and neutral grey in StatusBadge.tsx, so the same
+// step read as two different outcomes depending on which page an operator
+// happened to be looking at. One map, one answer - and StatusBadge keys both
+// maps by the generated unions, so a status added in pkg/types fails the build
+// rather than falling through to the solid default pill.
 
-const stepVariant: Record<StepStatus, 'success' | 'info' | 'secondary' | 'error' | 'warning'> = {
-  succeeded: 'success',
-  running: 'info',
-  pending: 'secondary',
-  failed: 'error',
-  // A skipped step is not a failure but not a pass either: something upstream
-  // decided it should not run, which an operator still has to account for.
-  skipped: 'warning',
-}
-
-// The bar under a step: agents that have returned over the agents the step
-// fanned out to. A number alone hides whether a long run is moving.
-const barColour: Record<StepStatus, string> = {
-  succeeded: 'bg-primary',
-  running: 'bg-primary/60',
-  pending: 'bg-muted-foreground/30',
-  failed: 'bg-destructive',
-  skipped: 'bg-muted-foreground/40',
-}
-
-function StepRow({ step, index }: { step: StepResult; index: number }) {
-  const done = step.total > 0 ? Math.min(step.returned / step.total, 1) : 0
-
+function StepRow({
+  step,
+  index,
+  declared,
+}: {
+  step: StepResult
+  index: number
+  // The step as the orchestration declares it, matched by name. Absent when the
+  // definition could not be loaded or no longer declares this step - a run is
+  // history and outlives the config that produced it.
+  declared?: Step
+}) {
   return (
     <li className="px-4 py-3">
       <div className="flex items-center gap-3 text-sm">
@@ -58,17 +52,29 @@ function StepRow({ step, index }: { step: StepResult; index: number }) {
           {step.returned}/{step.total}
           <span className="sr-only"> agents returned</span>
         </span>
-        <Badge variant={stepVariant[step.status]} className="shrink-0">
-          {step.status}
-        </Badge>
+        <StepStatusBadge status={step.status} />
       </div>
+      {/* What the step actually ran, and where. A run's steps used to be a name
+          and a count, so diagnosing "why did restart-web fail" began by
+          navigating away to the definition to find out what restart-web even
+          is - two facts the definition page works hard to present and this one
+          dropped, while already holding the definition for the sidebar link. */}
+      {declared && (
+        <p className="ml-8 mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 text-ui text-muted-foreground">
+          <code className="break-all">{declared.function}</code>
+          <span aria-hidden className="text-muted-foreground/40">
+            &middot;
+          </span>
+          <code className="break-all">{selectorSummary(declared.selector)}</code>
+        </p>
+      )}
       {/* The count beside the status already carries this for a screen reader. */}
-      <div aria-hidden className="mt-2 h-1 overflow-hidden rounded-full bg-muted">
-        <div
-          className={cn('h-full transition-all', barColour[step.status])}
-          style={{ width: `${Math.round(done * 100)}%` }}
-        />
-      </div>
+      <StepProgress
+        value={step.returned}
+        total={step.total}
+        status={step.status}
+        className="mt-2"
+      />
       {/* The job id was dead text: the one thing an operator wants from a
           failed step is which agents it failed on, and that is a page now. */}
       {step.job_id && (
@@ -87,20 +93,14 @@ function StepRow({ step, index }: { step: StepResult; index: number }) {
 }
 
 // A failed fetch is not a missing run: an operator chasing a failed deploy must
-// not be told the run is gone when the control plane is simply down.
+// not be told the run is gone when the controlplane is simply down.
 export function View() {
   const { runId } = useParams({ strict: false })
 
-  const {
-    data: run,
-    isPending,
-    isError,
-  } = useQuery({
-    ...orchestrationRunQuery(runId ?? ''),
-    // A running orchestration is the one thing in this section that changes on
-    // its own, so poll while it does and stop when it settles.
-    refetchInterval: (query) => (query.state.data?.status === 'running' ? 1000 : false),
-  })
+  // The poll lives in the factory now - a run that is running refreshes every
+  // second and stops the moment it settles - so this call site no longer
+  // restates it and the runs list cannot disagree with this page about it.
+  const { data: run, isPending, isError } = useQuery(orchestrationRunQuery(runId ?? ''))
   const {
     data: orchestrations,
     isPending: definitionsPending,
@@ -110,41 +110,56 @@ export function View() {
   if (isPending) return <DetailSkeleton />
   if (isError)
     return (
-      <Card className="flex flex-col items-center gap-2 py-16 text-center">
-        <p className="font-medium">could not load this run</p>
-        <p className="text-sm text-muted-foreground">
-          the control plane did not respond.{' '}
-          <Link to="/orchestration-runs" className="underline underline-offset-4">
-            back to orchestration runs
-          </Link>
-        </p>
-      </Card>
+      <DetailError backTo="/orchestration-runs" backLabel="orchestration runs">
+        could not load this run
+      </DetailError>
     )
   if (!run)
     return (
-      <DetailNotFound backTo="/orchestration-runs" backLabel="orchestration runs">
+      <DetailNotFound
+        backTo="/orchestration-runs"
+        backLabel="orchestration runs"
+        // A run is execution history, not something git declared, so the
+        // default git-source hint would send an operator to their config repo
+        // looking for something that was never there.
+        hint="runs are pruned after their retention window."
+      >
         run not found
       </DetailNotFound>
     )
 
   const definition = orchestrations?.find((o) => o.id === run.orchestration_id)
+  const declaredSteps = new Map((definition?.steps ?? []).map((step) => [step.name, step]))
   const settled = run.steps.filter((s) => s.status !== 'pending' && s.status !== 'running').length
   const failed = run.steps.filter((s) => s.status === 'failed')
+  const running = run.status === 'running'
+
+  // How long it took, in place of the second timestamp. "started 3h ago ·
+  // updated 3h ago" asked the reader to subtract two relative times to learn
+  // the run lasted four minutes. A live run counts up instead; the one-second
+  // poll above is what re-renders it.
+  const elapsed = running
+    ? formatDuration(Date.now() - new Date(run.created_at).getTime())
+    : durationBetween(run.created_at, run.updated_at)
 
   return (
     <DetailPage
       backTo="/orchestration-runs"
       backLabel="orchestration runs"
       title={run.name}
-      badges={<Badge variant={runVariant[run.status]}>{run.status}</Badge>}
+      badges={<RunStatusBadge status={run.status} />}
       meta={[
-        `${settled}/${run.steps.length} steps complete`,
+        // Polled text inside no live region is silent: a screen-reader user got
+        // no announcement that the run advanced or finished, only a page that
+        // quietly rewrote itself every second. Switched off once the run
+        // settles, so a finished page stops re-announcing.
+        <span key="progress" aria-live={running ? 'polite' : 'off'}>
+          {settled}/{run.steps.length} steps complete
+        </span>,
         <>
           started <DateTooltip date={run.created_at} />
         </>,
-        <>
-          updated <DateTooltip date={run.updated_at} />
-        </>,
+        elapsed && (running ? `running for ${elapsed}` : `ran for ${elapsed}`),
       ]}
     >
       <DetailColumns
@@ -156,7 +171,7 @@ export function View() {
                   <Link
                     to="/orchestrations/$orchestrationId"
                     params={{ orchestrationId: definition.id }}
-                    className="group flex items-center gap-3 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    className="focus-ring-inset group flex items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
                   >
                     <span className="min-w-0 truncate font-medium">{definition.name}</span>
                     <span className="ml-auto shrink-0 text-ui text-muted-foreground">
@@ -184,14 +199,45 @@ export function View() {
               <DetailSection label="failed steps">
                 <DetailCard>
                   <ul className="divide-y divide-border">
-                    {failed.map((step) => (
-                      <li key={step.name} className="flex items-baseline gap-2 px-4 py-2.5 text-sm">
-                        <span className="min-w-0 flex-1 truncate font-medium">{step.name}</span>
-                        <span className="shrink-0 text-ui tabular-nums text-muted-foreground">
-                          {step.returned}/{step.total} returned
-                        </span>
-                      </li>
-                    ))}
+                    {failed.map((step) => {
+                      const facts = (
+                        <>
+                          <span className="min-w-0 flex-1 truncate font-medium">{step.name}</span>
+                          <span className="shrink-0 text-ui tabular-nums text-muted-foreground">
+                            {step.returned}/{step.total} returned
+                          </span>
+                        </>
+                      )
+
+                      // This is the panel an operator on a broken run reads
+                      // first, and it used to be a dead end: the step's name and
+                      // a count, as plain text, with the per-agent errors one
+                      // field away in `job_id` and no way to reach them but to
+                      // go and find the step again in the list below. A step
+                      // that never dispatched a job has no job to link to, so it
+                      // stays a plain row rather than a link to nowhere.
+                      return (
+                        <li key={step.name}>
+                          {step.job_id ? (
+                            <Link
+                              to="/jobs/$jobId"
+                              params={{ jobId: step.job_id }}
+                              className="focus-ring-inset group flex items-baseline gap-2 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
+                            >
+                              {facts}
+                              <ChevronRight
+                                aria-hidden
+                                className="size-4 shrink-0 self-center text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground"
+                              />
+                            </Link>
+                          ) : (
+                            <div className="flex items-baseline gap-2 px-4 py-2.5 text-sm">
+                              {facts}
+                            </div>
+                          )}
+                        </li>
+                      )
+                    })}
                   </ul>
                 </DetailCard>
               </DetailSection>
@@ -203,11 +249,16 @@ export function View() {
           {run.steps.length === 0 ? (
             <DetailEmpty>this run recorded no steps.</DetailEmpty>
           ) : (
-            <Card className="gap-0 p-0">
+            <Card className="gap-0 p-0" aria-live={running ? 'polite' : 'off'}>
               {/* Steps run in order, so the numbering is the list itself. */}
               <ol className="divide-y divide-border">
                 {run.steps.map((step, i) => (
-                  <StepRow key={step.name} step={step} index={i} />
+                  <StepRow
+                    key={step.name}
+                    step={step}
+                    index={i}
+                    declared={declaredSteps.get(step.name)}
+                  />
                 ))}
               </ol>
             </Card>

@@ -178,6 +178,19 @@ describe('StatusDot', () => {
     // wanted from the operator, so it must not read as an alert colour.
     expect(dot('offline')).not.toContain('bg-warning')
     expect(dot('offline')).not.toContain('bg-success')
-    expect(dot('offline')).toContain('bg-muted-foreground')
+  })
+
+  // Hue is not a channel on its own. Three identical circles in three colours
+  // are one circle to an operator who cannot separate them, and the sr-only word
+  // and the tooltip do not help someone who can see the list perfectly well.
+  // Fill is the channel that survives greyscale: solid, hollow, haloed.
+  it('separates the three in greyscale, not only by hue', () => {
+    // Hollow: nothing filled in, which is what "not connected" looks like.
+    expect(dot('offline')).toContain('bg-transparent')
+    expect(dot('offline')).toContain('border-muted-foreground')
+    expect(dot('online')).not.toContain('bg-transparent')
+    // A halo you can actually see, against online's barely-there one.
+    expect(dot('unreachable')).toContain('ring-warning/50')
+    expect(dot('online')).toContain('ring-success/20')
   })
 })

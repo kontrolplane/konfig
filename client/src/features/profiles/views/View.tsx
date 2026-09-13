@@ -23,6 +23,7 @@ import {
 } from '@/components/List'
 import { HintTooltip } from '@/components/HintTooltip'
 import { Badge } from '@/components/ui/badge'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
   TableBody,
@@ -45,8 +46,8 @@ const MODULE_PREVIEW = 2
 export function View() {
   const [search, setSearch] = useState('')
   const { data: profiles, isLoading, isError } = useQuery(profilesQuery())
-  const { data: modules } = useQuery(modulesQuery())
-  const { data: agents, isSuccess: fleetKnown } = useQuery(agentsQuery())
+  const { data: modules, isError: modulesFailed } = useQuery(modulesQuery())
+  const { data: agents, isSuccess: fleetKnown, isError: fleetFailed } = useQuery(agentsQuery())
   const fleet = agents ?? []
 
   const query = search.trim().toLowerCase()
@@ -77,7 +78,18 @@ export function View() {
           value={search}
           onChange={setSearch}
           placeholder="search profiles by name or module"
-        />
+        >
+          {/* `modules == null` collapses "the modules fetch failed" into "no
+              problems found", so the whole warning column disappears and the
+              page asserts a clean bill of health it has not checked. The detail
+              page has always said this ("modules unavailable, so args are
+              unchecked"); the list said nothing at all. */}
+          {modulesFailed && (
+            <p className="shrink-0 text-ui text-muted-foreground">
+              modules unavailable, so include args are unchecked
+            </p>
+          )}
+        </ListSearch>
       )}
 
       <ListCard>
@@ -182,19 +194,40 @@ export function View() {
                       </span>
                     )}
                   </TableCell>
+                  {/* The selector is truncated by RowFill, and a native `title`
+                      is pointer-only: the column that answers "which agents is
+                      this for" could not be read without a mouse. `passthrough`
+                      keeps the row's own click. */}
                   <RowFill>
-                    <code
-                      className="text-ui text-muted-foreground"
-                      title={selectorSummary(p.selector)}
+                    <HintTooltip
+                      passthrough
+                      underline={false}
+                      hint={
+                        <span className="break-words font-mono text-ui">
+                          {selectorSummary(p.selector)}
+                        </span>
+                      }
+                      className="block min-w-0 max-w-full truncate"
                     >
-                      {selectorSummary(p.selector)}
-                    </code>
+                      <code className="text-ui text-muted-foreground">
+                        {selectorSummary(p.selector)}
+                      </code>
+                    </HintTooltip>
                   </RowFill>
                   {/* Agents the selector matches right now: a profile matching
                       none converges nowhere. */}
                   <TableCell className="text-right tabular-nums text-muted-foreground">
-                    {!fleetKnown ? (
-                      <span className="text-muted-foreground/40">—</span>
+                    {fleetFailed ? (
+                      // A dash on its own reads as a content answer; this one
+                      // means the question was never answered.
+                      <HintTooltip
+                        hint="could not load the fleet, so the match count is unknown"
+                        className="text-muted-foreground/40"
+                      >
+                        —
+                      </HintTooltip>
+                    ) : !fleetKnown ? (
+                      <Skeleton className="ml-auto h-4 w-6" />
                     ) : matched.length === 0 ? (
                       <HintTooltip
                         hint="no agent matches this selector, so this profile converges nowhere"

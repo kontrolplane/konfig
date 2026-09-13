@@ -1,6 +1,7 @@
 import { useMemo, useState, type MouseEvent } from 'react'
-import { AlertTriangle, EyeOff, ListChecks } from 'lucide-react'
-import { cn, relativeTime } from '@/lib/utils'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { AlertTriangle, Copy, EyeOff, ListChecks } from 'lucide-react'
+import { cn, copyToClipboard, relativeTime } from '@/lib/utils'
 import { isNoopTask, parseConvergeSummary, taskOutcome } from '@/features/agents/converge'
 import { ConvergeTimeline, type ConvergeMark } from '@/components/ConvergeTimeline'
 import type { Task } from '@/lib/api/types'
@@ -30,7 +31,10 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { useAgentTasks } from '../agent'
+import { Skeleton } from '@/components/ui/skeleton'
+import { TabHeader } from '../TabHeader'
+import { useAgentTasks, useAgentId } from '../agent'
+import { agentTasksRoute } from '@/features/agents/routes'
 
 // A failed task's error outranks its result. The row shows the first line (for
 // a state run, the "summary:" counts) truncated, with the full text on hover.
@@ -60,28 +64,63 @@ function Outcome({ task }: { task: Task }) {
   // added a tab stop per row inside a row that is itself clickable. Its button
   // is also what List.tsx's row-click guard already skips, so opening the report
   // stays the job of the type cell's own control.
+  //
+  // `data-verbatim` on both halves. index.css lowercases `button` and
+  // `[data-slot='tooltip-content']` as a brand-voice decision about the
+  // console's own chrome, and HintTooltip is a button whose hint lands in a
+  // TooltipContent - so this column, which is raw host output start to finish,
+  // was being rewritten by the voice rule: `E: Unable to locate package NGINX`
+  // rendered as `e: unable to locate package nginx`. That is the exact failure
+  // the rule's own comment warns about, landing on the one column an operator
+  // reads to decide whether something broke.
   return (
     <HintTooltip
       underline={false}
       className={cn('block max-w-md truncate', task.error && 'text-destructive')}
       hint={
-        <span className="block max-w-sm whitespace-pre-wrap break-words">
+        <span data-verbatim className="block max-w-sm whitespace-pre-wrap break-words">
           {preview.join('\n')}
           {more > 0 && `\n… +${more} more; open the task for the full report`}
         </span>
       }
     >
-      {display}
+      <span data-verbatim>{display}</span>
     </HintTooltip>
   )
 }
 
 // h3 because the dialog's own title is the h2 above it, so the two column
 // labels nest under it rather than skipping a level.
-function Block({ label, children }: { label: string; children: React.ReactNode }) {
+//
+// `copy` puts a copy button beside the label. A converge report is exactly the
+// text that gets pasted into an incident channel, and neither box had any way to
+// get it out short of selecting across a scroll container - while
+// `copyToClipboard` already exists in lib/utils and the agent header two
+// components up already uses it.
+function Block({
+  label,
+  copy,
+  children,
+}: {
+  label: string
+  copy?: { value: string; toast: string }
+  children: React.ReactNode
+}) {
   return (
     <div className="space-y-2.5">
-      <h3 className={labelClass}>{label}</h3>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className={labelClass}>{label}</h3>
+        {copy && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`copy ${label}`}
+            onClick={() => copyToClipboard(copy.value, copy.toast)}
+          >
+            <Copy aria-hidden className="size-3.5" />
+          </Button>
+        )}
+      </div>
       {children}
     </div>
   )
@@ -112,16 +151,32 @@ function TaskDetail({ task }: { task: Task }) {
       <div className="mt-2 grid items-start gap-5 md:grid-cols-2 md:gap-8">
         {/* "error" would be the wrong name for a box that is mostly a report of
             what each of 34 resources did, one of which failed. */}
-        <Block label={headline ? 'report' : failed ? 'error' : 'result'}>
+        <Block
+          label={headline ? 'report' : failed ? 'error' : 'result'}
+          copy={
+            body
+              ? { value: headline ? `${headline}\n${body}` : body, toast: 'report copied' }
+              : undefined
+          }
+        >
           {isState && body ? (
+            // `report` is the structured version of the same run, preferred when
+            // the task carries one: it is where the field-level changes and the
+            // per-resource durations live, neither of which survives being
+            // flattened to prose.
             <StateReport
               text={body}
+              report={task.report}
               headline={headline}
               tone={failed ? 'failed' : 'muted'}
-              className="max-h-[28rem]"
             />
           ) : (
+            // The host's own output, so `data-verbatim` keeps its casing: a
+            // `pre` is already exempt from the lowercase rule, but the box is
+            // the one place an operator reads an error string in full and the
+            // exemption should be stated rather than inherited.
             <pre
+              data-verbatim
               className={cn(
                 'max-h-[28rem] overflow-auto rounded-lg border p-4 font-mono text-ui leading-relaxed',
                 failed
@@ -134,7 +189,10 @@ function TaskDetail({ task }: { task: Task }) {
           )}
         </Block>
 
-        <Block label="payload">
+        <Block
+          label="payload"
+          copy={{ value: JSON.stringify(task.payload, null, 2), toast: 'payload copied' }}
+        >
           <PayloadView payload={task.payload} className="max-h-[28rem]" />
         </Block>
       </div>
@@ -186,7 +244,9 @@ function buildConverges(tasks: Task[], agent: string): ConvergeMark[] {
 function ConvergeChart({ marks }: { marks: ConvergeMark[] }) {
   return (
     <Card className="mb-6 p-4">
-      <h2 className={cn(labelClass, 'mb-3')}>converge activity</h2>
+      {/* h3: the tab's own heading is the h2 above it now, so the two sections
+          on this page nest under it rather than sitting beside it. */}
+      <h3 className={cn(labelClass, 'mb-3')}>converge activity</h3>
       <ConvergeTimeline marks={marks} showLaneLabels={false} />
     </Card>
   )
@@ -216,8 +276,13 @@ const PAGE_SIZE = 15
 // cached is reported as one: otherwise a stale-but-real history would be
 // replaced by an error the operator can do nothing with.
 export function View() {
+  const agentId = useAgentId()
+  const navigate = useNavigate()
+  // The open report is a URL, not component state. See agentTasksRoute: a
+  // failing converge held in `useState<Task | null>` had no address, so it could
+  // not be sent to a colleague, Back did not close it, and a reload lost it.
+  const { task: openTaskId } = agentTasksRoute.useSearch()
   const { data: tasks, isLoading, isError } = useAgentTasks()
-  const [selected, setSelected] = useState<Task | null>(null)
   const [page, setPage] = useState(0)
   const [hideUnchanged, setHideUnchanged] = useState(true)
 
@@ -239,27 +304,51 @@ export function View() {
   const allHidden = hideUnchanged && history.length > 0 && all.length === 0
   const loadFailed = isError && history.length === 0
 
+  // Resolved out of the loaded history rather than fetched: the dialog only ever
+  // opens over a row that is on screen, and a `?task=` pointing at a task this
+  // page does not hold (an old link, a task since aged out of the window) simply
+  // opens nothing rather than erroring.
+  const selected = openTaskId ? (history.find((t) => t.id === openTaskId) ?? null) : null
+
+  const showTask = (id: string | undefined) =>
+    navigate({ to: '/agents/$agentId/tasks', params: { agentId }, search: { task: id } })
+
   // The type cell holds the real control, the same split RowLink makes in
-  // components/List.tsx: the keyboard and screen-reader path is that button, and
+  // components/List.tsx: the keyboard and screen-reader path is that link, and
   // the row click stays a mouse convenience. A click that landed on a control of
   // its own is left to it rather than being opened twice.
   function openTask(event: MouseEvent<HTMLTableRowElement>, task: Task) {
     if (event.target instanceof HTMLElement && event.target.closest('a,button')) return
-    setSelected(task)
+    showTask(task.id)
   }
 
   return (
     <>
-      {converges.length > 0 && <ConvergeChart marks={converges} />}
+      <TabHeader
+        title="tasks"
+        description="every converge and command this agent has run, newest first. open one for its full report and the payload it was dispatched with."
+      />
+      {/* The chart's Card height is reserved while the history loads. Rendering
+          neither the timeline nor the toolbar below and then inserting both when
+          the fetch landed shoved the table down the page - the same shift the
+          row skeletons exist to avoid, one element higher. */}
+      {isLoading && <Skeleton className="mb-6 h-[8.5rem] rounded-xl" />}
+      {!isLoading && converges.length > 0 && <ConvergeChart marks={converges} />}
       <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 className={cn(labelClass, 'flex items-center gap-2')}>
+        <h3 className={cn(labelClass, 'flex items-center gap-2')}>
           task history
           {all.length > 0 && (
-            <span className="tabular-nums text-muted-foreground/60">{all.length}</span>
+            // Full muted-foreground, not /60: muted-on-muted falls under
+            // 4.5:1 on the light ground, and this is a count, not decoration.
+            <span className="tabular-nums text-muted-foreground">{all.length}</span>
           )}
-        </h2>
+        </h3>
+        {/* The toolbar's row is held open while loading, with the control
+            disabled, for the same reason: it appears for almost every agent, so
+            letting it pop in moves the table under the reader's cursor. */}
+        {isLoading && <Skeleton className="h-7 w-40" />}
         {/* Only offered once there is something to hide. */}
-        {unchangedCount > 0 && (
+        {!isLoading && unchangedCount > 0 && (
           // The explanation goes through the console's own Tooltip rather than a
           // native `title`, which is mouse-only, cannot be styled, and is the
           // one hint on the page that ignores the disable-tooltips preference.
@@ -318,7 +407,7 @@ export function View() {
                 tone="error"
                 icon={AlertTriangle}
                 title="could not load task history"
-                hint="the request for this agent's tasks failed. it keeps retrying every few seconds, so the history appears as soon as the control plane answers."
+                hint="the request for this agent's tasks failed. it keeps retrying every few seconds, so the history appears as soon as the controlplane answers."
               />
             )}
 
@@ -345,14 +434,18 @@ export function View() {
                   <DateTooltip date={t.created_at} />
                 </TableCell>
                 <TableCell className="py-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setSelected(t)}
+                  {/* A Link, not a button: the report has an address now, so
+                      middle-click and "copy link" work on it like anything else
+                      in the console. */}
+                  <Link
+                    to="/agents/$agentId/tasks"
+                    params={{ agentId }}
+                    search={{ task: t.id }}
                     aria-label={`open ${t.task_type} task from ${relativeTime(t.created_at)}`}
                     className="focus-ring rounded-sm underline-offset-4 hover:underline"
                   >
                     <code className="text-ui">{t.task_type}</code>
-                  </button>
+                  </Link>
                 </TableCell>
                 <TableCell className="py-2.5">
                   <StatusBadge status={t.status} />
@@ -379,7 +472,7 @@ export function View() {
         </p>
       )}
 
-      <TaskDialog task={selected} onClose={() => setSelected(null)} />
+      <TaskDialog task={selected} onClose={() => showTask(undefined)} />
     </>
   )
 }

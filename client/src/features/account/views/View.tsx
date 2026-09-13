@@ -5,13 +5,13 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { toast } from 'sonner'
-import { Check } from 'lucide-react'
+import { Check, Copy } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { User } from '@/lib/api/types'
 import { useAuth } from '@/lib/auth'
 import { userQuery, userKeys } from '@/features/account/queries'
 import { fileToAvatarDataUrl, readableTextColor } from '@/lib/image'
-import { cn } from '@/lib/utils'
+import { cn, copyToClipboard } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import {
   Form,
@@ -129,6 +129,14 @@ export function View() {
     }
   }
 
+  // The name form is inert until the current name is actually on screen. It used
+  // to run over a user that never loaded: form.reset only fires inside the
+  // `if (user)` effect, so a failed read left two blank inputs over a live form -
+  // type a first name, isDirty unlocks submit, and the PATCH sends last_name: ''
+  // and wipes a surname the page never managed to display. The details list
+  // below already handled isError; the form above it did not.
+  const profileLocked = isPending || isError
+
   const fullName = [user?.first_name, user?.last_name].filter(Boolean).join(' ')
   const memberSince = user ? new Date(user.created_at).toLocaleDateString() : ''
   const mutationError = updateAvatar.error ?? updateColor.error
@@ -140,6 +148,10 @@ export function View() {
         : 'could not update your picture'
       : '')
   const role = user?.role ?? account?.role
+  // Both are in the auth cookie, so they are on screen before the /user read
+  // lands; the skeletons below are for the case where even that is missing.
+  const email = user?.email ?? account?.email
+  const organisationId = account?.organisation_id
 
   return (
     <div className="space-y-6">
@@ -216,8 +228,11 @@ export function View() {
                         updateColor.mutate(value)
                       }}
                       style={{ backgroundColor: value, color: readableTextColor(value) }}
+                      // focus-ring, not the three declarations it is made of:
+                      // this button had them re-typed by hand, which is exactly
+                      // the drift that utility exists to stop.
                       className={cn(
-                        'flex size-7 items-center justify-center rounded-full border border-border outline-none ring-offset-2 ring-offset-background transition-all focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50',
+                        'focus-ring flex size-7 items-center justify-center rounded-full border border-border ring-offset-2 ring-offset-background transition-all disabled:pointer-events-none disabled:opacity-50',
                         selected && 'ring-2 ring-ring',
                       )}
                     >
@@ -270,7 +285,7 @@ export function View() {
               <Button
                 type="submit"
                 size="lg"
-                disabled={updateProfile.isPending || !form.formState.isDirty}
+                disabled={updateProfile.isPending || !form.formState.isDirty || profileLocked}
               >
                 {updateProfile.isPending ? 'updating…' : 'update'}
               </Button>
@@ -286,6 +301,12 @@ export function View() {
                   : 'update failed'}
               </p>
             )}
+            {isError && (
+              <p className="mb-4 text-sm text-muted-foreground">
+                could not load your current name. the request to the controlplane failed; reload
+                before editing, so a save cannot overwrite what the page could not read.
+              </p>
+            )}
             <div className="grid gap-4 sm:grid-cols-2">
               <FormField
                 control={form.control}
@@ -294,7 +315,7 @@ export function View() {
                   <FormItem>
                     <FormLabel>first name</FormLabel>
                     <FormControl>
-                      <Input autoComplete="given-name" {...field} />
+                      <Input autoComplete="given-name" disabled={profileLocked} {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -307,7 +328,7 @@ export function View() {
                   <FormItem>
                     <FormLabel>last name</FormLabel>
                     <FormControl>
-                      <Input autoComplete="family-name" {...field} />
+                      <Input autoComplete="family-name" disabled={profileLocked} {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -327,28 +348,54 @@ export function View() {
             again.
           </p>
         )}
+        {/* Every row holds its place while the read is out. Only provider and
+            member-since used to get a Skeleton: email and organisation rendered
+            empty <dd>s, and the role row was absent entirely until `role`
+            resolved, so the list grew by a row mid-load and the rows below it
+            jumped. Where a value is already known from the cookie (email,
+            organisation, role) it is shown straight away rather than skeletoned
+            over data we have. */}
         <dl className="space-y-3 text-sm">
-          <div className="flex justify-between gap-4">
+          <div className="flex items-center justify-between gap-4">
             <dt className="text-muted-foreground">email</dt>
-            <dd className="min-w-0 truncate">{user?.email ?? account?.email}</dd>
+            <dd className="min-w-0 truncate">{email ?? <Skeleton className="h-4 w-40" />}</dd>
           </div>
-          <div className="flex justify-between gap-4">
+          <div className="flex items-center justify-between gap-4">
             <dt className="text-muted-foreground">organisation</dt>
-            <dd className="min-w-0 truncate font-mono text-ui">{account?.organisation_id}</dd>
+            {/* The one value on this page an operator pastes into a support
+                ticket or a CLI flag, and it was bare truncated mono text: no
+                copy affordance, no title, so the only way to get at it was to
+                select it out of a clipped cell. */}
+            <dd className="flex min-w-0 items-center gap-1">
+              {organisationId ? (
+                <>
+                  <span className="min-w-0 truncate font-mono text-ui" title={organisationId}>
+                    {organisationId}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="copy organisation id"
+                    onClick={() => copyToClipboard(organisationId, 'organisation id copied')}
+                  >
+                    <Copy aria-hidden />
+                  </Button>
+                </>
+              ) : (
+                <Skeleton className="h-4 w-48" />
+              )}
+            </dd>
           </div>
-          {role && (
-            <div className="flex items-center justify-between gap-4">
-              <dt className="text-muted-foreground">role</dt>
-              <dd>
-                <RoleBadge role={role} />
-              </dd>
-            </div>
-          )}
-          <div className="flex justify-between gap-4">
+          <div className="flex items-center justify-between gap-4">
+            <dt className="text-muted-foreground">role</dt>
+            <dd>{role ? <RoleBadge role={role} explain /> : <Skeleton className="h-5 w-16" />}</dd>
+          </div>
+          <div className="flex items-center justify-between gap-4">
             <dt className="text-muted-foreground">provider</dt>
             <dd>{isPending ? <Skeleton className="h-4 w-16" /> : user?.provider}</dd>
           </div>
-          <div className="flex justify-between gap-4">
+          <div className="flex items-center justify-between gap-4">
             <dt className="text-muted-foreground">member since</dt>
             <dd>
               {isPending ? (

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { ConvergeTimeline, type ConvergeMark } from './ConvergeTimeline'
+import { ConvergeTimeline, SegmentDetail, type ConvergeMark } from './ConvergeTimeline'
+import { TooltipProvider } from '@/components/ui/tooltip'
 
 // The timeline's whole job is staying readable at the densities a real fleet
 // produces. An agent converging every half hour for a week is ~350 marks in one
@@ -12,7 +13,11 @@ const NOW = Date.parse('2026-09-07T12:00:00Z')
 const MINUTE = 60_000
 
 function draw(marks: ConvergeMark[]) {
-  return renderToStaticMarkup(<ConvergeTimeline marks={marks} now={NOW} />)
+  return renderToStaticMarkup(
+    <TooltipProvider>
+      <ConvergeTimeline marks={marks} now={NOW} />
+    </TooltipProvider>,
+  )
 }
 
 // Every drawn slot carries data-mark, so counting it counts marks without
@@ -61,10 +66,65 @@ describe('ConvergeTimeline', () => {
 
     expect(glyphs(html)).toBe(1)
     expect(html).toContain('bg-destructive')
-    // Tooltip bodies are not in static markup (Radix renders them on open), so
-    // the screen-reader read-out is what states the collapsed slot's outcome -
-    // and it is the thing that has to stay correct anyway.
+    // The screen-reader read-out is the only statement of the lane for anyone
+    // not reading the colours, so it has to state the collapsed slot's outcome.
     expect(html).toContain('0 periods that changed something and 1 that failed')
+  })
+
+  // A slot's marks and its touched count were computed and then read by nothing
+  // - the dashboard's headline instrument drew a red stretch with no route to
+  // the converge behind it. These hold the route open.
+  it('makes every segment a hover target rather than an undrillable stripe', () => {
+    const html = draw(converges(3, 120))
+
+    // One trigger per segment, plus the lane label's own.
+    expect(html.split('data-slot="tooltip-trigger"').length - 1).toBe(4)
+  })
+
+  it('names the converges a segment collapsed, with what each one did', () => {
+    // Real now, not the fixed NOW the chart is drawn against: SegmentDetail
+    // renders relativeTime, which reads the wall clock.
+    const at = new Date(Date.now() - 60 * MINUTE).toISOString()
+    const marks: ConvergeMark[] = [
+      { id: 'a', agent: 'web-01', time: at, changed: 0, failed: 0, unchanged: 34 },
+      { id: 'b', agent: 'web-01', time: at, changed: 2, failed: 1, unchanged: 31 },
+    ]
+    const html = renderToStaticMarkup(
+      <SegmentDetail
+        agent="web-01"
+        segment={{ from: 0, to: 0.1, outcome: 'failed', marks, touched: 3 }}
+      />,
+    )
+
+    // Which agent, when, and what it did - the three things the lane cannot say
+    // on its own.
+    expect(html).toContain('web-01')
+    expect(html).toContain('1h ago')
+    expect(html).toContain('2 converges')
+    expect(html).toContain('3 resources touched')
+    expect(html).toContain('2 changed, 1 failed')
+    // A converge that changed nothing still reports what it checked: a lane
+    // segment looks the same for "nothing to do" and for "no data".
+    expect(html).toContain('34 resources, nothing to do')
+  })
+
+  it('stops listing a dense slot rather than rendering a page of converges', () => {
+    const marks: ConvergeMark[] = Array.from({ length: 9 }, (_, i) => ({
+      id: `d${i}`,
+      agent: 'web-01',
+      time: new Date(Date.now() - (60 + i) * MINUTE).toISOString(),
+      changed: 0,
+      failed: 0,
+      unchanged: 34,
+    }))
+    const html = renderToStaticMarkup(
+      <SegmentDetail
+        agent="web-01"
+        segment={{ from: 0, to: 0.1, outcome: 'unchanged', marks, touched: 0 }}
+      />,
+    )
+
+    expect(html).toContain('3 earlier in this slot not listed')
   })
 
   it('stops the rail where reporting stopped, so silence is visible', () => {
@@ -89,7 +149,11 @@ describe('ConvergeTimeline', () => {
     const marks = ['a', 'b', 'c'].flatMap((agent) =>
       converges(2, 30).map((mark) => ({ ...mark, id: `${agent}${mark.id}`, agent })),
     )
-    const html = renderToStaticMarkup(<ConvergeTimeline marks={marks} now={NOW} maxLanes={1} />)
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <ConvergeTimeline marks={marks} now={NOW} maxLanes={1} />
+      </TooltipProvider>,
+    )
 
     // The count is content, not decoration: a reader told about one lane has to
     // be told that two more exist.
@@ -112,5 +176,10 @@ describe('ConvergeTimeline', () => {
     // one), and a rail per empty lane.
     expect(html.split('tabular-nums').length - 1).toBe(5)
     expect(html.split('bg-border"').length - 1).toBe(3)
+    // The gridlines are the only thing tying a segment to the tick labels under
+    // it, and bg-border/50 resolved to 5% white on the dark card - nothing at
+    // all. They read in both themes now, so they must not go back to --border.
+    expect(html).not.toContain('bg-border/50')
+    expect(html).toContain('bg-foreground/10')
   })
 })

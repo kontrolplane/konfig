@@ -48,9 +48,17 @@ export function Layout() {
   // the same mistake pointed the other way: `invalidateQueries()` with no key
   // refetches the whole cache, so reloading one agent re-fetched the fleet, the
   // orchestration runs and the patch inventory with it.
+  //
+  // The converge summary is in the set too, although it carries no agent id.
+  // It is keyed ['agents', 'converge-summary'] for the whole fleet, so an
+  // id-only predicate excluded it - and the summary is where the overview's
+  // "converge" stat and the red not-applied count on the state tab come from,
+  // which are the two numbers most likely to be the reason somebody pressed
+  // refresh in the first place.
   const thisAgent = {
     predicate: (query: Query) =>
-      query.queryKey[0] === agentKeys.all[0] && query.queryKey.includes(agentId),
+      query.queryKey[0] === agentKeys.all[0] &&
+      (query.queryKey.includes(agentId) || query.queryKey[1] === 'converge-summary'),
   }
   const fetching = useIsFetching(thisAgent) > 0
 
@@ -71,7 +79,11 @@ export function Layout() {
               to={t.to}
               params={{ agentId }}
               activeOptions={{ exact: t.exact }}
-              className="inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
+              // focus-ring, like every other interactive element in the
+              // console: these links carried no ring of their own, so tabbing
+              // out of the header and into the nav visibly changed ring weight
+              // and fell back to the UA outline.
+              className="focus-ring inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
               activeProps={{
                 className: 'border-foreground font-medium text-foreground',
                 'aria-current': 'page',
@@ -137,12 +149,23 @@ export function Layout() {
           {/* Leads the name here for the same reason it does in the list, so an
               operator arriving from a card sees liveness in the same place. */}
           <StatusDot status={agent.status} />
-          <span className="min-w-0 truncate">{agent.name}</span>
+          {/* data-verbatim: DetailPage renders `title` inside an h1, and
+              index.css lowercases h1 as a brand-voice decision about the
+              console's own words. A hostname is not one of the console's words -
+              so a host named WEB-01 read as `web-01` here while the fleet card
+              one click away showed it verbatim, the same machine spelled two
+              ways. */}
+          <span data-verbatim className="min-w-0 truncate">
+            {agent.name}
+          </span>
         </span>
       }
       badges={HEADER_FACTS.map((key) =>
         agent.facts?.[key] ? (
-          <Badge key={key} variant="secondary" className="font-mono font-normal">
+          // Same rule, same reason: `[data-slot='badge']` is lowercased, and
+          // the value here is an operator's own fact, so `environment=Production`
+          // was being reported as `environment=production`.
+          <Badge key={key} data-verbatim variant="secondary" className="font-mono font-normal">
             {key}={agent.facts[key]}
           </Badge>
         ) : null,

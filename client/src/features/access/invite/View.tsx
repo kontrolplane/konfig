@@ -5,12 +5,14 @@ import { ApiError, api } from '@/lib/api'
 import type { Invitation } from '@/lib/api/types'
 import { useAuth } from '@/lib/auth'
 import { invitationPreviewQuery } from '@/features/access/invitations'
+import { ExpiresAt } from '@/features/access/components/ExpiresAt'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { DateTooltip } from '@/components/DateTooltip'
 import { Logo } from '@/components/Logo'
+import { rememberAfterLogin } from './return-path'
 
 // Reached from a link in an email, so this renders outside the app shell: there
 // is no sidebar <main> above it to be the page's landmark, and no chrome naming
@@ -32,28 +34,6 @@ function InvitePanel({ children }: { children: ReactNode }) {
 // operator-supplied and can be one long unbroken token.
 function InviteTitle({ children }: { children: ReactNode }) {
   return <h1 className="text-xl font-semibold break-words">{children}</h1>
-}
-
-// A live invitation expires in the future, which relativeTime() (and so
-// DateTooltip) can only phrase as the past ("3d ago"), so the absolute date is
-// the honest form here. The instant still travels with it, per the date-tooltip
-// rule: dateTime for machines, the hidden copy for screen readers, the tooltip
-// for anyone hovering to check which timezone that date is in.
-function ExpiresAt({ date }: { date: string }) {
-  const parsed = new Date(date)
-  if (Number.isNaN(parsed.getTime())) return null
-  const absolute = parsed.toLocaleString()
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <time dateTime={date} className="text-ui text-muted-foreground">
-          the link expires {parsed.toLocaleDateString()}
-          <span className="sr-only"> ({absolute})</span>
-        </time>
-      </TooltipTrigger>
-      <TooltipContent>{absolute}</TooltipContent>
-    </Tooltip>
-  )
 }
 
 // Each dead end gets its own words and its own hue. A single "no longer valid"
@@ -241,17 +221,56 @@ export function View() {
                 >
                   cancel
                 </Button>
-                <Button onClick={() => accept.mutate()} disabled={accept.isPending}>
-                  {accept.isPending ? 'accepting…' : 'accept invitation'}
-                </Button>
+                {/* Confirmed, because this is the most destructive thing a
+                    signed-in account can do to itself and it used to happen on
+                    one click. The cookie is re-minted for the new organisation
+                    and every org-scoped cache is dropped: getting back in means
+                    somebody in the old organisation issuing a fresh invitation,
+                    and if that organisation had exactly one owner and this is
+                    them, there is nobody left who can. Removing a single member
+                    - a strictly smaller act - has always had a dialog. The prose
+                    above still says what happens, because a dialog the operator
+                    has already decided to open is read less carefully than the
+                    page they were reading anyway. */}
+                <ConfirmDialog
+                  title={`join ${organisation}`}
+                  description={
+                    <>
+                      this moves your account into <strong>{organisation}</strong>. you leave the
+                      organisation you are in now - the console has no name for it beyond its id,{' '}
+                      <span className="font-mono text-2xs">{account.organisation_id}</span> - and
+                      lose sight of its agents, config, values and events. only a fresh invitation
+                      from someone still in it can bring you back.
+                    </>
+                  }
+                  confirmLabel={accept.isPending ? 'accepting…' : 'accept and move'}
+                  // Swallowed on purpose: the rejection is already rendered by
+                  // the role="alert" line above, and letting it escape would
+                  // hold the dialog open over the one thing explaining the
+                  // failure.
+                  onConfirm={() => accept.mutateAsync().catch(() => {})}
+                  trigger={
+                    <Button disabled={accept.isPending}>
+                      {accept.isPending ? 'accepting…' : 'accept invitation'}
+                    </Button>
+                  }
+                />
               </div>
             </>
           ) : (
             <>
               <p className="text-sm text-muted-foreground">sign in to accept this invitation.</p>
               <ExpiresAt date={invitation.expires_at} />
+              {/* The invitation is remembered before leaving, and spent by the
+                  app route's beforeLoad on the way back in. Without it, signing
+                  in from here threw the invitation away: both doors land on '/',
+                  and the visitor - who is signed out, so this is the only thing
+                  this page can offer them - ended up on some other
+                  organisation's dashboard with the link gone. */}
               <Button asChild>
-                <Link to="/login">sign in</Link>
+                <Link to="/login" onClick={() => rememberAfterLogin(`/invite/${token}`)}>
+                  sign in
+                </Link>
               </Button>
             </>
           )}

@@ -43,15 +43,19 @@ const MEMBERS = [
   },
 ]
 
+// Both list queries keep the Page envelope: the headcount is the organisation's
+// total, not the length of the one page we fetched.
+const page = <T,>(items: T[], total = items.length) => ({ items, total, page: 1, limit: 100 })
+
 async function render(
   component: FunctionComponent,
   path: string,
-  { tokenFails = false } = {},
+  { tokenFails = false, memberTotal = MEMBERS.length } = {},
 ): Promise<string> {
   const client = new QueryClient({ defaultOptions: { queries: RETRYLESS } })
   client.setQueryData(userKeys.current, OWNER)
-  client.setQueryData(organisationKeys.members, MEMBERS)
-  client.setQueryData(invitationKeys.all, [])
+  client.setQueryData(organisationKeys.members, page(MEMBERS, memberTotal))
+  client.setQueryData(invitationKeys.all, page([]))
 
   if (tokenFails) {
     await client.prefetchQuery({
@@ -132,6 +136,34 @@ describe('the two access routes', () => {
       expect(body).toContain('ops@example.com')
       expect(body).toContain('1 person in your organisation')
     }
+  })
+})
+
+// The list is one page at a fixed limit, and the number beside "members" used to
+// be that page's length - so an organisation of 250 people was announced as
+// "100 people in your organisation" and the search box quietly filtered a slice.
+describe('the headcount', () => {
+  it('counts the organisation rather than the page, and says when it is showing one', async () => {
+    const body = await render(Users, '/access/users', { memberTotal: 250 })
+
+    expect(body).toContain('250 people in your organisation')
+    expect(body).toContain('showing the first 1')
+  })
+
+  it('says nothing about truncation when the page is the whole organisation', async () => {
+    expect(await users()).not.toContain('showing the first')
+  })
+})
+
+// The token is readable by every member of the organisation (the GET has no
+// manager check) and anyone holding it can enrol a host. Neither fact was on the
+// page, which left a fleet-wide credential looking like a config value.
+describe('what the agent token section says about the token', () => {
+  it('states the blast radius and who can read it', async () => {
+    const body = await organisation()
+
+    expect(body).toContain('anyone holding it can enrol a host here')
+    expect(body).toContain('every member of the organisation can read it')
   })
 })
 

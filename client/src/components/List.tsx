@@ -1,11 +1,20 @@
-import type { ComponentType, MouseEvent, ReactNode } from 'react'
+import { createContext, useContext } from 'react'
+import type { ComponentProps, ComponentType, MouseEvent, ReactNode } from 'react'
 import { Link, useNavigate, type LinkProps } from '@tanstack/react-router'
 import { ChevronRight, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { TableCell, TableRow } from '@/components/ui/table'
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
 
 // Shared chrome for the configuration list pages (profiles, values, modules,
 // files, reactors, orchestrations, schedules). They all render the same shape:
@@ -19,6 +28,80 @@ export function ListCard({ children, className }: { children: ReactNode; classNa
   return <Card className={cn('gap-0 p-0', className)}>{children}</Card>
 }
 
+// One column of a list table: what its header says, and how its cells sit.
+//
+// It is a description rather than markup because three things have to agree
+// about it and only one of them is the header - the header cell, the skeleton
+// that stands in for the table while it loads, and the `colSpan` every state
+// row needs. Pages were keeping those in step by hand, with a `COLUMNS`
+// constant next to the table that had to equal the number of `<TableHead>`s
+// above it (the files page computed `canDelete ? 6 : 5`).
+export type ListColumn = {
+  // The header text. Left off for a column that carries an affordance rather
+  // than data - the trailing chevron, a delete button - which then renders an
+  // empty head that announces nothing rather than a blank column name.
+  label?: string
+  align?: 'right'
+  // A width class for a column that should not absorb any of the spare space
+  // (`w-10` for the chevron).
+  width?: string
+}
+
+// How ListStates and ListLoading learn the column shape without being handed it
+// again at every call site. Null when a table was not built through ListTable,
+// which is why both of them still accept an explicit span.
+const ColumnsContext = createContext<ListColumn[] | null>(null)
+
+// A list table: the card, the table, the header built from `columns`, and the
+// body. Children are the body rows - a ListStates followed by the caller's own
+// rows.
+//
+// The point of taking the columns rather than the header markup is that the
+// span is then derived from the same array the header is, so the two cannot
+// disagree. Thirteen pages used to declare the count by hand.
+export function ListTable({
+  columns,
+  children,
+  className,
+  caption,
+}: {
+  columns: ListColumn[]
+  children: ReactNode
+  className?: string
+  // What this table is, for a reader who cannot see the page around it.
+  //
+  // Rendered sr-only. The header row names the columns but nothing names the
+  // table, so a screen reader announcing "table, 5 columns" gives no way to tell
+  // one from another on a page that carries two - and the surrounding PageHeader
+  // is not part of the table's accessible name. Optional, because a page with a
+  // single obvious table loses nothing by leaving it off.
+  caption?: string
+}) {
+  return (
+    <ColumnsContext.Provider value={columns}>
+      <ListCard className={className}>
+        <Table>
+          {caption && <TableCaption className="sr-only">{caption}</TableCaption>}
+          <TableHeader>
+            <TableRow className="border-b border-border hover:bg-transparent">
+              {columns.map((column, i) => (
+                <TableHead
+                  key={i}
+                  aria-hidden={column.label == null ? true : undefined}
+                  className={cn(column.align === 'right' && 'text-right', column.width)}
+                >
+                  {column.label}
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>{children}</TableBody>
+        </Table>
+      </ListCard>
+    </ColumnsContext.Provider>
+  )
+}
+
 // The filter bar above a list. Full width, like the agents toolbar, so the
 // section reads the same on a wide screen.
 export function ListSearch({
@@ -26,11 +109,16 @@ export function ListSearch({
   onChange,
   placeholder,
   children,
+  disabled,
 }: {
   value: string
   onChange: (value: string) => void
   placeholder: string
   children?: ReactNode
+  // For the first load, where the toolbar is rendered so the table does not get
+  // shoved down the page when it appears - but there is nothing to filter yet,
+  // so an enabled box would take a query and narrow an empty list to nothing.
+  disabled?: boolean
 }) {
   return (
     <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -42,6 +130,7 @@ export function ListSearch({
           placeholder={placeholder}
           className="h-8 pl-8"
           aria-label={placeholder}
+          disabled={disabled}
         />
       </div>
       {children}
@@ -123,27 +212,84 @@ export function RowChevron() {
 
 // A cell that absorbs the table's spare width and truncates rather than
 // stretching the row: one per table, on the most descriptive column.
-export function RowFill({ children, className }: { children: ReactNode; className?: string }) {
+//
+// `title` is on the component rather than left to the call site because the
+// cell's whole job is to cut text off, and the tooltip is the only way to read
+// the rest of it. As an opt-in it was remembered on four of the five truncating
+// columns in the console and forgotten on the fifth (the jobs list's trigger,
+// an arbitrary-length reactor or schedule name), so the affordance travels with
+// the component now.
+export function RowFill({
+  children,
+  className,
+  title,
+}: {
+  children: ReactNode
+  className?: string
+  title?: string
+}) {
   return (
     <TableCell className="w-full max-w-0">
-      <div className={cn('truncate', className)}>{children}</div>
+      <div title={title} className={cn('truncate', className)}>
+        {children}
+      </div>
     </TableCell>
   )
 }
 
 // Placeholder rows while the list loads.
-export function ListLoading({ colSpan, rows = 3 }: { colSpan: number; rows?: number }) {
+//
+// It takes the column shape rather than a span wherever it can get one (from
+// ListTable, through the context, or passed directly) and emits one cell per
+// column, so the placeholder has the same grid as the table it stands in for.
+// As a single `colSpan` cell it was three full-width grey bars in front of a
+// five-to-eight column table with right-aligned numbers and a fixed chevron
+// column: nothing about the shape that was coming was previewed, and the card
+// jumped when it arrived. `colSpan` is still accepted for a table that is not
+// built from a column list.
+export function ListLoading({
+  columns,
+  colSpan,
+  rows = 3,
+}: {
+  columns?: ListColumn[]
+  colSpan?: number
+  rows?: number
+}) {
+  const inherited = useContext(ColumnsContext)
+  const shape = columns ?? inherited
+
   return (
     <>
       {Array.from({ length: rows }).map((_, i) => (
         <TableRow key={i} className="hover:bg-transparent">
-          <TableCell colSpan={colSpan}>
-            <Skeleton className="h-5 w-full" />
-          </TableCell>
+          {shape ? (
+            shape.map((column, c) => (
+              <TableCell
+                key={c}
+                className={cn(column.align === 'right' && 'text-right', column.width)}
+              >
+                <Skeleton className={skeletonShape(column)} />
+              </TableCell>
+            ))
+          ) : (
+            <TableCell colSpan={colSpan ?? 1}>
+              <Skeleton className="h-5 w-full" />
+            </TableCell>
+          )}
         </TableRow>
       ))}
     </>
   )
+}
+
+// A placeholder the width of the data it is standing in for: a number is short
+// and sits against the right edge, an affordance column is an icon, and
+// everything else fills its column.
+function skeletonShape(column: ListColumn): string {
+  if (column.label == null) return 'ml-auto size-4'
+  if (column.align === 'right') return 'ml-auto h-5 w-12'
+  return 'h-5 w-full'
 }
 
 // The icon-circle/title/hint block, on its own so it is not table-only. Five
@@ -185,6 +331,21 @@ export function EmptyState({
         <p className="text-sm text-muted-foreground">{hint}</p>
       </div>
     </div>
+  )
+}
+
+// The same state on a card, for a section that is not a table: the agent list
+// (which is cards rather than rows), the dashboard's panels, the agent state
+// tab. EmptyState was correctly lifted out of the table but the card around it
+// was not, so `<Card className="py-16"><EmptyState /></Card>` was written five
+// times - one of them already factored into a private local helper that is
+// exactly this - and two more cards used py-10 for the same role, so the same
+// state was two heights depending on which page an operator was standing on.
+export function CardEmptyState(props: ComponentProps<typeof EmptyState>) {
+  return (
+    <Card className="py-16">
+      <EmptyState {...props} />
+    </Card>
   )
 }
 
@@ -244,6 +405,77 @@ export function ListError({ colSpan, subject }: { colSpan: number; subject: stri
       </TableCell>
     </TableRow>
   )
+}
+
+// The whole four-state ladder as the one decision it actually is: loading,
+// failed, empty, or filtered to nothing - exactly one of them, in the order
+// that makes each true.
+//
+// It exists because the four rows above were exported without anything to
+// arrange them, so thirteen pages re-typed the chain and it had already
+// diverged: the modules page guarded the error with `{isError && …}` and the
+// reactors page with `{!isLoading && isError && …}`, the audit page ordered the
+// branches differently again, and every one of them also carried a hand-counted
+// `colSpan`. That is four boolean conditions, an ordering convention and an
+// integer for a new page author to get right before their first row renders.
+//
+// `total`/`shown` are the counts either side of the page's own filter, which is
+// what separates "nothing here yet" (send them to their konfig.hcl) from "your
+// search excluded it" (send them to the search box). `filtered` is the same
+// question for a list the controlplane filtered for us, where the unfiltered
+// count is not something the page knows - the audit log is the only one.
+export function ListStates({
+  isLoading,
+  isError,
+  subject,
+  shown,
+  total,
+  filtered,
+  empty,
+  colSpan,
+  rows,
+}: {
+  isLoading: boolean
+  isError: boolean
+  // The plural noun this list holds ("reactors", "artifacts"): it names both
+  // the failure and the empty search.
+  subject: string
+  // How many rows the caller is about to render.
+  shown: number
+  // How many there are before the caller's filter. Omitted by a page that has
+  // no filter.
+  total?: number
+  // For a list filtered server-side: is a filter narrowing it right now?
+  filtered?: boolean
+  empty: {
+    icon: ComponentType<{ className?: string }>
+    title: string
+    hint: ReactNode
+  }
+  // Only for a table that is not built through ListTable; otherwise the span
+  // comes from the same column list the header does.
+  colSpan?: number
+  rows?: number
+}) {
+  const columns = useContext(ColumnsContext)
+  const span = colSpan ?? columns?.length ?? 1
+
+  if (isLoading) return <ListLoading colSpan={span} rows={rows} />
+
+  // Before the emptiness is explained, because a failed fetch is not an empty
+  // repo: "no reactors yet" on an unreachable controlplane sends an operator to
+  // fix a konfig.hcl that is fine, while the thing that is actually broken says
+  // nothing at all.
+  if (isError) return <ListError colSpan={span} subject={subject} />
+
+  if (shown > 0) return null
+
+  // The operator's own filter is what excluded everything: telling them the
+  // list is empty here sends them looking for a problem that is a search box
+  // away.
+  if (filtered ?? (total ?? 0) > 0) return <ListNoMatches colSpan={span} label={subject} />
+
+  return <ListEmpty colSpan={span} {...empty} />
 }
 
 // The count of items declared in the git source, as one line of the source

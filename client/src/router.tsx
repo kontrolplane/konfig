@@ -12,9 +12,14 @@
 // rootRoute and appRoute live in @/app/routes rather than here, so a feature can
 // hang a route off them without importing this file back.
 
-import { createRouter } from '@tanstack/react-router'
+import { createRouter, type ErrorComponentProps } from '@tanstack/react-router'
+import { AlertTriangleIcon } from 'lucide-react'
 
 import { appRoute, rootRoute } from '@/app/routes'
+import { NotFound } from '@/pages/NotFound'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 
 import { accessRoutes } from '@/features/access/routes'
 import { accountRoute } from '@/features/account/routes'
@@ -73,7 +78,62 @@ const routeTree = rootRoute.addChildren([
   ]),
 ])
 
-export const router = createRouter({ routeTree })
+// Every page component behind a route is lazy, so every first visit to a
+// section waits on a chunk request. The suspense fallback was `null`: the
+// sidebar and header stayed put and the content area simply went empty, for as
+// long as the network took. A shape that matches what is coming says "loading"
+// where a blank inset says "broken".
+//
+// defaultPendingMs holds it back long enough that a warm chunk never flashes it,
+// and defaultPendingMinMs keeps it on screen long enough to be read once it has
+// appeared.
+function RoutePending() {
+  return (
+    <div className="flex flex-1 flex-col gap-6">
+      <div className="flex flex-col gap-2">
+        <Skeleton className="h-7 w-48" />
+        <Skeleton className="h-4 w-80" />
+      </div>
+      <Skeleton className="h-64 w-full rounded-xl" />
+    </div>
+  )
+}
+
+// The other half of lazy routes: a chunk that 404s - which is what a deploy
+// that rotated the bundle hashes does to a tab left open across it - threw
+// inside the suspense boundary with no error component above it and took the
+// whole console white. The reload is the actual remedy for that case, and it is
+// harmless for the rest.
+function RouteError({ error }: ErrorComponentProps) {
+  return (
+    <Alert variant="destructive" role="alert" className="my-8">
+      <AlertTriangleIcon aria-hidden />
+      <AlertTitle>this page could not be loaded</AlertTitle>
+      <AlertDescription className="gap-3">
+        <p>{error instanceof Error ? error.message : 'the console could not load this page.'}</p>
+        <p>
+          if the console was updated while this tab was open, reloading picks up the new version.
+        </p>
+        <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+          reload
+        </Button>
+      </AlertDescription>
+    </Alert>
+  )
+}
+
+export const router = createRouter({
+  routeTree,
+  defaultPendingComponent: RoutePending,
+  defaultPendingMs: 150,
+  defaultPendingMinMs: 300,
+  defaultErrorComponent: RouteError,
+  // appRoute is a pathless layout route, so an unmatched top-level path never
+  // reaches it and its own notFoundComponent never ran for the case people
+  // actually hit: a stale link into the console. Without this one TanStack
+  // renders an unstyled "Not Found" string on a blank page.
+  defaultNotFoundComponent: NotFound,
+})
 
 declare module '@tanstack/react-router' {
   interface Register {

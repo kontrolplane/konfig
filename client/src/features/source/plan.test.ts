@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import type { PlanAgent, PlanReport } from '@/lib/api/types'
 import {
-  changeSummary,
+  changeCounts,
+  changeTotals,
   orderedChanges,
   planHeadline,
   planIsClean,
@@ -99,19 +100,54 @@ describe('orderedChanges', () => {
   })
 })
 
-describe('changeSummary', () => {
-  it('counts by action and names only what is there', () => {
-    const planned = agent({
-      changes: [
+describe('changeCounts', () => {
+  it('counts by action, with a zero for what is not there', () => {
+    expect(
+      changeCounts([
         { id: 'file.a', action: 'added' },
         { id: 'file.b', action: 'added' },
         { id: 'service.c', action: 'changed' },
-      ],
-    })
-    expect(changeSummary(planned)).toBe('2 added, 1 changed')
+      ]),
+    ).toEqual({ added: 2, removed: 0, changed: 1 })
   })
 
-  it('is empty for an agent with no changes', () => {
-    expect(changeSummary(agent())).toBe('')
+  it('is all zeroes for an agent with no changes', () => {
+    expect(changeCounts(agent().changes)).toEqual({ added: 0, removed: 0, changed: 0 })
+  })
+})
+
+// The totals exist because the headline counts agents: a plan that deletes forty
+// files across twelve hosts and a plan that touches one comment both read as "N
+// of M agents would change", so the removals have to be counted in resources.
+describe('changeTotals', () => {
+  it("sums every agent's changes, not the agents", () => {
+    const planned = report({
+      changed: 2,
+      agents: [
+        agent({
+          agent_id: 'web-01',
+          changes: [
+            { id: 'file.a', action: 'removed' },
+            { id: 'file.b', action: 'removed' },
+          ],
+        }),
+        agent({
+          agent_id: 'web-02',
+          changes: [
+            { id: 'file.a', action: 'removed' },
+            { id: 'package.curl', action: 'added' },
+          ],
+        }),
+      ],
+    })
+    expect(changeTotals(planned)).toEqual({ added: 1, removed: 3, changed: 0 })
+  })
+
+  it('is all zeroes for a clean plan', () => {
+    expect(changeTotals(report({ agents: [agent()] }))).toEqual({
+      added: 0,
+      removed: 0,
+      changed: 0,
+    })
   })
 })

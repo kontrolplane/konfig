@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   Activity,
@@ -12,7 +11,7 @@ import {
   Workflow,
   Zap,
 } from 'lucide-react'
-import { FlowPanel, type FlowStage } from '@/components/Flow'
+import { chainPanel, type Chain } from '@/components/Flow'
 
 // What happens *to* the fleet, drawn from whichever of its five pages you are
 // looking at.
@@ -27,7 +26,7 @@ import { FlowPanel, type FlowStage } from '@/components/Flow'
 
 export type FleetSubject = 'agents' | 'patch' | 'jobs' | 'runs' | 'events'
 
-const chains: Record<FleetSubject, { stages: FlowStage[]; detail: ReactNode; docs: string }> = {
+const chains: Record<FleetSubject, Chain> = {
   agents: {
     stages: [
       { label: 'a host enrols', hint: "the organisation's agent token", icon: Server },
@@ -170,12 +169,4 @@ const chains: Record<FleetSubject, { stages: FlowStage[]; detail: ReactNode; doc
   },
 }
 
-export function FleetFlow({ subject, className }: { subject: FleetSubject; className?: string }) {
-  const chain = chains[subject]
-
-  return (
-    <FlowPanel stages={chain.stages} docs={chain.docs} className={className}>
-      <p>{chain.detail}</p>
-    </FlowPanel>
-  )
-}
+export const FleetFlow = chainPanel(chains)

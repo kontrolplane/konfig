@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { clashesFor, isMarker, overriddenKeys, valueKind } from './values'
+import {
+  clashesFor,
+  isMarker,
+  looksSensitive,
+  markerCounts,
+  markerDisplay,
+  overriddenKeys,
+  valueKind,
+} from './values'
 import type { Agent, Value } from '@/lib/api/types'
 
 const value = (fields: Partial<Value> & { name: string }): Value => ({
@@ -107,5 +115,62 @@ describe('overriddenKeys', () => {
     })
 
     expect(overriddenKeys(base, [base, higher, elsewhere], fleet)).toEqual(['a'])
+  })
+})
+
+// The marker forms are the declared way to keep a secret out of the console, and
+// they were the only thing this page ever defended: `api_token = "s3cr3t"` is a
+// plain literal, and a plain literal was printed in full beside a copy button.
+// The name is the only evidence there is, so the match is deliberately generous
+// - masking a port number costs one click, and printing a token costs it to
+// every screen-share in the room.
+describe('looksSensitive', () => {
+  it('flags a literal whose key names a credential', () => {
+    expect(looksSensitive('api_token', 's3cr3t')).toBe(true)
+    expect(looksSensitive('db_password', 'hunter2')).toBe(true)
+    expect(looksSensitive('TLS_KEY', '-----BEGIN')).toBe(true)
+    expect(looksSensitive('aws_secret_access_key', 'abc')).toBe(true)
+    expect(looksSensitive('registry_credential', 'abc')).toBe(true)
+  })
+
+  it('leaves an ordinary key alone', () => {
+    expect(looksSensitive('log_level', 'debug')).toBe(false)
+    expect(looksSensitive('port', '8080')).toBe(false)
+  })
+
+  // A marker is already unreadable and already labelled: masking it would hide
+  // the one thing the row is there to say, which is that the controlplane
+  // resolves this at dispatch.
+  it('does not mask a marker, which is not the plaintext in the first place', () => {
+    expect(looksSensitive('api_token', 'ENC[AES256_GCM,data:xx]')).toBe(false)
+    expect(looksSensitive('api_token', 'env://APP_TOKEN')).toBe(false)
+  })
+})
+
+describe('markerDisplay', () => {
+  // The ciphertext carries nothing the "sealed" badge has not said, and wrapped
+  // over four lines it is the most prominent thing in the card.
+  it('shortens a sealed box and prints a reference as written', () => {
+    expect(markerDisplay('ENC[AES256_GCM,data:xx,iv:yy,tag:zz,type:str]')).toBe('ENC[…]')
+    expect(markerDisplay('env://APP_TOKEN')).toBe('env://APP_TOKEN')
+    expect(markerDisplay('file:///run/secrets/token')).toBe('file:///run/secrets/token')
+    expect(markerDisplay('debug')).toBe('debug')
+  })
+})
+
+describe('markerCounts', () => {
+  // A sealed box is a secret; an env:// or file:// reference is a dereference
+  // into the controlplane's own environment. Counting both behind one Lock told
+  // the reader more of the set was sealed than actually is.
+  it('counts sealed boxes apart from references resolved at dispatch', () => {
+    expect(
+      markerCounts({
+        token: 'ENC[abc]',
+        other: 'ENC[def]',
+        host: 'env://HOST',
+        ca: 'file:///etc/ca.pem',
+        level: 'debug',
+      }),
+    ).toEqual({ sealed: 2, resolved: 2 })
   })
 })

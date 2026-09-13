@@ -163,7 +163,7 @@ export function LoginForm({ className, ...props }: ComponentProps<'div'>) {
         <CardHeader className="gap-4 text-left">
           <CardTitle className="text-2xl tracking-tight">welcome back</CardTitle>
           <CardDescription className="text-balance leading-relaxed">
-            one control plane for your fleet of agents. declare desired state, dispatch tasks, and
+            one controlplane for your fleet of agents. declare desired state, dispatch tasks, and
             keep an eye on every host, all from a single place.
           </CardDescription>
         </CardHeader>

@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { toast } from 'sonner'
 import { Label } from '@/components/ui/label'
 import {
@@ -8,8 +7,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { getTheme, setTheme, type Theme } from '@/lib/theme'
-import { getTooltipPreference, setTooltipPreference, type TooltipPreference } from '@/lib/tooltips'
+import { setTheme, useResolvedTheme, useTheme, type Theme } from '@/lib/theme'
+import { setTooltipPreference, useTooltipsEnabled, type TooltipPreference } from '@/lib/tooltips'
 import { PageHeader } from '@/components/PageHeader'
 import { SettingsSection } from '@/components/SettingsSection'
 import { BuildVersions } from '@/features/settings/components/BuildVersions'
@@ -28,8 +27,19 @@ function toTooltips(value: string): TooltipPreference {
 }
 
 export function View() {
-  const [theme, setThemeState] = useState<Theme>(getTheme())
-  const [tooltips, setTooltipsState] = useState<TooltipPreference>(getTooltipPreference())
+  // Read through the two stores rather than snapshotting them into local state.
+  // Both `lib/theme` and `lib/tooltips` are external stores with subscriptions
+  // written for exactly this - the Toaster and every tooltip already consume
+  // them - and a `useState(getTheme())` here was a second copy of the same
+  // value that nothing updates. Any other writer of setTheme (a keyboard
+  // shortcut, a menu item in the nav) would have left these selects showing the
+  // preference the operator no longer has.
+  const theme = useTheme()
+  const tooltips: TooltipPreference = useTooltipsEnabled() ? 'on' : 'off'
+  // What `system` is currently painting. Picking it on a device that already
+  // matches the old theme changes nothing on screen, so without this line an
+  // operator cannot tell whether the preference took.
+  const resolved = useResolvedTheme()
 
   // Both preferences live in localStorage, and a browser with storage blocked
   // (Safari private mode, a locked-down profile) applies them for this session
@@ -40,7 +50,6 @@ export function View() {
   // the preference.
   function onThemeChange(value: string) {
     const next = toTheme(value)
-    setThemeState(next)
     if (!setTheme(next)) {
       toast.warning('theme applied, but this browser would not save it for next time.')
     }
@@ -48,7 +57,6 @@ export function View() {
 
   function onTooltipsChange(value: string) {
     const next = toTooltips(value)
-    setTooltipsState(next)
     if (!setTooltipPreference(next)) {
       toast.warning('tooltip preference applied, but this browser would not save it.')
     }
@@ -59,12 +67,20 @@ export function View() {
       <PageHeader title="settings" description="manage how the konfig console looks and behaves." />
 
       <SettingsSection
+        // h2, so the outline reads h1 → h2 instead of skipping from the page
+        // header straight to the card title's default h3.
+        titleAs="h2"
         title="appearance"
         description="these apply immediately and are saved to this browser, not to your account."
       >
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-4">
-            <Label htmlFor="theme">theme</Label>
+          <div className="flex items-start justify-between gap-4">
+            <div className="space-y-1">
+              <Label htmlFor="theme">theme</Label>
+              {theme === 'system' && (
+                <p className="text-ui text-muted-foreground">following this device: {resolved}</p>
+              )}
+            </div>
             <Select value={theme} onValueChange={onThemeChange}>
               <SelectTrigger id="theme" className="w-40">
                 <SelectValue />
@@ -87,13 +103,17 @@ export function View() {
           <div className="flex items-start justify-between gap-4">
             <div className="space-y-1">
               <Label htmlFor="tooltips">tooltips</Label>
-              <p className="text-ui text-muted-foreground">
+              {/* Associated with the select rather than left as a loose
+                  sibling: on the control itself a screen reader otherwise
+                  announced "tooltips, on" and none of what turning it off
+                  costs. */}
+              <p id="tooltips-help" className="text-ui text-muted-foreground">
                 turning these off also hides the exact timestamps and untruncated values some of
                 them carry.
               </p>
             </div>
             <Select value={tooltips} onValueChange={onTooltipsChange}>
-              <SelectTrigger id="tooltips" className="w-40">
+              <SelectTrigger id="tooltips" aria-describedby="tooltips-help" className="w-40">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

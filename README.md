@@ -126,20 +126,20 @@ konfig could not previously manage was its own.
 
 konfig is two go binaries: the **controlplane** and the **agent**. nats connects them, postgresql stores the controlplane's data, and a react web client sits on top. each agent holds a single outbound nats connection, so managed machines need no inbound ports.
 
-```mermaid
-flowchart LR
-  git[("config in git")]
-  ops["cli | console"]
-  cp["controlplane"]
-  db[("postgresql")]
-  bus(("nats"))
-  agents["agents"]
-
-  git -. sync .-> cp
-  ops --> cp
-  cp --- db
-  cp <==> bus
-  bus <==> agents
+```ascii
+                     ┌───────────────┐
+                     │ config in git │
+                     └───────┬───────┘
+                             │ sync
+                             ▼
+┌───────────────┐     ┌──────────────┐      ┌────────┐      ┌──────────┐
+│ cli / console │ ──▶ │ controlplane │ ◀──▶ │  nats  │ ◀──▶ │  agents  │
+└───────────────┘     └──────┬───────┘      └────────┘      └──────────┘
+                             │
+                             ▼
+                      ┌──────────────┐
+                      │  postgresql  │
+                      └──────────────┘
 ```
 
 ## project status

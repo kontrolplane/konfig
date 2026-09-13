@@ -11,16 +11,19 @@ import {
 } from 'lucide-react'
 import type { Agent, Orchestration, OrchestrationRun, Schedule, Step } from '@/lib/api/types'
 import { orchestrationRunsQuery, orchestrationsQuery } from '@/features/orchestrations/queries'
+import { RunNowButton } from '@/features/orchestrations/components/RunNowButton'
 import { schedulesQuery } from '@/features/schedules/queries'
 import { agentsQuery } from '@/features/agents/queries'
 import { agentsMatching, selectorSummary } from '@/lib/selector'
 import { describeCron } from '@/features/schedules/cron'
 import { DateTooltip } from '@/components/DateTooltip'
 import { FlowPanel, type FlowStage } from '@/components/Flow'
+import { RunStatusBadge } from '@/components/StatusBadge'
 import {
   DetailCard,
   DetailColumns,
   DetailEmpty,
+  DetailError,
   DetailNotFound,
   DetailPage,
   DetailSection,
@@ -28,16 +31,15 @@ import {
 } from '@/components/Detail'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
 
 // The most recent runs shown on the detail page; the runs list has the rest.
 const RECENT_RUNS = 5
 
-function statusVariant(status: OrchestrationRun['status']): 'success' | 'info' | 'error' {
-  if (status === 'succeeded') return 'success'
-  if (status === 'running') return 'info'
-  return 'error'
-}
+// The run outcome goes through the shared RunStatusBadge. This page held a
+// third copy of the same status-to-variant map - the run detail and the
+// orchestrations list had the other two - which is how `skipped` ended up amber
+// on one page and grey on another: retune one and half the console's outcomes
+// move while the rest stay put.
 
 // One step of the workflow: its place in the order, what it runs, where, and
 // what it waits for. Laid out as a row on a numbered rail rather than as a tile
@@ -213,7 +215,7 @@ function OrchestrationDetail({
                         key={schedule.id}
                         to="/schedules/$scheduleId"
                         params={{ scheduleId: schedule.id }}
-                        className="group flex items-center gap-3 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        className="focus-ring-inset group flex items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
                       >
                         <CalendarClock
                           aria-hidden
@@ -258,9 +260,9 @@ function OrchestrationDetail({
                       key={run.id}
                       to="/orchestration-runs/$runId"
                       params={{ runId: run.id }}
-                      className="group flex items-center gap-3 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      className="focus-ring-inset group flex items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
                     >
-                      <Badge variant={statusVariant(run.status)}>{run.status}</Badge>
+                      <RunStatusBadge status={run.status} />
                       <span className="ml-auto text-ui text-muted-foreground">
                         <DateTooltip date={run.created_at} />
                       </span>
@@ -317,17 +319,14 @@ export function View() {
   const orchestration = orchestrations?.find((o) => o.id === orchestrationId)
 
   if (isPending) return <DetailSkeleton />
+  // The shared card rather than a seventh hand-built copy of it: the wording of
+  // "the request to the controlplane failed" had drifted into five variants
+  // across the console, and this page carried one of them.
   if (isError)
     return (
-      <Card className="flex flex-col items-center gap-2 py-16 text-center">
-        <p className="font-medium">orchestrations could not be loaded</p>
-        <p className="text-sm text-muted-foreground">
-          the request to the controlplane failed.{' '}
-          <Link to="/automation/orchestrations" className="underline underline-offset-4">
-            back to orchestrations
-          </Link>
-        </p>
-      </Card>
+      <DetailError backTo="/automation/orchestrations" backLabel="orchestrations">
+        orchestrations could not be loaded
+      </DetailError>
     )
   if (!orchestration)
     return (
@@ -349,12 +348,15 @@ export function View() {
       backLabel="orchestrations"
       title={orchestration.name}
       actions={
-        <Button size="sm" variant="outline" asChild>
-          <Link to="/orchestration-runs">
-            <History />
-            runs
-          </Link>
-        </Button>
+        <>
+          <RunNowButton orchestration={orchestration} />
+          <Button size="sm" variant="outline" asChild>
+            <Link to="/orchestration-runs">
+              <History />
+              runs
+            </Link>
+          </Button>
+        </>
       }
       meta={[
         `${steps} step${steps === 1 ? '' : 's'}`,

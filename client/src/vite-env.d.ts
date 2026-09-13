@@ -7,6 +7,12 @@ interface ImportMeta {
 }
 
 declare module '*.css'
+// The stylesheet as text, for the assertions in index.css.test.ts. Read through
+// Vite rather than node:fs so the test needs no @types/node.
+declare module '*.css?raw' {
+  const src: string
+  export default src
+}
 declare module '*.png' {
   const src: string
   export default src

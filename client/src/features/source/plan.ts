@@ -63,16 +63,34 @@ export function orderedChanges(agent: PlanAgent): PlanResource[] {
   })
 }
 
-// A one-line count per agent, for the row's summary: "2 added, 1 changed".
-export function changeSummary(agent: PlanAgent): string {
-  const counts = new Map<PlanResource['action'], number>()
-  for (const change of agent.changes) {
-    counts.set(change.action, (counts.get(change.action) ?? 0) + 1)
+// How many resources an action applies to. Ordered added, removed, changed, the
+// same order the markers and the per-agent list are read in.
+export type ChangeTotals = Record<PlanResource['action'], number>
+
+export const ACTIONS = ['added', 'removed', 'changed'] as const
+
+export function changeCounts(changes: PlanResource[]): ChangeTotals {
+  const totals: ChangeTotals = { added: 0, removed: 0, changed: 0 }
+  for (const change of changes) {
+    if (change.action in totals) totals[change.action] += 1
   }
-  const parts: string[] = []
-  for (const action of ['added', 'removed', 'changed'] as const) {
-    const count = counts.get(action)
-    if (count) parts.push(`${count} ${action}`)
+  return totals
+}
+
+// The whole plan counted in resources rather than in agents.
+//
+// planHeadline counts agents ("3 of 12 agents would change"), which is the wrong
+// unit for the question a plan is read to answer. A commit that adds a comment
+// to one file and a commit that deletes forty files across twelve hosts produce
+// the same headline; the difference was only ever visible as `-` markers in the
+// per-agent list, inside a scroll region, in the smallest type on the card. The
+// destructive total is the number the merge decision turns on, so it is counted
+// here and stated above the list.
+export function changeTotals(report: PlanReport): ChangeTotals {
+  const totals: ChangeTotals = { added: 0, removed: 0, changed: 0 }
+  for (const agent of report.agents) {
+    const counts = changeCounts(agent.changes)
+    for (const action of ACTIONS) totals[action] += counts[action]
   }
-  return parts.join(', ')
+  return totals
 }

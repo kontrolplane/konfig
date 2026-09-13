@@ -147,10 +147,23 @@ export function View() {
           value={<DateTooltip date={agent.last_seen} />}
           icon={<Clock aria-hidden className="size-4" />}
         />
+        {/* `sub` carries when, because the counts alone do not. "unchanged ·
+            12 managed" reads identically whether the converge it describes was
+            two minutes or six days ago, so a host that is online and has quietly
+            stopped converging was indistinguishable from a healthy one - and
+            `converged_at` was already on the summary, rendered nowhere but the
+            state tab. */}
         <Stat
           size="compact"
           label="converge"
           value={converge}
+          sub={
+            summary?.converged_at && !summariesFailed ? (
+              <>
+                converged <DateTooltip date={summary.converged_at} />
+              </>
+            ) : undefined
+          }
           icon={<RefreshCw aria-hidden className="size-4" />}
         />
         {/* Patch posture beside liveness and convergence, because it answers

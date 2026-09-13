@@ -2,15 +2,19 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
-import { DeclaredIn } from './DeclaredIn'
+import { DeclaredIn, permalink } from './DeclaredIn'
 import { fileKeys } from '@/features/files/queries'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
-// permalink's url building has its own tests in lib/declared-in.test.ts. What is
-// covered here is the row around it: which of the three shapes it renders, and
-// the rule that it says nothing rather than guessing. The sha it shows is the
-// commit the fleet reconciled from, not the branch tip - those differ exactly
-// when someone is mid-merge, which is when the row matters.
+// Two things, both from this module: permalink's url building, and the row
+// around it - which of the three shapes it renders, and the rule that it says
+// nothing rather than guessing. The sha it shows is the commit the fleet
+// reconciled from, not the branch tip - those differ exactly when someone is
+// mid-merge, which is when the row matters.
+//
+// The permalink cases lived in lib/declared-in.test.ts, which tested a component
+// export from a directory that owns nothing of the sort; the only thing keeping
+// it findable was a cross-reference in this file's header.
 
 const text = (markup: string) =>
   markup
@@ -69,12 +73,26 @@ describe('DeclaredIn', () => {
     expect(markup).toContain('rel="noreferrer"')
   })
 
-  // No path means the object predates the column and has not been re-synced, or
-  // there is no git source at all. There is nothing true to say, so it says
-  // nothing rather than rendering a row with a blank in it.
-  it('renders nothing at all without a path', () => {
-    expect(render(undefined, SOURCE)).toBe('')
-    expect(render('', SOURCE)).toBe('')
+  // Without a path there are two situations, and only one of them is silent.
+  //
+  // With a source connected, the object came from it and only the filename is
+  // missing - so the row still says the part that is true, which is the whole
+  // reason it exists: this is managed as code, and here is where it changes.
+  // Values carry no document path at all today, so returning null for both
+  // situations left that page with no answer to "where is the edit button".
+  it('names the source when there is no path but a source is connected', () => {
+    const markup = render(undefined, SOURCE)
+    expect(markup).toContain('your git source')
+    expect(markup).toContain('edit it there, not here')
+    // No filename means no permalink to offer, rather than a link to nowhere.
+    expect(markup).not.toContain('<a')
+    expect(render('', SOURCE)).toContain('your git source')
+  })
+
+  // Nothing connected: the object was created through the api, and claiming it
+  // was declared in a git source would be a lie.
+  it('renders nothing when there is no path and no source', () => {
+    expect(render(undefined, null)).toBe('')
   })
 
   // A forge whose browse url shape is unknown, or a local path as a development
@@ -99,5 +117,52 @@ describe('DeclaredIn', () => {
     expect(text(markup)).toContain('profiles/web.hcl')
     expect(text(markup)).not.toContain('synced at')
     expect(markup).not.toContain('<a')
+  })
+
+  // The row renders before the git source query resolves. Without a placeholder
+  // the "synced at" chip appeared mid-sentence when the data landed and reflowed
+  // the paragraph under the reader, on every detail-page mount.
+  it('holds the chip’s width while the git source is still loading', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const markup = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <DeclaredIn path="profiles/web.hcl" />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+
+    expect(markup).toContain('data-slot="skeleton"')
+    expect(text(markup)).not.toContain('synced at')
+  })
+})
+
+// The link has to point at the commit the fleet is running, and it has to
+// refuse rather than guess: a wrong permalink sends an operator to edit the
+// wrong thing, which is worse than showing a path with no link at all.
+describe('permalink', () => {
+  it('builds a commit-pinned url for the forges konfig clones', () => {
+    expect(permalink('https://github.com/acme/config.git', 'a1b2c3d', 'profiles/web.hcl')).toBe(
+      'https://github.com/acme/config/blob/a1b2c3d/profiles/web.hcl',
+    )
+    expect(permalink('https://gitlab.com/acme/config', 'sha', 'modules/nginx.hcl')).toBe(
+      'https://gitlab.com/acme/config/blob/sha/modules/nginx.hcl',
+    )
+  })
+
+  it('rewrites an ssh clone url, which is what most repos are cloned with', () => {
+    expect(permalink('git@github.com:acme/config.git', 'sha', 'konfig.hcl')).toBe(
+      'https://github.com/acme/config/blob/sha/konfig.hcl',
+    )
+  })
+
+  // The cases with no link are a forge whose browse url shape is unknown, a local
+  // path as the e2e and a development stack use, and nothing synced yet, where no
+  // sha means no commit to pin to.
+  it('gives no link rather than a wrong one', () => {
+    expect(permalink('https://git.internal/acme/config', 'sha', 'x.hcl')).toBeUndefined()
+    expect(permalink('/srv/config', 'sha', 'x.hcl')).toBeUndefined()
+    expect(permalink('https://github.com/acme/config', '', 'x.hcl')).toBeUndefined()
+    expect(permalink('https://github.com/acme/config', 'sha', '')).toBeUndefined()
   })
 })

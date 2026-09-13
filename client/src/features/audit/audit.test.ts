@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { AuditEntry } from '@/lib/api/types'
-import { actorLabel, detailChips, outcomeVariant, windowSince } from '@/features/audit/audit'
+import {
+  actorLabel,
+  detailChips,
+  outcomeVariant,
+  structuredDetailKeys,
+  targetsAnAgent,
+  windowSince,
+} from '@/features/audit/audit'
 
 const entry = (over: Partial<AuditEntry> = {}): AuditEntry => ({
   id: 'e1',
@@ -94,6 +101,57 @@ describe('detailChips', () => {
 
   it('handles an entry with no detail at all', () => {
     expect(detailChips(undefined)).toEqual([])
+  })
+
+  // A Badge is nowrap and w-fit, and the table's auto layout sizes the action
+  // column to its widest cell - so a 72-character chip pushed that column to
+  // around 400px and squeezed actor, target and outcome into what was left. The
+  // row clamps the chip visually too; this is the half that keeps the truncated
+  // text and the tooltip revealing it from disagreeing about where it ends.
+  it('keeps a chip short enough not to size the column on its own', () => {
+    const [chip] = detailChips({ repo: 'x'.repeat(500) })
+    expect(chip.length).toBeLessThanOrEqual('repo='.length + 48 + 1)
+  })
+})
+
+// Skipping a nested value is right for a one-line row; skipping it silently was
+// not. An action whose whole detail is `{selector: {...}}` rendered a row with
+// no chips at all, which reads as an entry the controlplane recorded no context
+// for. The row counts them as "+N more" and opens the record in a dialog.
+describe('structuredDetailKeys', () => {
+  it('names exactly the keys detailChips had to drop', () => {
+    const detail = { ok: 1, selector: { role: 'web' }, hosts: [1, 2], note: '' }
+    expect(structuredDetailKeys(detail)).toEqual(['hosts', 'selector'])
+    expect(detailChips(detail)).toEqual(['ok=1'])
+  })
+
+  it('does not count a null as a structure', () => {
+    expect(structuredDetailKeys({ missing: null, ok: 1 })).toEqual([])
+  })
+
+  it('handles an entry with no detail at all', () => {
+    expect(structuredDetailKeys(undefined)).toEqual([])
+  })
+})
+
+// The target column is a link only where the target is genuinely a machine.
+// `/agents/$agentId` exists, and reaching the host an entry concerns used to
+// mean retyping its name into the fleet list - but the column is not uniformly
+// agent ids, and linking a secret name or a profile to /agents/<name> hands an
+// incident review a 404 wearing the clothes of a host page.
+describe('targetsAnAgent', () => {
+  it('links the actions aimed at a host', () => {
+    expect(targetsAnAgent('run.command')).toBe(true)
+    expect(targetsAnAgent('run.function')).toBe(true)
+    expect(targetsAnAgent('agent.converge')).toBe(true)
+    expect(targetsAnAgent('agent.delete')).toBe(true)
+  })
+
+  it('leaves the actions aimed at something else as plain text', () => {
+    expect(targetsAnAgent('profile.converge')).toBe(false)
+    expect(targetsAnAgent('orchestration.run')).toBe(false)
+    expect(targetsAnAgent('secrets.reveal')).toBe(false)
+    expect(targetsAnAgent('gitsource.sync')).toBe(false)
   })
 })
 

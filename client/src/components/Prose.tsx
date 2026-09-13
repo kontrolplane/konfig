@@ -15,14 +15,32 @@ import { cn } from '@/lib/utils'
 // reference rendered as body text. And the body is `text-foreground`, not
 // muted: muted is the console's secondary colour, and this is the one surface
 // that is nothing but primary reading.
+//
+// Sized for reading rather than for the console's chrome. It used to be
+// `text-sm` on `max-w-2xl`: 12.6px under the 90% root (see index.css), across a
+// ~92-character measure - the console's dense ui size, applied to the 641-line
+// legal document and the 1353-line reference, which are the two longest things
+// anyone reads here. That is a table-row size on a line too long to track back
+// to the start of the next one. `text-base` on 68ch is the same decision the
+// brand's own tokens make (--fs-prose 17.5px on --measure 62ch): the reading
+// size is a step up from the interface, not the same step, and the measure
+// comes down with it. Leading is the brand's --lh-prose (1.75) for the same
+// reason - long-form gets the most open of the four roles. h3 moves up with the
+// body so a subheading still reads as one, and the paragraph gap goes with
+// them: at 1.75 leading a space-y-3 gap is narrower than the gap between two
+// lines of one paragraph, so the paragraphs stop being paragraphs.
 export function Prose({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <div
       className={cn(
-        'max-w-2xl space-y-3 text-sm text-foreground/90',
-        '[&_h3]:mt-6 [&_h3]:text-base [&_h3]:font-semibold [&_h3]:text-foreground',
+        'max-w-[68ch] space-y-4 text-base leading-(--lh-prose) text-foreground',
+        '[&_h3]:mt-6 [&_h3]:text-lg [&_h3]:font-semibold [&_h3]:text-foreground',
         '[&_strong]:font-semibold [&_strong]:text-foreground',
-        '[&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-4',
+        // prose-link rather than the three classes it is made of: this is the
+        // one component named for prose, and it was the one place not using the
+        // utility that exists because "a link in a sentence" had drifted into
+        // three appearances. It also brings the focus ring with it.
+        '[&_a]:prose-link',
         // Scoped to a code that is not the one inside a `pre`. As a plain
         // descendant rule (`[&_code]`) this also hit every CodeBlock sample,
         // giving syntax-highlighted code an inline chip's background, padding

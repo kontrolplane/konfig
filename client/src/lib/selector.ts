@@ -24,7 +24,13 @@ export function requirementSummary(r: Requirement): string {
 export function selectorSummary(selector: Selector): string {
   const reqs = selector.requirements ?? []
   if (reqs.length === 0) return 'all agents'
-  return reqs.map(requirementSummary).join(', ')
+  const parts = reqs.map(requirementSummary)
+  if (parts.length === 1) return parts[0]
+  // " and ", not ", ". Requirements are ANDed - pkg/targeting.Matches needs
+  // every one of them to hold - and a comma reads as a list of alternatives,
+  // which is the opposite. On a selector card deciding which hosts a converge
+  // reaches, that is the one word an operator cannot afford to guess at.
+  return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
 }
 
 // Mirrors pkg/targeting.Matches: an agent matches when every requirement holds

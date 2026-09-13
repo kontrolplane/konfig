@@ -11,6 +11,7 @@ import {
 import { FolderGit2, Server } from 'lucide-react'
 
 import {
+  CardEmptyState,
   EmptyState,
   InventoryRow,
   ListEmpty,
@@ -18,6 +19,8 @@ import {
   ListLoading,
   ListNoMatches,
   ListSearch,
+  ListStates,
+  ListTable,
   RowChevron,
   RowFill,
   RowLink,
@@ -122,6 +125,30 @@ describe('EmptyState', () => {
     )
 
     expect(markup).toContain('the documentation')
+  })
+})
+
+// The same state for a section that is not a table. The card around it was
+// written out five times, one of them already factored into a private local
+// helper that is exactly this, and two more used a different padding for the
+// same role - so the same state was two heights depending on which page an
+// operator was standing on.
+describe('CardEmptyState', () => {
+  it('puts the state on a card of its own', () => {
+    const markup = renderToStaticMarkup(
+      <CardEmptyState icon={Server} title="no agents yet" hint="enrol one." />,
+    )
+
+    expect(markup).toContain('data-slot="card"')
+    expect(text(markup)).toContain('no agents yet')
+  })
+
+  it('passes the tone through, so a failure still reads as one', () => {
+    expect(
+      renderToStaticMarkup(
+        <CardEmptyState icon={Server} title="could not load" hint="h" tone="error" />,
+      ),
+    ).toContain('bg-destructive/10')
   })
 })
 
@@ -233,6 +260,164 @@ describe('ListLoading', () => {
   it('spans the whole table so the placeholders do not sit in one column', () => {
     expect(rows(<ListLoading colSpan={7} rows={1} />)).toContain('colSpan="7"')
   })
+
+  // Given the column shape it stops being three full-width grey bars in front
+  // of a six-column table: one cell per column, so the placeholder and the
+  // loaded table have the same grid and the card does not jump when the fetch
+  // lands.
+  describe('when it knows the column shape', () => {
+    const shaped = () =>
+      rows(
+        <ListLoading
+          rows={1}
+          columns={[{ label: 'name' }, { label: 'size', align: 'right' }, { width: 'w-10' }]}
+        />,
+      )
+
+    it('emits one cell per column rather than one spanning cell', () => {
+      const markup = shaped()
+
+      expect(markup).not.toContain('colSpan')
+      expect(markup.split('<td').length - 1).toBe(3)
+      expect(markup.split('data-slot="skeleton"').length - 1).toBe(3)
+    })
+
+    it('sizes each placeholder like the column it stands in for', () => {
+      const markup = shaped()
+
+      // A number is short and sits against the right edge; an affordance column
+      // is an icon; everything else fills its column.
+      expect(markup).toContain('text-right')
+      expect(markup).toContain('w-full')
+      expect(markup).toContain('size-4')
+    })
+
+    it('still says nothing at all', () => {
+      expect(text(shaped())).toBe('')
+    })
+  })
+})
+
+// The four states as one decision. Every page used to re-type the chain, and it
+// had already diverged - one page guarded the error with `isError`, another with
+// `!isLoading && isError`, a third ordered the branches differently - so what is
+// asserted here is that exactly one state renders and which one wins.
+describe('ListStates', () => {
+  const states = (props: Partial<Parameters<typeof ListStates>[0]> = {}) =>
+    rows(
+      <ListStates
+        colSpan={4}
+        isLoading={false}
+        isError={false}
+        subject="reactors"
+        shown={0}
+        empty={{ icon: Server, title: 'no reactors yet', hint: 'declare one in konfig.hcl.' }}
+        {...props}
+      />,
+    )
+
+  it('shows placeholders while the list loads, and nothing else', () => {
+    const markup = states({ isLoading: true })
+
+    expect(text(markup)).toBe('')
+    expect(markup).toContain('data-slot="skeleton"')
+  })
+
+  // Loading first, because a query that is refetching after a failure is both
+  // loading and errored, and the two pages that guarded on `isError` alone
+  // flashed the failure card over a fetch that was still in flight.
+  it('prefers loading over a stale failure', () => {
+    expect(text(states({ isLoading: true, isError: true }))).toBe('')
+  })
+
+  // The contract the whole file exists for: a failed fetch is not an empty
+  // repo. "no reactors yet" on an unreachable controlplane sends an operator to
+  // fix a konfig.hcl that is fine.
+  it('blames the controlplane rather than the repo when the fetch failed', () => {
+    const body = text(states({ isError: true }))
+
+    expect(body).toContain('controlplane')
+    expect(body).not.toContain('no reactors yet')
+  })
+
+  it('renders nothing at all once there are rows to show', () => {
+    const markup = states({ shown: 12, total: 40 })
+
+    // No row of its own, not an invisible one: the caller's rows are the only
+    // thing in the body.
+    expect(markup).not.toContain('<td')
+    expect(text(markup)).toBe('')
+  })
+
+  // The data arrived and the operator's own filter is what excluded it: telling
+  // them the list is empty sends them looking for a problem that is a search box
+  // away.
+  it('blames the search when the rows exist but none are shown', () => {
+    expect(text(states({ total: 40 }))).toBe('no reactors match your search.')
+  })
+
+  it('says what puts rows here when there genuinely are none', () => {
+    const body = text(states({ total: 0 }))
+
+    expect(body).toContain('no reactors yet')
+    expect(body).not.toContain('search')
+  })
+
+  // A list the controlplane filtered for us cannot count what it did not
+  // return, so the audit log says whether a filter is on instead of how many
+  // rows there are behind it.
+  it('takes `filtered` for a list filtered server-side', () => {
+    expect(text(states({ filtered: true }))).toBe('no reactors match your search.')
+    expect(text(states({ filtered: false }))).toContain('no reactors yet')
+  })
+
+  it('spans whatever the table is wide', () => {
+    expect(states({ isError: true, colSpan: 6 })).toContain('colSpan="6"')
+  })
+})
+
+// The span and the header come from one array, which is the point: every page
+// used to keep a COLUMNS constant beside its table that had to equal the number
+// of TableHeads above it, and the files page computed it as `canDelete ? 6 : 5`.
+describe('ListTable', () => {
+  const table = () =>
+    renderToStaticMarkup(
+      <ListTable
+        columns={[{ label: 'name' }, { label: 'size', align: 'right' }, { width: 'w-10' }]}
+      >
+        <ListStates
+          isLoading={false}
+          isError
+          subject="artifacts"
+          shown={0}
+          empty={{ icon: Server, title: 't', hint: 'h' }}
+        />
+      </ListTable>,
+    )
+
+  it('builds the header from the columns', () => {
+    const markup = table()
+
+    expect(markup).toContain('<th')
+    expect(text(markup)).toContain('name')
+    expect(text(markup)).toContain('size')
+    expect(markup).toContain('text-right')
+    expect(markup).toContain('w-10')
+  })
+
+  // A column that carries an affordance rather than data - the trailing
+  // chevron, a delete button - has no name to announce, so it stays out of the
+  // row's spoken columns instead of contributing a blank one.
+  it('hides an unnamed affordance column from assistive technology', () => {
+    expect(table()).toMatch(/<th[^>]*aria-hidden/)
+  })
+
+  // The whole reason the columns are a list rather than markup: the state rows
+  // inside the body get their span from the same array, so the header and the
+  // span cannot disagree.
+  it('hands the column count to the state rows inside it', () => {
+    expect(table()).toContain('colSpan="3"')
+  })
 })
 
 describe('row parts', () => {
@@ -294,6 +479,15 @@ describe('row parts', () => {
 
   it('threads a caller class into the truncating child', () => {
     expect(rows(<tr>{<RowFill className="font-mono">x</RowFill>}</tr>)).toContain('font-mono')
+  })
+
+  // The cell's whole job is to cut text off, and the tooltip is the only way to
+  // read the rest. As an opt-in it was remembered on four truncating columns and
+  // forgotten on the fifth, so it belongs on the component.
+  it('carries the tooltip that reveals what it truncated', () => {
+    expect(rows(<tr>{<RowFill title="a very long description">x</RowFill>}</tr>)).toContain(
+      'title="a very long description"',
+    )
   })
 })
 

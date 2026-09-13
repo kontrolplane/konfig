@@ -55,7 +55,7 @@ async function render(
   if (fleet === 'failed') {
     await client.prefetchQuery({
       ...agentsQuery(),
-      queryFn: () => Promise.reject(new Error('the control plane is unreachable')),
+      queryFn: () => Promise.reject(new Error('the controlplane is unreachable')),
     })
   } else {
     client.setQueryData(agentKeys.all, fleet)
@@ -106,13 +106,13 @@ async function render(
 }
 
 describe('a fleet list with nothing on it', () => {
-  // An unreachable control plane telling an operator to `make stack.up` is the
+  // An unreachable controlplane telling an operator to `make stack.up` is the
   // console diagnosing the wrong machine.
   it('says the request failed rather than that no agent has enrolled', async () => {
     const { body } = await render('failed')
 
     expect(body).toContain('could not load agents')
-    expect(body).toContain('the request to the control plane failed')
+    expect(body).toContain('the request to the controlplane failed')
     expect(body).not.toContain('no agents yet')
     expect(body).not.toContain('no agents match your filters')
   })
@@ -157,7 +157,7 @@ describe('a fleet list with nothing on it', () => {
     expect(body).toContain('clear filters')
     // The search box is an input, so its label is an attribute rather than text
     // on the page: asserted against the markup, since text() strips it.
-    expect(markup).toContain('search agents')
+    expect(markup).toContain('search by name, id, hostname or ip')
   })
 
   // ...and offers no filter controls at all for a fleet that has never had a
@@ -166,7 +166,7 @@ describe('a fleet list with nothing on it', () => {
     const { body, markup } = await render([])
 
     expect(body).not.toContain('clear filters')
-    expect(markup).not.toContain('search agents')
+    expect(markup).not.toContain('search by name, id, hostname or ip')
   })
 })
 
@@ -186,7 +186,48 @@ describe('the fleet list header', () => {
   it('drops the qualifier when nothing is filtered', async () => {
     const { body } = await render([host('web-01', 'online')])
 
-    expect(body).toContain('every machine registered with the control plane')
+    expect(body).toContain('every machine registered with the controlplane')
     expect(body).not.toContain('shown;')
+  })
+})
+
+// The list is ordered and paged now. Both matter for the same reason: at a
+// thousand hosts an unordered, unpaged list is a wall of cards in an order the
+// server never promised, and the one machine that needs attention is wherever
+// postgres happened to leave it.
+describe('the order of the fleet', () => {
+  it('leads with the hosts that are not answering, then sorts by name', async () => {
+    const { body } = await render([
+      host('web-02', 'online'),
+      host('db-01', 'offline'),
+      host('web-01', 'online'),
+      host('cache-01', 'unreachable'),
+    ])
+
+    const order = ['cache-01', 'db-01', 'web-01', 'web-02'].map((name) => body.indexOf(name))
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+    expect(order[0]).toBeGreaterThan(-1)
+  })
+
+  it('pages the fleet rather than rendering all of it', async () => {
+    const fleet = Array.from({ length: 60 }, (_, i) =>
+      host(`web-${String(i).padStart(3, '0')}`, 'online'),
+    )
+    const { body } = await render(fleet)
+
+    expect(body).toContain('showing 1 to 50 of 60')
+    expect(body).toContain('web-049')
+    expect(body).not.toContain('web-050')
+  })
+
+  it('honours the page in the url, so a paged view is a link', async () => {
+    const fleet = Array.from({ length: 60 }, (_, i) =>
+      host(`web-${String(i).padStart(3, '0')}`, 'online'),
+    )
+    const { body } = await render(fleet, '?page=2')
+
+    expect(body).toContain('showing 51 to 60 of 60')
+    expect(body).toContain('web-059')
+    expect(body).not.toContain('web-000')
   })
 })

@@ -61,6 +61,35 @@ function browser(prefersDark: boolean) {
   return classList
 }
 
+// os is `browser` with a media query that actually keeps its listeners, so a
+// test can flip the OS preference the way the OS does - by firing a change -
+// rather than by re-stubbing the global, which no subscriber would ever see.
+function os(prefersDark: boolean) {
+  const classList = new Set<string>()
+  const listeners = new Set<() => void>()
+  const query = {
+    matches: prefersDark,
+    addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+  }
+  vi.stubGlobal('window', { matchMedia: () => query })
+  vi.stubGlobal('document', {
+    documentElement: {
+      classList: {
+        toggle: (name: string, on: boolean) => (on ? classList.add(name) : classList.delete(name)),
+      },
+    },
+  })
+  return {
+    isDark: () => classList.has('dark'),
+    subscribed: () => listeners.size,
+    flip(toDark: boolean) {
+      query.matches = toDark
+      for (const listener of [...listeners]) listener()
+    },
+  }
+}
+
 // storage installs a Storage-shaped global. `blocked` is Safari private mode:
 // the object exists and looks right, and throws the moment it is written.
 function storage(blocked = false) {
@@ -152,6 +181,52 @@ describe('applyTheme', () => {
 
     applyTheme('dark')
     expect(classes.has('dark')).toBe(true)
+  })
+
+  // `system` is a standing promise to follow the OS, not a reading taken once
+  // at boot. Without the subscription the document class stayed where it was
+  // while the Toaster - which does subscribe, via useResolvedTheme - followed
+  // the flip, so the app painted dark under light toasts.
+  it('keeps following the OS after `system` is applied', () => {
+    const osTheme = os(false)
+
+    applyTheme('system')
+    expect(osTheme.isDark()).toBe(false)
+
+    osTheme.flip(true)
+    expect(osTheme.isDark()).toBe(true)
+
+    osTheme.flip(false)
+    expect(osTheme.isDark()).toBe(false)
+  })
+
+  // A listener left behind would keep overwriting an explicit choice, and one
+  // added per call would be an unbounded leak on a page open for days.
+  it('unsubscribes once the preference is no longer `system`', () => {
+    const osTheme = os(false)
+
+    applyTheme('system')
+    applyTheme('system')
+    expect(osTheme.subscribed()).toBe(1)
+
+    applyTheme('light')
+    expect(osTheme.subscribed()).toBe(0)
+
+    osTheme.flip(true)
+    expect(osTheme.isDark()).toBe(false)
+  })
+
+  it('subscribes through setTheme too, and stops when the operator picks a side', () => {
+    storage()
+    const osTheme = os(false)
+
+    setTheme('system')
+    osTheme.flip(true)
+    expect(osTheme.isDark()).toBe(true)
+
+    setTheme('light')
+    expect(osTheme.subscribed()).toBe(0)
+    expect(osTheme.isDark()).toBe(false)
   })
 })
 

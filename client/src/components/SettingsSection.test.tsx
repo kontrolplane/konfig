@@ -35,20 +35,23 @@ describe('SettingsSection', () => {
   })
 
   describe('heading level', () => {
-    // The heading is what a screen-reader user navigates the settings page by.
-    // Defaulting to h3 puts a section under the page's h1/h2 correctly.
-    it('is h3 by default', () => {
-      expect(section()).toContain('<h3')
+    // The heading is what a screen-reader user navigates the settings page by,
+    // and the common case is a page built from a PageHeader h1 and these
+    // sections. Defaulting to h3 took those pages h1 -> h3 with nothing at level
+    // 2, which is a gap a reader navigating by heading falls straight through.
+    it('is h2 by default, so a page of sections has no gap at level 2', () => {
+      expect(section()).toContain('<h2')
+      expect(section()).not.toContain('<h3')
     })
 
-    // A page whose sections are its top-level structure needs h2, and the
-    // alternative - nesting an h2 inside a styled div and inheriting its type -
-    // is what this prop exists to stop.
-    it('can be raised to h2 for a page whose sections are its structure', () => {
-      const markup = section({ titleAs: 'h2' })
+    // The nested case: a section inside another page's chrome, under its h1 and
+    // tab nav. The alternative - nesting a heading inside a styled div and
+    // inheriting its type - is what this prop exists to stop.
+    it('can be dropped to h3 for a section inside another page', () => {
+      const markup = section({ titleAs: 'h3' })
 
-      expect(markup).toContain('<h2')
-      expect(markup).not.toContain('<h3')
+      expect(markup).toContain('<h3')
+      expect(markup).not.toContain('<h2')
     })
   })
 

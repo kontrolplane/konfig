@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { cn, relativeTime } from '@/lib/utils'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 // A converge timeline: one lane per agent, laid out on a real time axis.
 //
@@ -55,6 +56,39 @@ function outcomeOf(mark: ConvergeMark): Outcome {
 
 const RANK: Record<Outcome, number> = { unchanged: 0, changed: 1, failed: 2 }
 
+// What one converge did, in the words the agent's own task history uses. A
+// converge that touched nothing still reports how much it checked, because "34
+// resources, nothing to do" and "no data" are very different things to read off
+// a lane that looks identical for both.
+function markSummary(mark: ConvergeMark): string {
+  const parts: string[] = []
+  if (mark.changed > 0) parts.push(`${mark.changed} changed`)
+  if (mark.failed > 0) parts.push(`${mark.failed} failed`)
+  if (mark.skipped) parts.push(`${mark.skipped} skipped`)
+  if (parts.length === 0) return `${mark.unchanged} resources, nothing to do`
+  return parts.join(', ')
+}
+
+// How many converges a slot's tooltip lists before it stops. A slot on a busy
+// week-long window can hold a dozen, and a panel that long stops being a hint
+// and starts being a page - the ones it does show are the most recent, which is
+// what a reader hovering a stretch is asking about.
+const TOOLTIP_MARKS = 6
+
+// Outcome on three channels, not one. The lane used to differ only by hue on a
+// 4px bar, which is the canonical deuteranopia failure - green and red at that
+// height are the same grey stripe - and neither mitigation present helped: the
+// sr-only list is for assistive tech, and a legend can name the colours but
+// cannot tell a reader which colour a given segment is. Thickness is a channel
+// that survives greyscale and a bad monitor, and it is ordered the way severity
+// is: a failure is the thickest thing on the lane, a clean converge the
+// thinnest. The legend draws the same three shapes, so the key still reads.
+const SEGMENT: Record<Outcome, string> = {
+  failed: 'h-2 bg-destructive',
+  changed: 'h-1 bg-info',
+  unchanged: 'h-0.5 bg-success',
+}
+
 const MIN_SPAN_MS = 15 * 60 * 1000
 const TICKS = 5
 const DEFAULT_MAX_LANES = 8
@@ -85,10 +119,19 @@ interface Slot {
 }
 
 // A stretch of the lane that was in one state, as fractions of the track.
+//
+// It carries the converges of the slot that opened it, not just their verdict:
+// the segment is the only thing on screen an operator can point at, so it has to
+// be able to answer "which converge was that, and when". Slot.marks and
+// Slot.touched were computed for exactly this and then read by nothing, which is
+// what left the dashboard's headline instrument showing a red stretch with no
+// route to the failure behind it.
 interface Segment {
   from: number
   to: number
   outcome: Outcome
+  marks: ConvergeMark[]
+  touched: number
 }
 
 interface Lane {
@@ -159,6 +202,8 @@ function toSegments(slots: Slot[]): Segment[] {
       from: slot.index / SLOTS,
       to: (slot.index + gap) / SLOTS,
       outcome: slot.outcome,
+      marks: slot.marks,
+      touched: slot.touched,
     })
   }
 
@@ -297,7 +342,12 @@ export function ConvergeTimeline({
       }))
     : model.lanes
 
-  const labelColumn = showLaneLabels ? 'w-28' : 'w-0'
+  // w-36 rather than w-28: konfig-prod-web-03.eu-west-1 is not an unusual
+  // hostname and 7rem clipped it around the fourteenth character. The extra rem
+  // does not make every name fit - nothing would - so the label also carries the
+  // full name on hover, which is how the rest of the console recovers a
+  // truncated id.
+  const labelColumn = showLaneLabels ? 'w-36' : 'w-0'
 
   return (
     <div className={className}>
@@ -324,14 +374,32 @@ export function ConvergeTimeline({
                   <div
                     className={cn('shrink-0 truncate text-2xs text-muted-foreground', labelColumn)}
                   >
-                    {!empty && <code>{lane.agent}</code>}
+                    {!empty && (
+                      // Hover-only, and deliberately not HintTooltip: that
+                      // renders a real button, and a tab stop inside this
+                      // aria-hidden subtree would be focusable content a screen
+                      // reader is told does not exist. The whole chrome is
+                      // decoration for assistive tech - the sr-only list below
+                      // is where the lanes are actually stated, hostname
+                      // included - so what is missing here is a sighted
+                      // reader's route to a clipped name, and that is what a
+                      // hover gives.
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <code className="cursor-default">{lane.agent}</code>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          <code>{lane.agent}</code>
+                        </TooltipContent>
+                      </Tooltip>
+                    )}
                   </div>
                 )}
                 <div className="relative h-7 min-w-0 flex-1">
                   {model.ticks.map((tick) => (
                     <div
                       key={tick.fraction}
-                      className="absolute inset-y-0 w-px bg-border/50"
+                      className="absolute inset-y-0 w-px bg-foreground/10"
                       style={{ left: `${tick.fraction * 100}%` }}
                     />
                   ))}
@@ -348,22 +416,28 @@ export function ConvergeTimeline({
                     }}
                   />
                   {lane.segments.map((segment) => (
-                    <span
-                      key={segment.from}
-                      data-mark={segment.outcome}
-                      className={cn(
-                        'absolute top-1/2 h-1 -translate-y-1/2',
-                        segment.outcome === 'failed'
-                          ? 'bg-destructive'
-                          : segment.outcome === 'changed'
-                            ? 'bg-info'
-                            : 'bg-success',
-                      )}
-                      style={{
-                        left: `${segment.from * 100}%`,
-                        width: `${(segment.to - segment.from) * 100}%`,
-                      }}
-                    />
+                    // The trigger is the full height of the lane, not the bar:
+                    // a segment can be four pixels tall and a fraction of a
+                    // percent wide, which is not a hover target. The visible
+                    // stripe sits centred inside it, so the hit area is the
+                    // 28px row while the drawing is unchanged.
+                    <Tooltip key={segment.from}>
+                      <TooltipTrigger asChild>
+                        <span
+                          data-mark={segment.outcome}
+                          className="absolute inset-y-0 flex cursor-default items-center"
+                          style={{
+                            left: `${segment.from * 100}%`,
+                            width: `${(segment.to - segment.from) * 100}%`,
+                          }}
+                        >
+                          <span className={cn('w-full', SEGMENT[segment.outcome])} />
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-sm">
+                        <SegmentDetail agent={lane.agent} segment={segment} />
+                      </TooltipContent>
+                    </Tooltip>
                   ))}
                 </div>
               </div>
@@ -403,10 +477,10 @@ export function ConvergeTimeline({
         )}
       </div>
 
-      {/* The line carries no hover affordance at all, so this is not a fallback
-          for one - it is the only place the counts are stated in words, for
-          anyone not reading the colours. Keep it in step with what the lane
-          draws. */}
+      {/* The per-segment tooltips above are hover-only by design (see the lane
+          label), so this stays the one place the counts are stated in words for
+          anyone not reading the colours, and the only statement of the lanes at
+          all for a screen reader. Keep it in step with what the lane draws. */}
       <ul className="sr-only">
         {model.lanes.map((lane) => {
           const failed = lane.slots.filter((slot) => slot.outcome === 'failed').length
@@ -425,21 +499,61 @@ export function ConvergeTimeline({
   )
 }
 
+// What a slot's converges were, for the hover. The counts are already computed
+// on the way to the segment's colour; this is the first thing that reads them.
+//
+// Exported for the tests: the panel is portalled and only mounted on open, so
+// static markup never carries it, and the tests here have no DOM to open a
+// tooltip in. Asserting it through the component it renders is the difference
+// between pinning what the hover says and pinning that a trigger exists.
+export function SegmentDetail({ agent, segment }: { agent: string; segment: Segment }) {
+  // Newest first: a reader hovering a stretch is asking what just happened on
+  // it, and it is the tail that gets dropped when a dense slot overflows.
+  const marks = [...segment.marks].sort((a, b) => b.time.localeCompare(a.time))
+  const shown = marks.slice(0, TOOLTIP_MARKS)
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-baseline gap-1.5">
+        <code>{agent}</code>
+        <span className="text-background/70">
+          {marks.length} converge{marks.length === 1 ? '' : 's'}
+          {segment.touched > 0 && `, ${segment.touched} resources touched`}
+        </span>
+      </div>
+      <ul className="space-y-0.5">
+        {shown.map((mark) => (
+          <li key={mark.id}>
+            {relativeTime(mark.time)} · {markSummary(mark)}
+          </li>
+        ))}
+      </ul>
+      {marks.length > shown.length && (
+        <p className="text-background/70">
+          {marks.length - shown.length} earlier in this slot not listed
+        </p>
+      )}
+    </div>
+  )
+}
+
+// Each key draws the shape it names, at the thickness the lane uses. A legend of
+// three identical swatches in three hues tells a colour-blind reader the names
+// of colours they cannot pick out; three different thicknesses are something
+// they can match against the chart.
 function Legend() {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-2xs text-muted-foreground">
-      <span className="flex items-center gap-1.5">
-        <span className="h-1 w-5 bg-success" />
-        unchanged
-      </span>
-      <span className="flex items-center gap-1.5">
-        <span className="h-1 w-5 bg-info" />
-        changed
-      </span>
-      <span className="flex items-center gap-1.5">
-        <span className="h-1 w-5 bg-destructive" />
-        failed
-      </span>
+      {(['unchanged', 'changed', 'failed'] as const).map((outcome) => (
+        <span key={outcome} className="flex items-center gap-1.5">
+          {/* Fixed-height box around the swatch so the three keys sit on one
+              baseline rather than stepping up with the thickness. */}
+          <span className="flex h-2 w-5 items-center">
+            <span className={cn('w-full', SEGMENT[outcome])} />
+          </span>
+          {outcome}
+        </span>
+      ))}
       <span className="text-muted-foreground">gaps are stretches with no converge</span>
     </div>
   )

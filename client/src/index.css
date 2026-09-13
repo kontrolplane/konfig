@@ -270,3 +270,93 @@ code[class*='language-'] {
   --code: var(--color-navy);
   --code-border: var(--color-rule-on-navy);
 }
+
+/* The console's shared utilities: a name both the app's own components and the
+   shadcn primitives under ui/ can say, without either importing the other.
+   They were dropped when this file was rewritten around the brand's generated
+   colour contract, which left `prose-link`, `focus-ring` and `focus-ring-inset`
+   resolving to nothing at every call site that says them - so the focus ring on
+   a list row, an inventory row and a detail back link was the UA outline again.
+   Re-added here, unchanged apart from the focus rule noted below. */
+
+/* An inline link inside running prose - the flow diagrams' captions, a detail
+   card's value, a sentence in the documentation. It was typed out 14 times
+   across ConfigFlow, FleetFlow and Flow, with Detail and the login form each
+   carrying a slightly different variant of the same idea, so "a link in a
+   sentence" had three appearances depending on where the sentence was.
+   The focus rule is new: this was the one navigation affordance in the console
+   still falling back to the UA outline, so tabbing from a list row onto a link
+   in the paragraph beneath it changed the ring. */
+@utility prose-link {
+  @apply rounded-sm underline underline-offset-4 hover:text-foreground;
+  outline: none;
+  &:focus-visible {
+    @apply ring-3 ring-ring/50;
+  }
+}
+
+/* One focus ring for the whole console. The ui/ primitives carried
+   `focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50`
+   while every hand-built interactive element - a list row link, a payload
+   toggle, a flow node - carried `focus-visible:ring-2 focus-visible:ring-ring`,
+   so tabbing down a list page visibly changed ring weight and opacity between
+   the search input and the row beneath it. Named here so both sides can say
+   `focus-ring` and neither has to re-type the triple. */
+@utility focus-ring {
+  outline: none;
+  &:focus-visible {
+    @apply border-ring ring-3 ring-ring/50;
+  }
+}
+
+/* The inset variant, for something that fills its container edge to edge (an
+   inventory row, a table row link) where an outset ring would be clipped. */
+@utility focus-ring-inset {
+  outline: none;
+  &:focus-visible {
+    @apply ring-3 ring-inset ring-ring/50;
+  }
+}
+
+/* The console's label style: any text that names something rather than being
+   the thing - a section heading above a card, a column header, a stat's
+   caption, the language on a code block.
+   It lived in components/typography.ts as a string, which meant ui/table.tsx
+   had to import app code to style a `th`: the wrong direction for the
+   shadcn-managed layer, and enough to make `npx shadcn add table` silently drop
+   the console's header style. As a utility both sides can just say the name.
+   Mono, because this file already reserves JetBrains Mono for exactly this role
+   (labels, badges, tags, code) and a label set in the body face is the odd one
+   out. Sentence case, because the app's voice is lowercase. Muted and a step
+   below the body text, so a label is chrome that introduces data rather than a
+   row competing with it. */
+@utility label-text {
+  @apply font-mono text-2xs font-medium text-muted-foreground;
+}
+
+/* Three base rules that went the same way as the utilities above when this file
+   was rewritten around the brand's colour contract. None of them is a colour or
+   a brand decision, and nothing else restores them. */
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    /* Slowed rather than stopped. A spinner is feedback, not decoration - it is
+       often the only sign that a converge or a git sync is still running - so
+       removing it outright would take information away. Dropping it to a
+       four-second turn keeps the affordance without the fast rotation that the
+       preference is actually asking us to stop. Applied here rather than as
+       motion-reduce:* at each call site, because it should hold for every
+       spinner the console ever grows. */
+    .animate-spin {
+      animation-duration: 4s;
+    }
+  }
+  pre {
+    tab-size: 2;
+  }
+}

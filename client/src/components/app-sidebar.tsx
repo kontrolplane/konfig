@@ -20,6 +20,7 @@ import {
   WorkflowIcon,
 } from 'lucide-react'
 
+import { pageTrail, type Crumb } from '@/lib/navigation'
 import { usePatchFeature } from '@/features/patch/enabled'
 import { Logo } from '@/components/Logo'
 import { NavUser } from '@/components/nav-user'
@@ -34,6 +35,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarRail,
 } from '@/components/ui/sidebar'
 
 const overview = [{ title: 'dashboard', to: '/', icon: LayoutPanelLeftIcon }] as const
@@ -81,24 +83,68 @@ type NavItem = (
   typeof overview | typeof fleet | typeof configuration | typeof access | typeof secondary
 )[number]
 
-function NavList({ items, pathname }: { items: readonly NavItem[]; pathname: string }) {
+function NavList({
+  items,
+  trail,
+  label,
+  labelledBy,
+}: {
+  items: readonly NavItem[]
+  trail: Crumb[]
+  label?: string
+  labelledBy?: string
+}) {
   return (
-    <SidebarMenu>
-      {items.map((item) => (
-        <SidebarMenuItem key={item.to}>
-          <SidebarMenuButton
-            asChild
-            isActive={item.to === '/' ? pathname === '/' : pathname.startsWith(item.to)}
-            tooltip={item.title}
-            className="relative data-active:before:absolute data-active:before:left-0 data-active:before:top-1/2 data-active:before:h-4 data-active:before:w-[3px] data-active:before:-translate-y-1/2 data-active:before:rounded-full data-active:before:bg-sidebar-foreground"
-          >
-            <Link to={item.to}>
-              <item.icon />
-              <span>{item.title}</span>
-            </Link>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-      ))}
+    // Each list is named by the label above it, or by its own when it has none:
+    // five unnamed menus in one nav tell a screen-reader user nothing about
+    // which part of the console they are in.
+    <SidebarMenu aria-label={label} aria-labelledby={labelledBy}>
+      {items.map((item) => {
+        // Active state comes off the trail rather than from `pathname.startsWith`,
+        // because the entry an operator is "in" is not always a prefix of where
+        // they are: reactors, orchestrations and schedules have top-level detail
+        // routes (/reactors/$reactorId and friends), so opening one from the
+        // automation hub used to leave the whole sidebar with nothing selected
+        // even while the header breadcrumb correctly read
+        // "configuration › automation › reactors". lib/navigation already knows
+        // that mapping, and a trail carries the route of every section it passes
+        // through - so the entry that leads somewhere on the trail is the entry
+        // the page belongs to. The dashboard needs no special case any more
+        // either: '/' is only ever on its own trail.
+        const isActive = trail.some(([, to]) => to === item.to)
+        return (
+          <SidebarMenuItem key={item.to}>
+            <SidebarMenuButton
+              asChild
+              isActive={isActive}
+              tooltip={item.title}
+              className="relative data-active:before:absolute data-active:before:left-0 data-active:before:top-1/2 data-active:before:h-4 data-active:before:w-1 data-active:before:-translate-y-1/2 data-active:before:rounded-full data-active:before:bg-sidebar-foreground"
+            >
+              {/* Neither prop is the visual state; both are the announcement.
+                  Link sets aria-current="page" on itself whenever it considers
+                  itself active, and its matching is prefix-based by default -
+                  which is how the automation hub ended up with two cards each
+                  announcing itself as the current page
+                  (features/automation/views/Layout.tsx argues that one at
+                  length). Here the two answers now have one source: `exact`
+                  pins Link's own matching for the dashboard, where a prefix
+                  would be the whole console, and the explicit "false" is a real
+                  aria-current token rather than an absent attribute for the
+                  entries that are not it. The one case Link decides alone is an
+                  entry it considers active - it forces "page" over anything
+                  passed in - and that is the case this agrees with. */}
+              <Link
+                to={item.to}
+                activeOptions={{ exact: item.to === '/' }}
+                aria-current={isActive ? 'page' : 'false'}
+              >
+                <item.icon />
+                <span>{item.title}</span>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        )
+      })}
     </SidebarMenu>
   )
 }
@@ -110,12 +156,19 @@ function NavList({ items, pathname }: { items: readonly NavItem[]; pathname: str
 // look like.
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const { pathname } = useLocation()
+  const trail = pageTrail(pathname)
 
   const { enabled: patchEnabled } = usePatchFeature()
   const fleetItems = patchEnabled ? fleet : fleet.filter((item) => item.to !== '/patch')
 
   return (
-    <Sidebar collapsible="offcanvas" {...props}>
+    // collapsible="icon" rather than "offcanvas": everything in this file and in
+    // the primitive is written for the icon rail - the `tooltip` on every menu
+    // button only renders while the sidebar is collapsed *and still on screen*,
+    // and the header carries a group-has-data-[collapsible=icon] rule - so under
+    // offcanvas none of it could ever fire, and ⌘B slid the console's only
+    // navigation away entirely with no rail left to bring it back.
+    <Sidebar collapsible="icon" {...props}>
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
@@ -127,39 +180,44 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
-      <SidebarContent>
+      {/* The primary navigation is a landmark here rather than five anonymous
+          divs, so it can be jumped to. SidebarContent and not Sidebar itself:
+          the footer's account menu is not navigation, and the header's logo is
+          already reachable as the first tab stop after the skip link. */}
+      <SidebarContent role="navigation" aria-label="console">
         <SidebarGroup>
           <SidebarGroupContent>
-            <NavList items={overview} pathname={pathname} />
+            <NavList items={overview} trail={trail} label="overview" />
           </SidebarGroupContent>
         </SidebarGroup>
         <SidebarGroup>
-          <SidebarGroupLabel>fleet</SidebarGroupLabel>
+          <SidebarGroupLabel id="nav-fleet">fleet</SidebarGroupLabel>
           <SidebarGroupContent>
-            <NavList items={fleetItems} pathname={pathname} />
+            <NavList items={fleetItems} trail={trail} labelledBy="nav-fleet" />
           </SidebarGroupContent>
         </SidebarGroup>
         <SidebarGroup>
-          <SidebarGroupLabel>configuration</SidebarGroupLabel>
+          <SidebarGroupLabel id="nav-configuration">configuration</SidebarGroupLabel>
           <SidebarGroupContent>
-            <NavList items={configuration} pathname={pathname} />
+            <NavList items={configuration} trail={trail} labelledBy="nav-configuration" />
           </SidebarGroupContent>
         </SidebarGroup>
         <SidebarGroup className="mt-auto">
-          <SidebarGroupLabel>access</SidebarGroupLabel>
+          <SidebarGroupLabel id="nav-access">access</SidebarGroupLabel>
           <SidebarGroupContent>
-            <NavList items={access} pathname={pathname} />
+            <NavList items={access} trail={trail} labelledBy="nav-access" />
           </SidebarGroupContent>
         </SidebarGroup>
         <SidebarGroup>
           <SidebarGroupContent>
-            <NavList items={secondary} pathname={pathname} />
+            <NavList items={secondary} trail={trail} label="console settings" />
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
       <SidebarFooter>
         <NavUser />
       </SidebarFooter>
+      <SidebarRail />
     </Sidebar>
   )
 }

@@ -54,6 +54,40 @@ export function applyTheme(theme: Theme): void {
   const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
   const dark = theme === 'dark' || (theme === 'system' && prefersDark)
   document.documentElement.classList.toggle('dark', dark)
+  watchSystem(theme)
+}
+
+// `system` is a standing promise to follow the OS, not a one-time reading of
+// it. applyTheme ran only at boot and on an explicit change, so an OS that
+// flipped while the console was open left the `dark` class where it was - while
+// the Toaster, which reads useResolvedTheme and *is* subscribed to the media
+// query, moved. The app went on painting dark under light toasts, and the two
+// halves of the theme system disagreed by construction rather than by accident.
+//
+// One listener at a time, torn down the moment the preference is no longer
+// `system`: this is module state on a page an operator keeps open for days, so
+// a listener per applyTheme call is a leak, and one left behind by a switch to
+// `light` would keep overwriting their choice.
+let unwatchSystem: (() => void) | undefined
+
+function watchSystem(theme: Theme): void {
+  unwatchSystem?.()
+  unwatchSystem = undefined
+  if (theme !== 'system') return
+  // Guarded like the rest of the module: a browser-shaped environment without
+  // matchMedia (an older test dom) reaches here, and losing the subscription is
+  // a better outcome than throwing out of an operator's click.
+  const query = window.matchMedia?.('(prefers-color-scheme: dark)')
+  if (!query) return
+  // Paints directly rather than calling applyTheme: the listener only exists
+  // while `system` is the applied theme, so `dark` is exactly `query.matches`,
+  // and going back through applyTheme would tear this listener down and rebuild
+  // it in the middle of its own dispatch for no gain.
+  const onChange = () => {
+    document.documentElement.classList.toggle('dark', query.matches)
+  }
+  query.addEventListener('change', onChange)
+  unwatchSystem = () => query.removeEventListener('change', onChange)
 }
 
 // Whether the preference survived being written. The settings page reports the

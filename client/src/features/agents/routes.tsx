@@ -6,6 +6,11 @@ import { appRoute } from '@/app/routes'
 export interface AgentSearch {
   q?: string
   status?: string
+  // The page index, 1-based in the URL so a shared link reads the way the pager
+  // does. Beside `q` and `status` rather than in component state, for the same
+  // reason they are: "the third page of the unreachable hosts" is a place, and a
+  // place in this console is a URL.
+  page?: number
 }
 
 export const agentsRoute = createRoute({
@@ -21,6 +26,11 @@ export const agentsRoute = createRoute({
     const parsed: AgentSearch = {}
     if (typeof search.q === 'string' && search.q) parsed.q = search.q
     if (typeof search.status === 'string' && search.status) parsed.status = search.status
+    // Only a real page beyond the first survives the parse: a hand-edited
+    // `?page=0`, `?page=-3` or `?page=banana` becomes no page at all rather than
+    // a list the pager cannot render.
+    const page = Number(search.page)
+    if (Number.isInteger(page) && page > 1) parsed.page = page
     return parsed
   },
 })
@@ -38,10 +48,22 @@ const agentOverviewRoute = createRoute({
   component: lazyRouteComponent(() => import('./views/$agentId/View'), 'View'),
 })
 
-const agentTasksRoute = createRoute({
+// Which task's report is open, carried in the URL.
+export interface AgentTasksSearch {
+  task?: string
+}
+
+export const agentTasksRoute = createRoute({
   getParentRoute: () => agentDetailRoute,
   path: 'tasks',
   component: lazyRouteComponent(() => import('./views/$agentId/tasks/View'), 'View'),
+  // The open report used to live in `useState<Task | null>`, which meant a
+  // failing converge had no address: it could not be sent to a colleague, the
+  // back button did not close it, and a reload lost it. A converge report is
+  // exactly the thing that gets pasted into an incident channel, so it gets a
+  // link.
+  validateSearch: (search: Record<string, unknown>): AgentTasksSearch =>
+    typeof search.task === 'string' && search.task ? { task: search.task } : {},
 })
 
 const agentStateRoute = createRoute({

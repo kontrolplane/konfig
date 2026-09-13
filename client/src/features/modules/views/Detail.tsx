@@ -1,10 +1,18 @@
 import { Link, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, FileBracesCorner, Layers, Package, Server } from 'lucide-react'
-import type { Module, Profile } from '@/lib/api/types'
+import {
+  AlertTriangle,
+  ChevronRight,
+  FileBracesCorner,
+  Layers,
+  Package,
+  Server,
+} from 'lucide-react'
+import type { Include, Module, Profile } from '@/lib/api/types'
 import { modulesQuery } from '@/features/modules/queries'
 import { profilesQuery } from '@/features/profiles/queries'
 import { agentsQuery } from '@/features/agents/queries'
+import { includeIssues } from '@/features/profiles/profiles'
 import { agentsMatching } from '@/lib/selector'
 import { cn } from '@/lib/utils'
 import { DateTooltip } from '@/components/DateTooltip'
@@ -14,6 +22,7 @@ import {
   DetailCode,
   DetailColumns,
   DetailEmpty,
+  DetailError,
   DetailNotFound,
   DetailPage,
   DetailSection,
@@ -57,6 +66,88 @@ function stages(module: Module, usedBy: Profile[], reach: number | null): FlowSt
   ]
 }
 
+// One profile that includes this module, with the args it passes and anything
+// wrong with them.
+//
+// The list used to be profile names alone, which leaves the question this page
+// exists to answer - "does every include of this module satisfy its
+// parameters?" - unanswerable from the page that has both halves of it. A
+// required parameter nobody passes renders empty on the agent and says nothing,
+// so the same check the profile page runs on its own includes runs here, from
+// the other side.
+function UsedByRow({ profile, module }: { profile: Profile; module: Module }) {
+  const includes = (profile.includes ?? []).filter((inc) => inc.module === module.name)
+  const issues = includes.flatMap((inc) => includeIssues(inc, module))
+
+  return (
+    <li>
+      <Link
+        to="/profiles/$profileId"
+        params={{ profileId: profile.id }}
+        className={cn(
+          'focus-ring-inset group block px-4 py-2.5 text-sm transition-colors',
+          issues.length > 0 ? 'bg-warning/5 hover:bg-warning/10' : 'hover:bg-muted/40',
+        )}
+      >
+        <div className="flex items-center gap-3">
+          <span className="min-w-0 truncate font-medium">{profile.name}</span>
+          {issues.length > 0 && (
+            <Badge variant="warning" className="ml-auto shrink-0 font-normal tabular-nums">
+              <AlertTriangle aria-hidden />
+              {issues.length} {issues.length === 1 ? 'issue' : 'issues'}
+            </Badge>
+          )}
+          <ChevronRight
+            aria-hidden
+            className={cn(
+              'size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground',
+              issues.length === 0 && 'ml-auto',
+            )}
+          />
+        </div>
+        {includes.map((inc, i) => (
+          <IncludeArgs key={i} include={inc} />
+        ))}
+        {issues.length > 0 && (
+          <ul className="mt-1.5 space-y-1">
+            {issues.map((issue) => (
+              <li key={issue.detail} className="flex items-baseline gap-1.5 text-ui text-warning">
+                <AlertTriangle aria-hidden className="size-3 shrink-0 translate-y-0.5" />
+                <span>{issue.detail}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Link>
+    </li>
+  )
+}
+
+// The args one include passes, on the same shared key column the parameters
+// card above uses, so a reader can put the two side by side.
+function IncludeArgs({ include }: { include: Include }) {
+  const args = Object.entries(include.args ?? {})
+
+  if (args.length === 0) {
+    return <p className="mt-1 text-ui text-muted-foreground">no args: every parameter defaults</p>
+  }
+
+  return (
+    <dl className="mt-1.5 grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-3 gap-y-1">
+      {args.map(([k, v]) => (
+        <div key={k} className="contents">
+          <dt>
+            <code className="text-ui text-muted-foreground">{k}</code>
+          </dt>
+          <dd className="min-w-0">
+            <code className="break-words text-ui">{v}</code>
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
 function ModuleDetail({
   module,
   usedBy,
@@ -79,14 +170,14 @@ function ModuleDetail({
 
   return (
     <div className="space-y-6">
-      <FlowPanel stages={stages(module, usedBy, reach)}>
+      <FlowPanel stages={stages(module, usedBy, reach)} docs="targeting">
         <p>
           a module carries no selector of its own: it reaches an agent only through the{' '}
-          <Link to="/profiles" className="underline underline-offset-4 hover:text-foreground">
+          <Link to="/profiles" className="prose-link">
             profiles
           </Link>{' '}
           that include it. the document below renders with that agent&apos;s facts, its{' '}
-          <Link to="/values" className="underline underline-offset-4 hover:text-foreground">
+          <Link to="/values" className="prose-link">
             values
           </Link>
           , and the args the include passes as <code className="text-ui">params.&lt;name&gt;</code>,
@@ -163,22 +254,17 @@ function ModuleDetail({
                   no profile includes this module, so nothing it declares reaches an agent.
                 </DetailEmpty>
               ) : (
-                <DetailCard>
-                  {usedBy.map((p) => (
-                    <Link
-                      key={p.id}
-                      to="/profiles/$profileId"
-                      params={{ profileId: p.id }}
-                      className="group flex items-center gap-3 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    >
-                      <span className="min-w-0 truncate font-medium">{p.name}</span>
-                      <ChevronRight
-                        aria-hidden
-                        className="ml-auto size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground"
-                      />
-                    </Link>
-                  ))}
-                </DetailCard>
+                /* A plain Card with a `ul`, not DetailCard: DetailCard renders a
+                   `dl`, and these rows are links carrying their own `dl` of
+                   args - a `dl` inside a `dl`. The profile page's includes card
+                   already does it this way. */
+                <Card className="gap-0 p-0">
+                  <ul className="divide-y divide-border">
+                    {usedBy.map((p) => (
+                      <UsedByRow key={p.id} profile={p} module={module} />
+                    ))}
+                  </ul>
+                </Card>
               )}
             </DetailSection>
 
@@ -219,17 +305,13 @@ export function View() {
   const module = modules?.find((m) => m.id === moduleId)
 
   if (isPending) return <DetailSkeleton />
+  // DetailError rather than a hand-built copy of it: five pages carried this
+  // same card in four wordings, and this was one of them.
   if (isError)
     return (
-      <Card className="flex flex-col items-center gap-2 py-16 text-center">
-        <p className="font-medium">modules could not be loaded</p>
-        <p className="text-sm text-muted-foreground">
-          the request to the controlplane failed.{' '}
-          <Link to="/modules" className="underline underline-offset-4">
-            back to modules
-          </Link>
-        </p>
-      </Card>
+      <DetailError backTo="/modules" backLabel="modules">
+        modules could not be loaded
+      </DetailError>
     )
   if (!module)
     return (
@@ -246,16 +328,42 @@ export function View() {
   const reached = new Set(
     usedBy.flatMap((p) => agentsMatching(p.selector, agents ?? []).map((a) => a.id)),
   )
+  // Every include of this module across the fleet's profiles, checked against
+  // the parameters declared right here: an unset required parameter is a silent
+  // empty render on the agent, and the meta strip is where the profile page
+  // says the same thing.
+  const issues = usedBy.reduce(
+    (total, p) =>
+      total +
+      (p.includes ?? [])
+        .filter((inc) => inc.module === module.name)
+        .reduce((n, inc) => n + includeIssues(inc, module).length, 0),
+    0,
+  )
 
   return (
     <DetailPage
       backTo="/modules"
       backLabel="modules"
-      title={<span className="font-mono">{module.name}</span>}
+      // data-verbatim: the chrome rule lowercases every h1, and a module name is
+      // data somebody else owns - `NginxTLS` rendered as `nginxtls` here while
+      // the list row one click away showed it as declared. font-mono does not
+      // reset text-transform on its own.
+      title={
+        <span data-verbatim className="font-mono">
+          {module.name}
+        </span>
+      }
       meta={[
         `${params.length} parameter${params.length === 1 ? '' : 's'}`,
         required > 0 && `${required} required`,
         profilesKnown && `used by ${usedBy.length} profile${usedBy.length === 1 ? '' : 's'}`,
+        issues > 0 && (
+          <Badge variant="warning" className="font-normal">
+            <AlertTriangle aria-hidden />
+            {issues} include {issues === 1 ? 'issue' : 'issues'}
+          </Badge>
+        ),
         <>
           updated <DateTooltip date={module.updated_at} />
         </>,

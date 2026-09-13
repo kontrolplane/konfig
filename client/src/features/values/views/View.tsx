@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Braces } from 'lucide-react'
 import { valuesQuery } from '@/features/values/queries'
@@ -38,14 +38,42 @@ const KEY_PREVIEW = 2
 
 // The fleet's facts turn "agents" and "overridden" from potential into actual:
 // both columns then answer what happens today, not what could happen.
+// A single frozen empty array for the `?? []` fallbacks that feed a useMemo.
+//
+// A fresh `[]` is a new identity every render, so while a query is still
+// pending - or has failed - the memo below recomputed on every pass, which is
+// exactly the work it was added to avoid. Once the data lands the reference is
+// the query's own and stays stable, so this only matters at the edges; it is
+// one constant rather than a useMemo per fallback.
+const NONE: never[] = []
+
 export function View() {
   const [search, setSearch] = useState('')
   const { data: values, isLoading, isError } = useQuery(valuesQuery())
-  const { data: agents, isSuccess: fleetKnown } = useQuery(agentsQuery())
-  const fleet = agents ?? []
+  const { data: agents, isSuccess: fleetKnown, isError: fleetFailed } = useQuery(agentsQuery())
+  const fleet = agents ?? NONE
 
   const query = search.trim().toLowerCase()
-  const all = values ?? []
+  const all = values ?? NONE
+
+  // The clash graph, once per data change rather than once per row.
+  //
+  // overriddenKeys -> clashesFor walks every other set x every key x every
+  // matched agent, and both of these used to run inside the row map - so the
+  // whole thing was O(sets^2 x keys x agents) per render, re-run every ten
+  // seconds by the fleet query's poll whether or not anything had changed.
+  // Keyed by id, computed over `all` rather than `shown`, so typing in the
+  // search box filters rows instead of rebuilding the graph.
+  const relations = useMemo(
+    () =>
+      new Map(
+        all.map((v) => [
+          v.id,
+          { matched: matchedAgents(v, fleet), overridden: overriddenKeys(v, all, fleet) },
+        ]),
+      ),
+    [all, fleet],
+  )
   const shown = all.filter(
     (v) =>
       query === '' ||
@@ -118,8 +146,7 @@ export function View() {
 
             {shown.map((v) => {
               const keys = Object.keys(v.data ?? {}).sort((a, b) => a.localeCompare(b))
-              const overridden = overriddenKeys(v, all, fleet)
-              const matched = matchedAgents(v, fleet)
+              const { overridden, matched } = relations.get(v.id) ?? { overridden: [], matched: [] }
               return (
                 <RowLink key={v.id} to="/values/$valueId" params={{ valueId: v.id }}>
                   <RowName to="/values/$valueId" params={{ valueId: v.id }}>
@@ -155,18 +182,40 @@ export function View() {
                       </span>
                     )}
                   </TableCell>
+                  {/* The selector is truncated by RowFill, and a native `title`
+                      is pointer-only: the one column that has to be read to
+                      answer "which agents is this for" could not be read at all
+                      without a mouse. `passthrough` keeps the row's own click,
+                      which a plain hint trigger would otherwise swallow. */}
                   <RowFill>
-                    <code
-                      className="text-ui text-muted-foreground"
-                      title={selectorSummary(v.selector)}
+                    <HintTooltip
+                      passthrough
+                      underline={false}
+                      hint={
+                        <span className="break-words font-mono text-ui">
+                          {selectorSummary(v.selector)}
+                        </span>
+                      }
+                      className="block min-w-0 max-w-full truncate"
                     >
-                      {selectorSummary(v.selector)}
-                    </code>
+                      <code className="text-ui text-muted-foreground">
+                        {selectorSummary(v.selector)}
+                      </code>
+                    </HintTooltip>
                   </RowFill>
                   {/* Agents the selector matches right now: a set matching none is
                       config that reaches no machine. */}
                   <TableCell className="text-right tabular-nums text-muted-foreground">
-                    {!fleetKnown ? (
+                    {fleetFailed ? (
+                      // A dash on its own reads as "no agents"; this one means
+                      // the question was never answered.
+                      <HintTooltip
+                        hint="could not load the fleet, so the matching agents are unknown"
+                        className="text-muted-foreground/40"
+                      >
+                        —
+                      </HintTooltip>
+                    ) : !fleetKnown ? (
                       <span className="text-muted-foreground/40">—</span>
                     ) : matched.length === 0 ? (
                       <HintTooltip

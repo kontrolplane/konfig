@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
-import { ArrowUpIcon, FileWarningIcon } from 'lucide-react'
+import { ArrowUpIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { PageHeader } from '@/components/PageHeader'
 import { Prose } from '@/components/Prose'
 import { labelClass } from '@/components/typography'
 import type { LegalDoc } from './LegalDocument'
-import { termsDoc, privacyDoc } from './content'
+import { LegalPlaceholderNotice } from './LegalDocument'
+import { termsDoc } from './content/terms'
+import { privacyDoc } from './content/privacy'
 
 // In-app "terms & privacy" page: both documents on one page, behind the app
 // shell, with a grouped table of contents and scroll-spy (mirrors the
@@ -13,9 +15,13 @@ import { termsDoc, privacyDoc } from './content'
 // own via PublicLegalPage; this combined view is what the sidebar links to.
 const docs: LegalDoc[] = [termsDoc, privacyDoc]
 
+// `docs` is a module constant, so the id list is one too. It used to be rebuilt
+// on every render inside the component, which is what forced the scroll-spy
+// effect to silence exhaustive-deps to keep a `[]` dep array.
+const allIds = docs.flatMap((d) => d.sections.map((s) => s.id))
+
 // Highlight the section nearest the top of the viewport in the contents.
 export function View() {
-  const allIds = docs.flatMap((d) => d.sections.map((s) => s.id))
   const [activeId, setActiveId] = useState(allIds[0])
 
   useEffect(() => {
@@ -33,7 +39,6 @@ export function View() {
       if (el) observer.observe(el)
     }
     return () => observer.disconnect()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   return (
@@ -47,23 +52,22 @@ export function View() {
         className="mb-0"
       />
 
-      {/* Placeholder notice: boilerplate pending review by counsel, not binding
-          legal text. Remove once real terms are in place. */}
-      <div className="flex gap-3 rounded-lg border border-border bg-muted/40 px-4 py-3">
-        <FileWarningIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-        <p className="text-ui leading-relaxed text-muted-foreground">
-          this is placeholder copy pending legal review and is not a binding agreement. bracketed{' '}
-          <code>[values]</code> must be completed and the text approved by counsel before launch.
-        </p>
-      </div>
+      {/* Boilerplate pending review by counsel, not binding legal text. The
+          same notice the standalone public pages show - shared from
+          LegalDocument now rather than typed out again here with a different
+          closing sentence. Remove once real terms are in place. */}
+      <LegalPlaceholderNotice />
 
       <div className="flex flex-col gap-10 lg:flex-row lg:items-start">
         {/* Named, and the active entry marked: the scroll-spy highlight was
             purely visual, so a screen reader met an unlabelled list of links
-            with nothing saying which section was on screen. */}
-        <nav aria-label="contents" className="lg:sticky lg:top-6 lg:w-56 lg:shrink-0">
+            with nothing saying which section was on screen. One <nav> per
+            document, too, rather than one called "contents" holding two lists:
+            the group labels were plain <p>s with no programmatic association,
+            so nothing said which document a section link belonged to. */}
+        <div className="lg:sticky lg:top-6 lg:w-56 lg:shrink-0">
           {docs.map((doc) => (
-            <div key={doc.title} className="mb-6">
+            <nav key={doc.title} aria-label={`${doc.title} contents`} className="mb-6">
               <p className={cn(labelClass, 'mb-3')}>{doc.title}</p>
               <ul className="space-y-0.5 text-ui">
                 {doc.sections.map((s) => (
@@ -72,7 +76,9 @@ export function View() {
                       href={`#${s.id}`}
                       aria-current={activeId === s.id ? 'true' : undefined}
                       className={cn(
-                        'block border-l-2 py-1 pl-3 transition-colors',
+                        // focus-ring-inset, not the outset ring: the row is
+                        // full-bleed against a left border that would clip one.
+                        'focus-ring-inset block border-l-2 py-1 pl-3 transition-colors',
                         activeId === s.id
                           ? 'border-foreground font-medium text-foreground'
                           : 'border-transparent text-muted-foreground hover:text-foreground',
@@ -83,9 +89,9 @@ export function View() {
                   </li>
                 ))}
               </ul>
-            </div>
+            </nav>
           ))}
-        </nav>
+        </div>
 
         <div className="min-w-0 flex-1 space-y-16">
           {docs.map((doc) => (
@@ -109,7 +115,7 @@ export function View() {
           <div className="border-t border-border pt-6">
             <a
               href={`#${allIds[0]}`}
-              className="inline-flex items-center gap-1.5 text-ui text-muted-foreground transition-colors hover:text-foreground"
+              className="focus-ring inline-flex items-center gap-1.5 rounded-sm text-ui text-muted-foreground transition-colors hover:text-foreground"
             >
               <ArrowUpIcon className="size-3.5" />
               back to top

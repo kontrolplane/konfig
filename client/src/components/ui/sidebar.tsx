@@ -92,6 +92,20 @@ function SidebarProvider({
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      // Local change: upstream checks only the chord. The listener is on
+      // window, so ctrl+B - "bold", and on a Mac "back one character" - was
+      // swallowed inside every input, textarea and editor in the console and
+      // collapsed the sidebar instead.
+      const target = event.target
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target instanceof HTMLInputElement ||
+          target instanceof HTMLTextAreaElement)
+      ) {
+        return
+      }
+
       if (
         event.key === SIDEBAR_KEYBOARD_SHORTCUT &&
         (event.metaKey || event.ctrlKey)
@@ -296,9 +310,14 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"button">) {
   )
 }
 
-function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
+// Local change: a <div>, where upstream renders <main>. The app shell renders
+// the site header inside the inset, and a <header> that descends from <main> is
+// a generic element rather than a banner - so the console had no banner
+// landmark and the breadcrumb was announced as page content. components/Layout
+// puts <main> around the outlet instead, where the page actually is.
+function SidebarInset({ className, ...props }: React.ComponentProps<"div">) {
   return (
-    <main
+    <div
       data-slot="sidebar-inset"
       className={cn(
         "relative flex w-full flex-1 flex-col bg-background md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-2",

@@ -12,14 +12,18 @@ import {
   type LucideIcon,
   Pencil,
   Puzzle,
+  SearchX,
 } from 'lucide-react'
-import { type ComponentProps, type ReactNode, useMemo } from 'react'
+import { forwardRef, useState, type ComponentProps, type ReactNode, useMemo } from 'react'
+import { Link } from '@tanstack/react-router'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { DateTooltip } from '@/components/DateTooltip'
-import { EmptyState } from '@/components/List'
+import { EmptyState, ListSearch } from '@/components/List'
 import { HintTooltip } from '@/components/HintTooltip'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { labelClass } from '@/components/typography'
 import { cn } from '@/lib/utils'
 import type {
@@ -30,6 +34,7 @@ import type {
 } from '@/lib/api/types'
 import { highlightCode, type CodeLanguage } from '@/lib/highlight'
 import { buildStateSections, type StateRow } from '@/features/agents/state'
+import { TabHeader } from '../TabHeader'
 import { useAgentState } from '../agent'
 
 // A resource row (src/lib/state.ts reads those off the document) with what this
@@ -76,39 +81,139 @@ function OutcomeBadge({ outcome, count }: { outcome?: ResourceOutcome; count?: n
   )
 }
 
+// The same badge as a filter.
+//
+// "2 failed · 3 applied · 340 managed" sat above up to eighteen sections in
+// fixed kind order with no search, no sort and no filter - so on a host with a
+// few hundred resources the two failures were somewhere below several screens of
+// `managed` rows, and the badge that counted them did nothing when clicked. The
+// tab bar even advertises the not-applied count, which lands an operator here
+// with no way to act on it.
+//
+// `Badge asChild` around a real button, so the pill keeps its variant while
+// being a legitimate control, and `aria-pressed` states which way it is set for
+// anyone who cannot see which pill is dimmed.
+function OutcomeFilter({
+  outcome,
+  count,
+  active,
+  onToggle,
+}: {
+  outcome: ResourceOutcome
+  count: number
+  active: boolean
+  onToggle: () => void
+}) {
+  const { label, variant, Icon } = OUTCOME[outcome]
+  return (
+    <Badge
+      asChild
+      variant={variant}
+      className={cn('tabular-nums transition-opacity', !active && 'opacity-60')}
+    >
+      <button type="button" aria-pressed={active} onClick={onToggle} className="focus-ring">
+        <Icon aria-hidden />
+        {count} {label}
+        <span className="sr-only">{active ? ' (showing only these)' : ' (filter to these)'}</span>
+      </button>
+    </Badge>
+  )
+}
+
 // A pill naming the layer a resource was inherited from: a matching profile, a
 // module a profile includes (with the profile in the tooltip), or the per-agent
 // manual apply. The icon carries the layer type so it scans at a glance.
+// The layer pill, as a link wherever the payload carries the id to link with.
+//
+// `ResourceSource` ships `profile_id` and `module_id`, and its own doc comment
+// says they exist "so the UI can link back to what is responsible" - and both
+// pills rendered the *names* as inert badges. An operator who found a resource
+// they did not expect had to leave the page, open /profiles and search by name,
+// while /profiles/$profileId and /modules/$moduleId already existed. Badge's
+// variants already carry `[a]:hover:` styles for precisely this. An id can still
+// be absent (an older controlplane, a resource from a deleted layer), and that
+// case keeps the inert badge rather than a link to nowhere.
+const LayerBadge = forwardRef<
+  HTMLElement,
+  {
+    icon: LucideIcon
+    label: string
+    to: '/profiles/$profileId' | '/modules/$moduleId'
+    id?: string
+    sr?: string
+  }
+>(function LayerBadge({ icon: Icon, label, to, id, sr, ...props }, ref) {
+  const content = (
+    <>
+      <Icon aria-hidden />
+      {label}
+      {sr && <span className="sr-only">, {sr}</span>}
+    </>
+  )
+
+  if (!id) {
+    return (
+      <Badge ref={ref} variant="outline" className="font-normal" {...props}>
+        {content}
+      </Badge>
+    )
+  }
+
+  return (
+    <Badge asChild variant="outline" className="font-normal" {...props}>
+      {to === '/profiles/$profileId' ? (
+        <Link ref={ref as never} to={to} params={{ profileId: id }}>
+          {content}
+        </Link>
+      ) : (
+        <Link ref={ref as never} to={to} params={{ moduleId: id }}>
+          {content}
+        </Link>
+      )}
+    </Badge>
+  )
+})
+
 function SourcePill({ source }: { source?: ResourceSource }) {
   if (!source) return null
 
   if (source.origin === 'module') {
-    // HintTooltip rather than a focusable Badge: a `tabIndex` span has no role,
-    // so the tab stop announced the module name and nothing about why it is a
-    // tab stop, and the hint was lost entirely with tooltips switched off.
+    const badge = (
+      <LayerBadge
+        icon={Puzzle}
+        label={source.module_name ?? 'module'}
+        to="/modules/$moduleId"
+        id={source.module_id}
+        // The pill is a link now, so the profile that includes this module is
+        // spelled into its accessible name rather than left to the tooltip
+        // alone - a hint that disappears with the tooltip preference off is a
+        // hint this row cannot rely on.
+        sr={`module, included by profile ${source.profile_name ?? 'unknown'}`}
+      />
+    )
+
+    // Radix's TooltipTrigger directly, not HintTooltip: HintTooltip's trigger is
+    // a `<button>`, and the badge inside it is an anchor now. The link is its own
+    // legitimate tab stop and carries its own role, which is the whole reason
+    // HintTooltip's button existed here.
     return (
-      <HintTooltip
-        underline={false}
-        hint={
-          <>
-            module, included by profile <span className="font-medium">{source.profile_name}</span>
-          </>
-        }
-      >
-        <Badge variant="outline" className="font-normal">
-          <Puzzle aria-hidden />
-          {source.module_name}
-        </Badge>
-      </HintTooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>{badge}</TooltipTrigger>
+        <TooltipContent>
+          module, included by profile <span className="font-medium">{source.profile_name}</span>
+        </TooltipContent>
+      </Tooltip>
     )
   }
 
   if (source.origin === 'profile') {
     return (
-      <Badge variant="outline" className="font-normal">
-        <Layers aria-hidden />
-        {source.profile_name}
-      </Badge>
+      <LayerBadge
+        icon={Layers}
+        label={source.profile_name ?? 'profile'}
+        to="/profiles/$profileId"
+        id={source.profile_id}
+      />
     )
   }
 
@@ -133,7 +238,14 @@ function SourcePill({ source }: { source?: ResourceSource }) {
 // assistive tech and the keyboard without any state, and browser find-in-page
 // can still reach a closed body in the browsers that support it.
 function RowBody({ body, language }: { body: string; language?: CodeLanguage }) {
-  const html = useMemo(() => (language ? highlightCode(body) : ''), [body, language])
+  // The language reaches the highlighter, not just the `<code>`'s class name.
+  // `highlightCode(code, language = 'hcl')` defaults to HCL, so a `cmd`
+  // resource's shell script and a `file` resource's conf body were both
+  // tokenised with HCL rules while the element above them was labelled
+  // `language-bash` - and the same document came out coloured differently here
+  // and in the payload view, which PayloadView.tsx documents having fixed for
+  // exactly this reason.
+  const html = useMemo(() => (language ? highlightCode(body, language) : ''), [body, language])
   const lines = useMemo(() => body.split('\n').length, [body])
 
   return (
@@ -162,7 +274,11 @@ function RowSection({ icon: Icon, label, rows }: Section) {
     <section className="space-y-3">
       <h3 className={cn(labelClass, 'flex items-center gap-2')}>
         <Icon aria-hidden className="size-4" /> {label}
-        <span className="tabular-nums text-muted-foreground/60">{rows.length}</span>
+        {/* Full muted-foreground, not /60. This tab's own sibling states the
+            rule ("muted-on-muted falls under 4.5:1 in the light theme"), and a
+            count of what is in a section is content, not decoration - the /40 on
+            the decorative separators below is a different case. */}
+        <span className="tabular-nums text-muted-foreground">{rows.length}</span>
       </h3>
       {/* Grid on the card, each row a subgrid: the name column flexes while the
           source and outcome columns share tracks across every row, so provenance
@@ -188,11 +304,28 @@ function RowSection({ icon: Icon, label, rows }: Section) {
                       {row.detail}
                     </span>
                   )}
-                  {row.badges.length > 0 && (
-                    <span className="break-words font-mono text-ui text-muted-foreground">
-                      {row.badges.join('  ·  ')}
-                    </span>
-                  )}
+                  {row.badges.length > 0 &&
+                    (row.requisites ? (
+                      // The ordering edges behind the `requires 2` / `watches 1`
+                      // counts. A resource is skipped precisely because one of
+                      // these failed, and the counts alone say how many without
+                      // saying which.
+                      <HintTooltip
+                        underline={false}
+                        className="break-words font-mono text-ui text-muted-foreground"
+                        hint={
+                          <span className="block whitespace-pre-wrap">
+                            {row.requisites.join('\n')}
+                          </span>
+                        }
+                      >
+                        {row.badges.join('  ·  ')}
+                      </HintTooltip>
+                    ) : (
+                      <span className="break-words font-mono text-ui text-muted-foreground">
+                        {row.badges.join('  ·  ')}
+                      </span>
+                    ))}
                 </div>
                 {/* Wrapper cells keep source/status in their columns even when one
                     is absent (an empty cell still occupies its track), and push
@@ -259,7 +392,10 @@ function Orphans({ orphans }: { orphans: OrphanedResource[] }) {
     <Card className="overflow-hidden p-0">
       <div className="flex items-center gap-2 border-b border-border px-4 py-3">
         <CircleMinus aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <h2 className="text-sm font-medium">no longer declared</h2>
+        {/* h3 with labelClass: this card sits inside the tab's "desired state"
+            section, so an h2 here skipped a level *upwards* and was the only
+            heading on the tab not using the house label type. */}
+        <h3 className={labelClass}>no longer declared</h3>
         <Badge variant="secondary" className="tabular-nums">
           {orphans.length}
         </Badge>
@@ -273,7 +409,11 @@ function Orphans({ orphans }: { orphans: OrphanedResource[] }) {
             <Badge variant="secondary" className="font-mono font-normal">
               {orphan.kind}
             </Badge>
-            <code className="min-w-0 truncate text-ui">{orphan.id}</code>
+            {/* break-all, like the resource rows above. An orphan id is
+                "<kind>.<name>" and can be a deep rendered path, so `truncate`
+                cut exactly the part that says what is stranded on the host -
+                with no tooltip and no title to read the rest from. */}
+            <code className="min-w-0 break-all text-ui">{orphan.id}</code>
             {orphan.orphaned_at && (
               <span className="ml-auto whitespace-nowrap text-ui text-muted-foreground">
                 undeclared since <DateTooltip date={orphan.orphaned_at} />
@@ -341,30 +481,40 @@ function SyncedAt({ state }: { state: DesiredState }) {
 // per-outcome counts are ordered most urgent first.
 export function View() {
   const { data: state, isLoading, isError } = useAgentState()
+  // Which outcome the summary badges have narrowed to, and the free-text filter
+  // over resource names. Both are component state rather than search params:
+  // unlike the fleet list's filter, this is a way of reading one page rather
+  // than a place somebody links to.
+  const [outcomeFilter, setOutcomeFilter] = useState<ResourceOutcome | undefined>()
+  const [search, setSearch] = useState('')
 
+  // The house section label, which is what every other heading on this tab
+  // uses. As `text-sm font-medium` it was styled *less* prominently than the
+  // subsection headings nested under it, so the page's outline read upside
+  // down; the description was a size below the console's body text for no
+  // reason of its own. It is the shared TabHeader now, so all four tabs lead
+  // with one shape.
   const header = (
-    // The house section label, which is what every other heading on this tab
-    // uses. As `text-sm font-medium` it was styled *less* prominently than the
-    // subsection headings nested under it, so the page's outline read upside
-    // down; the description was a size below the console's body text for no
-    // reason of its own.
-    <div className="mb-4 space-y-1">
-      <h2 className={labelClass}>desired state</h2>
-      <p className="text-ui text-muted-foreground">
-        the merged result of every profile matching this agent plus its manual apply, rendered with
-        matched values. the agent reconverges to exactly this on a schedule, so nothing changes once
-        it matches.
-      </p>
-    </div>
+    <TabHeader
+      title="desired state"
+      description="the merged result of every profile matching this agent plus its manual apply, rendered with matched values. the agent reconverges to exactly this on a schedule, so nothing changes once it matches."
+    />
   )
 
+  // Shaped like what actually renders: a summary card, then headed sections.
+  // Two `h-32` blocks stood in for a layout that has neither, so nothing landed
+  // where the skeleton had been.
   if (isLoading && !state) {
     return (
       <div>
         {header}
-        <div className="space-y-4">
+        <Skeleton className="mb-6 h-16 rounded-xl" />
+        <div className="space-y-6">
           {Array.from({ length: 2 }).map((_, i) => (
-            <Skeleton key={i} className="h-32 rounded-xl" />
+            <div key={i} className="space-y-3">
+              <Skeleton className="h-9 w-32" />
+              <Skeleton className="h-24 rounded-xl" />
+            </div>
           ))}
         </div>
       </div>
@@ -376,7 +526,7 @@ export function View() {
       <div>
         {header}
         <Notice tone="error" icon={AlertTriangle} title="could not load the desired state">
-          the request to the control plane failed. refresh from the header to try again.
+          the request to the controlplane failed. refresh from the header to try again.
         </Notice>
       </div>
     )
@@ -418,7 +568,10 @@ export function View() {
   if (sections.every((s) => s.rows.length === 0))
     return orphans.length > 0 ? nothingDeclared : empty
 
-  const profiles: Record<string, Set<string>> = {}
+  // Keyed by name, carrying the id, because the chips link now and a name alone
+  // cannot address a profile. Two profiles cannot share a name within an
+  // organisation, so the name is still the right key.
+  const profiles = new Map<string, { id?: string; modules: Map<string, string | undefined> }>()
   let hasManual = false
   for (const source of Object.values(state.sources ?? {})) {
     if (source.origin === 'manual') {
@@ -426,17 +579,39 @@ export function View() {
       continue
     }
     const profile = source.profile_name ?? 'profile'
-    profiles[profile] ??= new Set<string>()
+    const entry = profiles.get(profile) ?? { id: source.profile_id, modules: new Map() }
+    entry.id ??= source.profile_id
     if (source.origin === 'module' && source.module_name) {
-      profiles[profile].add(source.module_name)
+      entry.modules.set(source.module_name, source.module_id)
     }
+    profiles.set(profile, entry)
   }
-  const profileEntries = Object.entries(profiles)
+  const profileEntries = [...profiles.entries()]
 
   const outcomeValues = Object.values(state.outcomes ?? {})
   const summary = (['failed', 'skipped', 'applied', 'unchanged'] as ResourceOutcome[])
     .map((outcome) => ({ outcome, count: outcomeValues.filter((v) => v === outcome).length }))
     .filter((entry) => entry.count > 0)
+
+  // The sections as narrowed by the outcome badges and the search box. A section
+  // that empties disappears with its heading, so the page shrinks to the rows
+  // that matched rather than becoming a column of empty headings.
+  const wanted = search.trim().toLowerCase()
+  const filtered = sections
+    .map((section) => ({
+      ...section,
+      rows: section.rows.filter((row) => {
+        if (outcomeFilter && row.outcome !== outcomeFilter) return false
+        if (!wanted) return true
+        return (
+          row.name.toLowerCase().includes(wanted) ||
+          (row.detail ?? '').toLowerCase().includes(wanted)
+        )
+      }),
+    }))
+    .filter((section) => section.rows.length > 0)
+
+  const narrowed = outcomeFilter !== undefined || wanted !== ''
 
   return (
     <div>
@@ -447,23 +622,47 @@ export function View() {
           <div className="space-y-2 px-4 py-3">
             <h3 className={labelClass}>inherited from</h3>
             <ul className="flex flex-wrap items-center gap-2">
-              {profileEntries.map(([name, modules]) => (
+              {profileEntries.map(([name, { id, modules }]) => (
                 <li
                   key={name}
                   className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5"
                 >
                   <Layers aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="break-all text-sm font-medium">{name}</span>
+                  {/* Linked, for the same reason the per-row pills are: the ids
+                      are in the payload and these chips were dead ends, so
+                      finding out what put a resource here meant leaving the page
+                      and searching /profiles by name. */}
+                  {id ? (
+                    <Link
+                      to="/profiles/$profileId"
+                      params={{ profileId: id }}
+                      className="focus-ring break-all rounded-sm text-sm font-medium underline-offset-4 hover:underline"
+                    >
+                      {name}
+                    </Link>
+                  ) : (
+                    <span className="break-all text-sm font-medium">{name}</span>
+                  )}
                   {modules.size > 0 && (
                     <>
                       <span className="text-ui text-muted-foreground">includes</span>
-                      {[...modules].map((module) => (
+                      {[...modules].map(([module, moduleId]) => (
                         <span
                           key={module}
                           className="flex min-w-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-ui"
                         >
                           <Puzzle aria-hidden className="size-3 shrink-0" />
-                          <span className="break-all">{module}</span>
+                          {moduleId ? (
+                            <Link
+                              to="/modules/$moduleId"
+                              params={{ moduleId }}
+                              className="focus-ring break-all rounded-sm underline-offset-4 hover:underline"
+                            >
+                              {module}
+                            </Link>
+                          ) : (
+                            <span className="break-all">{module}</span>
+                          )}
                         </span>
                       ))}
                     </>
@@ -492,18 +691,60 @@ export function View() {
           <SyncedAt state={state} />
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {summary.map(({ outcome, count }) => (
-              <OutcomeBadge key={outcome} outcome={outcome} count={count} />
+              <OutcomeFilter
+                key={outcome}
+                outcome={outcome}
+                count={count}
+                active={outcomeFilter === outcome}
+                onToggle={() =>
+                  setOutcomeFilter((current) => (current === outcome ? undefined : outcome))
+                }
+              />
             ))}
           </div>
         </div>
       </Card>
 
+      {/* The same search control the packages tab uses, so the two tabs narrow
+          the same way. */}
+      <ListSearch
+        value={search}
+        onChange={setSearch}
+        placeholder="search resources by name or path"
+      >
+        {narrowed && (
+          <Button
+            variant="link"
+            size="xs"
+            className="shrink-0 px-0"
+            onClick={() => {
+              setOutcomeFilter(undefined)
+              setSearch('')
+            }}
+          >
+            clear filters
+          </Button>
+        )}
+      </ListSearch>
+
       <div className="space-y-6">
-        {sections.map(({ icon, label, rows }) => (
+        {filtered.map(({ icon, label, rows }) => (
           <RowSection key={label} icon={icon} label={label} rows={rows} />
         ))}
+        {/* A filter that hides everything says so, rather than leaving the page
+            looking like a host with nothing applied - which is the one reading
+            this tab must never produce by accident. */}
+        {filtered.length === 0 && (
+          <Notice icon={SearchX} title="no resources match">
+            {outcomeFilter
+              ? `nothing in this state is ${OUTCOME[outcomeFilter].label} under that search. clear the filters to see all ${countRows(sections)} resources.`
+              : `no resource name or path here matches that search. clear it to see all ${countRows(sections)} resources.`}
+          </Notice>
+        )}
         <Orphans orphans={orphans} />
       </div>
     </div>
   )
 }
+
+const countRows = (sections: Section[]) => sections.reduce((n, s) => n + s.rows.length, 0)

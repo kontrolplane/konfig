@@ -2,8 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Zap } from 'lucide-react'
 import type { Job } from '@/lib/api/types'
-import { api } from '@/lib/api'
-import { jobsQuery } from '@/features/jobs/queries'
+import { JOBS_PAGE, jobsQuery } from '@/features/jobs/queries'
 import { PageHeader } from '@/components/PageHeader'
 import { FleetFlow } from '@/components/FleetFlow'
 import { DateTooltip } from '@/components/DateTooltip'
@@ -30,13 +29,13 @@ import {
 
 const COLUMNS = 6
 
-// The same page length the audit log uses. Two paginated read-only logs that
-// disagree on how many rows a page holds make the pager feel like a different
-// control on each. The controlplane's own default for /jobs is MaxJobs (500),
-// which is a cap rather than a page, so the length is stated here; jobsQuery
-// does not take a limit yet, so the queryFn is overridden rather than the shared
-// factory being widened for one call site.
-const LIMIT = 25
+// The page length lives in queries.ts as JOBS_PAGE, because it is part of the
+// cache key. This page used to spread jobsQuery(page) and then override its
+// queryFn to pass a limit, which left the key saying only `['jobs','list',page]`
+// - so this page and any caller taking the controlplane's own 500-row cap would
+// have shared one cache entry and served each other's data. It is the same
+// length the audit log uses: two paginated read-only logs that disagree on how
+// many rows a page holds make the pager feel like a different control on each.
 
 // How a job's completion reads.
 //
@@ -68,10 +67,7 @@ function completion(job: Job): { label: string; variant: 'error' | 'secondary' |
 
 export function View() {
   const [page, setPage] = useState(0)
-  const { data, isLoading, isError } = useQuery({
-    ...jobsQuery(page + 1),
-    queryFn: () => api.jobs.list({ page: page + 1, limit: LIMIT }),
-  })
+  const { data, isLoading, isError } = useQuery(jobsQuery(page + 1))
 
   const jobs = data?.items ?? []
   const total = data?.total ?? 0
@@ -99,7 +95,10 @@ export function View() {
               <TableHead>function</TableHead>
               <TableHead>triggered by</TableHead>
               <TableHead className="text-right">agents</TableHead>
-              <TableHead>returned</TableHead>
+              {/* "outcome" rather than "returned": the badge under it says
+                  `12 failed` as often as it says `3/40`, and a column headed
+                  "returned" made a failure count read as a return count. */}
+              <TableHead>outcome</TableHead>
               <TableHead>started</TableHead>
               <TableHead aria-hidden className="w-10" />
             </TableRow>
@@ -157,7 +156,12 @@ export function View() {
         </Table>
       </ListCard>
 
-      <Pagination page={page} limit={data?.limit ?? LIMIT} total={total} onPageChange={setPage} />
+      <Pagination
+        page={page}
+        limit={data?.limit ?? JOBS_PAGE}
+        total={total}
+        onPageChange={setPage}
+      />
     </div>
   )
 }
