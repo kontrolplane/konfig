@@ -1,4 +1,5 @@
 import type { ActorKind, AuditEntry, AuditOutcome } from '@/lib/api/types'
+import type { AuditFilter } from '@/features/audit/queries'
 
 // Reading the audit log for display.
 //
@@ -36,15 +37,47 @@ export const AUDIT_ACTIONS = [
 // incident review is actually scanning for and which appears nowhere else in the
 // console. It gets the amber that draws the eye, and failure keeps the red that
 // means "this broke".
-export function outcomeVariant(outcome: AuditOutcome): 'success' | 'warning' | 'error' {
-  switch (outcome) {
-    case 'denied':
-      return 'warning'
-    case 'failure':
-      return 'error'
-    default:
-      return 'success'
-  }
+//
+// Named `auditOutcomeVariant` rather than `outcomeVariant`, which is what it was
+// called: `@/components/status-variant` (re-exported from
+// `@/components/StatusBadge`, and imported by the events feed) exports a
+// different `outcomeVariant(status, failed)` over an unrelated map. Two
+// same-named functions with incompatible signatures, both in scope across
+// features, is one wrong import away from an audit row coloured by a job's
+// table - and the failure mode is silent, because both return a Badge variant.
+export type AuditOutcomeVariant = 'success' | 'warning' | 'error' | 'outline'
+
+// Written as a Record so the generated AuditOutcome union is checked
+// exhaustively: a fourth outcome added to pkg/types is a compile error here
+// rather than a pill that renders as whatever UNKNOWN is.
+const OUTCOME: Record<AuditOutcome, AuditOutcomeVariant> = {
+  success: 'success',
+  failure: 'error',
+  denied: 'warning',
+}
+
+// Read through a Map rather than by indexing the record, for the same reason
+// `components/status-variant.ts` does: an object literal carries
+// Object.prototype, so an outcome of `toString` off the wire answers with a
+// function instead of undefined and the fallback never runs.
+const BY_OUTCOME = new Map<string, AuditOutcomeVariant>(Object.entries(OUTCOME))
+
+// What an outcome word this console has never heard of reads as.
+//
+// Not `success`, which is what the old `default:` branch answered with - so a
+// newer controlplane's fourth outcome (a `quarantined`, a `throttled`) would
+// have rendered in the green that means "this was allowed and it worked". On a
+// compliance surface that is the worst available answer: the entry is there, the
+// console cannot read it, and it claims everything is fine.
+//
+// `outline` is the console's existing reading for a status it cannot interpret
+// (status-variant.ts, UNKNOWN) - the one badge variant with no tint at all, so
+// it is visibly not one of the three outcome hues while the word itself is still
+// rendered beside it. The operator loses the colour cue and keeps the fact.
+const UNKNOWN_OUTCOME: AuditOutcomeVariant = 'outline'
+
+export function auditOutcomeVariant(outcome: AuditOutcome): AuditOutcomeVariant {
+  return BY_OUTCOME.get(outcome) ?? UNKNOWN_OUTCOME
 }
 
 // Who did it, in one line.
@@ -57,9 +90,20 @@ export function outcomeVariant(outcome: AuditOutcome): 'success' | 'warning' | '
 //
 // `system` with no label is the one case with nothing better to say, and it says
 // so in words rather than rendering an empty cell that reads as missing data.
+//
+// A user row with no label falls back to the actor id before it falls back to
+// "a user": the id is the only thing left that identifies who this was, and on a
+// compliance surface an anonymous row where the record actually names somebody
+// is the console losing evidence it was handed. "a user" stays for an entry that
+// carries neither.
+//
+// An actor kind this console has never heard of is returned as itself rather
+// than being folded into a default. A newer controlplane's actor kind rendering
+// as "konfig itself" would attribute somebody's action to the system, which is
+// a false statement about who did it.
 export function actorLabel(entry: AuditEntry): string {
   if (entry.actor_kind === 'user') {
-    return entry.actor_label || 'a user'
+    return entry.actor_label || entry.actor_id || 'a user'
   }
   if (entry.actor_label) {
     return `${entry.actor_kind} ${entry.actor_label}`
@@ -128,4 +172,79 @@ export function windowSince(window: AuditWindow, now = new Date()): string | und
   }
   if (window === 'all') return undefined
   return new Date(now.getTime() - hours[window] * 60 * 60 * 1000).toISOString()
+}
+
+// What the page is currently asking for: the two server-side filters and the
+// page index, as one value.
+//
+// One value rather than three `useState`s because the three are not independent
+// - narrowing a filter has to put the reader back on the first page - and
+// because `since` has to be *pinned*. The page used to compute
+// `since: windowSince(window)` inline in its render, which is a fresh timestamp
+// every render: the query key changed on each pass, so React Query saw a new
+// query, fetched it, re-rendered on the answer, and fetched again. A filtered
+// audit read hammered the controlplane for as long as the tab was open, and the
+// one window that did not (all time, which is `undefined`) is the default, which
+// is why it survived review.
+//
+// So the instant is resolved once, when the window is chosen, and carried in
+// state from there. It also happens to be the more honest reading: "the last 24
+// hours" means the 24 hours before the operator asked, not a boundary that
+// creeps forward under a review.
+export interface AuditFilterState {
+  action: string
+  window: AuditWindow
+  // The window resolved to an RFC3339 instant, or undefined for "all time".
+  since?: string
+  // 0-indexed, as Pagination expects.
+  page: number
+}
+
+export const AUDIT_FILTER_INITIAL: AuditFilterState = {
+  action: 'all',
+  window: 'all',
+  since: undefined,
+  page: 0,
+}
+
+// A filter change, which is always also a return to the first page.
+//
+// Staying on page 4 of an unfiltered log after narrowing to one action lands on
+// an offset past the end of the result: an empty table, which reads as "nothing
+// happened" rather than "you are past the end". `Pagination` does clamp a page
+// index it can see is out of range, but it can only do that once a smaller
+// `total` has arrived - so without this the operator sees the empty page first.
+//
+// `now` is a parameter so the pinning above is testable without mocking the
+// clock.
+export function changeAuditFilter(
+  state: AuditFilterState,
+  change: { action?: string; window?: AuditWindow },
+  now = new Date(),
+): AuditFilterState {
+  const window = change.window ?? state.window
+  return {
+    action: change.action ?? state.action,
+    window,
+    // Only re-resolved when the window itself changed: an action change must not
+    // move the boundary of the window the operator is reading.
+    since: change.window === undefined ? state.since : windowSince(window, now),
+    page: 0,
+  }
+}
+
+// The filter state as the request the controlplane takes.
+//
+// `action: 'all'` is the page's word for "no filter" and must not reach the wire
+// - the controlplane's action filter is exact equality, so `action=all` matches
+// nothing and the log would read as empty. Undefined is how "no filter" is
+// expressed, and it is also what `features/list-failure.test.tsx` pins as this
+// page's key on arrival.
+export function auditRequest(state: AuditFilterState, limit: number): AuditFilter {
+  return {
+    action: state.action === 'all' ? undefined : state.action,
+    since: state.since,
+    limit,
+    offset: state.page * limit,
+  }
 }
