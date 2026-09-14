@@ -66,7 +66,14 @@ function AlertDescription({
     <div
       data-slot="alert-description"
       className={cn(
-        "col-start-2 grid justify-items-start gap-1 text-ui opacity-90 [&_p]:leading-relaxed",
+        // No `opacity-90`. The description is the sentence that says what failed,
+        // and on a tinted alert it inherits the variant's colour, so dimming it
+        // to 90% over that variant's own /5 wash put every coloured alert's body
+        // copy under 4.5:1 in the light theme (destructive 4.15, warning 4.02,
+        // info 4.37 - measured; without it, 4.36 / 4.83 / 5.20). The hierarchy
+        // against AlertTitle is carried by weight and the text-ui step instead,
+        // which does not cost contrast.
+        "col-start-2 grid justify-items-start gap-1 text-ui [&_p]:leading-relaxed",
         className
       )}
       {...props}

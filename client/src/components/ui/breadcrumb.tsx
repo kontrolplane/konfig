@@ -94,10 +94,12 @@ function BreadcrumbEllipsis({
   ...props
 }: React.ComponentProps<"span">) {
   return (
+    // aria-hidden sat on the wrapper, which hid the sr-only "more" inside it -
+    // so the node that exists to say "there are trail segments collapsed here"
+    // said nothing at all, and the collapsed segments are not in the list to be
+    // found any other way. The icon is what is decorative; the wrapper is not.
     <span
       data-slot="breadcrumb-ellipsis"
-      role="presentation"
-      aria-hidden="true"
       className={cn(
         "flex size-5 items-center justify-center [&>svg]:size-4",
         className
@@ -105,6 +107,7 @@ function BreadcrumbEllipsis({
       {...props}
     >
       <MoreHorizontalIcon
+        aria-hidden="true"
       />
       <span className="sr-only">more</span>
     </span>

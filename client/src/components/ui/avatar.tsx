@@ -23,13 +23,22 @@ function Avatar({
   )
 }
 
+// alt defaults to "" - the decorative reading - rather than being left for the
+// caller to remember. An <img> with no alt at all is read out by most screen
+// readers as its src, so a forgotten alt announces a signed url where a person's
+// name should be; and the avatar is always beside that name in this console
+// (the sidebar button, the account page, the member row), so the empty alt is
+// the correct answer as well as the safe default. A caller with a bare avatar
+// and no adjacent name passes a real one.
 function AvatarImage({
   className,
+  alt = "",
   ...props
 }: React.ComponentProps<typeof AvatarPrimitive.Image>) {
   return (
     <AvatarPrimitive.Image
       data-slot="avatar-image"
+      alt={alt}
       className={cn(
         "aspect-square size-full rounded-lg object-cover",
         className
@@ -47,7 +56,12 @@ function AvatarFallback({
     <AvatarPrimitive.Fallback
       data-slot="avatar-fallback"
       className={cn(
-        "flex size-full items-center justify-center rounded-lg bg-muted text-sm text-muted-foreground group-data-[size=sm]/avatar:text-xs",
+        // text-foreground, not text-muted-foreground: --muted-foreground is
+        // tuned to clear 4.5:1 on --background, and on the --muted this sits on
+        // it measures 4.34:1 in the light theme. The initials are how a person
+        // is identified when they have no picture, which makes them the one
+        // piece of text here that cannot be allowed to fall under the floor.
+        "flex size-full items-center justify-center rounded-lg bg-muted text-sm text-foreground group-data-[size=sm]/avatar:text-xs",
         className
       )}
       {...props}
@@ -92,7 +106,9 @@ function AvatarGroupCount({
     <div
       data-slot="avatar-group-count"
       className={cn(
-        "relative flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-sm text-muted-foreground ring-2 ring-background group-has-data-[size=lg]/avatar-group:size-10 group-has-data-[size=sm]/avatar-group:size-6 [&>svg]:size-4 group-has-data-[size=lg]/avatar-group:[&>svg]:size-5 group-has-data-[size=sm]/avatar-group:[&>svg]:size-3",
+        // text-foreground for the same reason AvatarFallback uses it: "+3" on
+        // --muted is 4.34:1 as muted-foreground.
+        "relative flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-sm text-foreground ring-2 ring-background group-has-data-[size=lg]/avatar-group:size-10 group-has-data-[size=sm]/avatar-group:size-6 [&>svg]:size-4 group-has-data-[size=lg]/avatar-group:[&>svg]:size-5 group-has-data-[size=sm]/avatar-group:[&>svg]:size-3",
         className
       )}
       {...props}

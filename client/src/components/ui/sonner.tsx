@@ -42,9 +42,18 @@ const Toaster = ({ ...props }: ToasterProps) => {
           "--border-radius": "var(--radius)",
         } as React.CSSProperties
       }
+      // break-words on the title and the description because a toast is how a
+      // failed mutation reports, and the message is the api's verbatim 4xx body
+      // (lib/api only replaces 5xx bodies). Those carry unbroken tokens - a
+      // module path, a url, an agent id - and sonner gives the toast a fixed
+      // --width with no wrapping rule of its own, so the one line an operator
+      // needed ran out of the panel. Wrapping rather than truncating: there is
+      // nowhere else to read it.
       toastOptions={{
         classNames: {
           toast: "cn-toast",
+          title: "break-words",
+          description: "break-words",
         },
       }}
       {...props}

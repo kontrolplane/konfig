@@ -37,12 +37,31 @@ function useChart() {
   return context
 }
 
+// role="img" with a name, rather than leaving the container as a bare div.
+// Recharts renders an <svg> of <path> sectors and <text> ticks carrying no roles
+// and no reading order, so a screen reader walking a donut read out a scatter of
+// bare numbers with nothing to attach them to. role="img" collapses that subtree
+// to one node with one name, which is honest: the chart is a picture of data
+// that has to be legible without it.
+//
+// So the data itself has to live somewhere else, and a caller is responsible for
+// that - the dashboard's PieBreakdown renders a list of every slice's label and
+// count under each donut, with the colour swatch aria-hidden, which is also what
+// keeps colour from being the only carrier (the ramp repeats past five slices).
+// The recharts tooltip is hover-only and is not a substitute; it is a
+// convenience over data that is already on the page.
+//
+// Deliberately not aria-hidden: that would also hide anything a caller renders
+// inside the chart (a recharts accessibilityLayer adds a focusable surface), and
+// a focusable node inside an aria-hidden subtree is worse than noisy.
 function ChartContainer({
   id,
   className,
   children,
   config,
   initialDimension = INITIAL_DIMENSION,
+  role = "img",
+  "aria-label": ariaLabel = "chart",
   ...props
 }: React.ComponentProps<"div"> & {
   config: ChartConfig
@@ -62,6 +81,8 @@ function ChartContainer({
       <div
         data-slot="chart"
         data-chart={chartId}
+        role={role}
+        aria-label={ariaLabel}
         className={cn(
           "flex aspect-video justify-center text-xs [&_.recharts-cartesian-axis-tick_text]:fill-muted-foreground [&_.recharts-cartesian-grid_line[stroke='#ccc']]:stroke-border/50 [&_.recharts-curve.recharts-tooltip-cursor]:stroke-border [&_.recharts-dot[stroke='#fff']]:stroke-transparent [&_.recharts-layer]:outline-hidden [&_.recharts-polar-grid_[stroke='#ccc']]:stroke-border [&_.recharts-radial-bar-background-sector]:fill-muted [&_.recharts-rectangle.recharts-tooltip-cursor]:fill-muted [&_.recharts-reference-line_[stroke='#ccc']]:stroke-border [&_.recharts-sector]:outline-hidden [&_.recharts-sector[stroke='#fff']]:stroke-transparent [&_.recharts-surface]:outline-hidden",
           className
@@ -220,11 +241,11 @@ function ChartTooltipContent({
                       !hideIndicator && (
                         <div
                           className={cn(
-                            "shrink-0 rounded-[2px] border-(--color-border) bg-(--color-bg)",
+                            "shrink-0 rounded-xs border-(--color-border) bg-(--color-bg)",
                             {
                               "h-2.5 w-2.5": indicator === "dot",
                               "w-1": indicator === "line",
-                              "w-0 border-[1.5px] border-dashed bg-transparent":
+                              "w-0 border-2 border-dashed bg-transparent":
                                 indicator === "dashed",
                               "my-0.5": nestLabel && indicator === "dashed",
                             }
@@ -311,7 +332,7 @@ function ChartLegendContent({
                 <itemConfig.icon />
               ) : (
                 <div
-                  className="h-2 w-2 shrink-0 rounded-[2px]"
+                  className="h-2 w-2 shrink-0 rounded-xs"
                   style={{
                     backgroundColor: item.color,
                   }}

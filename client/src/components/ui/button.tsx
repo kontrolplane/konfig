@@ -27,8 +27,17 @@ const buttonVariants = cva(
         sm: "h-7 gap-1 rounded-[min(var(--radius-md),12px)] px-2.5 text-ui in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
         icon: "size-8",
+        // `relative before:-inset-1` is a hit target, not decoration. size-6 is
+        // 1.5rem, and index.css runs the root at 90%, so the smallest icon-only
+        // button painted at 21.6px - under the 24px floor for a pointer target.
+        // The alternative was bumping it to size-7, which makes it icon-sm and
+        // deletes the dense size the console has a use for; expanding an
+        // invisible, background-less pseudo-element instead grows the clickable
+        // box to 28.8px without moving a single pixel of layout. The icons
+        // inside are already pointer-events-none, so nothing of the button's own
+        // is shadowed.
         "icon-xs":
-          "size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&_svg:not([class*='size-'])]:size-3",
+          "relative size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg before:absolute before:-inset-1 [&_svg:not([class*='size-'])]:size-3",
         "icon-sm":
           "size-7 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg",
         "icon-lg": "size-9",

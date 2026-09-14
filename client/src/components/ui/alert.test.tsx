@@ -46,6 +46,25 @@ describe('Alert', () => {
       expect(variant()).not.toContain('border-info')
     })
 
+    // The description inherits the variant's colour, so anything that dims it
+    // spends the contrast budget of the one line that says what failed. It used
+    // to carry `opacity-90`, which put destructive body copy at 4.15:1 and
+    // warning at 4.02:1 against that variant's own /5 wash in the light theme -
+    // both under 4.5, and this is 12px text. The title/description hierarchy is
+    // weight and size, not opacity; if a future edit reaches for opacity here,
+    // this fails.
+    it('does not dim the description out of contrast', () => {
+      const markup = renderToStaticMarkup(
+        <Alert variant="destructive">
+          <AlertTitle>could not save</AlertTitle>
+          <AlertDescription>the controlplane refused the write.</AlertDescription>
+        </Alert>,
+      )
+
+      expect(markup).toContain('data-slot="alert-description"')
+      expect(markup).not.toContain('opacity-')
+    })
+
     it('tints an icon to match its alert', () => {
       const markup = renderToStaticMarkup(
         <Alert variant="destructive">

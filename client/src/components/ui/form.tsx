@@ -63,13 +63,20 @@ const FormItemContext = React.createContext<FormItemContextValue>(
 const useFormField = () => {
   const fieldContext = React.useContext(FormFieldContext)
   const itemContext = React.useContext(FormItemContext)
+
+  // The guard upstream ships sits *below* the three lines that already used the
+  // context, and tests `!fieldContext` - which is never true, because the
+  // context defaults to an empty object. So a FormControl rendered outside a
+  // FormField died on "Cannot destructure property 'getFieldState' of null"
+  // instead of saying which component was in the wrong place. Checking the name
+  // before anything reads it is what makes the message reachable.
+  if (!fieldContext.name) {
+    throw new Error("useFormField should be used within <FormField>")
+  }
+
   const { getFieldState } = useFormContext()
   const formState = useFormState({ name: fieldContext.name })
   const fieldState = getFieldState(fieldContext.name, formState)
-
-  if (!fieldContext) {
-    throw new Error("useFormField should be used within <FormField>")
-  }
 
   const { id } = itemContext
 
@@ -117,6 +124,13 @@ function FormLabel({
 function FormControl({ ...props }: React.ComponentProps<typeof Slot.Root>) {
   const { error, formItemId, formDescriptionId, formMessageId } = useFormField()
 
+  // The description id is referenced whether or not a FormDescription was
+  // rendered. Detecting its absence would take a registration pass - the
+  // description is a later sibling, so it cannot be known at the time the
+  // control renders - and the cost of getting it wrong is asymmetric: a
+  // dangling idref is ignored by assistive tech, while a missed one silently
+  // drops the hint an operator needed. Both ids are listed when there is an
+  // error so the field reads as "what this is for, and why it was rejected".
   return (
     <Slot.Root
       data-slot="form-control"
@@ -160,7 +174,14 @@ function FormMessage({ className, ...props }: React.ComponentProps<"p">) {
       // A validation message that appears in response to a submit has to be
       // announced, not just rendered: role="alert" is what makes a failed
       // submit audible rather than a silent no-op.
-      role="alert"
+      //
+      // Only when it is actually an error, though. The children fallback below
+      // is for a field with a standing note ("names are lowercase"), which is
+      // present from first paint and never changes - as an assertive live
+      // region that interrupts whatever the screen reader was saying to read
+      // out a sentence that is already sitting on the page. So the role tracks
+      // the error, not the element.
+      role={error ? "alert" : undefined}
       className={cn("text-ui text-destructive", className)}
       {...props}
     >
