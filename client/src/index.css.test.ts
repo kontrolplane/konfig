@@ -40,12 +40,44 @@ describe('index.css', () => {
     expect(css).toMatch(/tab-size:\s*2/)
   })
 
-  // The palette comes from the brand package and must not be re-declared here;
-  // a local copy is the drift the brand repository exists to end.
-  it('takes the colour contract from the brand rather than restating it', () => {
+  // The palette is split on purpose: the brand owns light, this file owns dark.
+  //
+  // It works by source order, not by weight - `app.css`'s `.dark` and the local
+  // one are both (0,1,0) and this file is imported second - so the thing worth
+  // pinning is that the import is still there and still first. Restating a name
+  // in the local dark block is the deliberate act; restating one for light
+  // would be the drift the brand repository exists to end.
+  it('takes the light theme from the brand rather than restating it', () => {
     expect(css).toContain("@import './brand/app.css'")
+    const light = css.slice(0, css.indexOf('.dark {'))
     for (const token of ['--background:', '--primary:', '--destructive:', '--sidebar:']) {
-      expect(css).not.toContain(token)
+      expect(light).not.toContain(token)
+    }
+  })
+
+  // The dark theme is the neutral one the console had before the brand landed,
+  // and it is the theme the console defaults to. If this block ever stops
+  // restating --background, dark silently becomes the brand's navy plate.
+  it("keeps its own dark theme, overriding the brand's", () => {
+    const dark = css.slice(css.indexOf('.dark {'))
+    expect(dark).toMatch(/--background:\s*oklch\(0\.145 0 0\)/)
+    expect(dark).toContain('color-scheme: dark')
+  })
+
+  // The brand introduced these four names and components now rely on them
+  // (`bg-destructive text-destructive-foreground`, the filled CRITICAL swatch).
+  // The dark outcome colours are light, so their ink is the dark ground - and
+  // without these the dark theme inherits the brand's cream and paints cream on
+  // amber.
+  it('carries its own outcome foregrounds in the dark theme', () => {
+    const dark = css.slice(css.indexOf('.dark {'))
+    for (const token of [
+      '--destructive-foreground:',
+      '--success-foreground:',
+      '--warning-foreground:',
+      '--info-foreground:',
+    ]) {
+      expect(dark).toContain(token)
     }
   })
 

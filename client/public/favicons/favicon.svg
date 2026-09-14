@@ -1,8 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none" role="img">
-  <rect width="512" height="512" rx="96" fill="#14325c"/>
-<svg x="133.92" y="138.24" width="244.16" height="235.52" viewBox="256.53 204.8 275.32 265.58" fill="#f4e8c1">
-    <polygon points="531.85,416.21 531.85,268.71 421.72,204.8 421.72,279.04 476.79,310.51 476.79,385.24" />
-    <polygon points="256.53,258.96 256.53,406.46 366.66,470.38 366.66,396.14 311.6,364.67 311.6,289.94" />
-    <polygon points="421.72,278.96 421.72,427.44 366.66,395.49 366.66,247.99" />
-  </svg>
+<!--
+  The mark alone, white, on a transparent ground.
+
+  The brand's generated favicon draws a cream mark on a navy rounded square, so
+  the silhouette survives whatever chrome the browser puts behind it. This
+  console drops the plate by choice: it reads cleanly on dark browser chrome and
+  on a dark tab strip, and is deliberately faint on a light one. That is a
+  tradeoff taken here, not an oversight - and it is why this one file is edited
+  rather than synced.
+
+  `make brand.sync` does not overwrite this: it syncs the logo masters and the
+  png/ico set, and leaves favicon.svg alone.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="256.53 204.8 275.32 265.58" fill="#FFFFFF" role="img">
+  <title>konfig</title>
+  <polygon points="531.85,416.21 531.85,268.71 421.72,204.8 421.72,279.04 476.79,310.51 476.79,385.24" />
+  <polygon points="256.53,258.96 256.53,406.46 366.66,470.38 366.66,396.14 311.6,364.67 311.6,289.94" />
+  <polygon points="421.72,278.96 421.72,427.44 366.66,395.49 366.66,247.99" />
 </svg>

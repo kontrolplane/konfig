@@ -35,12 +35,12 @@ function AlertDialogOverlay({
   return (
     <AlertDialogPrimitive.Overlay
       data-slot="alert-dialog-overlay"
-      // Local change: bg-black/10 upstream. 10% black over the navy plate is a
+      // Local change: bg-scrim upstream. 10% black over the navy plate is a
       // ~1.5% luminance change, so the scrim was invisible in dark mode and the
       // 2px backdrop-blur was doing all the work - on browsers that have it.
       // Matches ui/dialog.tsx and ui/sheet.tsx.
       className={cn(
-        "fixed inset-0 z-50 bg-navy/20 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 z-50 bg-scrim duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
         className
       )}
       {...props}

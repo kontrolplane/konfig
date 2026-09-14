@@ -113,13 +113,21 @@ types.check: ## fail if the generated client types are stale
 # client/src/brand, point the two import specifiers at @kontrolplane/brand, and
 # drop these targets.
 ASSETS ?= ../assets
-BRAND_FILES := app.css tokens.css fonts.css tokens.json fonts logo favicon
+# favicon.svg is deliberately not in this list: this console drops the brand's
+# navy plate and draws the mark white on transparent, which is a local decision
+# and would be overwritten on every sync. The png/ico set still comes from the
+# brand, so the two disagree by design - see client/src/brand/favicon/favicon.svg.
+BRAND_FILES := app.css tokens.css fonts.css tokens.json fonts logo
 
 brand.sync: ## regenerate client/src/brand from the assets repo
 	@test -d $(ASSETS) || { echo 'assets checkout not found at $(ASSETS); set ASSETS=/path/to/assets'; exit 1; }
 	$(MAKE) -C $(ASSETS) build
-	@rm -rf client/src/brand && mkdir -p client/src/brand
+	@cp client/src/brand/favicon/favicon.svg /tmp/konfig-favicon.svg
+	@rm -rf client/src/brand && mkdir -p client/src/brand/favicon
+	@cp /tmp/konfig-favicon.svg client/src/brand/favicon/favicon.svg
 	@cd $(ASSETS)/packages/brand/dist && cp -R $(BRAND_FILES) $(CURDIR)/client/src/brand/
+	@cd $(ASSETS)/packages/brand/dist/favicon && \
+		find . -type f ! -name favicon.svg -exec cp {} $(CURDIR)/client/src/brand/favicon/ \;
 	@echo 'client/src/brand is up to date with $(ASSETS)'
 
 brand.check: ## fail if the vendored brand is stale

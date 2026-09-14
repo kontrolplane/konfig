@@ -127,19 +127,20 @@ konfig could not previously manage was its own.
 konfig is two go binaries: the **controlplane** and the **agent**. nats connects them, postgresql stores the controlplane's data, and a react web client sits on top. each agent holds a single outbound nats connection, so managed machines need no inbound ports.
 
 ```ascii
-                     ┌───────────────┐
-                     │ config in git │
-                     └───────┬───────┘
-                             │ sync
-                             ▼
-┌───────────────┐     ┌──────────────┐      ┌────────┐      ┌──────────┐
-│ cli / console │ ──▶ │ controlplane │ ◀──▶ │  nats  │ ◀──▶ │  agents  │
-└───────────────┘     └──────┬───────┘      └────────┘      └──────────┘
-                             │
-                             ▼
-                      ┌──────────────┐
-                      │  postgresql  │
-                      └──────────────┘
+┌────────────────┐
+│ config in git  │──── sync ───┐
+└────────────────┘             │
+                               ▼
+┌────────────────┐     ┌────────────────┐     ┌────────────────┐
+│ cli / console  │ ──▶ │  controlplane  │ ─── │   postgresql   │
+└────────────────┘     └───────┬────────┘     └────────────────┘
+                               │
+                               └──────────────────────┐
+                                                      │
+                                                      ▼
+                                              ┌────────────────┐     ┌────────────────┐
+                                              │      nats      │ ◀─▶ │     agents     │
+                                              └────────────────┘     └────────────────┘
 ```
 
 ## project status

@@ -1,15 +1,15 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
-/* The brand: the palette, the typefaces and shadcn's variable contract resolved
-   onto the kontrolplane duotone. Generated in kontrolplane/assets from tokens/
-   and vendored here by `make brand.sync`; `make brand.check` fails when the
-   copy goes stale. Everything under src/brand/ carries a GENERATED header and
-   must not be hand-edited - change the value at the source and re-sync.
-   This supplies --background/--primary/--border and the rest, the outcome
-   family with its four *-foreground names, --radius, and both @font-face
-   families. What stays below is konfig's own: the voice, the density, the
-   syntax palette and the shared utilities. */
+/* The light theme, and the typefaces.
+   Generated in kontrolplane/assets from tokens/ and vendored by
+   `make brand.sync`; `make brand.check` fails when the copy goes stale.
+   Everything under src/brand/ carries a GENERATED header - change a value at
+   the source and re-sync rather than editing here.
+   This supplies both themes as the kontrolplane duotone. The light one is kept:
+   cream stock, navy ink, and the outcome family re-measured against cream. The
+   dark one is overridden below, which is the whole shape of this file's
+   palette: light is the brand, dark is this console's own. */
 @import './brand/app.css';
 
 @custom-variant dark (&:is(.dark *));
@@ -98,13 +98,10 @@
   }
 }
 
-/* Categorical series for recharts, via ui/chart.tsx. Deliberately NOT taken
-   from the brand: a duotone has two hues, and five series that have to be told
-   apart need five. kontrolplane/assets' own migration notes list a
-   duotone-compatible categorical palette as not-yet-solved, so these stay
-   local and stay on the follow-up list rather than being quietly resolved onto
-   navy. They are still stock shadcn values and read foreign on cream - the
-   named next piece of design work, not a claim that this is finished. */
+/* Categorical series for recharts, via ui/chart.tsx. Not from the brand: a
+   duotone has two hues and five series that have to be told apart need five, so
+   this palette is open design work rather than something to resolve onto navy.
+   Unchanged from before the brand landed. */
 :root {
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
@@ -113,32 +110,114 @@
   --chart-5: oklch(0.769 0.188 70.08);
 }
 
+/* THE DARK THEME IS THIS CONSOLE'S OWN, AND IT OVERRIDES THE BRAND'S.
+   `app.css` ships a navy plate for `.dark`. This block is the neutral dark the
+   console had before the brand landed, kept because it is the theme the console
+   defaults to and the one it is actually read in.
+   It works by source order, not by weight: `app.css`'s `.dark` and this one are
+   both (0,1,0), and this file is imported after it, so every name restated here
+   wins and every name not restated - the radius, the fonts, the two
+   *-foreground pairs below - still comes from the brand. Restate a name here
+   only to deviate deliberately; anything left out stays in step with the source.
+   The light theme is untouched: cream stock, navy ink, straight from tokens/. */
 .dark {
+  color-scheme: dark;
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  /* Lightened the same way --destructive is on dark, so a badge tinted at /10
+     over a dark card keeps its text readable without each call site writing its
+     own `dark:` override - which is exactly what the palette values did. */
+  --success: oklch(0.723 0.158 163.225);
+  --warning: oklch(0.795 0.162 75.834);
+  --info: oklch(0.707 0.161 254.624);
+  /* The brand introduced these four names, and components now rely on them
+     (`bg-destructive text-destructive-foreground`, the filled CRITICAL swatch on
+     the advisories table). The dark outcome colours above are light, so the ink
+     on top of them is the dark ground rather than the light one. Without these
+     the dark theme would inherit the brand's cream and paint cream on amber. */
+  --destructive-foreground: oklch(0.145 0 0);
+  --success-foreground: oklch(0.145 0 0);
+  --warning-foreground: oklch(0.145 0 0);
+  --info-foreground: oklch(0.145 0 0);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
 }
 
 @theme inline {
-  /* --font-sans and --font-mono come from the brand (src/brand/tokens.css).
-     They are deliberately not redeclared here: the families the brand's
-     @font-face rules register are 'Space Grotesk' and 'JetBrains Mono', with no
-     "Variable" suffix - that suffix was fontsource's own naming. A local copy
-     carrying the old names would match no @font-face at all and the console
-     would silently render in the system font. */
+  /* --font-sans and --font-mono come from the brand (src/brand/tokens.css), and
+     are deliberately not restated here: the families its @font-face rules
+     register are 'Space Grotesk' and 'JetBrains Mono', with no "Variable"
+     suffix - that was fontsource's own naming. A local copy carrying the old
+     names would match no @font-face at all and the console would silently
+     render in the system font. Same two typefaces either way. */
   --font-heading: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
   --color-chart-5: var(--chart-5);
   --color-chart-4: var(--chart-4);
   --color-chart-3: var(--chart-3);
   --color-chart-2: var(--chart-2);
   --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
   /* Registered so the editor-pane surface is `bg-code` / `border-code-border`
      like every other surface, instead of every call site reaching for
      bg-[var(--code)] arbitrary-value syntax. */
   --color-code: var(--code);
   --color-code-border: var(--code-border);
+  --color-scrim: var(--scrim);
   /* Two steps the interface leans on that the default scale does not carry: an
      11px label and the 13px used for dense ui text. Written as text-[11px] and
      text-[13px] they set a font-size and no line-height, so 45 of the 65 places
@@ -161,11 +240,6 @@
   --text-xs--line-height: calc(1.125 / 0.8125);
   --text-ui: 0.855rem;
   --text-ui--line-height: calc(1.175 / 0.855);
-  /* konfig's own ladder, kept over the brand's: it needs 2xl-4xl, which the
-     brand does not emit, and it is multiplicative so it tracks the 90% root,
-     where the brand's subtracts a fixed 4px and does not. At 1rem = 14.4px the
-     two agree within 0.4px, so nothing moves. This @theme sits after the import
-     and so wins by source order - stated here rather than left to accident. */
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -175,24 +249,18 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* Code syntax highlighting, tuned to the app's restrained palette so
-   highlighted code reads clearly without turning garish. Tokens track
-   light/dark via CSS variables.
-
-   The light six are set against the surface they are actually drawn on - the
-   code pane, which under the brand is a 5% navy tint over cream, not white.
-   Measured there, the values these replace ran 3.92 to 4.74:1 and five of the
-   six failed 4.5:1. That is the same mistake the brandbook caught in the
-   outcome colours: a ratio earned against white, carried onto cream, and
-   silently lost. Re-solved for ~5.2:1 with chroma and hue untouched, so the
-   family still reads as one set. The dark six measure 6.1 to 7.5:1 on the navy
-   pane and are unchanged.
-
-   Syntax colour is an exception to the duotone for the same reason --chart-* is:
-   it encodes what the data IS, not how the chrome is decorated. */
+/* Code syntax highlighting tokens, tuned to the app's restrained,
+   low-chroma palette so highlighted code reads clearly without turning garish.
+   Tokens track light/dark via CSS variables. */
 :root {
   --sh-comment: var(--muted-foreground);
   --sh-punctuation: var(--muted-foreground);
+  /* Set against the surface they are actually drawn on, which for light is now
+     the cream pane rather than a near-white one. Measured there, the values
+     these replace ran 3.92 to 4.74:1 and five of the six failed 4.5:1 - a ratio
+     earned against white and silently lost on cream. Re-solved for ~5.2:1 with
+     chroma and hue untouched, so the family still reads as one set. The dark
+     six below are unchanged, because their pane is unchanged. */
   --sh-string: oklch(0.455 0.1 150);
   --sh-number: oklch(0.476 0.12 55);
   --sh-keyword: oklch(0.479 0.14 290);
@@ -209,6 +277,7 @@
   --sh-function: oklch(0.82 0.09 220);
   --sh-accent: oklch(0.78 0.12 30);
 }
+
 code[class*='language-'] {
   color: var(--foreground);
 }
@@ -257,36 +326,40 @@ code[class*='language-'] {
   color: var(--sh-accent);
 }
 
-/* Editor-pane surface for documentation code blocks. A duotone lifts a surface
-   with a tint of its own ink, never a lighter grey - so the light pane is 5%
-   navy over the page rather than the near-white it used to be, which on cream
-   was both invisible and a second hue. The dark pane goes the other way: --card
-   is lifted off the navy plate, so the pane reads as deeper by returning to it. */
+/* The modal scrim.
+   A token because the two themes want different ink. Pure black over cream
+   reads as a dead grey-green film rather than a dimming of the page, so light
+   dims with the ink it is printed in; the neutral dark theme keeps the black it
+   has always used. Registered in @theme below so a dialog can say `bg-scrim`
+   instead of carrying an arbitrary value. */
+:root {
+  --scrim: rgba(20, 50, 92, 0.2);
+}
+.dark {
+  --scrim: rgba(0, 0, 0, 0.4);
+}
+
+/* Editor-pane surface for documentation code blocks: a touch deeper than the
+   card so highlighted code reads as its own crafted surface. */
+/* The two themes get to the pane differently, because their grounds differ.
+   Light is a tint of the ink over cream - the only "lift" a duotone has on
+   paper, where a near-white pane would be both invisible and a third colour.
+   Dark is the neutral pane this console has always used, a step below its
+   card. */
 :root {
   --code: var(--color-tint);
   --code-border: var(--color-rule-strong);
 }
 .dark {
-  --code: var(--color-navy);
-  --code-border: var(--color-rule-on-navy);
+  --code: oklch(0.168 0 0);
+  --code-border: oklch(1 0 0 / 8%);
 }
 
-/* The console's shared utilities: a name both the app's own components and the
-   shadcn primitives under ui/ can say, without either importing the other.
-   They were dropped when this file was rewritten around the brand's generated
-   colour contract, which left `prose-link`, `focus-ring` and `focus-ring-inset`
-   resolving to nothing at every call site that says them - so the focus ring on
-   a list row, an inventory row and a detail back link was the UA outline again.
-   Re-added here, unchanged apart from the focus rule noted below. */
-
 /* An inline link inside running prose - the flow diagrams' captions, a detail
-   card's value, a sentence in the documentation. It was typed out 14 times
-   across ConfigFlow, FleetFlow and Flow, with Detail and the login form each
-   carrying a slightly different variant of the same idea, so "a link in a
-   sentence" had three appearances depending on where the sentence was.
-   The focus rule is new: this was the one navigation affordance in the console
-   still falling back to the UA outline, so tabbing from a list row onto a link
-   in the paragraph beneath it changed the ring. */
+   card's value. It was typed out 14 times across ConfigFlow, FleetFlow and
+   Flow, with Detail and the login form each carrying a slightly different
+   variant of the same idea, so "a link in a sentence" had three appearances
+   depending on where the sentence was. */
 @utility prose-link {
   @apply rounded-sm underline underline-offset-4 hover:text-foreground;
   outline: none;
@@ -327,16 +400,12 @@ code[class*='language-'] {
    the console's header style. As a utility both sides can just say the name.
    Mono, because this file already reserves JetBrains Mono for exactly this role
    (labels, badges, tags, code) and a label set in the body face is the odd one
-   out. Sentence case, because the app's voice is lowercase. Muted and a step
-   below the body text, so a label is chrome that introduces data rather than a
-   row competing with it. */
+   out. Muted and a step below the body text, so a label is chrome that
+   introduces data rather than a row competing with it. */
 @utility label-text {
   @apply font-mono text-2xs font-medium text-muted-foreground;
 }
 
-/* Three base rules that went the same way as the utilities above when this file
-   was rewritten around the brand's colour contract. None of them is a colour or
-   a brand decision, and nothing else restores them. */
 @layer base {
   html {
     scroll-behavior: smooth;
