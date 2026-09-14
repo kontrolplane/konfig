@@ -40,52 +40,54 @@ describe('index.css', () => {
     expect(css).toMatch(/tab-size:\s*2/)
   })
 
-  // The palette is split on purpose: the brand owns light, this file owns dark.
-  //
-  // It works by source order, not by weight - `app.css`'s `.dark` and the local
-  // one are both (0,1,0) and this file is imported second - so the thing worth
-  // pinning is that the import is still there and still first. Restating a name
-  // in the local dark block is the deliberate act; restating one for light
-  // would be the drift the brand repository exists to end.
-  it('takes the light theme from the brand rather than restating it', () => {
-    expect(css).toContain("@import './brand/app.css'")
-    const light = css.slice(0, css.indexOf('.dark {'))
-    for (const token of ['--background:', '--primary:', '--destructive:', '--sidebar:']) {
-      expect(light).not.toContain(token)
-    }
+  // One palette, on :root. The console used to carry two plus a preference, a
+  // pre-paint script and a media-query listener; if a `.dark {` block ever
+  // reappears here, the second theme has come back with it and theme.ts,
+  // index.html and the settings page all have to come back too.
+  it('paints one theme, from one block', () => {
+    expect(css).toContain(':root {')
+    expect(css).not.toMatch(/^\.dark\s*\{/m)
+    expect(css).toMatch(/color-scheme: dark/)
   })
 
-  // The dark theme is the neutral one the console had before the brand landed,
-  // and it is the theme the console defaults to. If this block ever stops
-  // restating --background, dark silently becomes the brand's navy plate.
-  it("keeps its own dark theme, overriding the brand's", () => {
-    const dark = css.slice(css.indexOf('.dark {'))
-    expect(dark).toMatch(/--background:\s*oklch\(0\.145 0 0\)/)
-    expect(dark).toContain('color-scheme: dark')
+  // The variant survives the collapse on purpose: components/ui carries
+  // upstream's dark-ground refinements (a destructive badge is
+  // `bg-destructive/10` with `dark:bg-destructive/20`), and index.html marks
+  // <html class="dark"> as a constant so they still apply.
+  it('keeps the dark variant so the primitives keep their refinements', () => {
+    expect(css).toContain('@custom-variant dark')
   })
 
-  // The brand introduced these four names and components now rely on them
-  // (`bg-destructive text-destructive-foreground`, the filled CRITICAL swatch).
-  // The dark outcome colours are light, so their ink is the dark ground - and
-  // without these the dark theme inherits the brand's cream and paints cream on
-  // amber.
-  it('carries its own outcome foregrounds in the dark theme', () => {
-    const dark = css.slice(css.indexOf('.dark {'))
+  // Components rely on these four (`bg-destructive text-destructive-foreground`
+  // in ui/button, the filled CRITICAL swatch on the advisories table). The
+  // outcome colours are lightened for a dark ground, so their ink is the ground.
+  it('defines the outcome foregrounds the filled variants need', () => {
     for (const token of [
       '--destructive-foreground:',
       '--success-foreground:',
       '--warning-foreground:',
       '--info-foreground:',
     ]) {
-      expect(dark).toContain(token)
+      expect(css).toContain(token)
     }
   })
 
-  // The suffixed families are fontsource's naming; the brand's @font-face
-  // registers the unsuffixed ones. Redeclaring these here would match no
-  // @font-face at all and render the whole console in the system font.
-  it('does not redeclare the font families the brand registers', () => {
-    expect(css).not.toContain('Space Grotesk Variable')
-    expect(css).not.toContain('JetBrains Mono Variable')
+  // The one typo nothing else would catch.
+  //
+  // fonts.css registers the faces; index.css names them. If the two disagree -
+  // and they did, because fontsource called them "Space Grotesk Variable" - no
+  // @font-face matches, and the whole console renders in the system font with
+  // no error anywhere. So this asserts the names against the file that actually
+  // registers them rather than against a hardcoded string.
+  it('names exactly the font families the brand registers', () => {
+    const fonts = readFileSync(new URL('./brand/fonts.css', import.meta.url), 'utf8')
+    const registered = new Set([...fonts.matchAll(/font-family:\s*'([^']+)'/g)].map((m) => m[1]))
+    expect(registered.size).toBeGreaterThan(0)
+
+    const named = [...css.matchAll(/--font-(?:sans|mono):\s*'([^']+)'/g)].map((m) => m[1])
+    expect(named).toHaveLength(2)
+    for (const family of named) {
+      expect(registered).toContain(family)
+    }
   })
 })

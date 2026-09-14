@@ -18,7 +18,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 // is aria-hidden - so the seven safety-critical callouts on this page had no
 // accessible signal at all and barely a visual one. The named title says
 // "security" in both channels, and --warning is contrast-tuned against its own
-// tint (see src/brand/app.css), which is exactly the ground it is drawn on.
+// tint, which is exactly the ground it is drawn on.
 //
 // The icon follows the variant rather than being passed in: every one of the
 // seven security callouts passed `icon={ShieldCheckIcon}` by hand, which is a

@@ -3,19 +3,17 @@
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon } from "lucide-react"
 
-import { useResolvedTheme } from "@/lib/theme"
+import { theme } from "@/lib/theme"
 
-// Reads the console's own theme store rather than next-themes. The upstream
-// shadcn block calls `useTheme()` from next-themes, but this app never rendered
-// a next-themes provider - so the hook fell back to "system" and toasts tracked
-// the OS instead of the app. src/lib/theme.ts is where the preference actually
-// lives, and useResolvedTheme collapses "system" to the theme being painted.
+// Told the theme rather than asking next-themes. The upstream shadcn block calls
+// `useTheme()` from next-themes, which this app never rendered a provider for -
+// so the hook fell back to "system" and toasts tracked the OS instead of the
+// app. The console paints one theme now, and src/lib/theme.ts is the one place
+// that says which.
 const Toaster = ({ ...props }: ToasterProps) => {
-  const theme = useResolvedTheme()
-
   return (
     <Sonner
-      theme={theme}
+      theme={theme()}
       className="toaster group"
       icons={{
         success: (

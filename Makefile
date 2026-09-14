@@ -101,7 +101,7 @@ types.check: ## fail if the generated client types are stale
 		exit 1; }
 
 .PHONY: brand.sync brand.check
-# The brand - palette, typefaces and logo - is authored in kontrolplane/assets
+# The brand - typefaces and logo - is authored in kontrolplane/assets
 # and generated from tokens/ there. It is vendored into client/src/brand rather
 # than installed, because @kontrolplane/brand is not published yet and the
 # console's docker build has no access to a sibling checkout. Every file under
@@ -117,7 +117,7 @@ ASSETS ?= ../assets
 # navy plate and draws the mark white on transparent, which is a local decision
 # and would be overwritten on every sync. The png/ico set still comes from the
 # brand, so the two disagree by design - see client/src/brand/favicon/favicon.svg.
-BRAND_FILES := app.css tokens.css fonts.css tokens.json fonts logo
+BRAND_FILES := fonts.css fonts logo
 
 brand.sync: ## regenerate client/src/brand from the assets repo
 	@test -d $(ASSETS) || { echo 'assets checkout not found at $(ASSETS); set ASSETS=/path/to/assets'; exit 1; }

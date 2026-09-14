@@ -1,5 +1,10 @@
 <!doctype html>
-<html lang="en">
+<!--
+  class="dark" is a constant, not a preference. The console paints one theme;
+  the class is here so the shadcn primitives' upstream `dark:` refinements still
+  apply (see the note in src/index.css). Nothing toggles it.
+-->
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -21,30 +26,24 @@
     <link rel="icon" type="image/svg+xml" href="/favicons/favicon.svg" />
     <link rel="apple-touch-icon" href="/favicons/favicon-180x180.png" />
     <link rel="manifest" href="/manifest.json" />
-    <!-- Unconditional rather than a prefers-color-scheme pair: the console
-         defaults to dark regardless of the OS, so a light theme-color for a
-         light-OS visitor would disagree with the page they are about to see. -->
-    <meta name="theme-color" content="#14325C" />
+    <!-- The colour the browser paints its own chrome with. One value, because
+         the console paints one theme; it is --background from src/index.css,
+         which is oklch(0.145 0 0). -->
+    <meta name="theme-color" content="#0a0a0a" />
     <title>konfig</title>
 
     <!--
       The plate, before the stylesheet arrives. src/index.css paints the body
       via `@apply bg-background`, which is a separate <link> in a production
-      build, so until it lands the browser paints its own white. That was
-      invisible while the light theme was white; under the brand it is a flash
-      of white before cream in the light theme and before navy in the dark one.
+      build, so until it lands the browser paints its own white - a flash of
+      white before a dark page on every cold load.
 
-      These two hexes are the only place outside src/brand/ that names a colour.
-      They are the two inks - navy and cream - and nothing else can appear here.
-      Keep them in step with src/brand/tokens.json (color.navy, color.cream);
-      `make brand.check` will not catch a drift in this file.
+      This is the only place outside src/index.css that names a colour, and it
+      has to agree with --background there.
     -->
     <style>
       html {
-        background: #f4e8c1;
-      }
-      html.dark {
-        background: #14325c;
+        background: #0a0a0a;
       }
     </style>
 
@@ -58,28 +57,6 @@
       being rebuilt per environment.
     -->
     <script src="/config.js"></script>
-
-    <!--
-      Theme, applied before first paint. src/lib/theme.ts owns the preference,
-      but main.tsx is a deferred module: <html> used to ship `class="dark"`
-      hardcoded, so anyone who chose light got a full dark page flash on every
-      load. This is the same three lines as applyTheme(), run at parse time.
-      Kept in sync with src/lib/theme.ts (default is dark).
-    -->
-    <script>
-      ;(function () {
-        try {
-          var stored = localStorage.getItem('theme')
-          var theme = stored === 'light' || stored === 'system' ? stored : 'dark'
-          var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
-          if (theme === 'dark' || (theme === 'system' && prefersDark)) {
-            document.documentElement.classList.add('dark')
-          }
-        } catch (e) {
-          document.documentElement.classList.add('dark')
-        }
-      })()
-    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -7,10 +7,8 @@ import { AuthProvider } from '@/lib/auth'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/ui/sonner'
 import { router } from '@/router'
-import { applyTheme, getTheme } from '@/lib/theme'
 import './index.css'
 
-applyTheme(getTheme())
 
 // TanStack's defaults are staleTime 0 and refetchOnWindowFocus, which for a
 // console this size means alt-tabbing back refires every mounted query -
