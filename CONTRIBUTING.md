@@ -8,7 +8,8 @@ by participating you agree to abide by our [code of conduct](CODE_OF_CONDUCT.md)
 
 konfig is a go workspace with a react client.
 
-- **go 1.25+** for the controlplane, agent, and cli.
+- **go 1.26+** for the controlplane, agent, and cli. `go.mod` pins the exact
+  toolchain and ci reads it from there, so that is the version to match.
 - **node 22** for the web client (`client/`), matching ci.
 - **docker** with compose for the full stack and the e2e smoke test.
 
@@ -88,7 +89,7 @@ so the snapshot cannot drift out of date and stop being a baseline. after an int
 addition:
 
 ```sh
-go test ./pkg/config -run TestUpdateSchemaSnapshot -update
+KONFIG_UPDATE_SCHEMA=1 go test ./pkg/config -run TestUpdateSchemaSnapshot
 ```
 
 what the snapshot cannot see is a change in *meaning* with no change in shape - a field

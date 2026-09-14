@@ -125,7 +125,7 @@ func diffFields(path string, was, now []Field, removed, added *[]string) {
 func TestUpdateSchemaSnapshot(t *testing.T) {
 
 	if os.Getenv("KONFIG_UPDATE_SCHEMA") == "" && !updateRequested() {
-		t.Skip("pass -update (or set KONFIG_UPDATE_SCHEMA=1) to rewrite the format snapshot")
+		t.Skip("set KONFIG_UPDATE_SCHEMA=1 to rewrite the format snapshot")
 	}
 
 	blob, err := json.MarshalIndent(CurrentSchema(), "", "  ")
@@ -141,6 +141,14 @@ func TestUpdateSchemaSnapshot(t *testing.T) {
 	t.Logf("rewrote testdata/%s", schemaSnapshot)
 }
 
+// updateRequested is unreachable through the documented route and is kept only
+// so an existing habit does not break: `testing`'s flag.Parse runs inside
+// M.Run, before any test body, and rejects an undeclared flag - so
+// `go test ./pkg/config -run TestUpdateSchemaSnapshot -update` exits 1 with
+// "flag provided but not defined: -update" and never reaches this function.
+// KONFIG_UPDATE_SCHEMA=1 is the form that works, and the one the skip message
+// and CONTRIBUTING.md now give.
+//
 // updateRequested reads the bare `-update` flag without declaring it, so it does
 // not collide with a flag another test file in this package may want.
 func updateRequested() bool {
