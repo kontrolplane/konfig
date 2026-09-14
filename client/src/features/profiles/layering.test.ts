@@ -98,3 +98,126 @@ describe('which of two layers wins a conflict', () => {
     expect(winsOver(self, self)).toBe(false)
   })
 })
+
+// The ordering is read as provenance, so it has to be the same answer for
+// everybody. These are the ways it silently stopped being that.
+describe('the order is the same answer every time it is asked', () => {
+  // `localeCompare` with no locale argument resolves against the *runtime's*
+  // default locale, and that is not a detail: with a Swedish locale `ö` sorts
+  // after `z`, with an English one beside `o`. Two operators looking at the same
+  // fleet were told different profiles won the same conflict, and neither had
+  // any way to know the console was answering from their own browser settings.
+  it("does not depend on the reader's locale", () => {
+    const sorted = [layer('west', 10), layer('öst', 10)].sort(layerOrder)
+
+    expect(sorted.map((l) => l.name)).toEqual(['öst', 'west'])
+  })
+
+  // And the opposite trap: the fix is not to compare the raw strings. Code-point
+  // order puts every capitalised name ahead of every lowercase one, which is not
+  // what `ORDER BY name ASC` answers on a UTF-8 cluster - so a fleet with a
+  // profile called `Base` would have been told `Base` is applied first when the
+  // controlplane applies it second.
+  it('is not code-point order, which disagrees with the database on a capital', () => {
+    const sorted = [layer('apply', 10), layer('Base', 10)].sort(layerOrder)
+
+    expect(sorted.map((l) => l.name)).toEqual(['apply', 'Base'])
+    // Spelled out so this cannot pass on a comparator that happens to agree for
+    // this pair while comparing raw strings: `'Base' < 'apply'` is true.
+    expect('Base' < 'apply').toBe(true)
+  })
+
+  // priority is `int` server-side and non-optional, but a column added to
+  // pkg/types tomorrow, a partial response, or a hand-built object in a test
+  // reaches this comparator as undefined - and `undefined - 10` is NaN. A
+  // comparator returning NaN leaves Array.sort's output implementation-defined:
+  // the same array can order differently on two engines, which is the one
+  // failure mode a provenance display cannot survive.
+  it('never returns NaN, whatever the priorities are', () => {
+    const broken = { name: 'broken', priority: undefined as unknown as number }
+
+    expect(Number.isNaN(layerOrder(broken, layer('a', 10)))).toBe(false)
+    expect(Number.isNaN(layerOrder(broken, { ...broken, name: 'other' }))).toBe(false)
+    // It falls through to the name, which is the only ordering left that is
+    // still deterministic.
+    expect(layerOrder(broken, { ...broken, name: 'other' })).toBeLessThan(0)
+  })
+
+  // Every arrangement of the same set, not just forwards and backwards: the
+  // wire's order is whatever the response gave, and a comparator with any
+  // inconsistency in it (a tie returning 0 for pairs that are not equal, a
+  // NaN) lets that order decide the winner.
+  it('gives one answer from all six arrangements of three layers', () => {
+    const layers = [layer('alpha', 10), layer('Beta', 10), layer('gamma', 5)]
+    const permutations = [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ]
+
+    const answers = new Set(
+      permutations.map((order) =>
+        order
+          .map((i) => layers[i])
+          .sort(layerOrder)
+          .map((l) => l.name)
+          .join(' '),
+      ),
+    )
+
+    expect([...answers]).toEqual(['gamma alpha Beta'])
+  })
+})
+
+// A stack, not a pair. The pages built on this ask two questions of the same
+// set - "in what order are these applied" (the numbered list) and "does this one
+// override that one" (the note on a row) - and the two are read side by side, so
+// an implementation where they disagree tells an operator the third row wins
+// while the row itself says it is overridden.
+describe('a key declared by every layer in a stack', () => {
+  const stack = [
+    layer('base', 10),
+    layer('Region', 20),
+    layer('override', 20),
+    layer('hotfix', 100),
+  ]
+
+  it('is decided by the layer applied last', () => {
+    const applied = [...stack].sort(layerOrder)
+
+    expect(applied.map((l) => l.name)).toEqual(['base', 'override', 'Region', 'hotfix'])
+    expect(applied.at(-1)?.name).toBe('hotfix')
+  })
+
+  // The consistency check between the two readings, over every pair rather than
+  // the two pairs somebody thought to write out. `winsOver` with its arguments
+  // swapped, or comparing names before priority, passes plenty of single
+  // assertions and fails here.
+  it('has winsOver agree with the applied order for every pair in it', () => {
+    const applied = [...stack].sort(layerOrder)
+
+    for (let earlier = 0; earlier < applied.length; earlier++) {
+      for (let later = earlier + 1; later < applied.length; later++) {
+        const a = applied[earlier]
+        const b = applied[later]
+        expect(winsOver(b, a)).toBe(true)
+        expect(winsOver(a, b)).toBe(false)
+      }
+    }
+  })
+
+  // A key no layer declares, and a stack with nothing in it, are the two inputs
+  // a caller reaches for the winner of without checking. Neither is an error and
+  // neither has a winner: `at(-1)` of an empty sort is undefined, so a page that
+  // renders "decided by <name>" has to have handled the absence.
+  it('has no winner when the stack is empty', () => {
+    expect([...[]].sort(layerOrder).at(-1)).toBeUndefined()
+  })
+
+  it('is decided by the only layer there is when there is one', () => {
+    expect([layer('only', 0)].sort(layerOrder).at(-1)?.name).toBe('only')
+  })
+})

@@ -5,41 +5,54 @@ import type { Module, Profile } from '@/lib/api/types'
 import { modulesQuery } from '@/features/modules/queries'
 import { profilesQuery } from '@/features/profiles/queries'
 import { agentsQuery } from '@/features/agents/queries'
+import { defaultLiteral, isRequired, requiredCount } from '@/features/modules/parameters'
 import { agentsMatching } from '@/lib/selector'
 import { cn } from '@/lib/utils'
 import { DateTooltip } from '@/components/DateTooltip'
 import { FlowPanel, type FlowStage } from '@/components/Flow'
+import { EmptyState } from '@/components/List'
+import { subtextClass } from '@/components/typography'
 import {
   DetailCard,
   DetailCode,
   DetailColumns,
   DetailEmpty,
-  DetailNotFound,
   DetailPage,
   DetailSection,
-  DetailSkeleton,
+  DetailStates,
 } from '@/components/Detail'
 import { Badge } from '@/components/ui/badge'
-import { DeclaredIn } from '@/components/DeclaredIn'
 import { Card } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
+import { DeclaredIn } from '@/components/DeclaredIn'
 
 // This module's own place in the configuration model: who includes it, the
 // module, what it renders with, and how far that reaches. A module has no
 // selector of its own (it travels on the profiles that include it), which is
 // exactly what the first stage of the chain says.
-function stages(module: Module, usedBy: Profile[], reach: number | null): FlowStage[] {
+// `usedBy` is null until the profile list is known, for the same reason `reach`
+// is: the first stage read `usedBy.length === 0` off a list the console did not
+// have yet, so for as long as the profiles were in flight - and for good after
+// they failed - the chain opened with "no profile includes it". That is a
+// finding about the operator's repo, stated from no evidence, and it is the one
+// sentence on this page that sends them to their git source to fix something
+// that is not broken. The last stage already avoided exactly this with its own
+// null; the first one did not.
+function stages(module: Module, usedBy: Profile[] | null, reach: number | null): FlowStage[] {
   const params = module.parameters ?? []
 
   return [
-    usedBy.length === 0
-      ? { label: 'no profile includes it', icon: Layers, to: '/profiles' }
-      : {
-          label: usedBy.length === 1 ? usedBy[0].name : `${usedBy.length} profiles`,
-          hint: 'includes it with args',
-          icon: Layers,
-          to: usedBy.length === 1 ? '/profiles/$profileId' : '/profiles',
-          params: usedBy.length === 1 ? { profileId: usedBy[0].id } : undefined,
-        },
+    usedBy === null
+      ? { label: 'the profiles that include it', icon: Layers, to: '/profiles' }
+      : usedBy.length === 0
+        ? { label: 'no profile includes it', icon: Layers, to: '/profiles' }
+        : {
+            label: usedBy.length === 1 ? usedBy[0].name : `${usedBy.length} profiles`,
+            hint: 'includes it with args',
+            icon: Layers,
+            to: usedBy.length === 1 ? '/profiles/$profileId' : '/profiles',
+            params: usedBy.length === 1 ? { profileId: usedBy[0].id } : undefined,
+          },
     {
       label: module.name,
       hint: `${params.length} parameter${params.length === 1 ? '' : 's'}`,
@@ -55,6 +68,170 @@ function stages(module: Module, usedBy: Profile[], reach: number | null): FlowSt
       icon: Server,
     },
   ]
+}
+
+// The parameter contract, which is the substance of this page: what an include
+// has to supply, and what it gets if it does not.
+//
+// This was a shared key column (`grid-cols-kv`, a minmax(0,auto)/minmax(0,1fr)
+// subgrid) with `break-all` on both the name and the default, and rendering it
+// is what showed that it cannot hold this data. In a ~370px aside the auto
+// track took its max-content - the 57-character parameter name - and left the
+// 1fr track about one character wide; `break-all` then happily broke the
+// default `/var/lib/node_exporter/textfile_collectors` at every character, so
+// one row rendered as a 40-line vertical column of single letters and the used-
+// by panel below it was pushed a thousand pixels off screen. §3.3 of the audit,
+// exactly: `break-all` puts min-content at one character, so nothing stops a
+// track from collapsing to that.
+//
+// `break-words` on the same subgrid does not fix it - the track sizing is the
+// half that is wrong, and a 1fr track with a min of 0 can still be squeezed to
+// nothing, at which point break-words breaks per character too. So the row is
+// a wrapping flex line instead: `port = 9100` reads exactly as it did, name at
+// the start and default at the end, and a pair too long for one line puts the
+// default on its own line at full width rather than into a one-character
+// gutter. `break-words` on both, because a parameter name and a path are
+// structured identifiers that should break only when genuinely forced.
+//
+// The cost is the shared key column, which this page no longer has: with names
+// from 4 to 60 characters there was no column width that was not either mostly
+// empty or starving the defaults. index.css still names modules detail as a
+// `grid-cols-kv` caller in that token's comment - that line is now stale, and
+// index.css belongs to another audit.
+function Parameters({ parameters }: { parameters: Module['parameters'] }) {
+  const params = parameters ?? []
+
+  if (params.length === 0) return <DetailEmpty>this module takes no parameters.</DetailEmpty>
+
+  return (
+    <DetailCard>
+      {params.map((p) => (
+        <div
+          key={p.name}
+          className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-2.5"
+        >
+          <dt className="min-w-0">
+            <code className={cn(subtextClass, 'break-words')}>{p.name}</code>
+          </dt>
+          <dd className="min-w-0">
+            {isRequired(p) ? (
+              // A word, not a styled absence. A required parameter and one that
+              // defaults to something falsy both leave this column with nothing
+              // obvious to print, and they are opposite instructions: one says
+              // "you must pass this", the other says "leave it alone unless you
+              // mean to change it".
+              <Badge variant="secondary" className="font-normal">
+                required
+              </Badge>
+            ) : (
+              <code className={cn(subtextClass, 'break-words')}>
+                {/* Two renderings of the same fact, because "=" is punctuation
+                    a screen reader is free to skip - and skipped, "8080" beside
+                    a parameter name reads as its value rather than as its
+                    fallback. See parameters.ts for why the literal goes through
+                    a function at all. */}
+                <span className="sr-only">defaults to </span>
+                <span aria-hidden>= </span>
+                {defaultLiteral(p.default)}
+              </code>
+            )}
+          </dd>
+        </div>
+      ))}
+    </DetailCard>
+  )
+}
+
+// The profiles that include this module, as four readings rather than one.
+//
+// All four used to be a DetailEmpty - the same quiet card with a different
+// sentence - so "the profiles have not arrived yet", "the profiles could not be
+// loaded" and "nothing includes this module" were one shape. Only the last is an
+// empty state: the first is a pending read, which gets a placeholder in the
+// shape of the list it stands in for, and the second is a failed one, which gets
+// the shared EmptyState's error tone so it cannot be mistaken for a module
+// nothing uses. Getting those two the wrong way round is the worst reading on
+// the page - "no profile includes this module" is what sends an operator to
+// their git repo to fix a repo that is fine.
+//
+// EmptyState with `tone="error"` rather than DetailError, which is the primitive
+// §1 names: DetailError is the page-level card (py-16, its own back link) that
+// replaces a whole detail page, and this is one panel of three in a narrow
+// aside. The reading it owes - that the request to the controlplane failed - is
+// in the hint, which is the part that matters.
+function IncludedBy({
+  usedBy,
+  known,
+  failed,
+}: {
+  usedBy: Profile[]
+  known: boolean
+  failed: boolean
+}) {
+  if (failed)
+    return (
+      <Card className="py-8">
+        <EmptyState
+          icon={Layers}
+          tone="error"
+          title="profiles unavailable"
+          hint="the request to the controlplane failed, so which profiles include this module is unknown."
+        />
+      </Card>
+    )
+
+  if (!known)
+    return (
+      <Card aria-busy className="gap-0 p-4">
+        <p role="status" className="sr-only">
+          loading the profiles that include this module
+        </p>
+        <div aria-hidden className="space-y-2">
+          <Skeleton className="h-4 w-2/3" />
+          <Skeleton className="h-4 w-1/2" />
+        </div>
+      </Card>
+    )
+
+  if (usedBy.length === 0)
+    return (
+      <DetailEmpty>
+        no profile includes this module, so nothing it declares reaches an agent.
+      </DetailEmpty>
+    )
+
+  // A plain Card with a ul rather than DetailCard: DetailCard wraps its children
+  // in a `dl`, whose content model is dt/dd groups only, and these rows are
+  // links rather than key/value pairs - so they rendered as a definition list
+  // with no terms in it, which announces as a list of nothing. The `divide-y`
+  // that DetailCard puts on its dl is reproduced on the ul, so the card looks
+  // exactly as it did.
+  return (
+    <Card className="gap-0 p-0">
+      <ul className="divide-y divide-border">
+        {usedBy.map((p) => (
+          <li key={p.id}>
+            <Link
+              to="/profiles/$profileId"
+              params={{ profileId: p.id }}
+              // focus-ring-inset, index.css's name for the edge-to-edge ring:
+              // the triple was hand-written here, and hand-written it was a
+              // ring-2 against the ring-3/50 every other focusable thing in the
+              // console draws - so tabbing from the card above into this list
+              // visibly changed the ring's weight.
+              className="focus-ring-inset group flex items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
+            >
+              <span className="min-w-0 truncate font-medium">{p.name}</span>
+              <ChevronRight
+                aria-hidden
+                className="ml-auto size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground"
+              />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  )
 }
 
 function ModuleDetail({
@@ -75,18 +252,27 @@ function ModuleDetail({
   // rather than a list that has not arrived yet.
   reach: number | null
 }) {
-  const params = module.parameters ?? []
-
   return (
     <div className="space-y-6">
-      <FlowPanel stages={stages(module, usedBy, reach)}>
+      {/* label because this chain is the first thing on the page, with no
+          heading above it to have already said what it is: without a name an
+          ordered list of four chips announces as "list, 4 items", which is true
+          and useless. docs for the same reason ConfigFlow passes it on the list
+          page - selectors, priority and includes are all documented under
+          "targeting", and this panel is the same explanation from one module's
+          position. */}
+      <FlowPanel
+        stages={stages(module, known ? usedBy : null, reach)}
+        label="how this module reaches an agent"
+        docs="targeting"
+      >
         <p>
           a module carries no selector of its own: it reaches an agent only through the{' '}
-          <Link to="/profiles" className="underline underline-offset-4 hover:text-foreground">
+          <Link to="/profiles" className="prose-link">
             profiles
           </Link>{' '}
           that include it. the document below renders with that agent&apos;s facts, its{' '}
-          <Link to="/values" className="underline underline-offset-4 hover:text-foreground">
+          <Link to="/values" className="prose-link">
             values
           </Link>
           , and the args the include passes as <code className="text-ui">params.&lt;name&gt;</code>,
@@ -99,45 +285,7 @@ function ModuleDetail({
         aside={
           <>
             <DetailSection label="parameters">
-              {params.length === 0 ? (
-                <DetailEmpty>this module takes no parameters.</DetailEmpty>
-              ) : (
-                // A shared key column (subgrid), as on the value detail page: a
-                // parameter name and its default are both authored strings that can
-                // be long, and a fixed label column would clip them. Handed to
-                // DetailCard, which owns the dl now, so the rows are not wrapped in
-                // a second one.
-                <DetailCard listClassName="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)]">
-                  {params.map((p, i) => (
-                    <div
-                      key={p.name}
-                      className={cn(
-                        'col-span-full grid grid-cols-subgrid items-baseline gap-x-4 px-4 py-2.5',
-                        i > 0 && 'border-t border-border',
-                      )}
-                    >
-                      <dt className="min-w-0">
-                        <code className="break-all text-ui text-muted-foreground">{p.name}</code>
-                      </dt>
-                      <dd className="min-w-0 text-right">
-                        {p.default == null ? (
-                          <Badge variant="secondary" className="font-normal">
-                            required
-                          </Badge>
-                        ) : (
-                          <code className="break-all text-ui text-muted-foreground">
-                            {/* An empty default is a real declaration ("optional,
-                                and empty unless passed"), so it is written as the
-                                empty string rather than left as a bare "=" with
-                                nothing after it, which reads as a rendering bug. */}
-                            = {p.default === '' ? '""' : p.default}
-                          </code>
-                        )}
-                      </dd>
-                    </div>
-                  ))}
-                </DetailCard>
-              )}
+              <Parameters parameters={module.parameters} />
             </DetailSection>
 
             <DetailSection
@@ -146,43 +294,16 @@ function ModuleDetail({
                 known &&
                 usedBy.length > 0 &&
                 reach !== null && (
-                  <span className="text-ui tabular-nums text-muted-foreground">
+                  <span className={cn(subtextClass, 'tabular-nums')}>
                     reaches {reach} agent{reach === 1 ? '' : 's'}
                   </span>
                 )
               }
             >
-              {failed ? (
-                <DetailEmpty>
-                  the profiles that include this module could not be loaded.
-                </DetailEmpty>
-              ) : !known ? (
-                <DetailEmpty>loading the profiles that include this module…</DetailEmpty>
-              ) : usedBy.length === 0 ? (
-                <DetailEmpty>
-                  no profile includes this module, so nothing it declares reaches an agent.
-                </DetailEmpty>
-              ) : (
-                <DetailCard>
-                  {usedBy.map((p) => (
-                    <Link
-                      key={p.id}
-                      to="/profiles/$profileId"
-                      params={{ profileId: p.id }}
-                      className="group flex items-center gap-3 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    >
-                      <span className="min-w-0 truncate font-medium">{p.name}</span>
-                      <ChevronRight
-                        aria-hidden
-                        className="ml-auto size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground"
-                      />
-                    </Link>
-                  ))}
-                </DetailCard>
-              )}
+              <IncludedBy usedBy={usedBy} known={known} failed={failed} />
             </DetailSection>
 
-            <p className="text-ui text-muted-foreground">
+            <p className={subtextClass}>
               created <DateTooltip date={module.created_at} /> &middot; updated{' '}
               <DateTooltip date={module.updated_at} />
             </p>
@@ -190,6 +311,9 @@ function ModuleDetail({
         }
       >
         <DetailSection label="document">
+          {/* The module is loaded by the time this renders (DetailStates owns
+              the other three readings), so an empty document is a fact about
+              the repo rather than a fetch that has not answered. */}
           {module.document ? (
             <DetailCode>{module.document}</DetailCode>
           ) : (
@@ -202,11 +326,26 @@ function ModuleDetail({
   )
 }
 
-// A failed sync list must not be reported as a deleted module: the operator
-// would go looking in the git repo for something that is still declared there.
-//
 // Every agent this module lands on, through the profiles that include it: a
 // module is only as live as the profiles carrying it.
+//
+// A failed sync list must not be reported as a deleted module: the operator
+// would go looking in the git repo for something that is still declared there.
+// The loading / failed / not-found order is DetailStates' now rather than this
+// page's. It was re-typed here, with the error branch rendering a hand-built
+// Card that neither read as the console's error panel nor offered the way back
+// that DetailNotFound already did, and the loading branch swapping the whole
+// page for a DetailSkeleton - which takes the back link with it and leaves an
+// operator watching a slow controlplane with nowhere to go. The not-found hint
+// is DetailNotFound's default, and it is the right one here: konfig.hcl is the
+// only place a module is declared, and nothing in the console or the api can
+// write one.
+//
+// Only the modules query drives those three readings. The profiles and the
+// fleet are separate queries and their failures are reported inside the panels
+// that depend on them (see IncludedBy): a module's parameters and document are
+// worth reading with the profile list down, so blowing the page away over it
+// would hide the config to report the weather.
 export function View() {
   const { moduleId } = useParams({ strict: false })
   const { data: modules, isPending, isError } = useQuery(modulesQuery())
@@ -216,58 +355,51 @@ export function View() {
     isError: profilesFailed,
   } = useQuery(profilesQuery())
   const { data: agents, isSuccess: fleetKnown } = useQuery(agentsQuery())
-  const module = modules?.find((m) => m.id === moduleId)
-
-  if (isPending) return <DetailSkeleton />
-  if (isError)
-    return (
-      <Card className="flex flex-col items-center gap-2 py-16 text-center">
-        <p className="font-medium">modules could not be loaded</p>
-        <p className="text-sm text-muted-foreground">
-          the request to the controlplane failed.{' '}
-          <Link to="/modules" className="underline underline-offset-4">
-            back to modules
-          </Link>
-        </p>
-      </Card>
-    )
-  if (!module)
-    return (
-      <DetailNotFound backTo="/modules" backLabel="modules">
-        module not found
-      </DetailNotFound>
-    )
-
-  const params = module.parameters ?? []
-  const required = params.filter((p) => p.default == null).length
-  const usedBy = (profiles ?? []).filter((p) =>
-    (p.includes ?? []).some((inc) => inc.module === module.name),
-  )
-  const reached = new Set(
-    usedBy.flatMap((p) => agentsMatching(p.selector, agents ?? []).map((a) => a.id)),
-  )
 
   return (
-    <DetailPage
+    <DetailStates
+      isPending={isPending}
+      isError={isError}
+      entity={modules?.find((m) => m.id === moduleId)}
+      subject="module"
       backTo="/modules"
       backLabel="modules"
-      title={<span className="font-mono">{module.name}</span>}
-      meta={[
-        `${params.length} parameter${params.length === 1 ? '' : 's'}`,
-        required > 0 && `${required} required`,
-        profilesKnown && `used by ${usedBy.length} profile${usedBy.length === 1 ? '' : 's'}`,
-        <>
-          updated <DateTooltip date={module.updated_at} />
-        </>,
-      ]}
     >
-      <ModuleDetail
-        module={module}
-        usedBy={usedBy}
-        known={profilesKnown}
-        failed={profilesFailed}
-        reach={fleetKnown ? reached.size : null}
-      />
-    </DetailPage>
+      {(module) => {
+        const params = module.parameters ?? []
+        const required = requiredCount(params)
+        const usedBy = (profiles ?? []).filter((p) =>
+          (p.includes ?? []).some((inc) => inc.module === module.name),
+        )
+        const reached = new Set(
+          usedBy.flatMap((p) => agentsMatching(p.selector, agents ?? []).map((a) => a.id)),
+        )
+
+        return (
+          <DetailPage
+            backTo="/modules"
+            backLabel="modules"
+            subject="module"
+            title={<span className="font-mono">{module.name}</span>}
+            meta={[
+              `${params.length} parameter${params.length === 1 ? '' : 's'}`,
+              required > 0 && `${required} required`,
+              profilesKnown && `used by ${usedBy.length} profile${usedBy.length === 1 ? '' : 's'}`,
+              <>
+                updated <DateTooltip date={module.updated_at} />
+              </>,
+            ]}
+          >
+            <ModuleDetail
+              module={module}
+              usedBy={usedBy}
+              known={profilesKnown}
+              failed={profilesFailed}
+              reach={fleetKnown ? reached.size : null}
+            />
+          </DetailPage>
+        )
+      }}
+    </DetailStates>
   )
 }

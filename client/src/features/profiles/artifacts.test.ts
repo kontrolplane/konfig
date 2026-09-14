@@ -145,6 +145,71 @@ describe('finding what references an artifact', () => {
     expect(artifactUses('motd', malformed, [])).toEqual([])
   })
 
+  // The mirror of the prefix cases above, asserted from the other end: the
+  // longer artifact has to be findable in a document that also names the
+  // shorter one. A fix that made `motd` stop matching `motd.bak` by cutting the
+  // scan at the first dot would pass every test above and lose this one, and
+  // the artifact it lost would be the backup file somebody is about to delete.
+  it('finds the longer artifact in a document that names both', () => {
+    const document =
+      'file "a" { source = "konfig://motd" }\nfile "b" { source = "konfig://motd.bak" }'
+
+    expect(artifactUses('motd.bak', [profile('base', document)], [])).toHaveLength(1)
+    expect(artifactUses('motd', [profile('base', document)], [])).toHaveLength(1)
+  })
+
+  // Artifact names are data, not our words: the file store is addressed by the
+  // exact name an operator uploaded, and `konfig://MOTD` is a reference to a
+  // different artifact than `konfig://motd` - the controlplane will not resolve
+  // one to the other. A matcher that lowercased either side to be helpful would
+  // report a use that does not exist, which is the false positive that stops an
+  // operator deleting a file nothing needs.
+  it('does not treat a differently-cased reference as a use', () => {
+    const uses = artifactUses(
+      'motd',
+      [profile('base', 'file "motd" { source = "konfig://MOTD" }')],
+      [],
+    )
+
+    expect(uses).toEqual([])
+  })
+
+  // Every document that names it, in the order it was handed them. The count is
+  // read out as "2 uses" beside a delete button, so a document dropped here is
+  // a converge that fails after the operator acts on this page.
+  it('names every document that references it, in the order given', () => {
+    const uses = artifactUses(
+      'motd',
+      [
+        profile('base', 'source = "konfig://motd"'),
+        profile('web', 'file "nginx" { source = "konfig://nginx.conf" }'),
+        profile('edge', 'source = "konfig://motd"'),
+      ],
+      [module('greeting', 'source = "konfig://motd"'), module('unrelated', 'source = "/etc/motd"')],
+    )
+
+    expect(uses.map((use) => `${use.kind} ${use.name}`)).toEqual([
+      'profile base',
+      'profile edge',
+      'module greeting',
+    ])
+  })
+
+  // The empty-document guard again, on the module half. The two halves run the
+  // same matcher but they are two separate filters, and the files page renders
+  // both lists into one tooltip - so a module mid-sync throwing takes the whole
+  // table down exactly as a profile would, including the rows for the artifacts
+  // that were fine.
+  it('survives a module document the controlplane left empty or absent', () => {
+    const malformed = [
+      module('empty', ''),
+      { id: 'm-null', name: 'null', document: undefined as unknown as string },
+    ]
+
+    expect(() => artifactUses('motd', [], malformed)).not.toThrow()
+    expect(artifactUses('motd', [], malformed)).toEqual([])
+  })
+
   it('reports nothing when there is no config at all', () => {
     expect(artifactUses('motd', [], [])).toEqual([])
   })

@@ -1,17 +1,9 @@
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, GitCompareArrows } from 'lucide-react'
+import { AlertTriangle, GitCompareArrows, Loader2 } from 'lucide-react'
 
-import { api } from '@/lib/api'
-import type { PlanReport } from '@/lib/api/types'
-import {
-  changeSummary,
-  orderedChanges,
-  planHeadline,
-  planIsClean,
-  planMarker,
-  shortSha,
-} from '@/features/source/plan'
+import { api, isTransportError } from '@/lib/api'
+import { PlanResult } from '@/features/source/components/PlanResult'
 import { DetailSection } from '@/components/Detail'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -31,6 +23,10 @@ import { Label } from '@/components/ui/label'
 // and diffs it against the state that agent was last sent. So this is safe to
 // run against production from a browser, which is why it is not manager-gated
 // when nothing else on this page that writes is ungated.
+//
+// The report itself renders in PlanResult, which is a separate module so the
+// "a plan reports names and never contents" assertion can be made against it
+// with a report handed straight in; the reasoning is at the top of that file.
 export function PlanPanel({ branch }: { branch: string }) {
   const [ref, setRef] = useState(branch)
 
@@ -52,6 +48,13 @@ export function PlanPanel({ branch }: { branch: string }) {
           className="flex flex-wrap items-end gap-3"
           onSubmit={(event) => {
             event.preventDefault()
+            // The pending guard is here as well as on the button. A disabled
+            // default button already blocks implicit submission in every
+            // browser that follows the spec, which is the only reason one plan
+            // per click held - and a plan is a full clone plus a render per
+            // agent, so a second one arriving mid-flight is minutes of the
+            // controlplane's time and a result that replaces the one being read.
+            if (plan.isPending) return
             if (ref.trim()) plan.mutate(ref.trim())
           }}
         >
@@ -70,6 +73,21 @@ export function PlanPanel({ branch }: { branch: string }) {
           </Button>
         </form>
 
+        {/* The in-flight state as a line on the page, not only as a button
+            label. A plan clones the ref and renders every matching agent's
+            state, so on a real fleet this is tens of seconds during which the
+            panel would otherwise look exactly like a panel nobody had clicked -
+            and the previous report is deliberately hidden while it runs, so
+            there is nothing else on screen to say work is happening.
+            role="status" because it appears in answer to the operator's click,
+            and it is the surface's one announcement. */}
+        {plan.isPending && (
+          <p role="status" className="flex items-center gap-2 text-ui text-muted-foreground">
+            <Loader2 aria-hidden className="size-3.5 animate-spin" />
+            cloning the ref and rendering each agent's state. this takes as long as a clone.
+          </p>
+        )}
+
         {/* A ref that will not clone or will not parse is the most useful plan
             result there is, so it is reported as one rather than as a toast that
             disappears. */}
@@ -81,8 +99,22 @@ export function PlanPanel({ branch }: { branch: string }) {
           // this appears in answer to something the operator just did.
           <Alert variant="destructive" role="alert">
             <AlertTriangle aria-hidden />
-            <AlertTitle>could not plan this ref</AlertTitle>
+            <AlertTitle>
+              {/* Two different fixes, so two different titles. A transport
+                  failure means the request never reached the controlplane, so
+                  the ref is not what to check; anything else is the
+                  controlplane's answer about this ref. §12's isTransportError
+                  is what makes the distinction available at all - it used to
+                  arrive as "TypeError: Failed to fetch". */}
+              {isTransportError(plan.error)
+                ? 'could not reach the controlplane'
+                : 'could not plan this ref'}
+            </AlertTitle>
             <AlertDescription>
+              {/* Kept verbatim: a plan's 4xx body is git's own message (a ref
+                  that does not exist, a konfig.hcl that will not parse) and is
+                  the answer, not a detail. Wrapped rather than overflowed,
+                  because this text is what gets pasted into a ticket. */}
               <p className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed">
                 {plan.error instanceof Error ? plan.error.message : 'the request failed'}
               </p>
@@ -93,103 +125,5 @@ export function PlanPanel({ branch }: { branch: string }) {
         {report && !plan.isPending && <PlanResult report={report} />}
       </Card>
     </DetailSection>
-  )
-}
-
-function PlanResult({ report }: { report: PlanReport }) {
-  const clean = planIsClean(report)
-
-  // A plan of a whole fleet is a few hundred agents and most of them have
-  // nothing to say, so a bordered block each buried the answer under a page of
-  // tiny mono with no way to skip it. The agents with something to report are
-  // kept; the rest collapse to a count, and what is left scrolls in a region of
-  // its own rather than growing the page without bound.
-  const reporting = report.agents.filter((agent) => agent.error || agent.changes.length > 0)
-  const quiet = report.agents.length - reporting.length
-
-  return (
-    <div className="space-y-3">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-        {clean ? (
-          // Tokens, not raw palette: text-emerald-600 has no dark variant, so
-          // this tick was near-invisible on the dark surface it usually sits on.
-          <CheckCircle2 aria-hidden className="size-4 shrink-0 text-success" />
-        ) : (
-          <GitCompareArrows aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        )}
-        <span className="font-medium">{planHeadline(report)}</span>
-        <code className="text-ui text-muted-foreground" title={report.sha}>
-          {report.ref}
-          {report.sha ? ` (${shortSha(report.sha)})` : ''}
-        </code>
-      </p>
-
-      {clean && (
-        <p className="text-ui text-muted-foreground">
-          every agent is already converged to this ref.
-        </p>
-      )}
-
-      {reporting.length > 0 && (
-        <div
-          tabIndex={0}
-          role="region"
-          aria-label="planned changes by agent"
-          className="focus-ring max-h-96 space-y-3 overflow-y-auto rounded-lg"
-        >
-          {reporting.map((agent) => (
-            <div key={agent.agent_id} className="rounded-lg border border-border/60 p-3">
-              <p className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                <span className="font-mono text-ui font-medium">{agent.agent_id}</span>
-                <span className="text-ui text-muted-foreground">{changeSummary(agent)}</span>
-              </p>
-
-              {/* An agent whose state would not render is a finding, not an
-                  omission: this ref would fail to converge on this host. */}
-              {agent.error ? (
-                <p className="mt-2 whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-destructive/90">
-                  {agent.error}
-                </p>
-              ) : (
-                <ul className="mt-2 space-y-0.5">
-                  {orderedChanges(agent).map((change) => (
-                    <li key={change.id} className="font-mono text-2xs text-muted-foreground">
-                      <span
-                        aria-hidden
-                        className={
-                          change.action === 'added'
-                            ? 'text-success'
-                            : change.action === 'removed'
-                              ? 'text-destructive'
-                              : 'text-warning'
-                        }
-                      >
-                        {planMarker(change.action)}
-                      </span>{' '}
-                      {change.id}
-                      {/* Spoken rather than left to the colour and the glyph. */}
-                      <span className="sr-only"> {change.action}</span>
-                    </li>
-                  ))}
-                  {agent.unchanged > 0 && (
-                    <li className="pt-1 text-2xs text-muted-foreground/60">
-                      {agent.unchanged} unchanged
-                    </li>
-                  )}
-                </ul>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Only when the plan is not clean: the clean line above already says the
-          same thing about every agent in the report. */}
-      {!clean && quiet > 0 && (
-        <p className="text-ui text-muted-foreground">
-          {quiet} {quiet === 1 ? 'agent has' : 'agents have'} nothing to change on this ref.
-        </p>
-      )}
-    </div>
   )
 }
