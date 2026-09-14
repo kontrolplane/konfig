@@ -1,41 +1,26 @@
-import {
-  AlertTriangle,
-  CircleCheck,
-  CircleDot,
-  CircleMinus,
-  CircleSlash,
-  CircleX,
-  ChevronRight,
-  FileText,
-  GitCommitHorizontal,
-  Layers,
-  type LucideIcon,
-  Pencil,
-  Puzzle,
-} from 'lucide-react'
-import { type ComponentProps, type ReactNode, useMemo } from 'react'
-import { Badge } from '@/components/ui/badge'
+import { AlertTriangle, ChevronRight, FileText, type LucideIcon } from 'lucide-react'
+import { type ReactNode, useMemo } from 'react'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { DateTooltip } from '@/components/DateTooltip'
 import { EmptyState } from '@/components/List'
-import { HintTooltip } from '@/components/HintTooltip'
-import { labelClass } from '@/components/typography'
+import { labelClass, subtextClass } from '@/components/typography'
 import { cn } from '@/lib/utils'
-import type {
-  DesiredState,
-  OrphanedResource,
-  ResourceOutcome,
-  ResourceSource,
-} from '@/lib/api/types'
+import type { ResourceOutcome, ResourceSource } from '@/lib/api/types'
 import { highlightCode, type CodeLanguage } from '@/lib/highlight'
-import { buildStateSections, type StateRow } from '@/features/agents/state'
+import { buildStateSections, unknownStateKinds, type StateRow } from '@/features/agents/state'
+import {
+  OutcomeBadge,
+  SourcePill,
+  StateOrphans,
+  StateSummary,
+  StateUnrecognised,
+} from '@/features/agents/components/StatePanel'
 import { useAgentState } from '../agent'
 
-// A resource row (src/lib/state.ts reads those off the document) with what this
-// page adds to it: the layer it was inherited from, and the outcome of the last
-// converge. The payload view renders the same rows without either, which is the
-// whole difference between the two.
+// A resource row (src/features/agents/state.ts reads those off the document)
+// with what this page adds to it: the layer it was inherited from, and the
+// outcome of the last converge. The payload view renders the same rows without
+// either, which is the whole difference between the two.
 type Row = StateRow & {
   source?: ResourceSource
   outcome?: ResourceOutcome
@@ -46,78 +31,6 @@ interface Section {
   icon: LucideIcon
   label: string
   rows: Row[]
-}
-
-type BadgeVariant = ComponentProps<typeof Badge>['variant']
-
-// How each converge outcome is labelled and badged. "managed" is the wire value
-// "unchanged": the resource was already in its desired state, the healthy steady
-// state, so it takes the success variant. "applied" is a change made this run, so
-// it reads as activity rather than health; failures and skips take error and
-// warning. Going through the Badge variants keeps the tints tracking the theme.
-const OUTCOME: Record<ResourceOutcome, { label: string; variant: BadgeVariant; Icon: LucideIcon }> =
-  {
-    unchanged: { label: 'managed', variant: 'success', Icon: CircleCheck },
-    applied: { label: 'applied', variant: 'info', Icon: CircleDot },
-    failed: { label: 'failed', variant: 'error', Icon: CircleX },
-    skipped: { label: 'skipped', variant: 'warning', Icon: CircleSlash },
-  }
-
-// A badge for a resource's converge outcome. With a count it reads "3 managed"
-// for the header summary; without, just the label.
-function OutcomeBadge({ outcome, count }: { outcome?: ResourceOutcome; count?: number }) {
-  if (!outcome) return null
-  const { label, variant, Icon } = OUTCOME[outcome]
-  return (
-    <Badge variant={variant} className={count !== undefined ? 'tabular-nums' : undefined}>
-      <Icon aria-hidden />
-      {count !== undefined ? `${count} ${label}` : label}
-    </Badge>
-  )
-}
-
-// A pill naming the layer a resource was inherited from: a matching profile, a
-// module a profile includes (with the profile in the tooltip), or the per-agent
-// manual apply. The icon carries the layer type so it scans at a glance.
-function SourcePill({ source }: { source?: ResourceSource }) {
-  if (!source) return null
-
-  if (source.origin === 'module') {
-    // HintTooltip rather than a focusable Badge: a `tabIndex` span has no role,
-    // so the tab stop announced the module name and nothing about why it is a
-    // tab stop, and the hint was lost entirely with tooltips switched off.
-    return (
-      <HintTooltip
-        underline={false}
-        hint={
-          <>
-            module, included by profile <span className="font-medium">{source.profile_name}</span>
-          </>
-        }
-      >
-        <Badge variant="outline" className="font-normal">
-          <Puzzle aria-hidden />
-          {source.module_name}
-        </Badge>
-      </HintTooltip>
-    )
-  }
-
-  if (source.origin === 'profile') {
-    return (
-      <Badge variant="outline" className="font-normal">
-        <Layers aria-hidden />
-        {source.profile_name}
-      </Badge>
-    )
-  }
-
-  return (
-    <Badge variant="outline" className="font-normal">
-      <Pencil aria-hidden />
-      manual
-    </Badge>
-  )
 }
 
 // A row's code body. Its own component so the tokeniser runs once per body
@@ -132,19 +45,44 @@ function SourcePill({ source }: { source?: ResourceSource }) {
 // A native `details` rather than a Collapsible: it is a real disclosure for
 // assistive tech and the keyboard without any state, and browser find-in-page
 // can still reach a closed body in the browsers that support it.
-function RowBody({ body, language }: { body: string; language?: CodeLanguage }) {
+function RowBody({
+  body,
+  language,
+  name,
+}: {
+  body: string
+  language?: CodeLanguage
+  name: string
+}) {
   const html = useMemo(() => (language ? highlightCode(body) : ''), [body, language])
   const lines = useMemo(() => body.split('\n').length, [body])
 
   return (
-    <details className="group col-span-full border-t border-border bg-muted/30">
+    // min-w-0 because this is a grid item spanning every track of the row's
+    // subgrid: without it the item floors at the content width of the `pre`
+    // inside, and a single 400-column rendered template line widened the card
+    // past the page rather than scrolling inside the box built for it.
+    <details className="group col-span-full min-w-0 border-t border-border bg-muted/30">
       <summary className="focus-ring flex cursor-pointer list-none items-center gap-1.5 px-4 py-2 text-ui text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
         <ChevronRight
           aria-hidden
           className="size-3.5 shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none"
         />
         {lines} {lines === 1 ? 'line' : 'lines'}
+        {/* A host with a dozen managed files gives the keyboard a dozen of these
+            disclosures, and "12 lines" is the same announcement on all of them.
+            The resource is named in the accessible name so tabbing the list says
+            which body is about to open; verbatim because a resource name is the
+            operator's, and sr-only text sits inside no lowercasing selector but
+            is still data. */}
+        <span data-verbatim className="sr-only">
+          {' '}
+          of {name}
+        </span>
       </summary>
+      {/* Scrolls inside its own box (§6): a rendered config file has no line
+          width we control, and the alternative was the page body scrolling
+          sideways for one long line in one collapsed resource. */}
       <pre className="overflow-x-auto px-4 pb-3 font-mono text-ui">
         {language ? (
           <code className={`language-${language}`} dangerouslySetInnerHTML={{ __html: html }} />
@@ -166,9 +104,35 @@ function RowSection({ icon: Icon, label, rows }: Section) {
       </h3>
       {/* Grid on the card, each row a subgrid: the name column flexes while the
           source and outcome columns share tracks across every row, so provenance
-          and status line up into scannable columns down the list. */}
+          and status line up into scannable columns down the list.
+          fit-content(30%)/fit-content(26%) rather than the `auto auto` these
+          were, and this is the one thing on the tab a render had to find. An
+          `auto` track is sized by its item's max-content contribution, clamped
+          only by that item's own `max-w-56`; the name track's `minmax(0,1fr)`
+          has a minimum of zero and is served last. So a row whose source *and*
+          verdict are both long - the command, inherited from the 45-character
+          profile and carrying a word the console cannot read - handed 14rem to
+          each pill and left the name 48px in the 560 render:
+          `reload-traefik-after-dynamic-configuration-change` came out as eleven
+          stacked fragments (`reload`, `-`, `traefi`, `k-`, `after-`, …) and one
+          row ran past the bottom of the page. That is §3.3's collapse arriving
+          through grid rather than table layout, and every other section hides it
+          by having a short pill in at least one of the two tracks.
+          The percentage is what fixes it: fit-content(%) resolves against the
+          card, so each pill track is capped at a *share* of the row instead of a
+          fixed 14rem, and the name keeps ~46% at 560 - the plurality, which is
+          what §4 asks for the most descriptive column. Above ~1000px the
+          percentages exceed the badges' own max-w-56 and the cap wins, so the
+          desktop row is pixel-identical to before (confirmed by re-render).
+          26% and not the 22% tried first: at 22% the verdict track was 105px and
+          the unreadable word came out as five stacked fragments of its own, the
+          same failure moved one column to the right.
+          Rejected: a `minmax(30%,1fr)` floor on the name track, which grid
+          satisfies by shrinking the auto tracks toward *min-content* - and
+          min-content under wrap-anywhere is one character, so the pills shred
+          instead of the name. The fix has to cap the pills, not floor the name. */}
       <Card className="overflow-hidden p-0">
-        <ul className="grid grid-cols-[minmax(0,1fr)_auto_auto]">
+        <ul className="grid grid-cols-[minmax(0,1fr)_fit-content(30%)_fit-content(26%)]">
           {rows.map((row, i) => (
             <li
               key={row.id}
@@ -181,15 +145,36 @@ function RowSection({ icon: Icon, label, rows }: Section) {
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
                   {/* A resource name or rendered path can be arbitrarily long
                       (a templated path under a deep prefix), and must wrap here
-                      rather than scroll the page. */}
-                  <span className="break-all font-mono text-sm text-foreground">{row.name}</span>
+                      rather than scroll the page.
+                      break-words, not the break-all this was (§4). A rendered
+                      path is a *structured* identifier: break-all shredded a
+                      109-character one in the narrow render into
+                      `/etc/traefik/dynamic/conf.d/mi | ddlewares/eu-central-1/ratelim | it-web-edge-07-...`,
+                      four lines each cut mid-segment, and on the desktop render
+                      it still split `...ingress-override | -defaults.yml` one
+                      character short of the hyphen it could have broken at.
+                      break-words takes the `/` and `-` the path already offers
+                      and splits a segment only when one genuinely cannot fit.
+                      min-w-0 on each span is the other half of that, and it is
+                      what break-all was quietly standing in for: these are flex
+                      items, their automatic minimum size is their min-content
+                      width, and break-all made that one character so the item
+                      always fitted. Under break-words it is the longest run
+                      WebKit will not split, which at 560 was wider than the
+                      column - the path ran out of its own cell and printed
+                      *underneath* the source pill, proved in a 2x render of the
+                      cell at its real width. With min-w-0 the item takes the
+                      column's width and the text wraps inside it. */}
+                  <span className="min-w-0 break-words font-mono text-sm text-foreground">
+                    {row.name}
+                  </span>
                   {row.detail && (
-                    <span className="break-all font-mono text-sm text-muted-foreground">
+                    <span className="min-w-0 break-words font-mono text-sm text-muted-foreground">
                       {row.detail}
                     </span>
                   )}
                   {row.badges.length > 0 && (
-                    <span className="break-words font-mono text-ui text-muted-foreground">
+                    <span className="min-w-0 break-words font-mono text-ui text-muted-foreground">
                       {row.badges.join('  ·  ')}
                     </span>
                   )}
@@ -205,7 +190,7 @@ function RowSection({ icon: Icon, label, rows }: Section) {
                   <OutcomeBadge outcome={row.outcome} />
                 </div>
               </div>
-              {row.body && <RowBody body={row.body} language={row.language} />}
+              {row.body && <RowBody body={row.body} language={row.language} name={row.name} />}
             </li>
           ))}
         </ul>
@@ -240,107 +225,50 @@ function Notice({
   )
 }
 
-// What the host still holds that nothing declares any more.
-//
-// The one thing a declarative tool could not previously say. Deleting a resource
-// from the config repo stopped dispatching it and left it on the host, so the
-// repository said what should exist and never what should not. Rendered as its
-// own card rather than a row in the list above, because these resources are not
-// part of the desired state - they are what is left over from an older one.
-//
-// It says nothing about deleting them, and that is deliberate: a resource kind
-// has no universal inverse (a command cannot be un-run, stopping a service is a
-// different intent from ceasing to manage it), so the decision stays with the
-// operator and this only makes it visible.
-function Orphans({ orphans }: { orphans: OrphanedResource[] }) {
-  if (orphans.length === 0) return null
-
-  return (
-    <Card className="overflow-hidden p-0">
-      <div className="flex items-center gap-2 border-b border-border px-4 py-3">
-        <CircleMinus aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <h2 className="text-sm font-medium">no longer declared</h2>
-        <Badge variant="secondary" className="tabular-nums">
-          {orphans.length}
-        </Badge>
-        <p className="ml-auto hidden text-ui text-muted-foreground sm:block">
-          still on this host; nothing in the config repo asks for them
-        </p>
-      </div>
-      <ul className="divide-y divide-border">
-        {orphans.map((orphan) => (
-          <li key={orphan.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
-            <Badge variant="secondary" className="font-mono font-normal">
-              {orphan.kind}
-            </Badge>
-            <code className="min-w-0 truncate text-ui">{orphan.id}</code>
-            {orphan.orphaned_at && (
-              <span className="ml-auto whitespace-nowrap text-ui text-muted-foreground">
-                undeclared since <DateTooltip date={orphan.orphaned_at} />
-              </span>
-            )}
-          </li>
-        ))}
-      </ul>
-    </Card>
-  )
-}
-
-// Which commit this host is actually at.
-//
-// Two shas, both from the same response: the one the host's last successful
-// converge was rendered from, and the one the organisation has synced now. A
-// host that has never reported one says so rather than reading as either synced
-// or behind - the same rule the patch page follows for a host that has not
-// reported a posture.
-function SyncedAt({ state }: { state: DesiredState }) {
-  const converged = state.converged_sha
-  const source = state.source_sha
-
-  if (!converged) {
-    return <span className="text-ui text-muted-foreground">no commit reported</span>
-  }
-
-  const behind = Boolean(source) && source !== converged
-
-  return (
-    <span className="inline-flex items-center gap-1.5 text-ui text-muted-foreground">
-      <GitCommitHorizontal aria-hidden className="size-3.5 shrink-0" />
-      converged at <code className="text-ui text-foreground">{converged.slice(0, 7)}</code>
-      {/* Through the console's own tooltip, like SourcePill three components up:
-          the native `title` this replaces was mouse-only, unreachable by
-          keyboard, and the one hint on the tab that ignored the
-          disable-tooltips preference. */}
-      {behind && (
-        <HintTooltip underline={false} hint={`the source is at ${source}`}>
-          <Badge variant="warning">behind {source?.slice(0, 7)}</Badge>
-        </HintTooltip>
-      )}
-    </span>
-  )
-}
-
 // View shows the desired state one agent converges to.
 //
-// A failed fetch must not read as "nothing applied": an operator checking
-// whether a profile reached this agent would draw the opposite conclusion, and a
-// poll that fails while a state is already on screen keeps showing it. The empty
-// state is shown both when the agent has no state at all and when every resource
-// kind came back empty, because to an operator those are the same answer.
-// Orphans are rendered before those emptiness checks rather than after: a host
-// whose entire desired state was removed renders as "no desired state yet", and
-// that is exactly the host whose leftovers an operator needs to see.
+// Three readings this tab has to keep apart, because they send an operator to
+// three different places and all three leave the page with no resources on it:
+//
+//   - the fetch failed. Nothing is known. The operator is sent to the
+//     controlplane, which is the only useful thing the page has.
+//   - nothing is declared. The request succeeded and the answer is genuinely
+//     empty: no profile matches this agent and it has no manual apply. The
+//     operator is sent to their config repo.
+//   - the agent has never converged. A full desired state, an empty outcome
+//     column, and nothing wrong with either. The operator is sent to wait, or to
+//     converge now. StateSummary says this one, because it is the only one of
+//     the three that renders *with* the data.
+//
+// A failed fetch reading as "nothing applied" is the worst of the three: an
+// operator checking whether a profile reached this agent would draw the exact
+// opposite conclusion from the truth. A poll that fails while a state is already
+// on screen keeps showing it, which is the one place this page deliberately
+// differs from ListBody's exclusive branch - stale resources with a stale
+// timestamp beat no page at all here, and the state query has no
+// refetchInterval, so there is no poll to flicker.
+//
+// Orphans and unreadable kinds are both checked *before* the emptiness branch
+// rather than after. A host whose entire desired state was removed renders as
+// "nothing is declared", and that is exactly the host whose leftovers an
+// operator needs to see; a host converging kinds this bundle cannot lay out is
+// not a host with nothing declared, and saying so would be the console blaming a
+// config repo for its own version.
 //
 // The document is read into sections of resources and then decorated with the
 // provenance and converge outcome the agent reports per resource id. The reading
 // itself is shared with the payload view, so a dispatched state and the state
-// this page shows can never describe the same resource differently. The layers
-// it is composed from - each matching profile, the modules it includes, and
-// whether a manual apply contributed - are derived from that per-resource
-// provenance for the "inherited from" overview, and the converge summary's
-// per-outcome counts are ordered most urgent first.
+// this page shows can never describe the same resource differently.
 export function View() {
-  const { data: state, isLoading, isError } = useAgentState()
+  // isPending, not v5's isLoading, and this page is the reason the distinction
+  // is worth spelling out twice (Layout.tsx carries the other half). `isLoading`
+  // is `isPending && isFetching`, so it is false for a first load that has no
+  // data and no request in flight - a query React Query paused because the
+  // browser is offline, or one waiting out a retry backoff. The page then fell
+  // past both the loading and the error branch into the empty one and told the
+  // operator nothing is declared for this machine, on the evidence of a request
+  // that had not been sent.
+  const { data: state, isPending, isError } = useAgentState()
 
   const header = (
     // The house section label, which is what every other heading on this tab
@@ -350,7 +278,9 @@ export function View() {
     // reason of its own.
     <div className="mb-4 space-y-1">
       <h2 className={labelClass}>desired state</h2>
-      <p className="text-ui text-muted-foreground">
+      {/* max-w-3xl, the measure §4 sets for a page description: on a 2560px
+          monitor this sentence was one 220-character line. */}
+      <p className={cn(subtextClass, 'max-w-3xl')}>
         the merged result of every profile matching this agent plus its manual apply, rendered with
         matched values. the agent reconverges to exactly this on a schedule, so nothing changes once
         it matches.
@@ -358,15 +288,35 @@ export function View() {
     </div>
   )
 
-  if (isLoading && !state) {
+  if (isPending) {
     return (
-      <div>
+      // aria-busy on the container whose content is about to be swapped, so
+      // assistive tech knows the region is mid-load rather than finished and
+      // wrong.
+      <div aria-busy>
         {header}
-        <div className="space-y-4">
+        <div className="space-y-6">
+          {/* The skeleton is the real layout's shape, not two equal blocks: a
+              short summary strip, then a label over a taller card per section.
+              A placeholder of the wrong shape is a layout shift when the data
+              lands, and on a page of clickable disclosures a layout shift is a
+              click that opens the wrong resource's body. Index keys are the
+              sanctioned exception - these rows are static and never reorder. */}
+          <Skeleton aria-hidden className="h-20 rounded-xl" />
           {Array.from({ length: 2 }).map((_, i) => (
-            <Skeleton key={i} className="h-32 rounded-xl" />
+            <div key={i} className="space-y-3">
+              <Skeleton aria-hidden className="h-3 w-24" />
+              <Skeleton aria-hidden className="h-28 rounded-xl" />
+            </div>
           ))}
         </div>
+        {/* One announcement for the whole surface rather than one per skeleton,
+            and it names what is loading: on a detail page with several polling
+            surfaces, which one is busy is the only fact the announcement
+            carries. The bars themselves are aria-hidden decoration. */}
+        <span role="status" className="sr-only">
+          loading the desired state
+        </span>
       </div>
     )
   }
@@ -375,36 +325,39 @@ export function View() {
     return (
       <div>
         {header}
+        {/* "controlplane", one word, because that is the word every other error
+            surface in the console uses (List.tsx's ListError, Detail.tsx's
+            DetailError) and an operator should not have to work out that the
+            control plane and the controlplane are the same machine. */}
         <Notice tone="error" icon={AlertTriangle} title="could not load the desired state">
-          the request to the control plane failed. refresh from the header to try again.
+          the request to the controlplane failed. refresh from the header to try again.
         </Notice>
       </div>
     )
   }
 
-  const empty = (
+  // What the empty answer says, and the reason it names the config repo where
+  // the error above names the controlplane: this one is a state the operator can
+  // fix, and the other one is not theirs.
+  const nothingDeclared = (orphans: ReactNode) => (
     <div>
       {header}
-      <Notice icon={FileText} title="no desired state yet">
-        once a profile in your config repo matches this agent, its resources show up here.
+      <Notice icon={FileText} title="nothing is declared for this machine">
+        no profile in your config repo matches this agent, and it has no manual apply. once one
+        does, the resources it declares show up here.
       </Notice>
+      {orphans}
     </div>
   )
 
-  if (!state) return empty
+  // Defensive rather than reachable: a settled query with no error holds data.
+  // It is here because the alternative to a branch is `state!` on every line
+  // below, and the day this stops being unreachable that assertion is a crash
+  // on the tab rather than this sentence.
+  if (!state) return nothingDeclared(null)
 
   const orphans = state.orphans ?? []
-  const nothingDeclared = (
-    <div>
-      {header}
-      <Notice icon={FileText} title="no desired state yet">
-        once a profile in your config repo matches this agent, its resources show up here.
-      </Notice>
-      <div className="mt-6">
-        <Orphans orphans={orphans} />
-      </div>
-    </div>
-  )
+  const unrecognised = unknownStateKinds(state)
 
   const sections: Section[] = buildStateSections(state).map((s) => ({
     ...s,
@@ -415,94 +368,35 @@ export function View() {
     })),
   }))
 
-  if (sections.every((s) => s.rows.length === 0))
-    return orphans.length > 0 ? nothingDeclared : empty
+  // Unreadable kinds count as declared state. Without them in this condition a
+  // host converging one kind this bundle has never heard of and nothing else
+  // read as a host with nothing declared at all - the console reporting its own
+  // age as the operator's missing config.
+  const declaresNothing = unrecognised.length === 0 && sections.every((s) => s.rows.length === 0)
 
-  const profiles: Record<string, Set<string>> = {}
-  let hasManual = false
-  for (const source of Object.values(state.sources ?? {})) {
-    if (source.origin === 'manual') {
-      hasManual = true
-      continue
-    }
-    const profile = source.profile_name ?? 'profile'
-    profiles[profile] ??= new Set<string>()
-    if (source.origin === 'module' && source.module_name) {
-      profiles[profile].add(source.module_name)
-    }
+  if (declaresNothing) {
+    return nothingDeclared(
+      orphans.length > 0 ? (
+        <div className="mt-6">
+          <StateOrphans orphans={orphans} />
+        </div>
+      ) : null,
+    )
   }
-  const profileEntries = Object.entries(profiles)
-
-  const outcomeValues = Object.values(state.outcomes ?? {})
-  const summary = (['failed', 'skipped', 'applied', 'unchanged'] as ResourceOutcome[])
-    .map((outcome) => ({ outcome, count: outcomeValues.filter((v) => v === outcome).length }))
-    .filter((entry) => entry.count > 0)
 
   return (
     <div>
       {header}
-
-      <Card className="mb-6 gap-0 divide-y divide-border p-0">
-        {(profileEntries.length > 0 || hasManual) && (
-          <div className="space-y-2 px-4 py-3">
-            <h3 className={labelClass}>inherited from</h3>
-            <ul className="flex flex-wrap items-center gap-2">
-              {profileEntries.map(([name, modules]) => (
-                <li
-                  key={name}
-                  className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5"
-                >
-                  <Layers aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="break-all text-sm font-medium">{name}</span>
-                  {modules.size > 0 && (
-                    <>
-                      <span className="text-ui text-muted-foreground">includes</span>
-                      {[...modules].map((module) => (
-                        <span
-                          key={module}
-                          className="flex min-w-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-ui"
-                        >
-                          <Puzzle aria-hidden className="size-3 shrink-0" />
-                          <span className="break-all">{module}</span>
-                        </span>
-                      ))}
-                    </>
-                  )}
-                </li>
-              ))}
-              {hasManual && (
-                <li className="flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5">
-                  <Pencil aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="text-sm font-medium">manual apply</span>
-                </li>
-              )}
-            </ul>
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-          {state.converged_at ? (
-            <span className="text-ui text-muted-foreground">
-              last converged <DateTooltip date={state.converged_at} className="text-foreground" />
-            </span>
-          ) : (
-            <span className="text-ui text-muted-foreground">not converged yet</span>
-          )}
-          <span className="text-muted-foreground/40">&middot;</span>
-          <SyncedAt state={state} />
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            {summary.map(({ outcome, count }) => (
-              <OutcomeBadge key={outcome} outcome={outcome} count={count} />
-            ))}
-          </div>
-        </div>
-      </Card>
-
+      <StateSummary state={state} />
       <div className="space-y-6">
+        {/* Above the sections, not below them: it qualifies everything that
+            follows, and a caveat about completeness read after the list is a
+            caveat an operator has already finished trusting. */}
+        <StateUnrecognised kinds={unrecognised} />
         {sections.map(({ icon, label, rows }) => (
           <RowSection key={label} icon={icon} label={label} rows={rows} />
         ))}
-        <Orphans orphans={orphans} />
+        <StateOrphans orphans={orphans} />
       </div>
     </div>
   )

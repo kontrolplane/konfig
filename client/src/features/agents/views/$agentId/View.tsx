@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -18,7 +19,7 @@ import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ConvergeCounts } from '@/features/agents/components/ConvergeCounts'
 import { DateTooltip } from '@/components/DateTooltip'
-import { DetailCard, DetailEmpty, DetailRow, DetailSection } from '@/components/Detail'
+import { DetailCard, DetailEmpty, DetailSection } from '@/components/Detail'
 import { PatchBadge } from '@/features/patch/components/PatchBadge'
 import { usePatchFeature } from '@/features/patch/enabled'
 import { rowState, toRow as toPatchRow } from '@/features/patch/posture'
@@ -46,6 +47,65 @@ const SYSTEM_FACTS = [
 ]
 const BUILT_IN_FACTS = new Set([...IDENTITY_FACTS, ...SYSTEM_FACTS])
 
+// The fact cards below lay their rows out on one shared key column instead of
+// letting each row split itself, and that is worth the two components it costs.
+//
+// DetailRow is `flex items-baseline justify-between` with `min-w-0` on both the
+// `dt` and the `dd`, so the two shrink in proportion to their content widths -
+// and a 100-character kernel string is twenty times the width of the word
+// "kernel", so it takes ~95% of the shrink budget with it. Rendered, that put
+// the key column under one character wide: the desktop page chopped "kernel" to
+// "ker/nel", "ip address" to "ip/addres/s" and all eight custom fact keys
+// mid-word, and squeezed to 560 the system card spelled "kernel" vertically,
+// one letter to a line. Both halves of a fact row are somebody else's data - an
+// operator's own fact keys as much as the values the host reported - so neither
+// can be handed the whole budget.
+//
+// A subgrid over a shared key track is the console's existing answer to exactly
+// this; see the parameter contract in features/modules/views/Detail.tsx and
+// `--grid-template-columns-kv` in index.css. The key track takes its content
+// width while there is room for it and both columns wrap when there is not.
+//
+// The literal rather than `grid-cols-kv` itself, for the `7rem` floor on the
+// value track: bare `minmax(0,1fr)` gives a track whose minimum is zero, so a
+// 30-character fact key claims its full max-content and leaves the value ~50px
+// in a narrow card - the same starvation as before, pointed the other way. With
+// the floor the two columns give ground together.
+const FACT_COLUMNS = 'grid grid-cols-[minmax(0,auto)_minmax(7rem,1fr)]'
+
+// One row of a fact card. Deliberately the same `dt`/`dd` pair, baseline
+// alignment, padding and right-aligned value as DetailRow, so these cards read
+// as the same instrument as every other detail card in the console - the layout
+// is all that differs.
+//
+// The divider is a `:not(:first-child)` border rather than the row index the
+// modules page passes, because half the rows here are conditional on a fact
+// being present: an index would have to be threaded through the filtering, and
+// the first row on an agent reporting no hostname is whichever row came next.
+function FactRow({ label, children }: { label: ReactNode; children: ReactNode }) {
+  return (
+    <div className="col-span-full grid grid-cols-subgrid items-baseline gap-x-4 px-4 py-2.5 text-sm not-first:border-t not-first:border-border">
+      <dt className="min-w-0 break-words text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 break-words text-right">{children}</dd>
+    </div>
+  )
+}
+
+// A fact value: monospaced, and free to wrap.
+//
+// `break-words`, not the `break-all` every one of these carried. break-all sets
+// the min-content width of the value to a single character, which is §3's third
+// root cause, and it breaks at an arbitrary character rather than at a real
+// opportunity - so the render showed "35d-daily/12w-weekly/24m-monthl|y",
+// "...v2.0.1-20260|814" and a sha split as "...4152ae|8f9". These values are
+// structured identifiers (a dotted hostname, a comma-separated address list, a
+// url, an email, a kernel release) and one opaque token, the commit sha; §4
+// gives the first group `break-words` and the second `break-words` plus a width
+// cap, which the value track above is.
+function FactValue({ children }: { children: ReactNode }) {
+  return <span className="break-words font-mono text-ui">{children}</span>
+}
+
 // View is one agent's overview page.
 //
 // Patch posture is read through the patch feature's own reading of the facts, so
@@ -62,13 +122,30 @@ const BUILT_IN_FACTS = new Set([...IDENTITY_FACTS, ...SYSTEM_FACTS])
 export function View() {
   const agentId = useAgentId()
   const { data: agent } = useAgent()
+  // isPending rather than v5's isLoading on both reads below. isLoading is
+  // `isPending && isFetching`, so a first load the browser has paused (offline)
+  // or one waiting out a retry backoff reports as not-loading with no data, and
+  // each of these panels then renders the reading it keeps for "loaded, and
+  // there is nothing": "no profiles apply to this agent" and "not converged".
+  // Both are claims about the fleet, and a request that has not been sent is
+  // not evidence for either.
   const {
     data: profiles,
-    isLoading: profilesLoading,
+    isPending: profilesPending,
     isError: profilesFailed,
   } = useQuery(agentProfilesQuery(agentId))
-  const { data: summaries, isError: summariesFailed } = useQuery(convergeSummaryQuery())
+  const {
+    data: summaries,
+    isPending: summariesPending,
+    isError: summariesFailed,
+  } = useQuery(convergeSummaryQuery())
   const { enabled: patchEnabled } = usePatchFeature()
+  // Not a loading branch: the layout renders this tab only once its own read of
+  // the same cached query has resolved to an agent, so this is the type
+  // narrowing that makes `agent` non-null below and nothing more. Rendering a
+  // skeleton or an error here would be a second opinion on a question the shell
+  // has already answered, and the two would disagree for a frame on every
+  // eviction.
   if (!agent) return null
 
   const summary = summaries?.[agentId]
@@ -76,19 +153,39 @@ export function View() {
 
   const patchRow = toPatchRow(agent)
   const posture = rowState(patchRow)
-  const patchSummary = [
+  const patchReadings = [
     patchRow.pending === null ? null : `${patchRow.pending} pending`,
     patchRow.security ? `${patchRow.security} security` : null,
     patchRow.rebootRequired ? 'reboot required' : null,
-  ]
-    .filter(Boolean)
-    .join(' · ')
-
-  const converge = summariesFailed ? (
-    <span className="text-ui text-muted-foreground">convergence unavailable</span>
-  ) : (
-    <ConvergeCounts summary={summary} />
-  )
+  ].filter((reading): reading is string => reading !== null)
+  // One nowrap span per reading rather than the single joined string this was,
+  // and the desktop render is what asked for it (§8.2). A band cell is
+  // `minmax(160px,1fr)`, so on the six-cell band a typical host draws this line
+  // gets ~160px, which is within a pixel or two of "9 pending · 2 security" -
+  // and as one string WebKit took the last break that fitted, which was the
+  // space after the "2". The cell read "9 pending · 2" over "security": a count
+  // on one line and the thing it counts on the next, when the separator four
+  // characters to its left was the break that belonged. A/B'd rather than
+  // reasoned about - the joined string and this were rendered side by side at
+  // the same width, and with the readings made atomic the same cell fits on one
+  // line. The separator stays *outside* the spans, so where a bigger count does
+  // overflow the line gives way there and each reading still arrives whole.
+  //
+  // The three readings are still one sentence for assistive tech: spans carry no
+  // semantics and the separator is real text, so this is the same string read
+  // aloud.
+  //
+  // `undefined` rather than an empty array when no reading applies: `Stat`
+  // guards its sub line with `sub && …`, and `[]` is truthy - it would draw an
+  // empty `mt-1` paragraph under the badge.
+  const patchSummary = patchReadings.length
+    ? patchReadings.map((reading, i) => (
+        <span key={reading}>
+          {i > 0 ? ' · ' : ''}
+          <span className="whitespace-nowrap">{reading}</span>
+        </span>
+      ))
+    : undefined
 
   const osArch = facts.os && facts.arch ? `${facts.os}/${facts.arch}` : facts.os || facts.arch
   const distro = facts.distro_version ? `${facts.distro} ${facts.distro_version}` : facts.distro
@@ -147,10 +244,26 @@ export function View() {
           value={<DateTooltip date={agent.last_seen} />}
           icon={<Clock aria-hidden className="size-4" />}
         />
+        {/* Three readings this cell has to keep apart, and ConvergeCounts can
+            only give one of them: handed no summary it says "not converged",
+            which is a statement about the fleet - the controlplane holds no
+            converge for this host - and the one thing on this band worth
+            chasing. A summary is also absent while the read is in flight and
+            when it failed, so both of those said "not converged" too, and an
+            unreachable controlplane sent an operator hunting a converge that
+            had run fine.
+            Stat's own loading/error slots rather than a third sentence typed
+            into `value`: they are the treatments the rest of the console uses
+            for the same two states (a skeleton at the value's line height, then
+            an em dash carrying "unavailable" for assistive tech), and `value`
+            is truncated to one line, which "convergence unavailable" did not
+            fit. */}
         <Stat
           size="compact"
           label="converge"
-          value={converge}
+          value={<ConvergeCounts summary={summary} />}
+          loading={summariesPending}
+          error={summariesFailed}
           icon={<RefreshCw aria-hidden className="size-4" />}
         />
         {/* Patch posture beside liveness and convergence, because it answers
@@ -176,14 +289,14 @@ export function View() {
       {/* Who this agent is, and what configuration applies to it. */}
       <div className="grid items-start gap-6 lg:grid-cols-2">
         <DetailSection label="identity">
-          <DetailCard>
-            <DetailRow label="agent id">
+          <DetailCard listClassName={FACT_COLUMNS}>
+            <FactRow label="agent id">
               <button
                 type="button"
                 onClick={() => copyToClipboard(agent.id, 'agent id copied')}
                 className="focus-ring inline-flex max-w-full items-center gap-1.5 rounded-sm text-muted-foreground hover:text-foreground"
               >
-                <code className="break-all text-ui">{agent.id}</code>
+                <code className="break-words text-ui">{agent.id}</code>
                 <Copy aria-hidden className="size-3 shrink-0" />
                 {/* The id is the button's only visible content and the icon is
                     hidden, so its accessible name was a bare uuid: a screen
@@ -192,18 +305,18 @@ export function View() {
                     mouse-only and bypasses the tooltip preference. */}
                 <span className="sr-only">copy agent id</span>
               </button>
-            </DetailRow>
+            </FactRow>
             {facts.hostname && (
-              <DetailRow label="hostname">
-                <span className="break-all font-mono text-ui">{facts.hostname}</span>
-              </DetailRow>
+              <FactRow label="hostname">
+                <FactValue>{facts.hostname}</FactValue>
+              </FactRow>
             )}
             {/* An agent can report several addresses as one comma-separated fact,
                   so this value has to be free to wrap rather than widen the card. */}
             {facts.ip && (
-              <DetailRow label="ip address">
-                <span className="break-all font-mono text-ui">{facts.ip}</span>
-              </DetailRow>
+              <FactRow label="ip address">
+                <FactValue>{facts.ip}</FactValue>
+              </FactRow>
             )}
           </DetailCard>
         </DetailSection>
@@ -218,11 +331,30 @@ export function View() {
             same number twice on one screen invites the reader to look for the
             difference between them. */}
         <DetailSection label="configuration">
-          <Card className="gap-0 divide-y divide-border p-0">
-            {profilesLoading ? (
-              <div className="space-y-2 px-4 py-3">
-                <Skeleton className="h-5 w-40" />
-                <Skeleton className="h-5 w-28" />
+          {/* aria-busy on the container whose content is being swapped, which is
+              this card and not the placeholder inside it: it is what tells
+              assistive tech that what it is reading here is not the final
+              answer. */}
+          <Card aria-busy={profilesPending} className="gap-0 divide-y divide-border p-0">
+            {profilesPending ? (
+              // The spacing utility moved onto the inner wrapper: sr-only takes
+              // the status line out of flow but not out of the sibling margin
+              // `space-y-2` hands it, so as a direct child it added 8px of air
+              // above the placeholder that the real list does not have.
+              <div className="px-4 py-3">
+                {/* One announcement for the surface, not one per bar. The
+                    skeletons are decoration and sit under aria-hidden, so a
+                    screen reader hears "loading profiles" once instead of
+                    reading out two grey rectangles - the pattern
+                    components/TestReport.tsx and Detail.tsx's own placeholders
+                    already use. */}
+                <p role="status" className="sr-only">
+                  loading profiles
+                </p>
+                <div aria-hidden className="space-y-2">
+                  <Skeleton className="h-5 w-40" />
+                  <Skeleton className="h-5 w-28" />
+                </div>
               </div>
             ) : profilesFailed ? (
               <p className="px-4 py-3 text-sm text-muted-foreground">
@@ -234,9 +366,22 @@ export function View() {
                   key={p.id}
                   to="/profiles/$profileId"
                   params={{ profileId: p.id }}
-                  className="focus-ring-inset group flex items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
+                  className="focus-ring-inset group flex flex-wrap items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
                 >
-                  <span className="min-w-0 flex-1 truncate font-medium">{p.name}</span>
+                  {/* break-words rather than `truncate`, and `grow` rather than
+                      `flex-1`, on a row that may now wrap. The badge and the
+                      chevron are both shrink-0, so a squeezed row spent every
+                      pixel on them: the render showed a card holding "priority
+                      120" and a chevron and no profile name at all, which is the
+                      one thing on the row that says what it links to. Letting
+                      the name wrap in place was not enough on its own - with
+                      `flex-1` (basis 0%) the name's hypothetical size is zero, so
+                      the three items never break onto a second line and the name
+                      got 16px, i.e. one character per line. `grow` keeps its
+                      basis at max-content, so the badge drops below instead and
+                      the name gets the full row; at any width where all three fit
+                      the layout is exactly as before. */}
+                  <span className="min-w-0 grow break-words font-medium">{p.name}</span>
                   <Badge variant="secondary" className="shrink-0 font-normal tabular-nums">
                     priority {p.priority}
                   </Badge>
@@ -271,11 +416,11 @@ export function View() {
       <div className="grid items-start gap-6 lg:grid-cols-2">
         <DetailSection label="system">
           {systemFacts.length > 0 ? (
-            <DetailCard>
+            <DetailCard listClassName={FACT_COLUMNS}>
               {systemFacts.map((fact) => (
-                <DetailRow key={fact.label} label={fact.label}>
-                  <span className="break-all font-mono text-ui">{fact.value}</span>
-                </DetailRow>
+                <FactRow key={fact.label} label={fact.label}>
+                  <FactValue>{fact.value}</FactValue>
+                </FactRow>
               ))}
             </DetailCard>
           ) : (
@@ -285,11 +430,11 @@ export function View() {
 
         <DetailSection label="custom facts">
           {customFacts.length > 0 ? (
-            <DetailCard>
+            <DetailCard listClassName={FACT_COLUMNS}>
               {customFacts.map((fact) => (
-                <DetailRow key={fact.label} label={fact.label}>
-                  <span className="break-all font-mono text-ui">{fact.value}</span>
-                </DetailRow>
+                <FactRow key={fact.label} label={fact.label}>
+                  <FactValue>{fact.value}</FactValue>
+                </FactRow>
               ))}
             </DetailCard>
           ) : (

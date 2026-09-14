@@ -46,16 +46,38 @@ export function View() {
         tone="destructive"
         titleAs="h2"
         title="danger zone"
-        description="deregistering removes this agent, its task history, and its desired state from the control plane. an agent that is still running enrols again on its next check-in if it still holds the organisation's agent token."
+        description="deregistering removes this agent, its task history, and its desired state from the controlplane. an agent that is still running enrols again on its next check-in if it still holds the organisation's agent token."
       >
         <ConfirmDialog
           trigger={
-            <Button variant="destructive" size="sm" disabled={remove.isPending}>
+            <Button
+              variant="destructive"
+              size="sm"
+              // aria-busy beside disabled, the pair §7 asks of any control with
+              // a mutation in flight. The in-flight verb belongs on the confirm
+              // button inside the dialog (`pendingLabel` below), not here: by
+              // the time the request is running the dialog is over this button
+              // and the operator is not looking at it.
+              aria-busy={remove.isPending}
+              disabled={remove.isPending}
+            >
               <Trash2 aria-hidden />
               deregister agent
             </Button>
           }
-          title="deregister agent"
+          // The title names the machine, not just the verb. "deregister agent"
+          // is not a question an operator with four hundred hosts open in four
+          // hundred tabs can answer, and this is the one dialog in the console
+          // whose wrong answer cannot be undone. The name repeats in the
+          // description below, which is the right kind of redundancy here: the
+          // title is what a screen reader announces on open, and the
+          // description is what gets read second.
+          title={`deregister ${agentName}`}
+          // The wait is a round trip to the controlplane plus a cache
+          // invalidation, so it is perceptible; §7 wants the label to say the
+          // action is under way rather than leaving a greyed button that could
+          // equally mean the click did not land.
+          pendingLabel="deregistering"
           description={
             <>
               {/* break-words so a long hostname cannot push the dialog wider

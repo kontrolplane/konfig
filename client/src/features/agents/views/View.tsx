@@ -54,11 +54,18 @@ function toStatusFilter(value: string): AgentStatusFilter {
 function AgentCard({
   agent,
   summary,
+  summaryPending,
   summaryUnavailable,
   patch,
 }: {
   agent: Agent
   summary?: ConvergeSummary
+  // The summary has not arrived yet, which is a third thing again: the fleet
+  // list and the converge roll-up are two requests, so a cached fleet renders
+  // before the summaries answer. Without this every card on a healthy fleet
+  // spent that window reading "not converged" - the one reading on this row an
+  // operator would drop what they were doing for.
+  summaryPending: boolean
   // The summary fetch failed, which is not the same as this agent having no
   // converge on record. Same wording as the agent overview, so the two surfaces
   // cannot describe one outage two ways.
@@ -82,9 +89,36 @@ function AgentCard({
               beside. StatusDot states the status for assistive technology, so
               nothing is carried by hue alone. */}
           <StatusDot status={agent.status} />
-          <span className="min-w-0 truncate font-medium">{agent.name}</span>
+          {/* The dot's word, on screen and not only in the accessibility tree.
+              StatusBadge.tsx states the trade its trigger makes - a span, so a
+              card-wide anchor keeps its single tab stop - and names the
+              consequence it leaves to the call site: the status word becomes
+              pointer-only, so a sighted keyboard operator scanning the fleet
+              gets hue and nothing else, which is the one reading colour alone
+              may never carry. Saying it here is the call-site half of that
+              decision. aria-hidden because StatusDot already carries the
+              sr-only word, and "online online" on every card of a 200-host
+              fleet is worse than either alone. Not a StatusBadge: a pill per
+              row outweighs the name it qualifies, and beside the patch flag it
+              would be two pills competing on one line. */}
+          <span aria-hidden className="shrink-0 text-ui text-muted-foreground">
+            {agent.status}
+          </span>
+          {/* break-words and not `truncate`. A hostname is the row's identity and
+              there is nothing else on the card that carries it - no tooltip, no
+              second copy - so clipping it leaves an operator with no way to read
+              which host they are looking at. Rendered at a 340px card (a 375px
+              handset once Layout's inset is off) the truncating version read
+              "observability-node-exporter-07.eu-cent…", which loses the
+              datacentre and the environment; break-words wraps the same name
+              onto a second line instead. Identical when it fits, which is every
+              desktop width. Not break-all: §4 - a dotted name has break
+              opportunities of its own, and collapsing min-content to one
+              character is what made other pages stack a name one fragment per
+              line. */}
+          <span className="min-w-0 break-words font-medium">{agent.name}</span>
           {facts.ip && (
-            <code className="min-w-0 truncate text-ui text-muted-foreground">{facts.ip}</code>
+            <code className="min-w-0 break-words text-ui text-muted-foreground">{facts.ip}</code>
           )}
           {/* Only the two states worth interrupting a fleet scan for. A host that
               is up to date, or one that predates these facts, gets no badge -
@@ -93,12 +127,45 @@ function AgentCard({
               a flag pointing at patch work this console cannot show is noise. */}
           {patch && <PatchFlag agent={agent} />}
 
-          <div className="ml-auto flex shrink-0 items-center gap-3">
+          {/* Not shrink-0, which is what this was. The readings inside are the
+              widest thing on the card - "128 changed / 1044 managed / 37 not
+              applied" is about 300px - and shrink-0 meant that once the card was
+              narrower than that the block simply overran the card, where Card's
+              own overflow-hidden cut it off: at a 340px card the render read
+              "37 not a" and "last seen", with the chevron gone entirely. The one
+              count worth acting on, clipped mid-word.
+
+              Allowed to shrink, it wraps instead: ConvergeCounts is already a
+              flex-wrap row, so the counts take two lines. Nothing changes at any
+              width where the block fits, because ml-auto claims positive free
+              space before flex-shrink is ever consulted. No min-w-0 here,
+              deliberately - the automatic minimum size (min-content) is the
+              floor we want, which is the widest single reading rather than zero,
+              so "last seen 1h ago" can never be squeezed into a broken line. */}
+          <div className="ml-auto flex items-center gap-3">
             <div className="text-right">
-              {summaryUnavailable ? (
+              {summaryPending ? (
+                // Not ConvergeCounts with no summary: that renders "not
+                // converged", which is a real fleet state and the one thing on
+                // this row worth chasing. The skeleton is hidden and the word
+                // is what is announced, as InventoryRow does it, because the
+                // whole card is one link - a bare graphic inside its
+                // accessible name reads as a count of nothing.
+                <>
+                  <Skeleton aria-hidden className="ml-auto h-4 w-24" />
+                  <span className="sr-only">loading convergence</span>
+                </>
+              ) : summaryUnavailable ? (
                 <span className="text-ui text-muted-foreground">convergence unavailable</span>
               ) : (
-                <ConvergeCounts summary={summary} className="justify-end" />
+                // hints={false} because the whole card is one anchor, and
+                // ConvergeCounts' explanations are HintTooltip, which is a real
+                // button. Nesting a button in an anchor is invalid and adds two
+                // tab stops per card - 600 instead of 200 on a full fleet. The
+                // sentences survive as sr-only text on the same elements; the
+                // pointer tooltip is the only thing lost, and the agent page
+                // (where this renders outside an anchor) still has it.
+                <ConvergeCounts summary={summary} hints={false} className="justify-end" />
               )}
               <div className="mt-0.5 whitespace-nowrap text-ui text-muted-foreground">
                 last seen <DateTooltip date={agent.last_seen} />
@@ -127,12 +194,33 @@ function AgentCard({
 // check and put a "NaN applied" legend under an unfillable bar. Missing counts
 // leave the total at zero, and the card hides itself as it does before any
 // converge.
-function FleetConvergence({ summaries }: { summaries: Record<string, ConvergeSummary> }) {
-  const list = Object.values(summaries)
+//
+// Walked over the fleet rather than over `Object.values(summaries)`, which is
+// the same correction the per-row reading needed one level up. The roll-up used
+// to denominate by the number of summaries it had - so a fleet of twenty where
+// three hosts had ever converged read "3/3 agents fully converged", which is a
+// green bar and a clean sentence describing three machines out of twenty. It
+// also counted a summary still held for a deregistered agent as a member of a
+// fleet that no longer contains it. Iterating the fleet makes the denominator
+// the fleet, and the hosts with nothing on record are stated rather than
+// quietly left out of both halves of the fraction.
+function FleetConvergence({
+  agents,
+  summaries,
+}: {
+  agents: Agent[]
+  summaries: Record<string, ConvergeSummary>
+}) {
   let applied = 0
   let notApplied = 0
   let converged = 0
-  for (const s of list) {
+  let noRecord = 0
+  for (const agent of agents) {
+    const s = summaries[agent.id]
+    if (!s) {
+      noRecord += 1
+      continue
+    }
     applied += (s.changed ?? 0) + (s.managed ?? 0)
     notApplied += s.not_applied ?? 0
     if ((s.not_applied ?? 0) === 0) converged += 1
@@ -145,7 +233,7 @@ function FleetConvergence({ summaries }: { summaries: Record<string, ConvergeSum
       <div className="mb-2.5 flex items-baseline justify-between gap-3">
         <h2 className={labelClass}>fleet convergence</h2>
         <span className="text-ui tabular-nums text-muted-foreground">
-          {converged}/{list.length} agents fully converged
+          {converged}/{agents.length} agents fully converged
         </span>
       </div>
       {/* The bar is a second reading of the counts spelled out underneath it, so
@@ -167,6 +255,16 @@ function FleetConvergence({ summaries }: { summaries: Record<string, ConvergeSum
           <span className="inline-flex items-center gap-1.5 text-destructive">
             <span aria-hidden className="size-2 rounded-full bg-destructive" />
             {notApplied} not applied
+          </span>
+        )}
+        {/* Named rather than netted out of the fraction. These hosts are not
+            converged and not unconverged; the bar above cannot represent them
+            at all, because it is a proportion of resources and they have
+            reported none. Leaving them silent is what let the fraction read
+            cleaner than the fleet. */}
+        {noRecord > 0 && (
+          <span className="font-normal text-muted-foreground">
+            {noRecord} with no converge on record
           </span>
         )}
       </div>
@@ -213,22 +311,45 @@ export function View() {
       search: (previous) => ({ ...previous, status: status === 'all' ? undefined : status }),
     })
 
-  const { data, isLoading, isError } = useQuery(agentsQuery())
+  // isPending, not isLoading. v5's isLoading is `isPending && isFetching`, and
+  // the gap between them is not academic here: a query that is pending but not
+  // fetching - the browser offline, so the fetch is paused - left isLoading
+  // false with no data at all, and the branch below then fell through to
+  // "no agents yet". An offline laptop told the operator their fleet was empty.
+  const fleet = useQuery(agentsQuery())
   // isError matters here as much as the data: without it a failed summary fetch
   // renders every card as "not converged", which is a real fleet state and the
   // one an operator would go hunting drift over. The single-agent page has
   // always made this distinction; the fleet list quietly did not.
-  const { data: summaries, isError: summariesFailed } = useQuery(convergeSummaryQuery())
+  const summary = useQuery(convergeSummaryQuery())
+  const summaries = summary.data
+  const summariesFailed = summary.isError
   // The commit the "behind config" filter compares against. Already in cache
   // wherever the source page or the dashboard has been open.
   const { data: gitSource } = useQuery(gitSourceQuery())
   const { enabled: patchEnabled } = usePatchFeature()
 
-  const all = data ?? []
+  const all = fleet.data ?? []
   const agents = all.filter((agent) => matches(agent, filter, gitSource?.last_sha))
   const status = filter.status
   const hasFilter = filter.query !== '' || status !== 'all'
   const showToolbar = all.length > 0 || hasFilter
+
+  // A fleet that never loaded and a poll that dropped are the same `isError`
+  // and two different things to show.
+  //
+  // This page polls every ten seconds and is the one an operator leaves open on
+  // a second monitor, so replacing a populated list with an error panel over one
+  // failed request takes the fleet off their screen for a fault that has healed
+  // by the next tick. List.tsx's ListBody makes the opposite call for the table
+  // pages and says why the call belongs to the page: "a page that would rather
+  // keep its rows can still say so by passing isError that accounts for the data
+  // it has". What is not on offer is the third option, which is what this page
+  // actually did - the rows were not gated on isError at all, so a failed poll
+  // drew the error panel *and* the whole fleet underneath it, two contradictory
+  // answers to "where are my agents" on one screen.
+  const fleetFailed = fleet.isError && fleet.data === undefined
+  const fleetStale = fleet.isError && fleet.data !== undefined
 
   return (
     <div>
@@ -240,9 +361,13 @@ export function View() {
         title="agents"
         count={agents.length}
         description={
-          hasFilter
-            ? `${agents.length} of ${all.length} shown; every machine registered with the control plane.`
-            : 'every machine registered with the control plane.'
+          // Gated on having an answer, not only on the filter: "0 of 0 shown"
+          // above four skeletons is the page asserting an empty fleet it has
+          // not been told about, and a link arriving with ?status=offline hit
+          // that on every load.
+          hasFilter && !fleet.isPending && !fleetFailed
+            ? `${agents.length} of ${all.length} shown; every machine registered with the controlplane.`
+            : 'every machine registered with the controlplane.'
         }
       />
 
@@ -250,7 +375,13 @@ export function View() {
           summarises. It used to come fourth, below the flow diagram, the search
           box and the clear-filters link - a summary an operator reached after
           scrolling past the controls for the thing being summarised. */}
-      {!isLoading && summaries && <FleetConvergence summaries={summaries} />}
+      {/* Gated on the summary read not having failed, as well as on it having
+          answered. With stale counts still in the cache the card went on
+          drawing a bar while every row beneath it said "convergence
+          unavailable" - one outage described two ways, a paragraph apart. */}
+      {!fleet.isPending && summaries && !summariesFailed && (
+        <FleetConvergence agents={all} summaries={summaries} />
+      )}
 
       <FleetFlow subject="agents" className="mb-6" />
 
@@ -288,70 +419,123 @@ export function View() {
         </div>
       )}
 
-      {isLoading && (
-        <div className="space-y-3">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-20 rounded-xl" />
-          ))}
-        </div>
-      )}
-
       {/* All three states go through the shared EmptyState. This page is cards
           rather than a table, so it cannot use ListEmpty's row wrapper - but it
           was hand-rolling the block inside it three times over, and the copies
           had already drifted into a different shape from the one every list page
           renders. `tone` is what keeps a failed fetch from reading like an empty
-          fleet: an unreachable control plane would otherwise say "no agents
-          yet", which is the opposite of what happened. */}
-      {isError && (
-        <Card className="py-16">
-          <EmptyState
-            tone="error"
-            icon={ServerOff}
-            title="could not load agents"
-            hint="the request to the control plane failed; it may be unreachable."
-          />
-        </Card>
-      )}
+          fleet: an unreachable controlplane would otherwise say "no agents
+          yet", which is the opposite of what happened.
 
-      {!isLoading && !isError && agents.length === 0 && !hasFilter && (
-        <Card className="py-16">
-          <EmptyState
-            icon={Server}
-            title="no agents yet"
-            hint={
-              <>
-                start one with <code>make stack.up</code> and it will register itself here.
-              </>
-            }
-          />
-        </Card>
-      )}
+          "controlplane", one word, because that is what ListError renders on
+          the ten list pages either side of this one and what the console
+          standard writes - this page said "control plane" and was the only list
+          in the console describing the same outage with a different noun.
 
-      {!isLoading && !isError && agents.length === 0 && hasFilter && (
-        <Card className="py-16">
-          <EmptyState
-            icon={SearchX}
-            title="no agents match your filters"
-            hint="clear the search or widen the status filter to see the rest of the fleet."
-          />
-        </Card>
-      )}
+          One container and one exclusive branch rather than five sibling
+          conditions. The order is the contract - pending, error, empty,
+          no-matches, data - and the container is what carries aria-busy, which
+          a set of siblings has nothing to hang on.
 
-      {agents.length > 0 && (
-        <ul className="space-y-3">
-          {agents.map((a) => (
-            <li key={a.id}>
-              <AgentCard
-                agent={a}
-                summary={summaries?.[a.id]}
-                summaryUnavailable={summariesFailed}
-                patch={patchEnabled}
-              />
-            </li>
-          ))}
-        </ul>
-      )}
+          The panels' Cards carry no horizontal padding of their own and do not
+          need to: `Card`'s padding lives on CardContent, which an EmptyState
+          does not use, so this page patched it locally with `px-6` - and that
+          was the tell that it belonged in the primitive. `EmptyState` now
+          carries its own gutter, so the local override is gone. (The omission
+          was invisible until a render: `max-w-sm` hid it at any card wider than
+          24rem, and at a 340px card the hint started 3px from the border.) */}
+      <div aria-busy={fleet.isPending}>
+        {/* Above the branch rather than inside the data arm, so it is still on
+            screen when the filter is what emptied the list: the rows being
+            stale is a fact about the fleet read, not about how many of them
+            survived the filter. Quiet text and not a panel, and deliberately
+            not a live region - §2 keeps announcements for the loading surface,
+            and a poll that fails every ten seconds would otherwise interrupt a
+            screen reader six times a minute. */}
+        {fleetStale && (
+          <p className="mb-3 text-ui text-muted-foreground">
+            the last refresh failed; this is the fleet as the controlplane last reported it.
+          </p>
+        )}
+
+        {fleet.isPending ? (
+          <div className="space-y-3">
+            {/* Card-shaped, at the cards' own height and gap, rather than
+                ListLoading's table rows: this page is the one list in the
+                console that is cards, and a skeleton that is not the shape of
+                what replaces it is a layout shift on a page that polls - which
+                is a click landing on the row below the one the operator aimed
+                at. h-18 and not h-20: the card is one line of name over two
+                lines of right-hand text inside py-3.5, which measures nearer
+                72px than 80. Indexed keys are ListLoading's sanctioned
+                exception - these four never reorder and never outlive the
+                branch. */}
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} aria-hidden className="h-18 rounded-xl" />
+            ))}
+            {/* One announcement for the surface, not one per bar, which is what
+                ListLoading does for the tables. */}
+            <span role="status" className="sr-only">
+              loading agents
+            </span>
+          </div>
+        ) : fleetFailed ? (
+          <Card className="py-16">
+            <EmptyState
+              tone="error"
+              icon={ServerOff}
+              title="could not load agents"
+              hint="the request to the controlplane failed; it may be unreachable."
+            />
+          </Card>
+        ) : agents.length === 0 && !hasFilter ? (
+          <Card className="py-16">
+            <EmptyState
+              icon={Server}
+              title="no agents yet"
+              hint={
+                <>
+                  start one with <code>make stack.up</code> and it will register itself here.
+                </>
+              }
+            />
+          </Card>
+        ) : agents.length === 0 ? (
+          <Card className="py-16">
+            <EmptyState
+              icon={SearchX}
+              title="no agents match your filters"
+              hint={
+                // "behind config" is the one filter that can select nothing for
+                // a reason that is not the operator's filter at all: it needs
+                // the commit the source has synced, and until the source read
+                // answers - or if it fails - there is nothing to compare a host
+                // against. Sending them to widen a filter that is working
+                // correctly would be the page blaming them for its own missing
+                // input. agent-filter.ts already refuses to guess here; this is
+                // the same refusal said out loud.
+                status === BEHIND_CONFIG && !gitSource?.last_sha
+                  ? 'the commit the source has synced is not known yet, so no host can be read as behind it.'
+                  : 'clear the search or widen the status filter to see the rest of the fleet.'
+              }
+            />
+          </Card>
+        ) : (
+          <ul className="space-y-3">
+            {agents.map((a) => (
+              <li key={a.id}>
+                <AgentCard
+                  agent={a}
+                  summary={summaries?.[a.id]}
+                  summaryPending={summary.isPending}
+                  summaryUnavailable={summariesFailed}
+                  patch={patchEnabled}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </div>
   )
 }

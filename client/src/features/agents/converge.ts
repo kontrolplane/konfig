@@ -66,8 +66,18 @@ export function isNoopConverge(body: string, failed = false): boolean {
   const trimmed = body.trim()
   if (trimmed === '') return false
 
+  // A skip is not quiet, which is why the third count is read rather than
+  // ignored. `skipped` is reserved for a resource whose requisite failed or was
+  // itself skipped (internal/agent/state.go), so today it cannot be non-zero
+  // while `failed` is zero - and reading only changed and failed was correct on
+  // the strength of that. But the invariant is the agent's to keep, not this
+  // function's to assume: the first report that carries a skip on its own would
+  // be filed as "unchanged", dropped by every hide-no-ops filter, and read back
+  // to an operator as a host that already matched its desired state, when what
+  // happened is that three resources were never looked at. ConvergeTimeline
+  // ranks a skip above a change for the same reason.
   const summary = parseConvergeSummary(trimmed)
-  if (summary) return summary.changed === 0 && summary.failed === 0
+  if (summary) return summary.changed === 0 && summary.failed === 0 && summary.skipped === 0
 
   return /^no-op\b/i.test(trimmed) || /^beacons:\s*\d+\s+configured$/i.test(trimmed)
 }

@@ -41,11 +41,18 @@ const agent: Agent = {
   facts: { role: 'web' },
 } as Agent
 
-// `state` is the three answers the detail read can give. `failed` is a real
+// `state` is the answers the detail read can give. `failed` is a real
 // rejection rather than a hand-built error state; `gone` is the controlplane
 // answering that there is no such agent, which reaches the page as a resolved
 // query holding nothing.
-type Detail = 'loaded' | 'failed' | 'gone' | 'loading'
+//
+// `paused` is the first load that is not in flight: React Query holds a query in
+// status 'pending' with fetchStatus 'idle' whenever it will not run it yet -
+// the browser is offline, or a retry is waiting out its backoff. It exists as a
+// case here because it is the one state where v5's `isLoading` and `isPending`
+// disagree (`isLoading` is `isPending && isFetching`), and a page branching on
+// the former fell past its skeleton into "not found".
+type Detail = 'loaded' | 'failed' | 'gone' | 'loading' | 'paused'
 
 // The loaded header carries a converge button, which reads the signed-in account
 // - and AuthProvider takes it from a cookie at construction. There is no DOM
@@ -65,8 +72,19 @@ function withDocument<T>(run: () => T): T {
 }
 
 async function render(state: Detail): Promise<string> {
-  const client = new QueryClient({ defaultOptions: { queries: RETRYLESS } })
-  client.setQueryData([...agentKeys.all, 'converge-summary'], {})
+  const client = new QueryClient({
+    // `enabled: false` is how a first load that is not in flight is reproduced
+    // without a network stack: status stays 'pending' and fetchStatus stays
+    // 'idle', which is exactly the shape React Query gives an offline browser or
+    // a retry inside its backoff. The seeded queries below are unaffected -
+    // setQueryData resolves them to success whether or not they may fetch.
+    defaultOptions: { queries: { ...RETRYLESS, ...(state === 'paused' && { enabled: false }) } },
+  })
+  // Through the key factory rather than a re-typed `[...agentKeys.all,
+  // 'converge-summary']`: a hand-spelled key here seeds a cache entry the page
+  // does not read, so the band renders its own unfed state and the assertions
+  // below start passing for the wrong reason.
+  client.setQueryData(agentKeys.summary(), {})
   client.setQueryData(patchKeys.vulnerabilities(undefined), {
     enabled: false,
     inventoried_hosts: 0,
@@ -160,6 +178,23 @@ describe('an agent page that cannot show an agent', () => {
     expect(body).not.toContain('could not load this agent')
   })
 
+  // DetailNotFound's default hint is the git-source reason, and it is right for
+  // every other entity in the console: a profile, a value, a module is gone
+  // because the repo no longer declares it. An agent is not one of those. It
+  // goes missing because a machine deregistered itself, and a host that
+  // deregistered leaves no trace in anybody's konfig.hcl - so the default sends
+  // an operator to read a repo that will tell them nothing, while the machine
+  // that actually left says nothing either. This page has to pass its own hint,
+  // and the default must not be able to leak back in by somebody dropping the
+  // prop.
+  it('blames deregistration and never the git source', async () => {
+    const body = await render('gone')
+
+    expect(body).toContain('deregistered')
+    expect(body).not.toContain('git source')
+    expect(body).not.toContain('removed from the git')
+  })
+
   // Neither state may be reached while the answer is still in flight. Flashing
   // "not found" for one paint and then the host teaches an operator to distrust
   // both, which is the same failure the patch feature gate guards against.
@@ -181,10 +216,64 @@ describe('an agent page that cannot show an agent', () => {
   })
 
   // Both dead ends leave a way out. A page that says only "not found" strands an
-  // operator who arrived from a bookmark with no route back into the console.
+  // operator who arrived from a bookmark with no route back into the console:
+  // each of these cards replaces the whole page, the chrome's own back link
+  // included, so the link has to be in the card. DetailNotFound has always had
+  // one; the failed card only got `backTo`/`backLabel` once this asserted it,
+  // and asserting the failure sentence instead was how it stayed missing.
   it('offers a way back to the fleet from either dead end', async () => {
     expect(await render('gone')).toContain('back to agents')
-    expect(await render('failed')).toContain('could not load this agent')
+    expect(await render('failed')).toContain('back to agents')
+  })
+
+  // The loading page is a third reading, not a softer version of either dead
+  // end, and it is the only one an operator is expected to leave by choice -
+  // which is why the chrome stays: the back link out of the page and the tab bar
+  // across it. A detail page that swaps its whole self for a skeleton takes both
+  // with it, and somebody watching a slow controlplane then has nowhere to go.
+  it('keeps the way out and the tab bar while the request is in flight', async () => {
+    const body = await render('loading')
+
+    expect(body).toContain('agents')
+    expect(body).toContain('overview')
+    expect(body).toContain('settings')
+  })
+
+  // The regression the isLoading → isPending migration fixes, and the reason
+  // that migration is not cosmetic. `isLoading` is false for a first load that
+  // React Query has not started - an offline browser, a retry inside its
+  // backoff - so a page branching on it walked straight past its skeleton into
+  // the `!agent` branch and told the operator their host had been deregistered.
+  // The console had not asked anybody anything at that point.
+  it('reads a first load that has not started as loading, not as a missing host', async () => {
+    const body = await render('paused')
+
+    expect(body).not.toContain('agent not found')
+    expect(body).not.toContain('deregistered')
+    expect(body).not.toContain('could not load this agent')
+    // Positively the loading branch, so this cannot be satisfied by a render
+    // that produced nothing at all.
+    expect(body).toContain('loading agent')
+  })
+
+  // The four readings pairwise, because "the wrong sentence is absent" is the
+  // weaker half of the promise. A component that throws renders as the empty
+  // string inside the router's boundary and satisfies every not.toContain above;
+  // what has to hold is that these are four different pages.
+  it('renders four distinguishable readings', async () => {
+    const bodies = {
+      loading: await render('loading'),
+      failed: await render('failed'),
+      gone: await render('gone'),
+      loaded: await render('loaded'),
+    }
+
+    const seen = Object.entries(bodies)
+    for (const [name, body] of seen) {
+      for (const [other, otherBody] of seen) {
+        if (name !== other) expect(body).not.toBe(otherBody)
+      }
+    }
   })
 })
 

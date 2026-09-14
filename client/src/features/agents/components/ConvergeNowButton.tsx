@@ -22,6 +22,16 @@ import { Button } from '@/components/ui/button'
 //
 // Manager-only on the server; hiding it for a member is the honest UI for that
 // rather than showing a button that answers 403.
+//
+// Nothing here is optimistic, deliberately. A converge is dispatched over NATS
+// and the host then does real work - install a package, restart a unit - so the
+// only thing known at the moment this resolves is that the controlplane accepted
+// the request. Writing "converged" into the cache and rolling it back on failure
+// would be a rollback of a claim that was never true in the first place: there
+// is no failure to roll back, because the request succeeded and the *converge*
+// is what is still in flight. So the toast says "converging", the cache is
+// invalidated by prefix, and the agent's own five-second task poll delivers the
+// outcome when there is one.
 
 export function ConvergeNowButton({
   agentId,
@@ -53,6 +63,11 @@ export function ConvergeNowButton({
           ? `converging ${label}`
           : `converging ${reached} agent${reached === 1 ? '' : 's'}`,
       )
+      // By prefix, off the key factory. agentKeys.all is ['agents'] and every
+      // per-agent read hangs under it (detail, tasks, state, the roll-ups), so
+      // one invalidation refreshes the task list this converge is about to
+      // appear in. A hand-built key here compiles, renders, and silently stops
+      // refreshing - which is what features/query-keys.test.ts exists for.
       queryClient.invalidateQueries({ queryKey: agentKeys.all })
     },
     onError: (error) =>
@@ -63,7 +78,14 @@ export function ConvergeNowButton({
 
   return (
     <ConfirmDialog
-      title="converge now"
+      // The title names the host, not just the verb: this control also appears
+      // on a profile page, where "converge now" alone does not say whether one
+      // machine or four hundred are about to be dispatched to.
+      title={`converge ${label}`}
+      // Not destructive, and the tone says so. A converge applies what git
+      // already declares and destroys nothing, so a red confirm button would be
+      // colour claiming a severity the action does not have.
+      tone="default"
       description={
         <>
           re-apply the desired state to <strong>{label}</strong> now, instead of waiting for the
@@ -72,11 +94,31 @@ export function ConvergeNowButton({
         </>
       }
       confirmLabel="converge"
-      onConfirm={() => converge.mutate()}
+      pendingLabel="converging…"
+      // mutateAsync, not mutate, and this is the whole in-flight story.
+      //
+      // `mutate` returns void, so ConfirmDialog's `await onConfirm()` resolved
+      // on the next microtask: the dialog closed and re-enabled itself while the
+      // request was still on the wire, which is a window in which a second Enter
+      // dispatches a second converge to a live host. Handing it the promise keeps
+      // the dialog open, both buttons disabled and the confirm aria-busy for as
+      // long as the dispatch actually takes, and lets it surface a rejection in
+      // place rather than closing over it. The toast above still fires; the
+      // dialog's inline line is for the reader whose focus is inside it.
+      onConfirm={() => converge.mutateAsync()}
       trigger={
-        <Button variant="outline" size="sm" disabled={converge.isPending}>
+        <Button
+          variant="outline"
+          size="sm"
+          // aria-busy beside disabled, the pair §2 asks of any control running a
+          // mutation: disabled alone says the button cannot be pressed and not
+          // why, so a screen reader hears an unavailable control rather than one
+          // that is already working.
+          disabled={converge.isPending}
+          aria-busy={converge.isPending}
+        >
           <Play aria-hidden className="size-4" />
-          converge now
+          {converge.isPending ? 'converging…' : 'converge now'}
         </Button>
       }
     />

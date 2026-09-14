@@ -6,7 +6,7 @@ import { ConvergeTimeline, type ConvergeMark } from '@/components/ConvergeTimeli
 import type { Task } from '@/lib/api/types'
 import { DateTooltip } from '@/components/DateTooltip'
 import { HintTooltip } from '@/components/HintTooltip'
-import { ListCard, ListEmpty, ListLoading } from '@/components/List'
+import { ListCard, ListEmpty, ListLoading, ROW_CONTROLS } from '@/components/List'
 import { Pagination } from '@/components/Pagination'
 import { PayloadView } from '@/components/PayloadView'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -14,7 +14,7 @@ import { StateReport } from '@/features/agents/components/StateReport'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { labelClass } from '@/components/typography'
+import { labelClass, subtextClass } from '@/components/typography'
 import {
   Dialog,
   DialogContent,
@@ -32,6 +32,13 @@ import {
 } from '@/components/ui/table'
 import { useAgentTasks } from '../agent'
 
+// The two panes of the task dialog and the report inside the left one are one
+// reading surface, so their scroll height is one number: three `max-h-[28rem]`
+// literals could drift apart and leave the dialog's columns ending at different
+// heights, and an arbitrary value has no place on the spacing scale either way.
+// The same step the events feed's dialog uses (features/events/views/View.tsx).
+const PANE_HEIGHT = 'max-h-112'
+
 // A failed task's error outranks its result. The row shows the first line (for
 // a state run, the "summary:" counts) truncated, with the full text on hover.
 //
@@ -48,7 +55,15 @@ import { useAgentTasks } from '../agent'
 function Outcome({ task }: { task: Task }) {
   const { body, headline } = taskOutcome(task)
   const text = headline || body
-  if (!text) return <span className="text-muted-foreground">-</span>
+  // A dash said two different things at once: a task the agent has not reported
+  // on yet, and a task that reported nothing at all. On a tab that polls every
+  // five seconds the first is the common one, and it is not a missing result -
+  // it is a result that has not happened. Each says which it is, in a word
+  // rather than in a punctuation mark that reads out as nothing.
+  if (!text) {
+    const inFlight = task.status === 'pending' || task.status === 'running'
+    return <span className="text-muted-foreground">{inFlight ? 'no report yet' : 'no output'}</span>
+  }
   const display = isNoopTask(task)
     ? 'unchanged'
     : (text.split('\n').find((l) => l.trim() !== '') ?? text).replace(/^summary:\s*/i, '')
@@ -63,15 +78,39 @@ function Outcome({ task }: { task: Task }) {
   return (
     <HintTooltip
       underline={false}
-      className={cn('block max-w-md truncate', task.error && 'text-destructive')}
+      // `block w-full truncate`, and the cell it sits in is the table's fill
+      // column (`w-full max-w-0`, below). The cap used to be `max-w-md` here
+      // and it was wrong at both ends in a render. On a laptop the line stopped
+      // ~220px short of the card's right edge, ellipsis sitting in the middle
+      // of empty table, because a fixed 28rem is not the width the column has.
+      // At a 560px container it was worse than short: the fixed cap made the
+      // table's minimum wider than the card, ListCard's overflow-hidden cut the
+      // outcome off mid-word with no ellipsis, and "0 skipped, 31 unchanged"
+      // ended as "31 unc" - a truncation that reads as the agent's own text.
+      //
+      // `w-full` rather than `block` alone is the half no class chain shows:
+      // HintTooltip renders a real <button>, a button's shrink-to-fit width
+      // makes its min-content equal its max-content, so an auto-width button
+      // re-inflated the column straight past the cell's max-w-0. Proved at
+      // 500px, where `block truncate` still ran the line off the card while the
+      // same markup with a <div> truncated properly. A definite width is what
+      // lets `truncate` resolve against the column instead of against the text.
+      className={cn('block w-full truncate', task.error && 'text-destructive')}
       hint={
-        <span className="block max-w-sm whitespace-pre-wrap break-words">
+        // data-verbatim because index.css lowercases tooltip content - it is
+        // chrome, and chrome is our copy - while this panel holds the agent's
+        // own words: a resource id, a unit name, a package manager's error.
+        // "Unit nginx.service not found" arriving as "unit nginx.service not
+        // found" is the console quietly editing the evidence.
+        <span data-verbatim className="block max-w-sm whitespace-pre-wrap break-words">
           {preview.join('\n')}
           {more > 0 && `\n… +${more} more; open the task for the full report`}
         </span>
       }
     >
-      {display}
+      {/* The same reason on the trigger: HintTooltip renders a real <button>,
+          and index.css lowercases buttons. */}
+      <span data-verbatim>{display}</span>
     </HintTooltip>
   )
 }
@@ -90,10 +129,38 @@ function Block({ label, children }: { label: string; children: React.ReactNode }
 // Full detail for a single task: the complete result / error report (structured
 // for a state run), plus the payload the task was dispatched with, laid out as
 // the state document or the arguments it is rather than as raw JSON.
-function TaskDetail({ task }: { task: Task }) {
+//
+// Exported for the same reason AgentDryRunDialog exports DryRunNotice: the body
+// of this dialog is inside a Radix portal, which needs a client mount, so a
+// server render of the tab draws the trigger rows and nothing of the panel that
+// holds the longest strings in the product. The two panes here are exactly what
+// a layout render has to look at, and this is the only way to put them on the
+// page - the portal is why they were never once seen at a width.
+export function TaskDetail({ task }: { task: Task }) {
   const { body, headline } = taskOutcome(task)
   const failed = Boolean(task.error)
   const isState = task.task_type === 'state'
+  const inFlight = task.status === 'pending' || task.status === 'running'
+
+  // A task carrying nothing in either field read as "no result" at every
+  // status, and the four statuses are not one fact. Two of them are in-flight
+  // states of the data rather than of the request: this tab polls every five
+  // seconds precisely so a just-dispatched apply can be watched moving through
+  // them, so the dialog is opened on a task that has not answered yet far more
+  // often than on one that answered with nothing.
+  const missing =
+    task.status === 'pending'
+      ? 'dispatched. no agent has picked this task up yet, so there is nothing to report.'
+      : task.status === 'running'
+        ? 'the agent is running this task. its report appears here when it finishes.'
+        : 'this task finished without sending a result or an error.'
+
+  // One announcement for the whole dialog, the shape TestReport.tsx uses: the
+  // poll swaps this panel under the reader when the task lands, and without a
+  // live region a screen reader is left on "the agent is running this task"
+  // with no way to learn that it finished. One node for the surface rather than
+  // one per pane, because two live regions in one dialog interrupt each other.
+  const phase = inFlight ? missing : failed ? 'this task failed.' : 'this task completed.'
 
   return (
     <>
@@ -108,6 +175,10 @@ function TaskDetail({ task }: { task: Task }) {
         </DialogDescription>
       </DialogHeader>
 
+      <p role="status" className="sr-only">
+        {phase}
+      </p>
+
       {/* Result on the left, the dispatched payload on the right. */}
       <div className="mt-2 grid items-start gap-5 md:grid-cols-2 md:gap-8">
         {/* "error" would be the wrong name for a box that is mostly a report of
@@ -118,24 +189,43 @@ function TaskDetail({ task }: { task: Task }) {
               text={body}
               headline={headline}
               tone={failed ? 'failed' : 'muted'}
-              className="max-h-[28rem]"
+              className={PANE_HEIGHT}
             />
-          ) : (
+          ) : body ? (
             <pre
               className={cn(
-                'max-h-[28rem] overflow-auto rounded-lg border p-4 font-mono text-ui leading-relaxed',
+                PANE_HEIGHT,
+                // A command's stdout is of unbounded width as well as length: a
+                // rendered template line, a base64 blob, a stack trace. `pre`
+                // alone pins every line to one row and leaves the pane scrolling
+                // sideways to read an error message, so the whitespace is kept
+                // but the wrapping is allowed. `break-words` rather than
+                // `break-all`: break-all also breaks ordinary words mid-word, so
+                // a sentence of prose from a package manager came out hyphen-less
+                // and unreadable, while break-words only splits a token that
+                // cannot fit on a line of its own - which is the hash and the url
+                // it is there for. The overflow stays for the one thing wrapping
+                // cannot fix, a line of aligned columns.
+                'overflow-auto whitespace-pre-wrap break-words rounded-lg border p-4 font-mono text-ui leading-relaxed',
                 failed
                   ? 'border-destructive/30 bg-destructive/10 text-destructive'
                   : 'border-border bg-muted/40',
               )}
             >
-              {body || 'no result'}
+              {body}
             </pre>
+          ) : (
+            // Our sentence about the task, not the task's own output, so it is a
+            // <p> in the body face rather than a mono box pretending to hold a
+            // report that does not exist.
+            <p className={cn(subtextClass, 'rounded-lg border border-border bg-muted/40 p-4')}>
+              {missing}
+            </p>
           )}
         </Block>
 
         <Block label="payload">
-          <PayloadView payload={task.payload} className="max-h-[28rem]" />
+          <PayloadView payload={task.payload} className={PANE_HEIGHT} />
         </Block>
       </div>
     </>
@@ -183,11 +273,35 @@ function buildConverges(tasks: Task[], agent: string): ConvergeMark[] {
 // view of the same thing at two zoom levels - and the gaps between marks say
 // how regularly this host is actually reporting, which the count-per-converge
 // line chart this replaces could not show at all.
-function ConvergeChart({ marks }: { marks: ConvergeMark[] }) {
+//
+// The query's first load and its failure are handed down rather than branched
+// on out here, which is what the panel's own isPending/isError are for: it draws
+// bare rails and a live axis in every non-data state, so the card is the same
+// height and the same shape throughout. The rejected alternative was the guard
+// this used to have - render the card only once a converge had been parsed -
+// and it had both halves of §1 wrong at once. The panel appeared when the first
+// poll landed and pushed the entire table down by its height, on the one tab in
+// the console that polls every five seconds; and "the controlplane did not
+// answer" and "this host has never converged" were the same absent card.
+function ConvergeChart({
+  marks,
+  isPending,
+  isError,
+}: {
+  marks: ConvergeMark[]
+  isPending: boolean
+  isError: boolean
+}) {
   return (
     <Card className="mb-6 p-4">
       <h2 className={cn(labelClass, 'mb-3')}>converge activity</h2>
-      <ConvergeTimeline marks={marks} showLaneLabels={false} />
+      <ConvergeTimeline
+        marks={marks}
+        showLaneLabels={false}
+        isPending={isPending}
+        isError={isError}
+        emptyMessage="no converges recorded for this host yet"
+      />
     </Card>
   )
 }
@@ -216,7 +330,15 @@ const PAGE_SIZE = 15
 // cached is reported as one: otherwise a stale-but-real history would be
 // replaced by an error the operator can do nothing with.
 export function View() {
-  const { data: tasks, isLoading, isError } = useAgentTasks()
+  // isPending, not v5's isLoading. The two agree on a plain first load, which
+  // is why the difference went unnoticed: isLoading is `isPending &&
+  // isFetching`, so it is false while a query is *paused* rather than in
+  // flight - and React Query pauses every query while the browser reports
+  // itself offline. The branch below then reached "no tasks yet" for a history
+  // it had never managed to ask for, which is the §1 collapse this tab can
+  // least afford: the answer to "what has this host been doing" was that it
+  // had done nothing.
+  const { data: tasks, isPending, isError } = useAgentTasks()
   const [selected, setSelected] = useState<Task | null>(null)
   const [page, setPage] = useState(0)
   const [hideUnchanged, setHideUnchanged] = useState(true)
@@ -239,18 +361,50 @@ export function View() {
   const allHidden = hideUnchanged && history.length > 0 && all.length === 0
   const loadFailed = isError && history.length === 0
 
+  // The dialog reads its task out of the current history on every poll rather
+  // than holding the object that was clicked. The snapshot meant a dialog
+  // opened on a running task stayed running for as long as it was open - the
+  // status badge, the report pane and the payload all frozen at the instant of
+  // the click - while the row behind it went green. A five-second poll exists
+  // to show exactly that transition, and the surface showing it was the one
+  // place it could not be seen. The clicked object stays as the fallback, so a
+  // task no longer on the served page cannot blank the dialog out from under
+  // whoever is reading it.
+  const active = selected ? (history.find((task) => task.id === selected.id) ?? selected) : null
+
   // The type cell holds the real control, the same split RowLink makes in
   // components/List.tsx: the keyboard and screen-reader path is that button, and
   // the row click stays a mouse convenience. A click that landed on a control of
   // its own is left to it rather than being opened twice.
   function openTask(event: MouseEvent<HTMLTableRowElement>, task: Task) {
-    if (event.target instanceof HTMLElement && event.target.closest('a,button')) return
+    // ROW_CONTROLS rather than a hand-typed 'a,button', which is the same guard
+    // written shorter and sixteen selectors worse. Radix portals this dialog to
+    // document.body, but React events still bubble along the React tree, so a
+    // click anywhere inside the open dialog arrived here and re-selected the
+    // task behind it; [role="dialog"] is in the shared list for that exact
+    // reason, and so are the controls a cell could hold later.
+    if (event.target instanceof HTMLElement && event.target.closest(ROW_CONTROLS)) return
     setSelected(task)
   }
 
   return (
     <>
-      {converges.length > 0 && <ConvergeChart marks={converges} />}
+      <ConvergeChart marks={converges} isPending={isPending} isError={loadFailed} />
+
+      {/* A failed poll over a history that is already on screen is not the
+          error state: those rows are real, and they are still the best thing
+          known about this host, so they stay and the failure is said quietly
+          beside them. Deliberately not a live region (§2) - it reappears on
+          every failed poll, and a region interrupting the reader every five
+          seconds is worse than the staleness it is reporting. */}
+      {isError && history.length > 0 && (
+        <p className={cn(subtextClass, 'mb-3 flex items-start gap-1.5')}>
+          <AlertTriangle aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
+          the last refresh failed. these rows are this agent's history as of the last request that
+          answered.
+        </p>
+      )}
+
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 className={cn(labelClass, 'flex items-center gap-2')}>
           task history
@@ -303,26 +457,43 @@ export function View() {
               <TableHead>result</TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
+          {/* aria-busy on the element whose content is being swapped, which is
+              this one: §2, and the same place ListBody puts it. */}
+          <TableBody aria-busy={isPending}>
             {/* The shared list states. All three were hand-rolled copies of
                 these blocks; the two richer messages this tab does need - a
                 filter that hid everything, and a history that is genuinely
                 empty - are ListEmpty's own props, and the failed fetch is the
                 same block with `tone="error"` so it cannot be mistaken for the
-                empty history it is the opposite of. */}
-            {isLoading && <ListLoading colSpan={4} />}
+                empty history it is the opposite of.
 
-            {!isLoading && loadFailed && (
+                One exclusive chain rather than four sibling conditions each
+                re-stating the ones above it (`!isLoading && !loadFailed && …`),
+                because §1's order is the whole contract here and a chain is the
+                order. The conditions were right; they were right in four places
+                that had to be kept in step by hand, and the rows fell out of
+                the chain entirely - they rendered on their own terms and
+                happened to be empty in the three states above.
+
+                ListBody would carry all of this, and it was the first thing
+                tried. It cannot: its no-matches row is "no tasks match your
+                search" for a filter that is not a search, and its single
+                `empty` panel cannot be both "no tasks yet" and "every run here
+                was unchanged" - the two readings this tab most needs to keep
+                apart. */}
+            {isPending ? (
+              // The label names what is on its way, so the one announcement for
+              // the surface is "loading tasks" rather than "loading the list".
+              <ListLoading colSpan={4} label="tasks" />
+            ) : loadFailed ? (
               <ListEmpty
                 colSpan={4}
                 tone="error"
                 icon={AlertTriangle}
                 title="could not load task history"
-                hint="the request for this agent's tasks failed. it keeps retrying every few seconds, so the history appears as soon as the control plane answers."
+                hint="the request for this agent's tasks failed. it keeps retrying every few seconds, so the history appears as soon as the controlplane answers."
               />
-            )}
-
-            {!isLoading && !loadFailed && all.length === 0 && (
+            ) : all.length === 0 ? (
               <ListEmpty
                 colSpan={4}
                 icon={allHidden ? EyeOff : ListChecks}
@@ -333,35 +504,52 @@ export function View() {
                     : 'tasks appear here when this agent converges or runs a command.'
                 }
               />
+            ) : (
+              pageTasks.map((t) => (
+                <TableRow
+                  key={t.id}
+                  className="cursor-pointer"
+                  onClick={(event) => openTask(event, t)}
+                >
+                  <TableCell className="py-2.5 tabular-nums text-muted-foreground">
+                    <DateTooltip date={t.created_at} />
+                  </TableCell>
+                  <TableCell className="py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelected(t)}
+                      // The row opens a dialog rather than expanding in place, so
+                      // the control says so. aria-expanded/aria-controls would
+                      // describe a disclosure this is not, and would name an id
+                      // that only exists while the dialog is mounted.
+                      aria-haspopup="dialog"
+                      aria-label={`open ${t.task_type} task from ${relativeTime(t.created_at)}`}
+                      className="focus-ring rounded-sm underline-offset-4 hover:underline"
+                    >
+                      <code className="text-ui">{t.task_type}</code>
+                    </button>
+                  </TableCell>
+                  <TableCell className="py-2.5">
+                    <StatusBadge status={t.status} />
+                  </TableCell>
+                  {/* `w-full max-w-0` is RowFill's geometry (components/List.tsx),
+                      spelled out here because this cell's child is the Outcome
+                      button rather than RowFill's own div. It is the one column
+                      that should absorb the table's spare width - the other
+                      three hold a timestamp, a task type and a status word, all
+                      of fixed length - and a max-content width of zero is what
+                      stops an unbounded outcome line from deciding the table's
+                      minimum width. Without it the result column was 28rem at
+                      every container width: short of the card on a laptop, and
+                      wider than the card at 560px, where it pushed the table
+                      past ListCard's overflow-hidden and the line was cut with
+                      no ellipsis. */}
+                  <TableCell className="w-full max-w-0 py-2.5 text-muted-foreground">
+                    <Outcome task={t} />
+                  </TableCell>
+                </TableRow>
+              ))
             )}
-
-            {pageTasks.map((t) => (
-              <TableRow
-                key={t.id}
-                className="cursor-pointer"
-                onClick={(event) => openTask(event, t)}
-              >
-                <TableCell className="py-2.5 tabular-nums text-muted-foreground">
-                  <DateTooltip date={t.created_at} />
-                </TableCell>
-                <TableCell className="py-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setSelected(t)}
-                    aria-label={`open ${t.task_type} task from ${relativeTime(t.created_at)}`}
-                    className="focus-ring rounded-sm underline-offset-4 hover:underline"
-                  >
-                    <code className="text-ui">{t.task_type}</code>
-                  </button>
-                </TableCell>
-                <TableCell className="py-2.5">
-                  <StatusBadge status={t.status} />
-                </TableCell>
-                <TableCell className="py-2.5 text-muted-foreground">
-                  <Outcome task={t} />
-                </TableCell>
-              </TableRow>
-            ))}
           </TableBody>
         </Table>
       </ListCard>
@@ -374,12 +562,12 @@ export function View() {
           reads as the beginning of the host's history rather than as the edge of
           one page of it. */}
       {truncated && (
-        <p className="mt-2 text-ui text-muted-foreground">
+        <p className={cn(subtextClass, 'mt-2')}>
           showing the newest {history.length} of {tasks?.total} tasks recorded for this agent
         </p>
       )}
 
-      <TaskDialog task={selected} onClose={() => setSelected(null)} />
+      <TaskDialog task={active} onClose={() => setSelected(null)} />
     </>
   )
 }

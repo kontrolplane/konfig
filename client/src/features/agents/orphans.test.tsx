@@ -11,7 +11,7 @@ import {
 
 import type { DesiredState } from '@/lib/api/types'
 import { View as StateTab } from './views/$agentId/state/View'
-import { agentKeys } from './queries'
+import { agentKeys, agentStateQuery } from './queries'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
 // The state tab has to answer two questions, and the second one is new: what is
@@ -22,9 +22,22 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 
 const AGENT_ID = 'a-1'
 
-async function render(state: Partial<DesiredState>): Promise<string> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(agentKeys.state(AGENT_ID), state)
+// React Query optimistically resets a failed query to pending as soon as an
+// observer mounts, because it means to retry it - so without `retryOnMount` off
+// the failed read below renders as a skeleton and the assertion that the error
+// reading is not the empty one passes against two grey bars.
+const RETRYLESS = { retry: false, retryOnMount: false } as const
+
+async function render(state: Partial<DesiredState> | 'failed'): Promise<string> {
+  const client = new QueryClient({ defaultOptions: { queries: RETRYLESS } })
+  if (state === 'failed') {
+    await client.prefetchQuery({
+      ...agentStateQuery(AGENT_ID),
+      queryFn: () => Promise.reject(new Error('the control plane is unreachable')),
+    })
+  } else {
+    client.setQueryData(agentKeys.state(AGENT_ID), state)
+  }
 
   const rootRoute = createRootRoute()
   const appRoute = createRoute({ getParentRoute: () => rootRoute, id: 'app' })
@@ -119,5 +132,58 @@ describe('the commit a host converged', () => {
 
     expect(body).toContain('no commit reported')
     expect(body).not.toContain('behind')
+  })
+})
+
+// The tab's own version of the error/empty confusion, and the reason it belongs
+// beside the orphans tests: both are cases where the friendly first-run notice
+// is the wrong answer. A host whose state could not be read is not a host with
+// nothing declared - the first sends an operator to their config repo to add a
+// profile that may already be there, while the thing that is actually broken
+// says nothing at all.
+describe('a desired state that could not be read', () => {
+  // Matched on the two things that cannot change without the reading changing -
+  // that it names the controlplane, and that it does *not* send the operator to
+  // the config repo - rather than on the sentences. The wording of this tab is
+  // its own file's to choose, and the console currently spells the noun both
+  // "controlplane" and "control plane"; pinning a sentence here would make an
+  // honest rewording over there look like a regression.
+  const CONTROLPLANE = /control ?plane/
+  const CONFIG_REPO = 'config repo'
+
+  it('names the controlplane rather than offering the first-run notice', async () => {
+    const body = await render('failed')
+
+    expect(body).toMatch(/could not load/)
+    expect(body).toMatch(CONTROLPLANE)
+    expect(body).not.toContain(CONFIG_REPO)
+  })
+
+  // The other half, so the assertion above cannot be satisfied by a page that
+  // simply stopped rendering the notice: a host that genuinely holds nothing
+  // does still get it, and it is the config repo that gets it a profile.
+  it('does offer the first-run notice for a host that genuinely holds nothing', async () => {
+    const body = await render({} as Partial<DesiredState>)
+
+    expect(body).toContain(CONFIG_REPO)
+    expect(body).not.toMatch(/could not load/)
+  })
+
+  // A render that throws becomes the empty string inside the router's boundary,
+  // and the empty string satisfies both negative assertions above. The two
+  // readings have to be two different pages.
+  it('never reaches the same page from the two states', async () => {
+    const failed = await render('failed')
+    const empty = await render({} as Partial<DesiredState>)
+
+    expect(failed).not.toBe(empty)
+  })
+
+  // And an orphan cannot be reported off a read that failed: there is nothing
+  // to report, and "nothing is left over" is a claim about the host.
+  it('claims nothing about leftovers it could not ask about', async () => {
+    const body = await render('failed')
+
+    expect(body).not.toContain('no longer declared')
   })
 })

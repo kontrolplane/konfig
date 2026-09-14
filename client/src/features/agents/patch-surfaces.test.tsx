@@ -44,7 +44,11 @@ function host(facts: Record<string, string>): Agent {
 //
 // A thrown render is swallowed by the router's boundary and becomes an empty
 // string, which would make every "not.toContain" below pass against nothing.
-async function render(path: '/agents' | `/agents/${string}`, agent: Agent, patchEnabled: boolean) {
+async function renderMarkup(
+  path: '/agents' | `/agents/${string}`,
+  agent: Agent,
+  patchEnabled: boolean,
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(agentKeys.all, [agent])
   client.setQueryData(agentKeys.detail(agent.id), agent)
@@ -87,6 +91,13 @@ async function render(path: '/agents' | `/agents/${string}`, agent: Agent, patch
     </QueryClientProvider>,
   )
   expect(markup.length).toBeGreaterThan(500)
+  return markup
+}
+
+// The same render, read as a person would: tags stripped, so an assertion is
+// about what the page says rather than about a class name that says nothing.
+async function render(path: '/agents' | `/agents/${string}`, agent: Agent, patchEnabled: boolean) {
+  const markup = await renderMarkup(path, agent, patchEnabled)
   return markup.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 }
 
@@ -129,5 +140,31 @@ describe('the fleet list patch flag', () => {
 
     expect(body).not.toContain('security updates')
     expect(body).toContain('web-01')
+  })
+})
+
+// The badge these surfaces render is the patch feature's, and its colours come
+// from the console's outcome variants rather than from a palette class picked at
+// the call site. That is not a style preference: index.css records that the
+// hand-written warning colour here measured 2.93:1, below even the 3:1 floor for
+// non-text, which made the pills reporting whether the fleet was healthy the
+// least readable thing on the page - and a raw class needs a hand-written `dark:`
+// half, which is how three surfaces showing one state drift into three colours.
+//
+// Asserted from here rather than only in the patch feature's own tests because
+// these are the pages an operator actually reads it on, and a regression would
+// arrive as somebody styling one call site.
+describe('how patch posture is coloured on the agent pages', () => {
+  it.each([
+    ['the agent overview', `/agents/${AGENT_ID}` as const],
+    ['the fleet list', '/agents' as const],
+  ])('uses the console’s outcome variants on %s', async (_label, path) => {
+    // render() strips the tags, and a class name only exists inside one, so this
+    // reaches for the markup the same way the console's other class assertions
+    // do: through a render whose tags are intact.
+    const markup = await renderMarkup(path, host(NEEDS_PATCHING), true)
+
+    expect(markup).toContain('data-slot="badge"')
+    expect(markup).not.toMatch(/(text|bg|border)-(amber|green|red|emerald|yellow|orange)-\d00\b/)
   })
 })

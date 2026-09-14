@@ -1,7 +1,43 @@
+import type { ReactNode } from 'react'
 import { CircleCheck, CircleX } from 'lucide-react'
 import { HintTooltip } from '@/components/HintTooltip'
+import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import type { ConvergeSummary } from '@/lib/api/types'
+
+// One of this component's explanatory readings, as a tooltip where that is
+// allowed and as plain text plus an sr-only explanation where it is not. See
+// the `hints` prop for why it has to be able to be both.
+//
+// The em dash rather than a colon or a bare space: read aloud it separates the
+// label from its explanation as a pause, which is what the tooltip's own
+// appearance does visually.
+function Reading({
+  hints,
+  hint,
+  className,
+  children,
+}: {
+  hints: boolean
+  hint: string
+  className?: string
+  children: ReactNode
+}) {
+  if (hints) {
+    return (
+      <HintTooltip hint={hint} underline={false} className={className}>
+        {children}
+      </HintTooltip>
+    )
+  }
+
+  return (
+    <span className={className}>
+      {children}
+      <span className="sr-only"> &mdash; {hint}</span>
+    </span>
+  )
+}
 
 // What an agent's last converge did, compactly: what it changed, what was already
 // in the desired state, and what failed or was skipped.
@@ -28,11 +64,81 @@ import type { ConvergeSummary } from '@/lib/api/types'
 // and found nothing to do, which is the part worth reporting.
 export function ConvergeCounts({
   summary,
+  // The two readings an absent summary cannot carry on its own, and the reason
+  // they are props here rather than branches at each call site.
+  //
+  // A failed roll-up read and a first load both leave `summary` undefined, so
+  // both of them rendered "not converged" - a statement about the fleet, and
+  // the one line on an agent row worth chasing. An unreachable controlplane
+  // therefore sent an operator hunting a converge that had in fact run fine,
+  // and on a poll the same cell flickered through it every ten seconds. Zero is
+  // the worse half of the same mistake: a count of nothing because the query
+  // failed reads as a healthy machine, which is the most consequential misreport
+  // available on this page.
+  //
+  // Both default to false, so the two existing call sites keep the behaviour
+  // they already hand-roll around this component (see the notes in
+  // `views/View.tsx` and `views/$agentId/View.tsx`) and can hand it over here
+  // instead. Names and treatments follow `Stat`'s `loading`/`error`, which
+  // answered the same question first.
+  loading = false,
+  error = false,
+  // Whether the two explanatory readings may be tooltips.
+  //
+  // They have to be able to stop being tooltips, because `HintTooltip` is a
+  // real `<button>` (deliberately - its own comment records the focusable-span
+  // it replaced) and the fleet list renders this component inside a card-wide
+  // `<Link>`. A button inside an anchor is interactive content nested in
+  // interactive content: invalid HTML, undefined activation behaviour, and two
+  // extra tab stops on every card - so tabbing a 200-host fleet took 600 stops
+  // instead of 200, which is the exact cost `RowLink`/`RowName` exist to avoid.
+  //
+  // `hints={false}` keeps the sentence and drops the control: the hint moves
+  // into `sr-only` text on the same element, so a screen reader still reads
+  // "unchanged - the last converge found nothing to change" and only the
+  // pointer affordance is lost. That is the right way round. A pointer user on
+  // the fleet list is one click from the agent page, which renders this
+  // component outside an anchor and keeps the tooltip; a keyboard user cannot
+  // opt out of the tab stops.
+  hints = true,
   className,
 }: {
   summary?: ConvergeSummary
+  loading?: boolean
+  error?: boolean
+  hints?: boolean
   className?: string
 }) {
+  // §1's order: pending, then error, then the data readings. Branching the other
+  // way lets a stale error paint over a first load that is still in flight.
+  if (loading) {
+    return (
+      // aria-busy on the element whose content is being swapped, and the word
+      // rather than the bar is what is announced: ui/skeleton is decoration and
+      // already carries aria-hidden, so without the sr-only line this cell read
+      // as empty - which is indistinguishable from a host that has never
+      // converged. Not role="status": the fleet list draws one of these per row
+      // and two hundred live regions announcing in turn is the noise §2 exists
+      // to stop.
+      <span aria-busy className={cn('inline-flex items-center', className)}>
+        <Skeleton className="h-4 w-24" />
+        <span className="sr-only">loading convergence</span>
+      </span>
+    )
+  }
+
+  if (error) {
+    // Not an em dash, and not a zero. This sits at text-ui in a row of words,
+    // so the words fit - and §2 does not let "we could not ask" be carried by a
+    // glyph. The wording matches what the fleet list renders for the same state,
+    // so the two surfaces cannot drift into two sentences for one fact.
+    return (
+      <span className={cn('text-ui text-muted-foreground', className)}>
+        convergence unavailable
+      </span>
+    )
+  }
+
   if (!summary) {
     return <span className={cn('text-ui text-muted-foreground', className)}>not converged</span>
   }
@@ -44,17 +150,17 @@ export function ConvergeCounts({
   if (changed === 0 && notApplied === 0) {
     return (
       <div className={cn('flex flex-wrap items-center gap-x-1.5 text-ui', className)}>
-        <HintTooltip
+        <Reading
+          hints={hints}
           hint={
             managed === 0
               ? 'the last converge found nothing to change'
               : `unchanged: ${managed} resource${managed === 1 ? '' : 's'} already in the desired state`
           }
-          underline={false}
           className="font-medium text-muted-foreground"
         >
           unchanged
-        </HintTooltip>
+        </Reading>
         {managed > 0 && (
           <>
             <span className="text-muted-foreground/60">&middot;</span>
@@ -71,26 +177,30 @@ export function ConvergeCounts({
     >
       {/* --success rather than a green-600/green-500 pair: the token already
           carries its own dark value, which is what this had to hand-write. */}
+      {/* aria-hidden on both icons: the word beside each count says the same
+          thing, and §2 wants the colour and the glyph to be the redundant half
+          rather than the carrier. tabular-nums so the numbers do not shift
+          under the reader on a ten-second poll. */}
       {changed > 0 && (
-        <span className="inline-flex items-center gap-1 text-success">
-          <CircleCheck className="size-3.5" />
+        <span className="inline-flex items-center gap-1 tabular-nums text-success">
+          <CircleCheck aria-hidden className="size-3.5" />
           {changed} changed
         </span>
       )}
       {/* The managed count keeps its place when something did change, so the
           "changed" number is read against the size of the host, not alone. */}
       {managed > 0 && (
-        <HintTooltip
+        <Reading
+          hints={hints}
           hint={`${managed} already in the desired state`}
-          underline={false}
           className="tabular-nums font-normal text-muted-foreground"
         >
           {managed} managed
-        </HintTooltip>
+        </Reading>
       )}
       {notApplied > 0 && (
-        <span className="inline-flex items-center gap-1 text-destructive">
-          <CircleX className="size-3.5" />
+        <span className="inline-flex items-center gap-1 tabular-nums text-destructive">
+          <CircleX aria-hidden className="size-3.5" />
           {notApplied} not applied
         </span>
       )}

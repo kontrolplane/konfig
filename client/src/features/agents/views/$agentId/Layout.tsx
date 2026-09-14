@@ -34,7 +34,15 @@ const tabs = [
 // a red count on the state tab so drift or failures are visible from the nav.
 export function Layout() {
   const agentId = useAgentId()
-  const { data: agent, isLoading, isError } = useAgent()
+  // isPending, not v5's isLoading. `isLoading` is `isPending && isFetching`, so
+  // it is false for a first load that has no data and is not currently in
+  // flight - a query React Query has paused because the browser is offline, or
+  // one whose retry is waiting out its backoff. This page then fell straight
+  // through to the `!agent` branch and told the operator their host "may have
+  // been deregistered from the fleet" on the evidence of a request that had not
+  // been sent yet, which is the same lie detail-failure.test.tsx exists to
+  // prevent, arriving through the loading state instead of the error one.
+  const { data: agent, isPending, isError } = useAgent()
   const { data: summaries } = useQuery(convergeSummaryQuery())
   const queryClient = useQueryClient()
   const { enabled: patchEnabled } = usePatchFeature()
@@ -62,7 +70,18 @@ export function Layout() {
   // existence together once the fetch landed.
   const nav = (
     <nav aria-label="agent sections" className="mb-6 border-b border-border">
-      <ul className="-mb-px flex gap-1">
+      {/* flex-wrap: the bar is five tabs wide once the patch feature is on, which
+          is ~435px of chrome, and it had no wrap and no scroll - so in a render
+          at a 360px container "packages" and "settings" ran straight out past
+          the page's own edge, unreachable. Wrapping rather than
+          `overflow-x-auto`: a scroller with no visible affordance (and none at
+          all until a pointer hovers it) hides two tabs behind a gesture, where a
+          second row only costs 36px of height and every tab stays clickable. The
+          active tab's 2px underline still lands on the nav's border for the last
+          row, and a wrapped row above it reads as an underline under its own
+          row, which is what it is. Nothing wraps at or above ~500px of content
+          width, so the desktop bar is unchanged. */}
+      <ul className="-mb-px flex flex-wrap gap-1">
         {/* each item is flex so the anchor fills its row and the active 2px
             underline lands on the nav's border, not a baseline above it. */}
         {visibleTabs.map((t) => (
@@ -93,26 +112,50 @@ export function Layout() {
     </nav>
   )
 
-  // A failed request and a deregistered agent both leave `agent` undefined, and
-  // this page only asked the second question - so an unreachable controlplane
-  // told the operator their host "may have been deregistered", which is a
-  // sentence that sends someone to re-enrol a machine that was never gone.
-  if (isError) return <DetailError>could not load this agent</DetailError>
-
-  if (isLoading) {
+  // pending → error → not-found, the order §1 of the console standard sets and
+  // the order the three sentences below are only true in. They were written
+  // error-first, which reads the same in v5 (the status is exactly one of
+  // pending/error/success) but stops being obviously right the moment someone
+  // adds a placeholder or a second query to the conjunction.
+  if (isPending) {
     return (
       <DetailPage
         backTo="/agents"
         backLabel="agents"
+        // Names the announcement, so a screen reader hears "loading agent"
+        // rather than the bare "loading" every detail page used to say - on a
+        // console where six surfaces poll, which surface is busy is the one fact
+        // the announcement has to carry.
+        subject="agent"
         loading
         title=""
-        meta={[<Skeleton className="h-4 w-72" />]}
+        // aria-hidden on both placeholders: DetailPage's `loading` already owns
+        // the single role="status" for this surface, and two grey bars are not
+        // two things to read out.
+        meta={[<Skeleton aria-hidden className="h-4 w-72" />]}
       >
         {nav}
-        <Skeleton className="h-64 rounded-xl" />
+        <Skeleton aria-hidden className="h-64 rounded-xl" />
       </DetailPage>
     )
   }
+
+  // A failed request and a deregistered agent both leave `agent` undefined, and
+  // this page only asked the second question - so an unreachable controlplane
+  // told the operator their host "may have been deregistered", which is a
+  // sentence that sends someone to re-enrol a machine that was never gone.
+  //
+  // backTo/backLabel because this card replaces the whole page, the back link
+  // with it: without them the only way off a failed agent page is the browser's
+  // back button, and an operator who arrived from a bookmark has nowhere to go.
+  // DetailNotFound below has always offered the link; the two dead ends
+  // differing on it was an accident of which was written first.
+  if (isError)
+    return (
+      <DetailError backTo="/agents" backLabel="agents">
+        could not load this agent
+      </DetailError>
+    )
 
   if (!agent)
     return (
@@ -137,12 +180,47 @@ export function Layout() {
           {/* Leads the name here for the same reason it does in the list, so an
               operator arriving from a card sees liveness in the same place. */}
           <StatusDot status={agent.status} />
-          <span className="min-w-0 truncate">{agent.name}</span>
+          {/* whitespace-normal + break-words rather than `truncate`, and the
+              whitespace-normal is what does the work: DetailPage's h1 is
+              `truncate` (nowrap + overflow-hidden + ellipsis), so the name
+              inherited nowrap from it and this span clipped a second time on its
+              own. An agent's name is its hostname, and at a 360px container the
+              render read "web-edge-07.eu-central-1.prod.in" - a host that does
+              not exist, presented as the name of the page. §4: clipping data
+              with nothing else to read it from is worse than wrapping it, and
+              the full hostname is only elsewhere on this page when the agent
+              reported a `hostname` fact *and* the operator is on the overview
+              tab; on tasks, state, packages and settings this h1 is the only
+              copy. The h1's height is not fixed, so wrapping inside it grows the
+              row rather than overflowing the hidden box. */}
+          <span className="min-w-0 break-words whitespace-normal">{agent.name}</span>
         </span>
       }
       badges={HEADER_FACTS.map((key) =>
         agent.facts?.[key] ? (
-          <Badge key={key} variant="secondary" className="font-mono font-normal">
+          // data-verbatim: index.css lowercases every [data-slot='badge'] as
+          // chrome, and both halves of this chip are somebody else's data - an
+          // operator's own fact keys and the values the host reported. A fleet
+          // that labels its hosts `environment=PROD` was being shown
+          // `environment=prod`, which is not a restyle of our voice but the
+          // console misreporting a fact an operator selects profiles on.
+          <Badge
+            key={key}
+            data-verbatim
+            variant="secondary"
+            // shape="block", the geometry §3 adds for a data-bearing chip - and
+            // this is one: both halves belong to somebody else, an operator's
+            // own fact key and whatever the host reported for it, so there is no
+            // length this can be relied on to be. A `pill` is nowrap + w-fit, so
+            // its box is max-content and it simply does not fit in a row it is
+            // too wide for: rendered at 3x against a 296px row,
+            // `environment=production-eu-central-1-frankfurt` hung 30px past the
+            // edge, and under any overflow-hidden ancestor that is the end of the
+            // value gone. block caps it at the row width (max-w-full) and wraps
+            // it instead, left-aligned so a second line reads on from the first.
+            shape="block"
+            className="font-mono font-normal"
+          >
             {key}={agent.facts[key]}
           </Badge>
         ) : null,
@@ -157,6 +235,11 @@ export function Layout() {
             variant="ghost"
             size="icon-sm"
             aria-label="refresh"
+            // aria-busy beside disabled, the pair §2 asks of any in-flight
+            // control: disabled alone says the button cannot be pressed, not
+            // why, so a screen reader reading it mid-refetch hears an
+            // unavailable control rather than one that is already working.
+            aria-busy={fetching}
             disabled={fetching}
             onClick={() => queryClient.invalidateQueries(thisAgent)}
           >

@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { FlaskConical } from 'lucide-react'
+import { useMutation } from '@tanstack/react-query'
+import { Eye, FlaskConical } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -12,36 +13,106 @@ import {
 } from '@/components/ui/dialog'
 import { TestReport, useTestTask } from '@/features/agents/components/TestReport'
 
+// The banner that says what this dialog is, in the one wording it must never be
+// read against.
+//
+// A dry run's report is byte-identical in shape to a real converge's - same
+// summary header, same per-resource lines, same diffs - and the only thing
+// separating "your host now looks like this" from "your host would look like
+// this" is the verdict wording inside it, which is the agent's to write and not
+// this console's to guarantee. An operator who opens this dialog, scrolls, and
+// closes it has read a page of changes; the claim that none of them happened has
+// to be present on the surface, not inferred from the tense of a verb halfway
+// down a scroll box.
+//
+// So it sits above the report rather than only in the description: the
+// description is a line of muted text under a title, which is where the eye
+// goes last. The `info` token rather than `success`/`warning` - a plan is
+// neither good news nor a problem, and `info` is the console's in-flight /
+// informational hue. Tinted at /10 with the token as the foreground, which is
+// the badge pattern §3 sets out; both halves resolve in either theme.
+//
+// Exported so the guarantee is testable on its own. The dialog body is inside a
+// Radix portal, and there is no DOM in this test run, so a test that renders
+// AgentDryRunDialog sees the trigger button and nothing else - the notice would
+// have had no assertion anywhere.
+export function DryRunNotice() {
+  return (
+    <p className="flex items-start gap-2 rounded-lg border border-info/20 bg-info/10 px-3 py-2 text-ui text-info">
+      <Eye aria-hidden className="mt-0.5 size-4 shrink-0" />
+      <span>
+        this is a preview. nothing below has been applied to this host, and nothing will be until a
+        converge runs.
+      </span>
+    </p>
+  )
+}
+
 // A "dry run" button for an agent: dispatches a test of the agent's current
 // effective desired state, then polls the returned task and shows its per-
 // resource report (would change / unchanged / …) in a dialog.
+//
+// Radix owns the dialog's accessibility and it is worth naming what that buys,
+// because none of it is hand-rolled here: focus moves into the content on open
+// and back to the trigger on close, focus is trapped while it is open, Escape
+// and the close button both dismiss, and DialogTitle is the accessible name via
+// aria-labelledby. There is no confirm action in here to be default-focused -
+// the dispatch already happened, this dialog only reads.
 export function AgentDryRunDialog({ agentId }: { agentId: string }) {
   const [open, setOpen] = useState(false)
   const [taskId, setTaskId] = useState<string | undefined>()
-  const [starting, setStarting] = useState(false)
 
-  const { data: task, isLoading } = useTestTask(taskId)
+  // useMutation rather than a hand-rolled `starting` boolean and a try/catch.
+  // It is what the sibling fleet-wide dialog uses
+  // (features/profiles/components/ProfileDryRunDialog.tsx), it carries the
+  // in-flight and failed states this component was tracking by hand, and - the
+  // part that was actually broken - it keeps the failure after the handler
+  // returns, so the dialog can render it instead of the error living only in a
+  // toast that has already timed out.
+  const start = useMutation({
+    mutationFn: () => api.agents.test(agentId),
+    onSuccess: (dispatched) => setTaskId(dispatched.id),
+    // The message off the ApiError verbatim: lib/api already replaces 5xx bodies
+    // with a generic line, so a 4xx sentence that reaches here is the
+    // controlplane's own and is worth reading.
+    onError: (error) =>
+      toast.error(error instanceof Error ? error.message : 'could not start the dry run'),
+  })
 
-  async function start() {
-    setStarting(true)
+  // `isLoading`, not `isPending`, and TestReport's own note says why: the query
+  // is gated on `enabled`, and a disabled query sits at `isPending: true`
+  // forever, so v5's `isLoading` is the flag that means "a request is in flight"
+  // here. `isError` is passed through - without it a failed poll left `task`
+  // undefined with nothing in flight, and the report claimed a dry run was
+  // still running when nothing was.
+  const { data: task, isLoading, isError } = useTestTask(taskId)
+
+  function begin() {
+    // A second click while the dispatch is on the wire would run a second dry
+    // run and leave the dialog polling whichever task id landed last. The button
+    // is already disabled, so this is the belt to that brace - a held Enter on a
+    // focused button repeats, and the repeat arrives before React has re-rendered
+    // the disabled attribute.
+    if (start.isPending) return
+    // Cleared before the new dispatch: without this the dialog opens showing the
+    // previous run's report while the new one is still being sent, which is the
+    // one thing a preview must not do - present an old answer as this one.
     setTaskId(undefined)
     setOpen(true)
-    try {
-      const dispatched = await api.agents.test(agentId)
-      setTaskId(dispatched.id)
-    } catch (err) {
-      setOpen(false)
-      toast.error(err instanceof Error ? err.message : 'could not start dry run')
-    } finally {
-      setStarting(false)
-    }
+    start.mutate()
   }
 
   return (
     <>
-      <Button variant="outline" size="sm" onClick={start} disabled={starting}>
-        <FlaskConical />
-        dry run
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={begin}
+        disabled={start.isPending}
+        aria-busy={start.isPending}
+      >
+        <FlaskConical aria-hidden />
+        {start.isPending ? 'starting dry run…' : 'dry run'}
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
@@ -55,7 +126,31 @@ export function AgentDryRunDialog({ agentId }: { agentId: string }) {
               modified.
             </DialogDescription>
           </DialogHeader>
-          <TestReport task={task} isLoading={starting || isLoading} />
+
+          {start.isError ? (
+            // The dialog stays open on a failed dispatch. It used to close
+            // itself and leave a toast as the only record, so the operator who
+            // was reading the dialog when it vanished had to infer from an
+            // absence what had happened; and a toast that has timed out is a
+            // report nobody can go back to.
+            //
+            // role="alert" because this appears in response to the operator's
+            // own click, after focus has already moved into the dialog - nothing
+            // else would take them to it. The message itself is data-verbatim:
+            // an api error string is not ours to re-case, and it is the only
+            // part of this panel that says what actually went wrong.
+            <p role="alert" className="py-6 text-sm text-destructive">
+              the dry run could not be started, so nothing ran on this host.{' '}
+              <span data-verbatim className="break-words text-muted-foreground">
+                {start.error instanceof Error ? start.error.message : 'the request failed.'}
+              </span>
+            </p>
+          ) : (
+            <>
+              <DryRunNotice />
+              <TestReport task={task} isLoading={start.isPending || isLoading} isError={isError} />
+            </>
+          )}
         </DialogContent>
       </Dialog>
     </>

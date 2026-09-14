@@ -59,8 +59,18 @@ export function matches(agent: Agent, filter: AgentFilter, sourceSha?: string): 
 
   const query = filter.query.trim().toLowerCase()
   if (query) {
-    const haystack = `${agent.name} ${agent.id}`.toLowerCase()
-    if (!haystack.includes(query)) return false
+    // Each field on its own, not one string. This was
+    // `\`${agent.name} ${agent.id}\`.toLowerCase().includes(query)`, and the
+    // space it joined on was matchable: a host named `web-01` with id
+    // `a7f3...` matched the query `01 a7`, which is in neither of its fields.
+    // A filter that quietly selects a machine the operator did not describe is
+    // how the wrong box gets a command, and it is worse than one that misses -
+    // a miss is visible, a phantom match is not. Rejected the alternative of
+    // joining on a character no query can contain (`\u0000`): it works, and it
+    // leaves the next reader believing this is a single-field search.
+    const name = agent.name.toLowerCase()
+    const id = agent.id.toLowerCase()
+    if (!name.includes(query) && !id.includes(query)) return false
   }
 
   return true
@@ -76,7 +86,24 @@ export function toSearchParams(filter: AgentFilter): Record<string, string> {
 
 export function fromSearchParams(search: { q?: string; status?: string }): AgentFilter {
   return {
-    query: search.q ?? '',
+    // Read through a typeof check, not just `?? ''`. A repeated parameter -
+    // `?q=web&q=db`, which a hand-edited or double-submitted url produces -
+    // arrives as an array, and `[].trim` is not a function: the fleet page threw
+    // during render and the router's boundary turned the whole fleet into a
+    // blank screen. agentsRoute's validateSearch drops a non-string q today, so
+    // this is the second half of one guard rather than the only one; it is here
+    // because the failure is total, the cost is a typeof, and the two are in
+    // different files owned by different people.
+    //
+    // Trimmed here and not only in `matches`, which is where it used to be.
+    // `?q=%20` matched every agent (matches trims before comparing) while the
+    // page's `hasFilter` check - `filter.query !== ''` - read it as an active
+    // filter, so the fleet list said "400 of 400 shown" under a clear-filters
+    // link that appeared to do nothing. Trimming on the way in makes one
+    // answer to "is anything being filtered" rather than two that disagree.
+    // The matched set does not change: a whitespace query already matched
+    // everything.
+    query: typeof search.q === 'string' ? search.q.trim() : '',
     status: isStatus(search.status) ? search.status : 'all',
   }
 }

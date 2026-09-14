@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { parseConvergeSummary } from '@/features/agents/converge'
+import { subtextClass } from '@/components/typography'
 import { cn } from '@/lib/utils'
 
 // Which Badge variant each verdict wears. managed (unchanged) is the healthy
@@ -20,7 +21,15 @@ type VerdictVariant = 'success' | 'warning' | 'error' | 'info' | 'outline'
 function classify(rest: string): { label: string; variant: VerdictVariant } {
   const l = rest.toLowerCase()
   if (l.startsWith('failed')) return { label: 'failed', variant: 'error' }
-  if (l.startsWith('skipped')) return { label: 'skipped', variant: 'warning' }
+  // "not run", not the wire word "skipped". pkg/types/resource.go reserves
+  // `skipped` for a resource blocked by a *failed requisite*, and is explicit
+  // that a satisfied guard (creates/unless/only_if) is an unchanged no-op and
+  // never a skip - the agent reports one as `unchanged (only_if)`. So the two
+  // readings "skipped" invites are both wrong here: it is not a guard doing its
+  // job, and it is not a decision anybody took. The resource never ran, the
+  // detail beside it names the requisite that stopped it, and whatever the host
+  // holds for it is whatever it held before the run.
+  if (l.startsWith('skipped')) return { label: 'not run', variant: 'warning' }
   if (l.startsWith('would')) return { label: 'would change', variant: 'info' }
   if (l === 'unchanged' || l.startsWith('unchanged ') || l.startsWith('unchanged('))
     return { label: 'managed', variant: 'success' }
@@ -53,6 +62,31 @@ function diffKind(line: string): DiffKind | undefined {
   if (line.startsWith('-')) return 'del'
   if (line.startsWith(' ')) return 'context'
   return undefined
+}
+
+// How much of `text` is still inside an unclosed parenthetical, starting from
+// `depth`.
+//
+// A failed resource's reason is not reliably one line. internal/agent/exec.go
+// builds a command failure's error as `<argv>: <err>: <output>` from a 256KB
+// bounded buffer of the command's combined stdout and stderr, and
+// renderReport wraps that whole thing in `failed (...)` - so an apt-get that
+// printed six lines of complaint arrives as a six-line parenthetical.
+//
+// Before this the report showed the first line only, one character short of it
+// (slicing to a `lastIndexOf(')')` of -1 drops the final character), and every
+// remaining line of stderr fell through to the note branch: free-floating grey
+// lines that named no resource, below a failure whose reason had been cut. The
+// cheaper alternative - "append any line that follows a resource to its detail"
+// - swallows the genuine note lines the report also carries (a beacons count, a
+// no-op line), because nothing else tells the two apart. Paren depth does: a
+// note can only ever arrive once the parenthetical has closed.
+function parenDepth(text: string, depth: number): number {
+  for (const character of text) {
+    if (character === '(') depth++
+    else if (character === ')' && depth > 0) depth--
+  }
+  return depth
 }
 
 // A parsed report row: a resource with its verdict, optional detail (the
@@ -120,7 +154,26 @@ function parse(text: string): { summary?: string; rows: ReportRow[] } {
     const rest = line.slice(idx + 2)
     const { label, variant } = classify(rest)
     const open = rest.indexOf('(')
-    const detail = open >= 0 ? rest.slice(open + 1, rest.lastIndexOf(')')) : ''
+    let detail = ''
+    if (open >= 0) {
+      let depth = parenDepth(rest.slice(open), 0)
+      if (depth === 0) {
+        detail = rest.slice(open + 1, rest.lastIndexOf(')'))
+      } else {
+        // Consume the continuation lines into this resource's detail. `i` is the
+        // loop's own cursor, so the lines taken here are not re-read below and
+        // cannot become notes; a diff that follows still attaches to this row,
+        // because `owner` is set after the reason has closed.
+        const parts = [rest.slice(open + 1)]
+        while (depth > 0 && i + 1 < lines.length) {
+          i++
+          const next = lines[i] ?? ''
+          depth = parenDepth(next, depth)
+          parts.push(depth === 0 ? next.slice(0, next.lastIndexOf(')')) : next)
+        }
+        detail = parts.join('\n')
+      }
+    }
     const row: ReportRow = { resource: id, label, variant, detail }
     rows.push(row)
     owner = row
@@ -154,6 +207,10 @@ function DiffView({ resource, lines }: { resource: string; lines: DiffLine[] }) 
   const added = lines.filter((line) => line.kind === 'add').length
   const removed = lines.filter((line) => line.kind === 'del').length
   const Chevron = open ? ChevronDown : ChevronRight
+  // aria-controls needs an id, and a report holds one of these per changed
+  // resource, so the id cannot be a constant. useId over the resource name
+  // because a resource id is a rendered path and is not a legal id fragment.
+  const panelId = useId()
 
   return (
     <div>
@@ -161,11 +218,16 @@ function DiffView({ resource, lines }: { resource: string; lines: DiffLine[] }) 
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
+        aria-controls={panelId}
         // Tabbing a twenty-resource report gives twenty of these buttons, so the
         // accessible name names the resource, and spells out the counts that
         // read as bare "+3 -1" on screen.
         aria-label={`${open ? 'hide' : 'show'} diff for ${resource}, ${added} added, ${removed} removed`}
-        className="flex items-center gap-1 rounded-sm text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        // focus-ring, the one outset focus treatment the console has (§6). The
+        // hand-written `focus-visible:ring-2 ring-ring` this replaces was a
+        // thinner, more opaque ring than every other control on the page, so
+        // tabbing down a failed report changed ring weight halfway.
+        className="focus-ring flex items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground"
       >
         <Chevron aria-hidden className="size-3" />
         {open ? 'hide diff' : 'show diff'}
@@ -178,11 +240,15 @@ function DiffView({ resource, lines }: { resource: string; lines: DiffLine[] }) 
       </button>
 
       {open && (
-        <div className="mt-1.5 overflow-x-auto rounded-md ring-1 ring-foreground/10">
+        <div id={panelId} className="mt-1.5 overflow-x-auto rounded-md ring-1 ring-foreground/10">
           {/* w-max keeps every line on one row; min-w-full makes the tints span
               the full width of the box rather than stopping at the longest
               line. */}
           <div className="w-max min-w-full py-1 font-mono text-2xs leading-relaxed">
+            {/* Index keys, and the one place in this file where they are right:
+                a diff's lines have no id of their own, two lines of a file are
+                routinely byte-identical, and a hunk never reorders - it is
+                re-parsed whole from the report text or not at all. */}
             {lines.map((line, i) => (
               <div key={i} className={cn('whitespace-pre px-2', DIFF_TINT[line.kind])}>
                 {line.text}
@@ -202,7 +268,15 @@ function DiffView({ resource, lines }: { resource: string; lines: DiffLine[] }) 
 // keeps its counts in full.
 function Summary({ text }: { text: string }) {
   const counts = parseConvergeSummary(text)
-  const quiet = counts !== undefined && counts.changed === 0 && counts.failed === 0
+  // `skipped === 0` beside the other two, which it was missing. A skip is a
+  // resource blocked by a failed requisite (pkg/types/resource.go), so it is
+  // never the quiet steady state - and while a skip today implies a failure
+  // upstream of it, reading "unchanged" off two of the three counts is the same
+  // shape of bug as falling through to a healthy verdict: the count that says
+  // resources did not run was the one not consulted. isNoopConverge in
+  // converge.ts has always checked all three; this now agrees with it.
+  const quiet =
+    counts !== undefined && counts.changed === 0 && counts.failed === 0 && counts.skipped === 0
 
   return (
     <div
@@ -215,7 +289,18 @@ function Summary({ text }: { text: string }) {
       {quiet ? (
         <>
           <span className="font-medium">unchanged</span>
-          <span className="text-muted-foreground/60"> &middot; {counts.unchanged} managed</span>
+          <span className="tabular-nums text-muted-foreground/60">
+            {' '}
+            &middot; {counts.unchanged} managed
+          </span>
+          {/* The full line, for anyone the `title` above cannot reach. The
+              shortened reading is a visual economy - two of the three numbers
+              in "0 changed, 0 failed, 12 unchanged" are zero - and a mouse-only
+              hover was the only way back to the agent's own words. */}
+          <span data-verbatim className="sr-only">
+            {' '}
+            ({text})
+          </span>
         </>
       ) : (
         text
@@ -263,40 +348,90 @@ export function StateReport({
         // A run can finish having touched nothing an operator would recognise as
         // a resource, and an empty bordered box looks like the console dropped
         // the report.
-        <p className="px-4 py-3 text-ui text-muted-foreground">
-          no per-resource lines in this report
-        </p>
+        <p className={cn(subtextClass, 'px-4 py-3')}>no per-resource lines in this report</p>
       ) : (
         <ul className="divide-y divide-border">
           {rows.map((row, i) =>
             row.resource ? (
-              <li key={i} className="space-y-1 px-4 py-2.5">
-                {/* break-all on the id and items-start so a long rendered path
-                    wraps inside the row instead of pushing the badge out. */}
+              // Keyed by the resource id, which is unique in a report (the agent
+              // emits one line per resource) and stable across the re-polls a
+              // running dry run gets. It was the array index, so a report whose
+              // resources arrived in a different order on the next poll - or one
+              // that grew a line above an existing resource - handed a row the
+              // expand state, and for one render the diff, of a different
+              // resource entirely. The inner `key={row.resource}` on DiffView
+              // was a patch over exactly that; with the li keyed properly it has
+              // nothing left to fix.
+              <li key={row.resource} className="space-y-1 px-4 py-2.5">
+                {/* items-start and a wrapping id, so a long rendered path wraps
+                    inside the row instead of pushing the badge out.
+                    break-words rather than the break-all it was (§4): a resource
+                    id is "<kind>.<path>", which is structured, and in the narrow
+                    render break-all split it as `...middlewares/eu-c |
+                    entral-1/...-override-d | efaults.yml` - three lines each cut
+                    mid-segment. break-words uses the `/` and `-` already in the
+                    id. */}
                 <div className="flex items-start justify-between gap-3">
-                  <code className="min-w-0 break-all text-ui">{row.resource}</code>
-                  <Badge variant={row.variant} title={row.label} className="max-w-[50%]">
+                  <code className="min-w-0 break-words text-ui">{row.resource}</code>
+                  {/* data-verbatim because an unrecognised verdict is shown as
+                      the agent's own word (classify above), so this badge is
+                      sometimes our copy and sometimes data - and nothing bounds
+                      the length of the data case.
+                      shape="block" (§3.2), not the `truncate` this carried. A
+                      `pill` badge is `whitespace-nowrap overflow-hidden
+                      justify-center`, and `truncate`'s ellipsis needs a block
+                      container, so the cap did not truncate the word: it centred
+                      it and sliced *both* ends. In the 560 render
+                      `partially_applied_pending_reboot_window` read
+                      `tially_applied_pending_reboot_win`, which is a verdict
+                      this console invented. `block` keeps the max-w-1/2 cap and
+                      wraps inside it, so the agent's word arrives whole - and
+                      the mouse-only `title` that stood in for the missing
+                      ellipsis has nothing left to recover.
+                      wrap-anywhere rather than the shape's break-words: a
+                      badge is `w-fit`, fit-content resolves to the min-content
+                      width, and `overflow-wrap: break-word` does not reduce
+                      min-content - so a verdict that is one snake_case token
+                      sized the badge to the whole word and spilled out of the
+                      max-w-1/2 cap it had just been given. `anywhere` is what
+                      lets the cap decide the width. */}
+                  <Badge
+                    variant={row.variant}
+                    shape="block"
+                    data-verbatim
+                    className="max-w-1/2 wrap-anywhere"
+                  >
                     {row.label}
                   </Badge>
                 </div>
                 {row.detail && (
+                  // whitespace-pre-wrap: a failure's reason quotes the command's
+                  // own output, which is routinely several lines (see
+                  // parenDepth). Collapsed to one line it read as a run-together
+                  // sentence with the shell's line structure - which is what
+                  // says where in the output the error is - thrown away.
                   <div
+                    data-verbatim
                     className={cn(
-                      'break-words font-mono text-2xs',
+                      'break-words whitespace-pre-wrap font-mono text-2xs',
                       row.variant === 'error' ? 'text-destructive' : 'text-muted-foreground',
                     )}
                   >
                     {row.detail}
                   </div>
                 )}
-                {/* Keyed by resource so a re-poll of a running dry run does not
-                    hand one resource's diff the expand state of another. */}
-                {row.diff && (
-                  <DiffView key={row.resource} resource={row.resource} lines={row.diff} />
-                )}
+                {row.diff && <DiffView resource={row.resource} lines={row.diff} />}
               </li>
             ) : (
-              <li key={i} className="break-words px-4 py-2.5 text-ui text-muted-foreground">
+              // A note has no id of its own and two identical notes are possible
+              // (two beacons lines), so the index is part of the key - but it is
+              // prefixed, so a note row and a resource row can never collide,
+              // and an index that shifts remounts a row holding no state.
+              <li
+                key={`note:${i}`}
+                data-verbatim
+                className={cn(subtextClass, 'break-words whitespace-pre-wrap px-4 py-2.5')}
+              >
                 {row.note}
               </li>
             ),
