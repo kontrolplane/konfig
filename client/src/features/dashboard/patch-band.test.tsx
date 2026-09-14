@@ -31,15 +31,39 @@ function host(id: string, facts: Record<string, string>): Agent {
 // states and none of them is what these tests are about. A thrown render is
 // caught by the router's boundary and becomes an empty string, which would make
 // every assertion pass against nothing, so it is checked for.
-async function render(agents: Agent[], patchEnabled = true): Promise<string> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(agentKeys.all, agents)
-  client.setQueryData(patchKeys.vulnerabilities(undefined), {
-    enabled: patchEnabled,
-    inventoried_hosts: 0,
-    total_hosts: agents.length,
-    vulnerabilities: [],
+//
+// `patchEnabled: 'unresolved'` leaves the advisory report unseeded, which is the
+// third answer that read can give: not "off" but "not yet". `fleet: 'failed'`
+// fails the agents read for real, because a banner counting hosts is only
+// allowed to be silent for one reason, and "the fleet could not be read" is not
+// it being clean.
+async function render(
+  agents: Agent[],
+  patchEnabled: boolean | 'unresolved' = true,
+  fleet: 'answered' | 'failed' = 'answered',
+): Promise<string> {
+  // retryOnMount off as well as retry: React Query resets a failed query to
+  // pending as soon as an observer mounts, because it means to retry it, so the
+  // failed fleet below would otherwise render as a skeleton.
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, retryOnMount: false } },
   })
+  if (fleet === 'failed') {
+    await client.prefetchQuery({
+      queryKey: agentKeys.all,
+      queryFn: () => Promise.reject(new Error('the controlplane is unreachable')),
+    })
+  } else {
+    client.setQueryData(agentKeys.all, agents)
+  }
+  if (patchEnabled !== 'unresolved') {
+    client.setQueryData(patchKeys.vulnerabilities(undefined), {
+      enabled: patchEnabled,
+      inventoried_hosts: 0,
+      total_hosts: agents.length,
+      vulnerabilities: [],
+    })
+  }
   client.setQueryData([...agentKeys.all, 'latest-state'], [])
 
   const rootRoute = createRootRoute()
@@ -165,5 +189,39 @@ describe('the dashboard patch band', () => {
     // covering a host that was never asked.
     expect(body).not.toContain('up to date')
     expect(body).not.toContain('security updates pending')
+  })
+
+  // Two more ways the banner has to stay quiet, both of them §1 rather than
+  // patch: it counts hosts, so it may only speak from a fleet read and a feature
+  // answer it actually has. Suppressing it while the feature read is in flight
+  // is the same call `features/patch/enabled.ts` documents - before the report
+  // arrives the answer is "not yet", not "off" - and the cost of getting this
+  // wrong is a tile linking to a page this deployment does not have.
+  it('says nothing about exposure until the controlplane has answered', async () => {
+    const exposed = [host('web-01', { pending_updates: '9', security_updates: '2' })]
+
+    const unresolved = text(await render(exposed, 'unresolved'))
+    expect(unresolved).not.toContain('security updates pending')
+
+    // The same fleet, once the feature read lands: the banner is genuinely
+    // reachable, which is what stops the assertion above passing against a page
+    // that never renders it at all.
+    const resolved = text(await render(exposed))
+    expect(resolved).toContain('1 of 1 agent has security updates pending')
+  })
+
+  it('does not read an unreachable fleet as an unexposed one', async () => {
+    const body = text(
+      await render(
+        [host('web-01', { pending_updates: '9', security_updates: '2' })],
+        true,
+        'failed',
+      ),
+    )
+
+    // No banner - the count would be over zero hosts - and, crucially, the page
+    // says why instead of leaving the silence to be read as good news.
+    expect(body).not.toContain('security updates pending')
+    expect(body).toContain('could not load the fleet')
   })
 })
