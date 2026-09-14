@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link, Outlet, useLocation } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import {
   Activity,
   CalendarClock,
@@ -19,6 +19,7 @@ import { CountPill, PageHeader } from '@/components/PageHeader'
 import { FlowPanel, type FlowStage } from '@/components/Flow'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { subtextClass } from '@/components/typography'
 import { cva } from 'class-variance-authority'
 import { cn } from '@/lib/utils'
 
@@ -55,7 +56,14 @@ type Section = {
 const navCard = cva('w-full min-w-0 gap-1 transition-colors', {
   variants: {
     active: {
-      true: 'bg-muted/50 ring-foreground/25',
+      // ring-2, not only a different ring colour. ui/card.tsx already ships
+      // `ring-1 ring-foreground/10`, so active and resting were the same shape
+      // in two tints - and colour is never the only carrier of meaning (§2).
+      // A thicker edge is legible without colour vision, and a ring is a
+      // box-shadow rather than a border, so widening it moves nothing: the
+      // alternative, bumping the label to font-semibold, reflowed the truncated
+      // section name inside its own row as you clicked between tabs.
+      true: 'bg-muted/50 ring-2 ring-foreground/25',
       false: 'hover:bg-muted/30 hover:ring-foreground/20',
     },
   },
@@ -77,7 +85,7 @@ const sections: Section[] = [
     detail: (
       <>
         a reactor is a standing rule on the controlplane: it watches the{' '}
-        <Link to="/events" className="underline underline-offset-4 hover:text-foreground">
+        <Link to="/events" className="prose-link">
           event stream
         </Link>{' '}
         and, on a match, converges the agent that emitted the event, runs a function against it, or
@@ -109,10 +117,7 @@ const sections: Section[] = [
         <code className="text-ui">require</code> gates a step behind earlier ones, a failed step
         stops the run unless it is marked continue-on-failure, and every trigger (the cli or a
         schedule) leaves a{' '}
-        <Link
-          to="/orchestration-runs"
-          className="underline underline-offset-4 hover:text-foreground"
-        >
+        <Link to="/orchestration-runs" className="prose-link">
           run
         </Link>{' '}
         behind.
@@ -143,25 +148,89 @@ const sections: Section[] = [
   },
 ]
 
+// What one nav card knows about its own count, as the three readings it can
+// honestly have. A count here is a claim about how much automation an
+// organisation has declared, and this is the page whose whole job is answering
+// that, so `0` has to mean the controlplane said none - never "we have not
+// asked yet" and never "the ask failed".
+//
+// Three rather than two, because the previous `number | undefined` off
+// `data?.length` got the visible half right (both non-answers render a dash)
+// and told a screen reader nothing in either: an em dash announces as silence,
+// so a pending card and a failed card both reached a screen-reader user as a
+// section with no number beside it, indistinguishable from each other and from
+// a card that simply has no count.
+type CountReading = { state: 'pending' } | { state: 'unknown' } | { state: 'known'; count: number }
+
+// §1's branch order, per query: pending, then error, then the answer.
+//
+// `isPending` and not `isLoading`: v5's `isLoading` is `isPending && isFetching`,
+// and React Query pauses a query while the browser is offline - so offline, with
+// nothing in the cache, `isLoading` is false, `data` is undefined, and a branch
+// written on it falls through to the reading for "answered". Here that reading
+// is a zero.
+function countOf<T>(query: UseQueryResult<T[]>): CountReading {
+  if (query.isPending) return { state: 'pending' }
+  // `data === undefined` while neither pending nor errored is not a state v5
+  // documents, but it is what a cleared cache looks like for one render, and
+  // the honest answer to it is "cannot say" rather than zero. Kept after the
+  // two flags rather than instead of them, which is the `!data` test §1 bans.
+  if (query.isError || query.data === undefined) return { state: 'unknown' }
+  return { state: 'known', count: query.data.length }
+}
+
+// The count on one nav card. The same pill the page header uses: this rendered
+// its own with different padding and no vertical padding, so one pill was
+// visibly two sizes on one screen.
+function NavCount({ label, reading }: { label: Section['label']; reading: CountReading }) {
+  if (reading.state === 'known') return <CountPill count={reading.count} />
+
+  return (
+    <span
+      // aria-busy on the node whose content is swapped, not on the glyph inside
+      // it: the pill replaces this span when the read lands.
+      aria-busy={reading.state === 'pending' || undefined}
+      className={cn(subtextClass, 'tabular-nums')}
+    >
+      <span aria-hidden>&mdash;</span>
+      {/* The dash is the right glyph for "no answer" and announces as nothing,
+          so the reading behind it is spelled out. Deliberately not a
+          role="status" live region: three cards would interrupt with three
+          announcements the moment the reads land, over whatever the operator
+          was reading, and §2 keeps content the user navigates to out of live
+          regions.
+
+          "counting" rather than "loading" because the list page in the Outlet
+          below already announces "loading reactors" for its own skeleton, and
+          on the reactors tab both surfaces are on screen at once - two nodes
+          saying the same sentence about the same noun reads as a stutter. */}
+      <span className="sr-only">
+        {reading.state === 'pending' ? `counting ${label}` : `${label} count unavailable`}
+      </span>
+    </span>
+  )
+}
+
 // A per-section count mirrors the agent detail nav, giving each one's volume at
 // a glance without opening it. Keyed to the labels so a renamed section cannot
 // silently fall back to a count of zero.
+//
+// Three independent reads, so partial failure is the normal case here: each
+// card carries its own reading and a section the controlplane could not answer
+// for neither blanks the hub nor borrows its siblings' numbers.
 //
 // Which section is open decides which mechanism is explained below the nav.
 // Reactors are the index route, so they are the fallback rather than a match.
 export function Layout() {
   const { pathname } = useLocation()
-  const { data: reactors } = useQuery(reactorsQuery())
-  const { data: orchestrations } = useQuery(orchestrationsQuery())
-  const { data: schedules } = useQuery(schedulesQuery())
+  const reactors = useQuery(reactorsQuery())
+  const orchestrations = useQuery(orchestrationsQuery())
+  const schedules = useQuery(schedulesQuery())
 
-  // Undefined rather than 0 while a query is in flight or has failed: "reactors
-  // 0" on the nav card reads as "you have no reactors", and then the page it
-  // leads to correctly says the fetch failed. A dash says "we could not ask".
-  const counts: Record<Section['label'], number | undefined> = {
-    reactors: reactors?.length,
-    orchestrations: orchestrations?.length,
-    schedules: schedules?.length,
+  const counts: Record<Section['label'], CountReading> = {
+    reactors: countOf(reactors),
+    orchestrations: countOf(orchestrations),
+    schedules: countOf(schedules),
   }
 
   const active =
@@ -201,7 +270,6 @@ export function Layout() {
         <ul className="grid gap-2 sm:grid-cols-3">
           {sections.map((section) => {
             const current = section.label === active.label
-            const count = counts[section.label]
             return (
               <li key={section.label} className="flex">
                 <Link
@@ -238,17 +306,8 @@ export function Layout() {
                         <span className="min-w-0 truncate text-sm font-medium">
                           {section.label}
                         </span>
-                        {/* The same pill the page header uses: the nav rendered
-                            its own with different padding and no vertical
-                            padding, so one pill was two sizes on one screen. */}
                         <span className="ml-auto">
-                          {count === undefined ? (
-                            <span className="text-ui tabular-nums text-muted-foreground">
-                              &mdash;
-                            </span>
-                          ) : (
-                            <CountPill count={count} />
-                          )}
+                          <NavCount label={section.label} reading={counts[section.label]} />
                         </span>
                       </span>
                       <span className="text-ui leading-relaxed text-muted-foreground">

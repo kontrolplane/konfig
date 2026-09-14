@@ -6,33 +6,20 @@ import { reactorsQuery } from '@/features/reactors/queries'
 import {
   actsOnNoAgent,
   deadPatternReason,
+  reactorEffect,
   reactorPattern,
   reactorTarget,
   unknownFunction,
+  unrecognisedAction,
 } from '@/features/reactors/reactor'
+import { useDebouncedValueWithStatus } from '@/hooks/use-debounced-value'
+import { cn } from '@/lib/utils'
 import { DateTooltip } from '@/components/DateTooltip'
 import { HintTooltip } from '@/components/HintTooltip'
-import {
-  ListCard,
-  ListEmpty,
-  ListError,
-  ListLoading,
-  ListNoMatches,
-  ListSearch,
-  RowChevron,
-  RowFill,
-  RowLink,
-  RowName,
-} from '@/components/List'
+import { subtextClass } from '@/components/typography'
+import { ListBody, ListCard, ListSearch, RowChevron, RowLink, RowName } from '@/components/List'
 import { Badge } from '@/components/ui/badge'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { Table, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 const COLUMNS = 5
 
@@ -75,37 +62,130 @@ function Pattern({ reactor }: { reactor: Reactor }) {
   )
 }
 
+// The second half of the row: what the action lands on, worded per action kind
+// rather than as "whatever reactorTarget answered, and converge's sentence if it
+// answered nothing".
+//
+// That fallback is what made this the worst cell on the page. An empty target is
+// four different facts - a converge has none by design, a run or a webhook is
+// missing the one it needs, and an action this build does not recognise has none
+// the console can name - and collapsing them meant an unrecognised action from a
+// newer controlplane read as "the event's agent", which is converge's wording
+// for re-applying desired state to a host.
+function EffectTarget({ reactor }: { reactor: Reactor }) {
+  const effect = reactorEffect(reactor)
+  const quiet = cn(subtextClass, 'min-w-0 truncate')
+
+  if (effect.kind === 'unknown')
+    return (
+      <HintTooltip
+        hint={unrecognisedAction(reactor)}
+        underline={false}
+        className={cn(quiet, 'text-warning')}
+      >
+        this console cannot say
+      </HintTooltip>
+    )
+
+  // A converge names no target of its own: it re-applies the desired state of
+  // whichever agent the matched event came from.
+  if (effect.kind === 'converge')
+    return (
+      <span className={quiet}>
+        {actsOnNoAgent(reactor) ? 'no agent to act on' : "the event's agent"}
+      </span>
+    )
+
+  const target = effect.kind === 'run' ? effect.function : effect.url
+  if (!target)
+    return <span className={quiet}>{effect.kind === 'run' ? 'no function set' : 'no url set'}</span>
+
+  return (
+    <code className={quiet} title={target}>
+      {target}
+    </code>
+  )
+}
+
 // What firing means, as the row's second half: the action, then what it lands
 // on. Together with the pattern the row reads as the rule does ("on this event,
 // do this") instead of leaving an operator to join four columns in their head.
 function Effect({ reactor }: { reactor: Reactor }) {
-  const target = reactorTarget(reactor)
+  const unrecognised = unrecognisedAction(reactor) !== null
 
   return (
-    <span className="flex min-w-0 items-center gap-2">
-      <Badge variant="secondary" className="shrink-0">
+    // flex-wrap on the unrecognised case only, which is what the render forced.
+    // The three known actions are short words this repo chose, so the row is one
+    // line and the target truncates beside them; wrapping unconditionally would
+    // have put every long url and function on a second line, because a flex line
+    // breaks on an item's max-content size and the target's is the whole value.
+    <span className={cn('flex min-w-0 items-center gap-2', unrecognised && 'flex-wrap gap-y-1')}>
+      {/* data-verbatim because the badge holds the action string the
+          controlplane sent and index.css lowercases every badge as chrome. The
+          three actions this build knows are lowercase already, so the attribute
+          only ever shows on the case it exists for - an action declared against
+          a newer controlplane, which has to reach the operator spelled the way
+          the repo spelled it.
+
+          The warning variant is the other half: the row cannot say what this
+          action does, and a secondary badge (§12's "no outcome to report") would
+          make an action the console does not understand look as settled as a
+          converge.
+
+          shape="block" for that same case, because a `pill` is built for one
+          short word and this is the one badge in the console holding unbounded
+          data. In the render a 37-character action came out as
+          "quarantine_and_notify_security_o" - cut mid-token by the pill's own
+          overflow-hidden, with no ellipsis and nothing to say it had been cut -
+          and its max-content width starved the sibling, so "this console cannot
+          say", the whole point of the row, rendered at zero width and was
+          invisible. Truncating the badge at the call site was the other option
+          and is what §3 of the layout audit says not to do: it patches one of
+          the pill's three failure modes and finds the next.
+
+          `wrap-anywhere` instead of `shrink-0` is the half that was missing,
+          and block alone did not fix it: the cell was RowFill, whose inner div
+          is `truncate`, and with shrink-0 on it the 37-character action still
+          came out cut at "quarantine_and_notify_security_o" - the same cut, now
+          by that div's overflow-hidden - because a shrink-0 flex item whose
+          text has no break opportunity in it has a min-content of the whole
+          token, so `max-w-full` never bound. shrink-0 stays on the pill, where the
+          content is one of three words this repo chose and must not wrap;
+          `overflow-wrap: anywhere` is the one value that lowers min-content,
+          which is right for an opaque wire token and wrong for the pattern
+          beside it. Same pairing as the schedules list's kind badge. */}
+      <Badge
+        data-verbatim
+        shape={unrecognised ? 'block' : 'pill'}
+        variant={unrecognised ? 'warning' : 'secondary'}
+        className={unrecognised ? 'wrap-anywhere' : 'shrink-0'}
+      >
         {reactor.action}
       </Badge>
-      {target ? (
-        <code className="min-w-0 truncate text-ui text-muted-foreground" title={target}>
-          {target}
-        </code>
-      ) : (
-        // A converge names no target of its own: it re-applies the desired state
-        // of whichever agent the matched event came from.
-        <span className="min-w-0 truncate text-ui text-muted-foreground">
-          {actsOnNoAgent(reactor) ? 'no agent to act on' : "the event's agent"}
-        </span>
-      )}
+      <EffectTarget reactor={reactor} />
     </span>
   )
 }
 
 export function View() {
   const [search, setSearch] = useState('')
-  const { data: reactors, isLoading, isError } = useQuery(reactorsQuery())
+  // Debounced through the shared hook, and not because of a request: this page
+  // filters the list it already holds, so there is no query keyed on the text.
+  // What the pause buys is the table - every row rebuilds its pattern and its
+  // target to be matched against, and the dead-pattern and unknown-function
+  // checks re-run per row - so a keystroke that re-filters is a keystroke that
+  // re-renders every row. The input is not debounced, so typing stays immediate.
+  const [query, filtering] = useDebouncedValueWithStatus(search.trim().toLowerCase(), 300)
 
-  const query = search.trim().toLowerCase()
+  // isPending, not isLoading. v5's isLoading is `isPending && isFetching`, and
+  // the difference is not academic: a first load that is paused rather than in
+  // flight - an offline browser, a retry sitting out its backoff - leaves
+  // isLoading false with no data at all, so the branch walked straight past the
+  // skeleton into "no reactors yet" and told an operator on a dropped connection
+  // that the automation they rely on is declared nowhere. ListBody takes the two
+  // flags and owns the order.
+  const { data: reactors, isPending, isError } = useQuery(reactorsQuery())
+
   const all = reactors ?? []
   const shown = all.filter(
     (r) =>
@@ -118,7 +198,16 @@ export function View() {
   return (
     <div>
       {all.length > 0 && (
-        <ListSearch value={search} onChange={setSearch} placeholder="search reactors" />
+        <ListSearch value={search} onChange={setSearch} placeholder="search reactors">
+          {/* The pause between the last keystroke and the table catching up,
+              said out loud. Not "loading": nothing is being fetched, and the
+              rows on screen are the previous filter's. */}
+          {filtering && (
+            <span role="status" className={subtextClass}>
+              filtering…
+            </span>
+          )}
+        </ListSearch>
       )}
 
       <ListCard>
@@ -137,34 +226,48 @@ export function View() {
               <TableHead aria-hidden className="w-10" />
             </TableRow>
           </TableHeader>
-          <TableBody>
-            {isLoading && <ListLoading colSpan={COLUMNS} />}
-
-            {/* A failed fetch is not an empty rule set: "no reactors yet" would
-                send an operator to their konfig.hcl instead of to the
-                controlplane they cannot reach. */}
-            {!isLoading && isError && <ListError colSpan={COLUMNS} subject="reactors" />}
-
-            {!isLoading && !isError && all.length === 0 && (
-              <ListEmpty
-                colSpan={COLUMNS}
-                icon={Zap}
-                title="no reactors yet"
-                hint="a reactor turns a fleet event into an action. declare one as a reactor block in your config repo's konfig.hcl; the controlplane syncs it here."
-              />
-            )}
-
-            {!isLoading && all.length > 0 && shown.length === 0 && (
-              <ListNoMatches colSpan={COLUMNS} label="reactors" />
-            )}
-
+          {/* ListBody rather than the four conditions this page used to spell
+              out above its rows. Their order is the whole contract - a failed
+              fetch reaching the empty branch renders "no reactors yet" on an
+              unreachable controlplane, sending an operator to a konfig.hcl that
+              is fine while the broken thing says nothing - and it is now written
+              once in List.tsx instead of once here. It also owns the aria-busy
+              on the element whose content is swapped and the single skeleton
+              announcement, neither of which this page carried. The copy is
+              unchanged: features/list-failure.test.tsx pins both sentences. */}
+          <ListBody
+            state={{ isPending, isError }}
+            rows={shown.length}
+            filtered={query !== ''}
+            colSpan={COLUMNS}
+            subject="reactors"
+            empty={{
+              icon: Zap,
+              title: 'no reactors yet',
+              hint: "a reactor turns a fleet event into an action. declare one as a reactor block in your config repo's konfig.hcl; the controlplane syncs it here.",
+            }}
+          >
             {shown.map((reactor) => (
               <RowLink
                 key={reactor.id}
                 to="/reactors/$reactorId"
                 params={{ reactorId: reactor.id }}
               >
-                <RowName to="/reactors/$reactorId" params={{ reactorId: reactor.id }}>
+                {/* whitespace-normal with a floor, because TableCell is nowrap
+                    by default: a 61-character reactor name on one unbreakable
+                    line pinned the table ~700px wide, and at a 560px container
+                    (a 1000px window beside the 18rem sidebar) the render showed
+                    the name column alone - `when this event` half cut and `do
+                    this`, `updated` and the chevron scrolled out of the card
+                    entirely. Names here are hyphenated so normal wrapping
+                    already breaks them; break-words is for the one written in
+                    underscores. Same treatment as the schedules list, which
+                    holds the same kind of name. */}
+                <RowName
+                  to="/reactors/$reactorId"
+                  params={{ reactorId: reactor.id }}
+                  className="min-w-56 whitespace-normal break-words"
+                >
                   {reactor.name}
                 </RowName>
                 <TableCell>
@@ -173,16 +276,48 @@ export function View() {
                     <DeadMark reactor={reactor} />
                   </span>
                 </TableCell>
-                <RowFill>
+                {/* A floor and a cap on the cell, rather than RowFill.
+                    RowFill is `w-full max-w-0` with a `truncate` div inside,
+                    and max-width caps a column's min-content contribution as
+                    well as its max-content one: the column is allowed to be
+                    zero. With the name beside it wrapping, the table then fit
+                    the card at a 560px container with nothing left for this
+                    column, and the div - floored at min-w-48 on the render
+                    before this one - overflowed its zero-width cell and painted
+                    the webhook url straight through "5h ago" in the column next
+                    to it. A floor on the *cell* is what reserves width, and the
+                    cap is what keeps an 80-character url from pinning the table
+                    to its max-content; between the two the column holds its
+                    ground and the table's own container scrolls (ui/table).
+                    Losing the fill column costs nothing here: with no `w-full`
+                    anywhere, auto layout hands the spare width back to the name,
+                    which stops wrapping at a laptop width.
+
+                    That absence is also what keeps the `max-w-md` above alive.
+                    Against a RowFill it would be dead code - auto layout
+                    answers `w-full` by handing every other column its
+                    min-content, so a sibling's max-width never gets to bind -
+                    and it is only because this table has no fill column that
+                    the cap does anything.
+
+                    Both min-w-56 floors here were re-rendered with each one
+                    removed: at desktop the layout came back unchanged, because
+                    with no fill column auto layout was already giving these
+                    two columns more than 224px from their own max-content. So
+                    the floors cost the typical row nothing (§8 defect 6 does
+                    not apply) and still hold the narrow container they were
+                    added for. Two 224px floors in one table reads like a lot
+                    and measures as nothing. */}
+                <TableCell className="max-w-md min-w-56 whitespace-normal">
                   <Effect reactor={reactor} />
-                </RowFill>
+                </TableCell>
                 <TableCell className="text-muted-foreground">
                   <DateTooltip date={reactor.updated_at} />
                 </TableCell>
                 <RowChevron />
               </RowLink>
             ))}
-          </TableBody>
+          </ListBody>
         </Table>
       </ListCard>
     </div>

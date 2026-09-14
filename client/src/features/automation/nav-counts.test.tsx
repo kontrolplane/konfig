@@ -98,9 +98,12 @@ async function render(
 // Reading the counts out of that block rather than out of the whole page keeps
 // the assertions away from every other number the hub renders - the cron in a
 // hint, the docs link, the runs button.
+function nav(markup: string): string {
+  return markup.slice(markup.indexOf('automation sections'), markup.indexOf('</nav>'))
+}
+
 function navCounts(markup: string): Record<string, string> {
-  const nav = markup.slice(markup.indexOf('automation sections'), markup.indexOf('</nav>'))
-  const text = nav
+  const text = nav(markup)
     .replace(/<[^>]+>/g, ' ')
     .replace(/&mdash;/g, DASH)
     .replace(/\s+/g, ' ')
@@ -155,6 +158,68 @@ describe('the automation nav counts', () => {
     const counts = navCounts(await render('failed', list(2), []))
 
     expect(counts).toEqual({ reactors: DASH, orchestrations: '2', schedules: '0' })
+  })
+
+  // The dash is deliberately the same glyph for both non-answers: neither is a
+  // number, and inventing two glyphs for "not a number" would be noise on a
+  // nav. What must not be the same is what the card *says*. An em dash
+  // announces as silence, so with only the glyph a screen-reader user met both
+  // states as a section with no count beside it at all - the same reading as a
+  // card that has no count to show, which is the §1 collapse this whole file is
+  // about, one layer down where an eye cannot catch it.
+  it('say which kind of not-knowing each dash stands for', async () => {
+    const pending = nav(await render('loading', 'loading', 'loading'))
+    const failed = nav(await render('failed', 'failed', 'failed'))
+
+    expect(pending).toContain('counting reactors')
+    expect(pending).toContain('aria-busy="true"')
+
+    expect(failed).toContain('reactors count unavailable')
+    // aria-busy belongs to the read that is still in flight. A failed read is
+    // finished, and a nav that stays busy forever is a nav that never resolves.
+    expect(failed).not.toContain('aria-busy')
+
+    expect(pending).not.toBe(failed)
+  })
+
+  // ...and the third reading says neither of those sentences, including at
+  // zero. A count of 0 is the controlplane's own answer and is rendered as the
+  // number it is, not as a hedge.
+  it('say neither of those things once the count is a real number', async () => {
+    const answered = nav(await render([], list(2), list(7)))
+
+    expect(answered).not.toContain('counting')
+    expect(answered).not.toContain('count unavailable')
+    expect(answered).not.toContain('aria-busy')
+  })
+
+  // Partial failure is the normal case on this page - three independent reads -
+  // so a section the controlplane could not answer for must not describe its
+  // siblings, and must not be described by them.
+  it('keep one section’s failure out of the other two', async () => {
+    const markup = nav(await render('failed', list(2), []))
+
+    expect(markup).toContain('reactors count unavailable')
+    expect(markup).not.toContain('orchestrations count unavailable')
+    expect(markup).not.toContain('schedules count unavailable')
+    // Nothing is in flight in this render, so nothing may claim to be.
+    expect(markup).not.toContain('counting')
+    expect(markup).not.toContain('aria-busy')
+  })
+
+  // The mixed case the other way round: one read still in flight beside two
+  // that have landed. The hub keeps rendering both of the answers it has.
+  it('keep one section’s pending read out of the other two', async () => {
+    const markup = nav(await render('loading', list(2), []))
+
+    expect(markup).toContain('counting reactors')
+    expect(markup).not.toContain('counting orchestrations')
+    expect(markup).not.toContain('counting schedules')
+    expect(navCounts(await render('loading', list(2), []))).toEqual({
+      reactors: DASH,
+      orchestrations: '2',
+      schedules: '0',
+    })
   })
 })
 

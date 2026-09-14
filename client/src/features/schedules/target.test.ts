@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import type { Orchestration, Schedule } from '@/lib/api/types'
-import { scheduleTarget } from './schedule'
+import type { Agent, Orchestration, Schedule, Selector } from '@/lib/api/types'
+import { agentsMatching } from '@/lib/selector'
+import { scheduleKind, scheduleTarget, UNKNOWN_KIND_NOTE } from './schedule'
 
 // A schedule row's most useful column is "what does this fire", and that column
 // is assembled from two different shapes depending on the schedule's kind. The
@@ -91,5 +92,94 @@ describe('what a schedule fires', () => {
         orchestration('o-1', 'rolling restart'),
       ]),
     ).toBe('converge')
+  })
+})
+
+// `kind` is a bare `string` on the wire and every branch on these two pages used
+// to be `kind === 'orchestration' ? … : …`, which reads anything unrecognised as
+// a run. That is not a harmless default. internal/controlplane/schedule.go
+// switches on the same field with exactly two cases and no default, so a kind
+// this console has never heard of is a schedule that claims its last_run_at on
+// the sweep and then falls out of the switch having fired nothing. Labelling it
+// "function" put the console's own word on an automation that does nothing, on
+// the page an operator opens to find out whether their unattended work is
+// running.
+describe('which kind a schedule is', () => {
+  it('narrows the two kinds the controlplane sends', () => {
+    expect(scheduleKind(schedule({ kind: 'run' }))).toBe('run')
+    expect(scheduleKind(schedule({ kind: 'orchestration' }))).toBe('orchestration')
+  })
+
+  // Null and not a third literal: 'unknown' would have been assignable
+  // everywhere the two real kinds are, so it could have gone out under a
+  // secondary badge looking like one of them. Null forces the call site to
+  // decide.
+  it('answers null for anything else, rather than reading it as a run', () => {
+    for (const kind of ['', 'orchestrations', 'Run', 'RUN', 'canary', 'converge', 'unknown']) {
+      expect(scheduleKind(schedule({ kind })), kind).toBeNull()
+    }
+  })
+
+  // Casing is not a near-miss to be forgiven here. pkg/types' constants are
+  // lowercase and the controlplane's switch compares against them exactly, so a
+  // schedule whose kind is 'Run' fires nothing - and accepting it as a run would
+  // be the console describing a fan-out that never happens.
+  it('does not accept a kind that differs only in case', () => {
+    expect(scheduleKind(schedule({ kind: 'Orchestration' }))).toBeNull()
+  })
+
+  // The note says what the controlplane does with the value, not that the value
+  // is odd: "fires nothing" is the operator's problem, "unrecognised enum" is
+  // ours. It also never claims the schedule is broken, because the likelier
+  // cause is a controlplane newer than the console serving it.
+  it('explains an unknown kind as an unreadable target, not as a failure', () => {
+    expect(UNKNOWN_KIND_NOTE).toContain('does not know')
+    expect(UNKNOWN_KIND_NOTE).toContain('newer')
+    expect(UNKNOWN_KIND_NOTE).not.toContain('error')
+  })
+
+  // scheduleTarget keeps its own answer for an unknown kind, and the two
+  // functions disagreeing on purpose is worth pinning. scheduleTarget salvages
+  // whatever the target holds so a populated function name is not thrown away;
+  // scheduleKind refuses to label it. The list row shows both: the raw kind on
+  // the badge and the salvaged value beside it.
+  it('salvages the target while refusing to name the kind', () => {
+    const odd = schedule({ kind: 'canary', target: { function: 'converge' } })
+
+    expect(scheduleKind(odd)).toBeNull()
+    expect(scheduleTarget(odd)).toBe('converge')
+  })
+})
+
+// What a schedule's selector lands on. A run schedule with no selector reaches
+// the console as `{requirements: null}` rather than as an absent field, because
+// pkg/types.ScheduleTarget holds Selector by value and Go's `omitempty` does
+// nothing to a struct - so this is the ordinary case, not the pathological one,
+// and it has to mean what pkg/targeting.Matches means by it.
+describe('the agents a schedule fires on', () => {
+  const agent = (id: string, facts: Record<string, string>): Agent =>
+    ({ id, name: id, facts }) as Agent
+
+  const fleet = [agent('a-1', { role: 'web' }), agent('a-2', { role: 'db' })]
+
+  // Every agent, and the console has to say that in words. pkg/targeting runs
+  // `every` over the requirement list and an empty list is vacuously true, so an
+  // empty selector is the widest selector there is - which is exactly why
+  // SelectorCard spells it out instead of rendering a blank card. A blank there
+  // reads as "no targeting information", and for something that fires unattended
+  // the two readings are opposites.
+  it('is the whole fleet for a selector with no requirements', () => {
+    expect(agentsMatching({ requirements: [] }, fleet)).toHaveLength(2)
+    expect(agentsMatching({ requirements: null } as unknown as Selector, fleet)).toHaveLength(2)
+  })
+
+  // And a half-written requirement is not the same thing as an absent one. A
+  // requirement with no fact matches nothing server-side, so a malformed
+  // selector narrows to zero rather than widening to everything: the console
+  // must never round a broken selector up to "all machines".
+  it('is nobody for a requirement that names no fact', () => {
+    expect(
+      agentsMatching({ requirements: [{ fact: '', operator: 'equals', value: 'web' }] }, fleet),
+    ).toHaveLength(0)
   })
 })
