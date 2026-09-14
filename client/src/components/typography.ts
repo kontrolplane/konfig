@@ -19,3 +19,23 @@
 // chrome that introduces data rather than a row competing with it - the job
 // weight and capitals were doing before, less quietly.
 export const labelClass = 'font-mono text-2xs font-medium text-muted-foreground'
+
+// The quiet line beside or beneath the thing it qualifies: a page or card
+// description, an inline note ("convergence unavailable", "you"), a timestamp, a
+// short path in a <code>. One step below body text and muted, so it recedes
+// without disappearing.
+//
+// Extracted because it is the single most repeated class string in the app -
+// 44 sites write `text-ui text-muted-foreground` byte for byte - and because it
+// has already started to fork: 16 more sites write `text-sm text-muted-foreground`
+// for the same role, so secondary text exists at two sizes with nothing deciding
+// which. That is the labelClass story again, caught one variant earlier.
+//
+// A class and not a <Subtext> component on purpose. At most of those 44 sites the
+// element is already there and load-bearing - a <p> in a flex column, a <time>
+// carrying dateTime, a <code>, a <span> inside a row link - so a wrapper would
+// either add a node that breaks the parent's layout or need a polymorphic `as`
+// prop, which is more API than a two-utility string deserves. Compose it with
+// cn() where a call site needs to override one half:
+// cn(subtextClass, 'text-foreground').
+export const subtextClass = 'text-ui text-muted-foreground'

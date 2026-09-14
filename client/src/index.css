@@ -18,7 +18,31 @@
      console, it misreports what the console was told ("Levi van Noort" became
      "levi van noort", "1.5 KB" became "1.5 kb"). Rendering data faithfully
      outranks the voice. `data-verbatim` is the escape hatch for a value that
-     lands inside chrome and must keep its own casing. */
+     lands inside chrome and must keep its own casing.
+
+     The list is cross-checked against the `data-slot` names src/components/ui/
+     actually emits, because a slot that exists and is missing here is chrome
+     that quietly opted out of the voice. Four were missing that way:
+
+     - `form-label`. `Label` emits data-slot="label", but `FormLabel` overrides
+       it with data-slot="form-label", so the selector above matched a
+       standalone label and missed every label inside a Form - the console's
+       forms were the one place labels were sentence-cased and set in the body
+       face. It is added to the mono list below for the same reason.
+     - `sidebar-menu-button`. The primary nav renders `SidebarMenuButton asChild`
+       around a router `Link`, so it is an <a>, not a <button>, and there is no
+       <nav> element around the sidebar - `nav` and `button` both missed it.
+       Safe to lowercase: the one menu button that holds a person's name
+       (nav-user) already carries `data-verbatim` on the name itself.
+     - `alert-title`, `sheet-title`. The same role as `dialog-title`, which was
+       already here; a title is our copy by definition.
+     - `dropdown-menu-label`, `table-caption`. The same role as `select-label`
+       and `table-head`, both already here.
+
+     Deliberately still absent: every `*-description` slot, `select-item`,
+     `dropdown-menu-item` and `breadcrumb-page`. Those carry the value, not the
+     name for it - a card description quoting a hostname, a select option that
+     is a value-set's own name, a menu row showing the signed-in account. */
   h1,
   h2,
   h3,
@@ -28,12 +52,19 @@
   nav,
   button,
   [data-slot='label'],
+  [data-slot='form-label'],
   [data-slot='badge'],
   [data-slot='sidebar-group-label'],
+  [data-slot='sidebar-menu-button'],
+  [data-slot='sidebar-menu-sub-button'],
   [data-slot='select-label'],
+  [data-slot='dropdown-menu-label'],
   [data-slot='table-head'],
+  [data-slot='table-caption'],
   [data-slot='card-title'],
   [data-slot='dialog-title'],
+  [data-slot='sheet-title'],
+  [data-slot='alert-title'],
   [data-slot='tooltip-content'] {
     text-transform: lowercase;
   }
@@ -52,11 +83,16 @@
   h4 {
     font-family: var(--font-heading);
   }
-  /* mono reserved for labels, tags, and code; body + headings are sans */
+  /* mono reserved for labels, tags, and code; body + headings are sans.
+     `form-label` is here for the reason given above: it is the same role as
+     `label`, and without it a form was the only surface in the console where a
+     label was set in the body face. */
   [data-slot='label'],
+  [data-slot='form-label'],
   [data-slot='badge'],
   [data-slot='sidebar-group-label'],
   [data-slot='select-label'],
+  [data-slot='dropdown-menu-label'],
   code,
   pre,
   kbd,
@@ -90,6 +126,18 @@
   }
 }
 
+/* One :root and one .dark, rather than the three of each this file used to
+   carry (base palette, then the syntax tokens beside the prism rules, then the
+   code surface). Three scattered blocks per theme is why a token could go
+   missing from one theme unnoticed: parity is only checkable by reading two
+   lists side by side.
+
+   Merging them does not touch the cascade. `.dark` is toggled on
+   document.documentElement (lib/theme.ts), the same element `:root` matches, and
+   both selectors have equal specificity - so which value wins is decided purely
+   by source order, and every `:root` declaration still precedes every `.dark`
+   one. No property is declared twice inside either block, so order within a
+   block cannot matter. */
 :root {
   /* Tells the browser which way to paint the UI it owns and we cannot style:
      scrollbars, the autofill background on the login form, the caret, native
@@ -106,39 +154,115 @@
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  /* Was oklch(0.556 0 0), which measured 4.73:1 on --background and passed - but
+     --background is not the only surface it sits on. On --muted / --secondary /
+     --accent, all three oklch(0.97 0 0), it measured 4.34:1, and this is the
+     console's most-used text colour after --foreground: every muted row, every
+     hover state, every subtext line. Darkened until the *worst* surface clears
+     4.5, not the best one: 4.74:1 on oklch(0.97), 4.95:1 on --code, 5.17:1 on
+     --background. A 0.021 step in lightness is below the threshold of noticing
+     side by side, so the hierarchy it carries is unchanged. */
+  --muted-foreground: oklch(0.535 0 0);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  /* Outcome colours. The palette is otherwise monochrome plus --destructive,
-     which left every "converged clean" / "drifting" / "running" state reaching
-     for a raw green-600 or amber-500 and hand-writing its own dark variant. A
-     fleet tool's whole job is reporting outcomes, so those three deserve tokens:
-     healthy, needs-attention, and in-flight. Chroma is kept near --destructive's
-     so a row of badges reads as one family rather than a traffic light.
+  /* Outcome colours. The palette is otherwise monochrome, which left every
+     "converged clean" / "drifting" / "running" state reaching for a raw
+     green-600 or amber-500 and hand-writing its own dark variant. A fleet tool's
+     whole job is reporting outcomes, so those deserve tokens: healthy,
+     needs-attention, in-flight, and failed. Chroma is kept near one another so a
+     row of badges reads as one family rather than a traffic light.
 
      Lightness is set by contrast, not by eye. These are used as *foreground* -
-     `text-warning` on a `bg-warning/10` tint, per the badge variants - so each
-     has to clear 4.5:1 against --background. The values they replace were
-     picked to look right and measured 2.93:1 (warning), 3.67:1 (success) and
-     4.18:1 (info): the pills reporting whether the fleet was healthy were the
-     least readable text on the page, and warning sat below even the 3:1 floor
-     for non-text. The dark set below was already fine at 8.7-10.2:1.
+     `text-warning` on a `bg-warning/10` tint, per the badge variants - so the
+     surface each actually sits on is not --background but the token's own 10%
+     tint composited over --background, which is lighter and therefore stricter.
+     The tint has to be composited the way a browser composites it, and that is
+     the whole ballgame: `bg-success/10` is simple alpha compositing on the
+     *gamma-encoded* sRGB values, not a blend in linear light. The two answers
+     are not close. Measured both ways on the dark badges, where the tint is /20
+     over --card: gamma gives 5.46-6.05:1 across the four, linear-light gives
+     3.31-3.45:1. A linear-light reading therefore condemns all four equally,
+     which is the tell that it is measuring the method rather than the colours -
+     and it would have had us flatten the dark tints to chase a failure that is
+     not on screen.
 
-     Landed at ~5.2:1 each rather than scraping 4.5: the three stay level with
-     one another, so the family still reads as one set rather than a traffic
-     light, and there is headroom for the /10 tint they sit on. */
-  --success: oklch(0.51 0.14 163.225);
-  --warning: oklch(0.54 0.14 75.834);
+     Both numbers, measured in gamma: success 5.37:1 on --background and 4.67:1
+     on its own /10 tint; warning 5.38 / 4.69; info 5.59 / 4.83; destructive
+     5.78 / 4.81. All four clear 4.5 on the tint, which is the number that
+     matters.
+
+     success and warning moved here, by one and two hundredths of lightness.
+     They were 0.51 and 0.54, measuring 4.49 and 4.51 on their own tint - one
+     of them a hundredth under the floor and the other a hundredth over it,
+     which is not a margin, it is a rounding error standing where a guarantee
+     should be. Darkening them costs nothing visible and buys the whole family a
+     tighter spread as well as a real floor: 4.67-4.83 now, against 4.49-4.83
+     before. The floor and the levelling both improved, so there was no
+     trade-off to weigh.
+
+     --destructive is the one that moved in this pass. At its shadcn value of
+     oklch(0.577 0.245 27.325) it measured 4.76:1 on --background but only
+     4.39:1 on its own /10 tint - i.e. the one outcome colour that was here
+     before the other three was also the only one failing, and the failure was
+     invisible if you measured against the wrong backdrop. Its chroma is written
+     at 0.219 rather than 0.245 because 0.245 is outside sRGB at this lightness;
+     writing the in-gamut value means the rendered colour is the one that was
+     measured, instead of whatever the browser's gamut mapping chooses.
+
+     Levelled on OKLCH lightness (0.500 / 0.535 / 0.520 / 0.530), not on the
+     contrast ratio, and that distinction is the reason destructive reads as
+     5.78 on --background while success sits at 5.37. WCAG luminance weights blue at 0.0722 against
+     green's 0.7152, so equal perceptual lightness cannot produce equal contrast
+     ratios across hues. Perceptual lightness is what makes the family look like
+     one set; the ratio is the floor each member has to clear. Chasing equal
+     ratios instead would mean lightening the blue until it looked washed out
+     next to the green, which is the traffic-light effect these tokens exist to
+     avoid. */
+  --success: oklch(0.5 0.14 163.225);
+  --warning: oklch(0.53 0.14 75.834);
   --info: oklch(0.52 0.17 254.624);
+  --destructive: oklch(0.535 0.219 27.325);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.646 0.222 41.116);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
+  /* Was oklch(0.708 0 0) = 2.59:1 on --background. A focus indicator is
+     non-text UI that identifies a component's state, so it owes 3:1, and the
+     solid half of the console's focus treatment (`border-ring`, see the
+     focus-ring utility below) was the thing under test. At 0.60 it measures
+     3.95:1 on --background and 3.62:1 on --muted, which also puts light level
+     with dark's 4.18 / 3.79 - previously the light theme's focus ring was less
+     than two thirds as visible as the dark theme's. --sidebar-ring moves with
+     it; it is the same ring on a surface one step off --background. */
+  --ring: oklch(0.6 0 0);
+  /* Categorical chart series. Restated in this pass because the two themes were
+     unrelated sets: chart-1 was an orange in light and a blue-violet in dark,
+     chart-4 a yellow in light and a purple in dark. A series' colour is its
+     identity - it is what a legend teaches the reader once and what they then
+     read the chart with - so a series changing hue when someone toggles the
+     theme is the one thing a categorical palette must never do.
+
+     Fixed by making the hue the constant and the lightness the theme's job:
+     index -> hue is now identical in both blocks, and only L (and the chroma the
+     sRGB gamut allows at that L) differs. The hues are the console's existing
+     vocabulary, so a chart agrees with the badges beside it: 1 = --info's blue,
+     2 = --success's green, 3 = --warning's amber, 5 = --destructive's red, with
+     4 the violet that already appears as --sh-keyword. A "failed" series is
+     therefore red in a chart and red in the badge above it.
+
+     Lightness is uniform within a theme (0.58 light, 0.74 dark) rather than the
+     0.398-0.828 spread it was. A categorical scale must vary in hue only: a
+     series that is visibly darker than its neighbours reads as ranked or
+     weighted, and it is not. Chart marks are non-text UI at a 3:1 floor;
+     measured on --card, the surface a chart is drawn on, the light set is
+     4.04-4.70:1 and the dark set 7.31-8.28:1. */
+  --chart-1: oklch(0.58 0.176 254.624);
+  --chart-2: oklch(0.58 0.117 163.225);
+  --chart-3: oklch(0.58 0.114 75.834);
+  --chart-4: oklch(0.58 0.19 300);
+  --chart-5: oklch(0.58 0.19 27.325);
+  /* Geometry, not colour, so it is deliberately declared once and not mirrored
+     in .dark - a corner radius does not change with the theme. It is the only
+     token in this file that is legitimately single-theme; everything else that
+     appears here appears there. */
   --radius: 0.625rem;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
@@ -147,7 +271,32 @@
   --sidebar-accent: oklch(0.97 0 0);
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --sidebar-ring: oklch(0.6 0 0);
+  /* Editor-pane surface for documentation code blocks: a touch deeper than the
+     card so highlighted code reads as its own crafted surface. */
+  --code: oklch(0.985 0 0);
+  --code-border: oklch(0.912 0 0);
+  /* Code syntax highlighting tokens, tuned to the app's restrained, low-chroma
+     palette so highlighted code reads clearly without turning garish. Consumed
+     by the .token.* rules further down, which is why they are not registered in
+     @theme inline - nothing addresses them as a utility.
+
+     Measured against --code, the surface they are painted on, all eight clear
+     4.5:1 in both themes: light 4.95-6.06:1, dark 7.40-11.26:1.
+
+     --sh-comment and --sh-punctuation are the two that look like a parity gap
+     and are not. They indirect through --muted-foreground rather than carrying a
+     value, and because .dark lands on the same element as :root, the var()
+     substitution resolves against whichever --muted-foreground is computed
+     there. Restating them in .dark would be a second place to forget. */
+  --sh-comment: var(--muted-foreground);
+  --sh-punctuation: var(--muted-foreground);
+  --sh-string: oklch(0.5 0.1 150);
+  --sh-number: oklch(0.52 0.12 55);
+  --sh-keyword: oklch(0.5 0.14 290);
+  --sh-property: oklch(0.5 0.12 250);
+  --sh-function: oklch(0.5 0.12 225);
+  --sh-accent: oklch(0.55 0.15 25);
 }
 
 .dark {
@@ -166,29 +315,74 @@
   --muted-foreground: oklch(0.708 0 0);
   --accent: oklch(0.269 0 0);
   --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  /* Lightened the same way --destructive is on dark, so a badge tinted at /10
-     over a dark card keeps its text readable without each call site writing its
-     own `dark:` override - which is exactly what the palette values did. */
-  --success: oklch(0.723 0.158 163.225);
-  --warning: oklch(0.795 0.162 75.834);
-  --info: oklch(0.707 0.161 254.624);
+  /* The dark set is measured on the tint over --card, not over --background.
+     Badges live on cards, and --card at oklch(0.205) is lighter than
+     --background at 0.145, so the same 10% tint lands lighter and the bright
+     dark-theme text has less to work with, so the card is the strict case.
+     Note also that the dark badges tint at /20, not /10 - see ui/badge.tsx -
+     so /20 over --card is the backdrop that actually decides.
+
+     Levelled at a single L of 0.76. Measured there, in gamma (the light block
+     above explains why the compositing space is the thing that decides):
+     success 6.05, warning 5.62, info 5.67, destructive 5.46 on the /20 tint,
+     and 8.7-9.9 on --background.
+
+     The honest reason for the levelling is the levelling, not a contrast
+     failure. An earlier pass retuned these on the strength of a linear-light
+     measurement that put the previous values at 4.08-5.06 with two under the
+     floor; recomputed the way a browser actually composites, that previous set
+     measured 4.63-6.13 and all four already cleared 4.5. So nothing here was
+     broken. What was real is the spread: warning sat at 0.795 and destructive
+     at 0.704, nearly a tenth of the lightness range apart in what is supposed
+     to read as one family, and one L fixes that. Kept because it is better on
+     the axis that was genuinely wrong, and neutral-to-better on the other.
+
+     The chroma values are not chosen, they are the sRGB ceiling at L 0.76 for
+     each hue. Blue at 254 and red at 22 simply have less chroma available up
+     there than green does, so info and destructive read a little paler than
+     success and warning. That is a gamut wall, not a preference: a more
+     saturated dark-theme red exists only at a lower lightness, and a lower
+     lightness is what the levelling above was moving away from. */
+  --success: oklch(0.76 0.158 163.225);
+  --warning: oklch(0.76 0.16 75.834);
+  --info: oklch(0.76 0.125 254.624);
+  --destructive: oklch(0.76 0.143 22.216);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
-  --chart-5: oklch(0.645 0.246 16.439);
+  /* Same hue sequence as :root, index for index; only L and the gamut-limited
+     chroma differ. See the note there. */
+  --chart-1: oklch(0.74 0.127 254.624);
+  --chart-2: oklch(0.74 0.148 163.225);
+  --chart-3: oklch(0.74 0.145 75.834);
+  --chart-4: oklch(0.74 0.147 300);
+  --chart-5: oklch(0.74 0.147 27.325);
   --sidebar: oklch(0.205 0 0);
   --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
+  /* The same theme-identity bug the chart tokens had, on a token nothing renders
+     yet. :root pairs --sidebar-primary with --primary (a near-black chip,
+     near-white text); .dark carried shadcn's blue-violet oklch(0.488 0.243
+     264.376) - byte-identical to the old dark --chart-1 - against the *light*
+     theme's near-white foreground. So the sidebar's primary chip was neutral in
+     one theme and blue in the other, and --sidebar-primary-foreground was the
+     one colour in this file with the same value in both blocks, which is what
+     gave it away. Realigned to mirror :root: --primary and
+     --primary-foreground for the theme, so the pair inverts instead of half of
+     it staying put. */
+  --sidebar-primary: oklch(0.922 0 0);
+  --sidebar-primary-foreground: oklch(0.205 0 0);
   --sidebar-accent: oklch(0.269 0 0);
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
+  --code: oklch(0.168 0 0);
+  --code-border: oklch(1 0 0 / 8%);
+  --sh-string: oklch(0.8 0.1 150);
+  --sh-number: oklch(0.82 0.1 65);
+  --sh-keyword: oklch(0.8 0.11 300);
+  --sh-property: oklch(0.8 0.1 240);
+  --sh-function: oklch(0.82 0.09 220);
+  --sh-accent: oklch(0.78 0.12 30);
 }
 
 @theme inline {
@@ -249,13 +443,43 @@
      Retuned so the small end of the ladder stays monotonic and nothing renders
      under ~11.4px: 2xs 11.4 / xs 11.7 / ui 12.3 / sm 12.6. Keeping the 90% root
      rather than unwinding it means the density of every other component - the
-     4px spacing step, card padding, the rest of the scale - is untouched. */
+     4px spacing step, card padding, the rest of the scale - is untouched.
+
+     Re-verified against the 14.4px root, including the steps above --text-ui
+     that come from Tailwind's defaults and are not restated here, because the
+     three custom steps are wedged in below them and an override that crossed
+     one of the defaults would put the ladder out of order without any error:
+     2xs 0.79rem -> 11.38px, xs 0.8125 -> 11.70, ui 0.855 -> 12.31,
+     sm 0.875 -> 12.60, base 1 -> 14.40, lg 1.125 -> 16.20, xl 1.25 -> 18.00.
+     Strictly increasing, and the floor holds at 11.38px. Note --text-xs is an
+     override, not a new step: Tailwind ships it at 0.75rem, which would render
+     at 10.8px. Line heights are monotonic on the same check - 1.1rem / 1.125 /
+     1.175 / 1.25 - so a 2xs line never sits taller than an xs one. */
   --text-2xs: 0.79rem;
   --text-2xs--line-height: calc(1.1 / 0.79);
   --text-xs: 0.8125rem;
   --text-xs--line-height: calc(1.125 / 0.8125);
   --text-ui: 0.855rem;
   --text-ui--line-height: calc(1.175 / 0.855);
+  /* Two grid templates the console repeats that no scale step can express.
+     `grid-cols-<n>` only produces equal fractions, so both of these were being
+     written as arbitrary values, and the auto/1fr one had drifted into three
+     different features as three identical literals.
+
+     --kv is the definition-list shape: a label column that takes exactly the
+     width of the longest label and a value column that takes the rest. Both
+     tracks are minmax(0,...) rather than bare `auto`/`1fr` because a grid
+     track's implicit minimum is min-content, which is what makes a long
+     templated path or a fully-qualified module name push the row wider than its
+     container instead of truncating inside it - the same min-w-0 problem, one
+     level up. Used by modules, profiles and values detail; `grid-cols-kv`.
+
+     --detail is the console's two-column detail split, 2fr of content beside 1fr
+     of metadata, which Detail.tsx applies at lg: and above; `grid-cols-detail`.
+     Named here rather than left in Detail.tsx so a new detail surface matches
+     the existing ones by naming the layout instead of copying the literal. */
+  --grid-template-columns-kv: minmax(0, auto) minmax(0, 1fr);
+  --grid-template-columns-detail: minmax(0, 2fr) minmax(0, 1fr);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -265,29 +489,8 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* Code syntax highlighting tokens, tuned to the app's restrained,
-   low-chroma palette so highlighted code reads clearly without turning garish.
-   Tokens track light/dark via CSS variables. */
-:root {
-  --sh-comment: var(--muted-foreground);
-  --sh-punctuation: var(--muted-foreground);
-  --sh-string: oklch(0.5 0.1 150);
-  --sh-number: oklch(0.52 0.12 55);
-  --sh-keyword: oklch(0.5 0.14 290);
-  --sh-property: oklch(0.5 0.12 250);
-  --sh-function: oklch(0.5 0.12 225);
-  --sh-accent: oklch(0.55 0.15 25);
-}
-
-.dark {
-  --sh-string: oklch(0.8 0.1 150);
-  --sh-number: oklch(0.82 0.1 65);
-  --sh-keyword: oklch(0.8 0.11 300);
-  --sh-property: oklch(0.8 0.1 240);
-  --sh-function: oklch(0.82 0.09 220);
-  --sh-accent: oklch(0.78 0.12 30);
-}
-
+/* Prism's token classes mapped onto the --sh-* tokens declared in :root/.dark
+   above. The values live up there so both themes can be read as one list. */
 code[class*='language-'] {
   color: var(--foreground);
 }
@@ -334,17 +537,6 @@ code[class*='language-'] {
 .token.interpolation-punctuation,
 .token.important {
   color: var(--sh-accent);
-}
-
-/* Editor-pane surface for documentation code blocks: a touch deeper than the
-   card so highlighted code reads as its own crafted surface. */
-:root {
-  --code: oklch(0.985 0 0);
-  --code-border: oklch(0.912 0 0);
-}
-.dark {
-  --code: oklch(0.168 0 0);
-  --code-border: oklch(1 0 0 / 8%);
 }
 
 /* An inline link inside running prose - the flow diagrams' captions, a detail
