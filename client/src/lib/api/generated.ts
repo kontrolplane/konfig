@@ -384,7 +384,20 @@ export interface Message {
   type: MessageType
   agent_id: string
   task_id?: string
-  payload: any
+  /**
+   * Payload is the message's body, left as the bytes it arrived in.
+   * It used to be an interface{}, which meant decoding a message built the
+   * payload as a tree of maps and slices whether or not anybody wanted one -
+   * and the agent's converge did want one, so it marshalled that tree straight
+   * back to bytes to hash it and then unmarshalled those bytes into a typed
+   * DesiredState. Three full representations of the same state, on the process
+   * with the smallest memory budget in the system, for a path documented as "a
+   * hash compare, no filesystem work".
+   * Raw bytes let a reader decode once into whatever shape it actually needs,
+   * and let the agent hash what arrived rather than a re-serialisation of it.
+   * types.Task.Report is json.RawMessage for the same reason.
+   */
+  payload: unknown
   timestamp: string
 }
 /**
