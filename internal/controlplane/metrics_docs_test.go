@@ -59,7 +59,13 @@ func TestDocumentationListsEveryMetric(t *testing.T) {
 		}
 	}
 
-	page, err := os.ReadFile("../../client/src/features/documentation/views/View.tsx")
+	// content.tsx, not View.tsx. The documentation page was split during the
+	// console pass - the view kept the chrome and the prose moved to
+	// content.tsx - and this gate read the path rather than the content, so it
+	// went from checking 28 metrics to checking none and reported every one of
+	// them as undocumented. The metric list itself never moved out of the
+	// repository; only this path went stale.
+	page, err := os.ReadFile("../../client/src/features/documentation/views/content.tsx")
 	if err != nil {
 		t.Fatalf("reading the documentation page: %v", err)
 	}
