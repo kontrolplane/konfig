@@ -12,7 +12,7 @@ import {
 import type { Agent, VulnerabilityReport } from '@/lib/api/types'
 import { View } from './views/View'
 import { agentKeys, agentsQuery } from '@/features/agents/queries'
-import { patchKeys } from './queries'
+import { patchKeys, vulnerabilitiesQuery } from './queries'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
 // render.test.tsx pins what this page says when the fleet answers. This file
@@ -52,9 +52,20 @@ const RETRYLESS = { retry: false, retryOnMount: false } as const
 async function render(
   fleet: Agent[] | 'failed',
   minimum = 1000,
+  // The advisory half of the page, which is a separate read and therefore a
+  // separate failure. Defaulted to a successful empty report so every test above
+  // is about the fleet read alone.
+  advisory: VulnerabilityReport | 'failed' = REPORT,
 ): Promise<{ markup: string; body: string }> {
   const client = new QueryClient({ defaultOptions: { queries: RETRYLESS } })
-  client.setQueryData(patchKeys.vulnerabilities(undefined), REPORT)
+  if (advisory === 'failed') {
+    await client.prefetchQuery({
+      ...vulnerabilitiesQuery(),
+      queryFn: () => Promise.reject(new Error('the controlplane is unreachable')),
+    })
+  } else {
+    client.setQueryData(patchKeys.vulnerabilities(undefined), advisory)
+  }
 
   if (fleet === 'failed') {
     await client.prefetchQuery({
@@ -170,7 +181,7 @@ describe('the patch page when the fleet could not be read', () => {
     const { body } = await render('failed')
 
     expect(body).toContain('could not load the fleet')
-    expect(body).toContain('the request to the control plane failed')
+    expect(body).toContain('the request to the controlplane failed')
     expect(body).toContain('not a statement about anybody')
     expect(body).not.toContain('no agents are registered')
   })
@@ -251,5 +262,108 @@ describe('the host table shell', () => {
     expect(groupRows([], 'role')).toEqual([])
     // ...whereas the ungrouped call always returns the one group the shell needs.
     expect(groupRows([], '')).toHaveLength(1)
+  })
+})
+
+// The five readings this feature has to keep apart, as one table.
+//
+// They are the whole page: patch management is a feature a deployment can leave
+// off, the fleet can be enrolled but never inventoried, the advisory lookup can
+// fail upstream, the request for it can fail outright, and the answer can
+// genuinely be "nothing known". Three of those five - off, never scanned, and
+// could not ask - are absences, and an absence rendered as an empty table reads
+// as the fourth: you are fine. Which is why each is asserted here as a
+// *difference* rather than as a string being present: the signature of each
+// reading has to appear in its own render and in none of the other four, so a
+// collapse shows up as two rows of this table agreeing.
+//
+// The fleet read is held successful throughout. What it says when it fails is
+// the subject of the describes above, and it is a different panel.
+describe('what the page says with no advisories to show', () => {
+  const FLEET = [
+    host('web-01', { pending_updates: '9', security_updates: '2', reboot_required: 'false' }),
+    host('db-01', { pending_updates: '0', security_updates: '0', reboot_required: 'false' }),
+  ]
+
+  const report = (fields: Partial<VulnerabilityReport>): VulnerabilityReport =>
+    ({
+      enabled: true,
+      source: 'https://api.osv.dev',
+      inventoried_hosts: 2,
+      total_hosts: 2,
+      vulnerabilities: [],
+      ...fields,
+    }) as VulnerabilityReport
+
+  // Each reading's own sentence, and nobody else's.
+  const SIGNATURES = {
+    disabled: 'page not found',
+    unasked: 'advisory data could not be loaded',
+    'not scanned': 'no host has reported a package inventory yet',
+    'lookup failed': 'the advisory lookup did not complete',
+    clean: 'nothing known against the packages',
+    vulnerable: 'CVE-2026-1234',
+  }
+
+  const CASES: [keyof typeof SIGNATURES, VulnerabilityReport | 'failed', number][] = [
+    // A deployment that never set KONFIG_ADVISORIES_ENABLED. The switch decides,
+    // not the data - the fleet in hand has plenty of posture to show.
+    ['disabled', report({ enabled: false, error: 'advisory lookup is not configured' }), 200],
+    // The request itself failed, so the console does not know whether the
+    // feature is even on. It must not answer "page not found" to that, and it
+    // must not answer "nothing known" either.
+    ['unasked', 'failed', 1000],
+    ['not scanned', report({ inventoried_hosts: 0 }), 1000],
+    ['lookup failed', report({ error: 'osv.dev returned 503 Service Unavailable' }), 1000],
+    ['clean', report({}), 1000],
+    [
+      'vulnerable',
+      report({
+        vulnerabilities: [
+          {
+            id: 'CVE-2026-1234',
+            severity: 'CRITICAL',
+            ecosystem: 'Debian:12',
+            package: 'curl',
+            version: '7.88.1-10+deb12u5',
+            agents: ['web-01'],
+          },
+        ],
+      }),
+      1000,
+    ],
+  ]
+
+  it.each(CASES)('reads %s as itself and as nothing else', async (name, advisory, minimum) => {
+    const { body } = await render(FLEET, minimum, advisory)
+
+    expect(body).toContain(SIGNATURES[name])
+    for (const [other, signature] of Object.entries(SIGNATURES)) {
+      if (other !== name) expect(body).not.toContain(signature)
+    }
+  })
+
+  // The half of the "could not ask" reading that is not about the advisory panel
+  // at all: the fleet's posture comes from facts the hosts report and does not
+  // depend on the advisory read, so a failed advisory request must not take the
+  // page down with it. It used to - the page gated on `enabled`, which a failed
+  // read resolves to false, so the whole thing rendered as "page not found".
+  it('keeps the fleet’s own posture when the advisory read fails', async () => {
+    const { body } = await render(FLEET, 1000, 'failed')
+
+    expect(body).toContain('patch posture')
+    expect(body).toContain('web-01')
+    expect(body).toContain('security updates')
+    expect(body).not.toContain('page not found')
+  })
+
+  // ...and the coverage numbers that qualify an advisory answer are not rendered
+  // from an answer nobody got. `0 of 0 hosts inventoried` beside a failed request
+  // is the same class of claim as a band of zeroes on an unread fleet.
+  it('claims no coverage for an advisory answer it never received', async () => {
+    const { body } = await render(FLEET, 1000, 'failed')
+
+    expect(body).not.toContain('hosts inventoried')
+    expect(body).not.toContain('not covered below')
   })
 })

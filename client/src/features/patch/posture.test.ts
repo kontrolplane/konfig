@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import type { Agent } from '@/lib/api/types'
+import type { Agent, Vulnerability } from '@/lib/api/types'
 import {
   anyReported,
   cveOf,
@@ -9,7 +9,9 @@ import {
   parseCount,
   parseFlag,
   rowState,
+  severityOf,
   severityRank,
+  sortAdvisories,
   sortRows,
   toCSV,
   toRow,
@@ -241,6 +243,111 @@ describe('advisory helpers', () => {
   it('ranks an unrecognised severity as unknown, not as low', () => {
     expect(severityRank('spicy')).toBe(0)
     expect(severityRank('')).toBe(0)
+  })
+})
+
+// severityOf is the vocabulary every advisory surface reports in, so the cases
+// worth pinning are the ones a fleet actually produces and nobody thinks of:
+// another distribution's word for the same thing, and no word at all.
+describe('reading an advisory’s severity', () => {
+  it('reads the words the databases konfig relays use', () => {
+    expect(severityOf('CRITICAL')).toBe('critical')
+    expect(severityOf('High')).toBe('high')
+    expect(severityOf(' moderate ')).toBe('medium')
+    expect(severityOf('MEDIUM')).toBe('medium')
+    expect(severityOf('NEGLIGIBLE')).toBe('low')
+  })
+
+  // Red Hat's vocabulary is critical/important/moderate/low, so without
+  // `IMPORTANT` every RHSA on a rocky or rhel fleet read as a severity nobody
+  // mapped: the neutral badge, sorted below every "low" in the table, for the
+  // second-worst thing an advisory database says.
+  it('reads red hat’s word for high', () => {
+    expect(severityOf('IMPORTANT')).toBe('high')
+    expect(severityRank('IMPORTANT')).toBe(severityRank('HIGH'))
+  })
+
+  // The controlplane hands over a CVSS score when the database has no word for
+  // an advisory (`pickSeverity` emits "<type> <score>"), so this is not a
+  // hypothetical shape - it is what a GHSA with no database_specific severity
+  // arrives as, and it used to render as unmapped.
+  it('bands a cvss score the controlplane fell back to', () => {
+    expect(severityOf('CVSS_V3 9.8')).toBe('critical')
+    expect(severityOf('CVSS_V3 7.5')).toBe('high')
+    expect(severityOf('CVSS_V3 5.3')).toBe('medium')
+    expect(severityOf('CVSS_V3 3.1')).toBe('low')
+  })
+
+  // Everything else is unknown, and unknown is deliberately not low: a severity
+  // nobody mapped must not be styled, sorted or read as reassuring. A CVSS 0.0
+  // is "none" in CVSS's own words, which is an absent judgement rather than a
+  // mild one.
+  it('reads anything it cannot place as unknown rather than as low', () => {
+    for (const stated of ['spicy', '', '   ', 'CVSS_V3', 'CVSS_V3 0.0', 'CVSS_V3 11', 'UNKNOWN']) {
+      expect(severityOf(stated)).toBe('unknown')
+    }
+    expect(severityOf(undefined)).toBe('unknown')
+    expect(severityRank('CVSS_V3 0.0')).toBeLessThan(severityRank('LOW'))
+  })
+})
+
+// The table's order is the first thing a reader takes from it, and the
+// controlplane's order is by blast radius rather than by severity - so a
+// critical on one host arrived below a low on twelve.
+describe('ordering the advisories', () => {
+  const advisory = (id: string, severity: string, hosts: number): Vulnerability =>
+    ({
+      id,
+      severity,
+      package: 'curl',
+      version: '1',
+      ecosystem: 'Debian:12',
+      agents: Array.from({ length: hosts }, (_, i) => `host-${i}`),
+    }) as Vulnerability
+
+  it('leads with the worst severity, not the widest blast radius', () => {
+    const rows = sortAdvisories([
+      advisory('low-on-twelve', 'LOW', 12),
+      advisory('critical-on-one', 'CRITICAL', 1),
+      advisory('high-on-two', 'HIGH', 2),
+    ])
+
+    expect(rows.map((row) => row.id)).toEqual(['critical-on-one', 'high-on-two', 'low-on-twelve'])
+  })
+
+  // Equal severity falls back to how much of the fleet is affected, which is the
+  // controlplane's own order - and anything still tied keeps it, because the sort
+  // is stable and a table that reshuffles on a poll cannot be read.
+  it('breaks a tie on how many hosts are affected, stably', () => {
+    const rows = [
+      advisory('two-hosts', 'HIGH', 2),
+      advisory('nine-hosts', 'HIGH', 9),
+      advisory('also-two-hosts', 'HIGH', 2),
+    ]
+
+    expect(sortAdvisories(rows).map((row) => row.id)).toEqual([
+      'nine-hosts',
+      'two-hosts',
+      'also-two-hosts',
+    ])
+    expect(sortAdvisories(sortAdvisories(rows))).toEqual(sortAdvisories(rows))
+  })
+
+  // A severity nobody mapped is still a real advisory against a real host, so it
+  // is in the table - at the bottom, because there is nothing to claim about it,
+  // and never dressed as low.
+  it('keeps an unmapped severity in the table', () => {
+    const rows = sortAdvisories([advisory('unmapped', 'spicy', 1), advisory('low', 'LOW', 1)])
+
+    expect(rows.map((row) => row.id)).toEqual(['low', 'unmapped'])
+    expect(rows).toHaveLength(2)
+  })
+
+  it('does not mutate what it was given', () => {
+    const rows = [advisory('low', 'LOW', 1), advisory('critical', 'CRITICAL', 1)]
+    sortAdvisories(rows)
+
+    expect(rows.map((row) => row.id)).toEqual(['low', 'critical'])
   })
 })
 

@@ -25,8 +25,8 @@ import { patchKeys } from './queries'
 const RETRYLESS = { retry: false, retryOnMount: false } as const
 
 function Probe() {
-  const { enabled, resolved } = usePatchFeature()
-  return <span>{`enabled=${enabled} resolved=${resolved}`}</span>
+  const { enabled, resolved, failed } = usePatchFeature()
+  return <span>{`enabled=${enabled} resolved=${resolved} failed=${failed}`}</span>
 }
 
 // read builds the client the probe reads. `set` is given it so a test can leave
@@ -34,7 +34,7 @@ function Probe() {
 // `setQueryData` can express.
 async function read(
   set: (client: QueryClient) => unknown,
-): Promise<{ enabled: boolean; resolved: boolean }> {
+): Promise<{ enabled: boolean; resolved: boolean; failed: boolean }> {
   const client = new QueryClient({ defaultOptions: { queries: RETRYLESS } })
   await set(client)
 
@@ -47,6 +47,7 @@ async function read(
   return {
     enabled: markup.includes('enabled=true'),
     resolved: markup.includes('resolved=true'),
+    failed: markup.includes('failed=true'),
   }
 }
 
@@ -75,7 +76,7 @@ describe('whether this deployment has the patch feature', () => {
       c.setQueryData(patchKeys.vulnerabilities(undefined), report({ enabled: true })),
     )
 
-    expect(feature).toEqual({ enabled: true, resolved: true })
+    expect(feature).toEqual({ enabled: true, resolved: true, failed: false })
   })
 
   // A deployment that never set KONFIG_ADVISORIES_ENABLED gets a report that
@@ -89,7 +90,7 @@ describe('whether this deployment has the patch feature', () => {
       ),
     )
 
-    expect(feature).toEqual({ enabled: false, resolved: true })
+    expect(feature).toEqual({ enabled: false, resolved: true, failed: false })
   })
 
   // The state this hook exists for. Before the report lands the answer is not
@@ -97,7 +98,7 @@ describe('whether this deployment has the patch feature', () => {
   // not-found card for one paint and then replaces it with the real page, which
   // teaches an operator to distrust both.
   it('is unresolved while the report is still in flight', async () => {
-    expect(await read(() => {})).toEqual({ enabled: false, resolved: false })
+    expect(await read(() => {})).toEqual({ enabled: false, resolved: false, failed: false })
   })
 
   // A failed read resolves to off rather than staying unresolved forever. The
@@ -105,7 +106,7 @@ describe('whether this deployment has the patch feature', () => {
   // nothing at all on these routes - a blank page, which says less than the
   // not-found card does.
   it('resolves to off when the report could not be fetched', async () => {
-    expect(await read(fail)).toEqual({ enabled: false, resolved: true })
+    expect(await read(fail)).toEqual({ enabled: false, resolved: true, failed: true })
   })
 
   // `enabled` is compared against `true` rather than being coerced, so a report
@@ -121,7 +122,26 @@ describe('whether this deployment has the patch feature', () => {
         }),
       )
 
-      expect(feature).toEqual({ enabled: false, resolved: true })
+      expect(feature).toEqual({ enabled: false, resolved: true, failed: false })
     }
+  })
+
+  // The distinction `failed` exists for, asserted as a difference rather than as
+  // two absolute readings: "this deployment never turned the feature on" and "we
+  // could not ask" are the same `enabled: false`, and a page holding only that
+  // boolean told an operator with an unreachable controlplane that the patch
+  // page does not exist. Both still resolve, and both still keep the feature
+  // off, so every surface that merely *offers* the page is unaffected.
+  it('tells a feature that is off apart from one it could not ask about', async () => {
+    const off = await read((c) =>
+      c.setQueryData(patchKeys.vulnerabilities(undefined), report({ enabled: false })),
+    )
+    const unreachable = await read(fail)
+
+    expect(off.failed).toBe(false)
+    expect(unreachable.failed).toBe(true)
+    expect(off).not.toEqual(unreachable)
+    expect([off.enabled, unreachable.enabled]).toEqual([false, false])
+    expect([off.resolved, unreachable.resolved]).toEqual([true, true])
   })
 })

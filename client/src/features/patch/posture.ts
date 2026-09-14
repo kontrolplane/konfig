@@ -251,6 +251,71 @@ export function cveOf(aliases: string[] | undefined): string {
 }
 
 /**
+ * Severity is the vocabulary the console reports advisories in, and `unknown` is
+ * a member of it rather than the absence of one.
+ *
+ * Naming it as a type rather than leaving the ranking numbers to be compared at
+ * each call site is what keeps the badge, the ordering and any future roll-up
+ * agreeing about how many cases there are: a `switch` on a number silently
+ * accepts a sixth case nobody handled, a `switch` on this does not compile.
+ */
+export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'unknown'
+
+// The words the databases konfig relays actually use. `MODERATE` is OSV and
+// GHSA's middle; `IMPORTANT` is Red Hat's word for high, and without it every
+// RHSA on a rocky/rhel fleet read as a severity nobody mapped - the neutral
+// badge, sorted to the bottom of the table, for the second-worst thing an
+// advisory database says.
+const SEVERITY_WORDS: Record<string, Severity> = {
+  CRITICAL: 'critical',
+  HIGH: 'high',
+  IMPORTANT: 'high',
+  MEDIUM: 'medium',
+  MODERATE: 'medium',
+  LOW: 'low',
+  NEGLIGIBLE: 'low',
+}
+
+// The controlplane hands over a CVSS score when the database has no word of its
+// own for an advisory: `pickSeverity` in internal/controlplane/advisories emits
+// "<type> <score>", so `severity` arrives as `CVSS_V3 9.8`. Read as a word that
+// is a word nobody mapped, which meant a 9.8 rendered in the same neutral badge
+// as a typo and sorted below every "low" in the table. The bands are CVSS v3's
+// own, so this classifies rather than invents.
+//
+// 0.0 stays unknown rather than becoming "low". CVSS calls it "none", and the
+// one thing this module must never do is turn an absent judgement into a
+// reassuring one.
+function cvssBand(word: string): Severity {
+  const score = Number(word.split(/\s+/).pop())
+  if (!Number.isFinite(score) || score <= 0 || score > 10) return 'unknown'
+  if (score >= 9) return 'critical'
+  if (score >= 7) return 'high'
+  if (score >= 4) return 'medium'
+  return 'low'
+}
+
+/**
+ * severityOf reads an advisory's severity as one of the five words this console
+ * reports in, whatever vocabulary the database it came from uses.
+ *
+ * Anything it cannot place is `unknown`, which is deliberately not `low`: a
+ * severity nobody mapped must not be styled, sorted or read as reassuring.
+ */
+export function severityOf(severity: string | undefined): Severity {
+  const word = (severity ?? '').trim().toUpperCase()
+  return SEVERITY_WORDS[word] ?? cvssBand(word)
+}
+
+const SEVERITY_RANK: Record<Severity, number> = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+  unknown: 0,
+}
+
+/**
  * severityRank orders the words advisory databases use, so a table can be read
  * worst-first without knowing every database's vocabulary.
  *
@@ -258,20 +323,30 @@ export function cveOf(aliases: string[] | undefined): string {
  * mapped must not be styled as reassuring.
  */
 export function severityRank(severity: string): number {
-  switch (severity.trim().toUpperCase()) {
-    case 'CRITICAL':
-      return 4
-    case 'HIGH':
-      return 3
-    case 'MEDIUM':
-    case 'MODERATE':
-      return 2
-    case 'LOW':
-    case 'NEGLIGIBLE':
-      return 1
-    default:
-      return 0
-  }
+  return SEVERITY_RANK[severityOf(severity)]
+}
+
+/**
+ * sortAdvisories reads the table worst-first, which is not the order the
+ * controlplane sends.
+ *
+ * It sends most-affected-hosts first (`attachHosts`, deliberately, so the order
+ * is stable across reads) - so a critical on one host sat below a low on twelve,
+ * on the one page in the console whose whole job is to lead with what to act on.
+ * Severity decides, blast radius breaks the tie, and anything still tied keeps
+ * the controlplane's own order because the sort is stable.
+ *
+ * The rejected alternative was sorting server-side. It is the same arithmetic
+ * either way, but the severity vocabulary is what the console reports in - the
+ * badge, the ordering and `severityOf` have to agree, and they cannot agree
+ * across a process boundary without duplicating this table there too.
+ */
+export function sortAdvisories<T extends { severity?: string; agents: string[] }>(rows: T[]): T[] {
+  return [...rows].sort((left, right) => {
+    const bySeverity = severityRank(right.severity ?? '') - severityRank(left.severity ?? '')
+    if (bySeverity !== 0) return bySeverity
+    return right.agents.length - left.agents.length
+  })
 }
 
 /**

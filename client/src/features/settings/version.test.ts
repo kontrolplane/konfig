@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   compareBuilds,
   isIdentified,
+  isLocalBuild,
+  readBuilds,
+  reportedVersion,
   shortCommit,
   type BuildInfo,
+  type ControlplaneRead,
 } from '@/features/settings/version'
 
 const build = (version: string, over: Partial<BuildInfo> = {}): BuildInfo => ({
@@ -58,6 +62,109 @@ describe('compareBuilds', () => {
     expect(compareBuilds(build('  v1.4.0  '), build('v1.4.0')).kind).toBe('matched')
     expect(isIdentified(build('DEV'))).toBe(false)
   })
+
+  // `internal/version/version.go` falls back to the module's embedded version,
+  // which is the literal string "(devel)" for a binary built from a working
+  // tree. The parentheses walked straight past a bare `devel` lookup, so a
+  // stamped console talking to a `go run` controlplane reported skew - on every
+  // page load of exactly the development stack this check is written to stay
+  // quiet about, which is how a warning becomes furniture.
+  it('treats go’s "(devel)" as unstamped', () => {
+    expect(isIdentified(build('(devel)'))).toBe(false)
+    expect(compareBuilds(build('v1.4.0'), build('(devel)')).kind).toBe('unknown')
+    expect(compareBuilds(build('v1.4.0'), build('  (DEVEL) ')).kind).toBe('unknown')
+  })
+
+  // ...but only the fully parenthesised form. A release that names itself
+  // "v1.4.0 (patched)" has identified itself, and silently declining to compare
+  // it would be the console going quiet on the deployments most likely to skew.
+  it('does not treat a parenthesised suffix as unstamped', () => {
+    expect(isIdentified(build('v1.4.0 (patched)'))).toBe(true)
+    expect(compareBuilds(build('v1.4.0'), build('v1.4.0 (patched)')).kind).toBe('skewed')
+  })
+
+  // The controlplane's answer is typed but not validated: `version` is whatever
+  // came back over the wire. `.trim()` on a number threw out of the middle of
+  // the settings page's render, so a controlplane answering `{}` - or a proxy
+  // answering with something else entirely - took the whole page down over a
+  // cosmetic panel. Malformed is the same standing as unstamped: nothing to
+  // compare.
+  it('survives a malformed or absent version from the controlplane', () => {
+    const malformed = [
+      {} as BuildInfo,
+      { version: 3 } as unknown as BuildInfo,
+      { version: null } as unknown as BuildInfo,
+      build('   '),
+    ]
+
+    for (const controlplane of malformed) {
+      expect(() => compareBuilds(build('v1.4.0'), controlplane)).not.toThrow()
+      expect(compareBuilds(build('v1.4.0'), controlplane).kind).toBe('unknown')
+      expect(isIdentified(controlplane)).toBe(false)
+    }
+  })
+})
+
+// The three readings the page needs and the two it must never confuse them
+// with. A skew check that reports agreement because the request failed points an
+// operator at everything except the thing that is wrong; one that explains the
+// silence as "a development stack is legitimately mixed" is a check claiming to
+// have looked when it has not asked yet.
+describe('readBuilds', () => {
+  const answered = (build?: BuildInfo): ControlplaneRead => ({ status: 'answered', build })
+
+  it('distinguishes agreement, disagreement and not having asked', () => {
+    expect(readBuilds(build('v1.4.0'), answered(build('v1.4.0')))).toEqual({
+      kind: 'matched',
+      version: 'v1.4.0',
+    })
+    expect(readBuilds(build('v1.5.0'), answered(build('v1.4.0')))).toEqual({
+      kind: 'skewed',
+      console: 'v1.5.0',
+      controlplane: 'v1.4.0',
+    })
+    expect(readBuilds(build('v1.4.0'), { status: 'pending' })).toEqual({ kind: 'asking' })
+  })
+
+  it.each([
+    ['unreachable', 'unreachable'],
+    ['not-served', 'not-served'],
+    ['refused', 'refused'],
+  ] as const)('reports a %s request as itself, never as a comparison', (reason, kind) => {
+    const reading = readBuilds(build('v1.4.0'), { status: 'failed', reason })
+
+    expect(reading).toEqual({ kind })
+  })
+
+  // The assertion this whole module is for. Every way of not having an answer
+  // has to be its own reading, and none of them may be the one that says the
+  // two builds agree - including the case where the console itself is stamped
+  // and would otherwise have "half" a comparison to report.
+  it('never reads as agreement without an answer', () => {
+    const stamped = build('v1.4.0')
+    const readings: ControlplaneRead[] = [
+      { status: 'pending' },
+      { status: 'failed', reason: 'unreachable' },
+      { status: 'failed', reason: 'not-served' },
+      { status: 'failed', reason: 'refused' },
+      { status: 'answered', build: undefined },
+    ]
+
+    const kinds = readings.map((read) => readBuilds(stamped, read).kind)
+
+    expect(kinds).not.toContain('matched')
+    expect(kinds).not.toContain('skewed')
+    // ...and each is distinguishable from the others, so the page can say five
+    // different things rather than one vague one.
+    expect(new Set(kinds).size).toBe(readings.length)
+  })
+
+  // An unstamped console is the development case, and it stays quiet whatever
+  // the controlplane says - the console rebuilds on every save.
+  it('stays quiet when the console cannot identify itself', () => {
+    expect(readBuilds(build('dev'), answered(build('v1.4.0'))).kind).toBe('unknown')
+    expect(readBuilds(undefined, answered(build('v1.4.0'))).kind).toBe('unknown')
+  })
 })
 
 // A build with uncommitted changes cannot be found in the repository, which is
@@ -76,5 +183,50 @@ describe('shortCommit', () => {
   it('handles a build that knows no commit', () => {
     expect(shortCommit(build('v1', { commit: 'unknown' }))).toBe('unknown')
     expect(shortCommit(undefined)).toBe('unknown')
+  })
+
+  // Same reason compareBuilds guards its own field: `commit` arrives off the
+  // wire, and `.slice` on a number threw during the settings page's render.
+  it('survives a malformed commit', () => {
+    expect(shortCommit({ commit: 12345 } as unknown as BuildInfo)).toBe('unknown')
+    expect(shortCommit({} as BuildInfo)).toBe('unknown')
+  })
+})
+
+// A dirty checkout is a local build, not skew: the version string still names a
+// release, the code in it is not that release, and two sides can agree on a
+// version while running different bytes. It is stated beside the versions and
+// deliberately not warned about - the person holding the modified tree is the
+// one who modified it.
+describe('isLocalBuild', () => {
+  it('is true only for a build that says it was modified', () => {
+    expect(isLocalBuild(build('v1.4.0', { modified: true }))).toBe(true)
+    expect(isLocalBuild(build('v1.4.0', { modified: false }))).toBe(false)
+    expect(isLocalBuild(build('v1.4.0'))).toBe(false)
+    expect(isLocalBuild(undefined)).toBe(false)
+  })
+
+  it('does not make a matching pair read as skew', () => {
+    const dirty = build('v1.4.0', { modified: true })
+
+    expect(compareBuilds(build('v1.4.0'), dirty).kind).toBe('matched')
+  })
+})
+
+// What goes in front of a human is a different question from what can be
+// compared: "dev" is a real thing to report and a useless thing to compare.
+describe('reportedVersion', () => {
+  it('reports what the build said, trimmed', () => {
+    expect(reportedVersion(build('  v1.4.0 '))).toBe('v1.4.0')
+    expect(reportedVersion(build('dev'))).toBe('dev')
+  })
+
+  it('says so when there is nothing to report', () => {
+    expect(reportedVersion(undefined)).toBe('not reported')
+    expect(reportedVersion(build('   '))).toBe('not reported')
+    expect(reportedVersion({} as BuildInfo)).toBe('not reported')
+    // Not a string, so not a version - and returning it would have React
+    // rendering whatever object a proxy answered with.
+    expect(reportedVersion({ version: { tag: 'v1' } } as unknown as BuildInfo)).toBe('not reported')
   })
 })

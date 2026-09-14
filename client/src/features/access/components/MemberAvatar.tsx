@@ -1,8 +1,20 @@
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
-import { cn } from '@/lib/utils'
+import { UserAvatar } from '@/components/UserAvatar'
 
 // Avatar for a person in a directory list: the uploaded picture if there is one,
-// otherwise neutral initials (no per-user colour).
+// otherwise neutral initials.
+//
+// It delegates to UserAvatar rather than deriving initials itself, which is the
+// duplication UserAvatar's own comment names ("again in MemberAvatar"). The
+// copy here was not merely a copy, it was a worse one: `p[0]` and
+// `email.slice(0, 2)` cut UTF-16 units rather than code points, so a display
+// name starting outside the BMP rendered half a character in the one place on
+// the page that identifies a person, and a name of only whitespace produced an
+// empty circle. UserAvatar fixed all three and is tested for them.
+//
+// No colour is passed because there is none to pass: `types.TeamMember` carries
+// `avatar` but no `avatar_color`, so the member list cannot show the swatch an
+// operator picked on /account. That is a gap in the endpoint, not a design
+// choice here.
 export function MemberAvatar({
   firstName,
   lastName,
@@ -16,24 +28,13 @@ export function MemberAvatar({
   avatar?: string
   className?: string
 }) {
-  const fullName = [firstName, lastName].filter(Boolean).join(' ')
-  const initials = (
-    fullName
-      ? fullName
-          .split(/\s+/)
-          .map((p) => p[0])
-          .join('')
-      : email.slice(0, 2)
-  )
-    .slice(0, 2)
-    .toUpperCase()
-
   return (
-    <Avatar className={cn('size-8 shrink-0 rounded-lg', className)}>
-      <AvatarImage src={avatar || undefined} alt="" />
-      <AvatarFallback className="rounded-lg bg-muted text-2xs font-medium text-muted-foreground">
-        {initials}
-      </AvatarFallback>
-    </Avatar>
+    <UserAvatar
+      name={[firstName, lastName].filter(Boolean).join(' ')}
+      email={email}
+      avatar={avatar}
+      className={className}
+      fallbackClassName="bg-muted text-2xs font-medium text-muted-foreground"
+    />
   )
 }

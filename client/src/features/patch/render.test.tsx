@@ -9,7 +9,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 
-import type { Agent, VulnerabilityReport } from '@/lib/api/types'
+import type { Agent, Vulnerability, VulnerabilityReport } from '@/lib/api/types'
 import { View } from './views/View'
 import { agentKeys } from '@/features/agents/queries'
 import { patchKeys } from './queries'
@@ -266,5 +266,143 @@ describe('the patch page', () => {
     expect(body).toContain('DSA-5610-1')
     expect(body).toContain('CVE-2024-2398')
     expect(markup).toContain('href="/agents/web-01"')
+  })
+})
+
+// The advisory table, read as the security report it is: the order it leads
+// with, the severity word it puts on a row, and the one link on the page that
+// leaves the console.
+describe('the advisory table', () => {
+  const advisory = (fields: Partial<Vulnerability>): Vulnerability =>
+    ({
+      id: 'DSA-0000-0',
+      ecosystem: 'Debian:12',
+      package: 'curl',
+      version: '7.88.1-10+deb12u5',
+      agents: ['web-01'],
+      ...fields,
+    }) as Vulnerability
+
+  const report = (vulnerabilities: Vulnerability[], fields: Partial<VulnerabilityReport> = {}) =>
+    ({
+      enabled: true,
+      source: 'https://api.osv.dev',
+      inventoried_hosts: 4,
+      total_hosts: 4,
+      vulnerabilities,
+      ...fields,
+    }) as VulnerabilityReport
+
+  // The controlplane sorts by how many hosts an advisory affects, so a critical
+  // on one host arrives below a low on twelve. On a page whose whole thesis is
+  // "worst first" that is the wrong lead, and it is invisible unless pinned:
+  // both rows render either way.
+  it('leads with the worst severity rather than the widest blast radius', async () => {
+    const markup = await render(
+      fleet,
+      report([
+        advisory({ id: 'DSA-1111-1', severity: 'LOW', agents: ['web-01', 'db-01', 'db-02'] }),
+        advisory({ id: 'DSA-2222-2', severity: 'CRITICAL', agents: ['web-01'] }),
+      ]),
+    )
+
+    expect(markup.indexOf('DSA-2222-2')).toBeLessThan(markup.indexOf('DSA-1111-1'))
+  })
+
+  // Severity carries a word, never only a colour (§2) - and the word is the
+  // console's own, because index.css lowercases badges and every database spells
+  // the middle of the scale differently. What the database actually said stays
+  // reachable rather than being dropped on the floor.
+  it('reports a severity in the console’s own words and keeps the database’s', async () => {
+    const body = text(await render(fleet, report([advisory({ severity: 'MODERATE' })])))
+
+    expect(body).toContain('medium')
+    expect(body).toContain('MODERATE')
+  })
+
+  // The controlplane falls back to a CVSS score when a database has no word
+  // (`pickSeverity`), and a 9.8 used to render in the same neutral badge as a
+  // typo - sorted to the bottom of the table, styled as "nobody mapped this".
+  it('reads a cvss score the controlplane fell back to as a severity', async () => {
+    const body = text(await render(fleet, report([advisory({ severity: 'CVSS_V3 9.8' })])))
+
+    expect(body).toContain('critical')
+  })
+
+  // A severity nobody mapped keeps the database's own casing and is neutral
+  // rather than reassuring: it is data, not our copy, and `data-verbatim` is what
+  // stops index.css lowercasing it.
+  it('shows a severity it could not place exactly as it was given', async () => {
+    const markup = await render(fleet, report([advisory({ severity: 'Spicy' })]))
+
+    // On the badge itself, not merely somewhere on the page: index.css lowercases
+    // `[data-slot='badge']`, so the attribute has to be on the element carrying
+    // the word or "Spicy" still renders as "spicy".
+    expect(markup).toMatch(/<span[^>]*data-verbatim[^>]*>Spicy<\/span>/)
+    expect(text(markup)).toContain('Spicy')
+  })
+
+  // The advisory id links out to the database that issued it. target="_blank"
+  // because the console is the tab the operator is working in, and the rel is
+  // what stops the database being handed the opener.
+  it('opens the advisory on osv.dev safely, named by its id', async () => {
+    const markup = await render(fleet, report([advisory({ id: 'DSA-5610-1' })]))
+
+    expect(markup).toContain('href="https://osv.dev/vulnerability/DSA-5610-1"')
+    expect(markup).toContain('target="_blank"')
+    expect(markup).toContain('rel="noreferrer noopener"')
+    // The accessible name includes the id: a column of links all reading
+    // "external link" tells a screen-reader user how many they have, not which.
+    expect(text(markup)).toContain('(opens DSA-5610-1 on osv.dev in a new tab)')
+  })
+
+  // The id is scanner-supplied, and an href is one of the few places a string
+  // becomes executable. Anything not shaped like a database id is not made into
+  // a link at all, so there is no url to smuggle anything into - and the id is
+  // still shown, because a row an operator cannot act on is worse than an ugly
+  // one.
+  it('refuses to build a link out of an id that is not one', async () => {
+    const markup = await render(
+      fleet,
+      report([advisory({ id: 'javascript:alert(document.cookie)' })]),
+    )
+
+    expect(markup).not.toContain('href="javascript')
+    expect(markup).not.toContain('osv.dev/vulnerability/javascript')
+    expect(text(markup)).toContain('javascript:alert(document.cookie)')
+  })
+
+  // KONFIG_ADVISORIES_ENDPOINT can point at an OSV-compatible mirror inside a
+  // private network, whose ids osv.dev has never heard of. A link that 404s is
+  // worse than the text it replaced.
+  it('does not link to osv.dev for a deployment reading from a mirror', async () => {
+    const markup = await render(
+      fleet,
+      report([advisory({ id: 'DSA-5610-1' })], { source: 'https://osv.mirror.internal' }),
+    )
+
+    expect(markup).not.toContain('osv.dev/vulnerability')
+    expect(text(markup)).toContain('DSA-5610-1')
+  })
+
+  // A lookup that failed part-way still matched something, and those rows are the
+  // useful half. The note used to take over the table body, so a partial answer
+  // showed the error and hid every advisory it had managed to find.
+  it('keeps the advisories it did find when the lookup did not complete', async () => {
+    const body = text(
+      await render(
+        fleet,
+        report([advisory({ id: 'DSA-5610-1', severity: 'HIGH' })], {
+          error: 'osv.dev returned 503 Service Unavailable',
+        }),
+      ),
+    )
+
+    expect(body).toContain('lookup incomplete')
+    expect(body).toContain('503 Service Unavailable')
+    expect(body).toContain('DSA-5610-1')
+    // ...and it does not also claim there is nothing known, which is the reading
+    // this panel exists to keep apart from a failed answer.
+    expect(body).not.toContain('nothing known against the packages')
   })
 })

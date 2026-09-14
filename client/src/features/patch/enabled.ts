@@ -23,11 +23,27 @@ export interface PatchFeature {
   enabled: boolean
   /** False while the answer is still in flight. */
   resolved: boolean
+  /**
+   * True when the report could not be fetched at all, so `enabled` is a
+   * fallback rather than an answer.
+   */
+  failed: boolean
 }
 
 // A failed read resolves to "off": a console that cannot reach the controlplane
 // must not offer a page that will not load either.
+//
+// `failed` is the half that has to travel with it. "off" and "we could not ask"
+// are the same boolean here and must not be the same sentence on screen: the
+// patch page read `enabled` alone and answered "page not found" to an operator
+// whose controlplane was merely unreachable - a page that exists, telling them
+// it does not, on the one feature where the wrong reading is somebody believing
+// their fleet is patched. Every surface that only *offers* the feature (the
+// sidebar, the agent overview's patch cell, the dashboard band) still wants
+// `enabled` on its own: a hidden entry is the right answer to both, because an
+// entry pointing at a page that cannot load is worse than no entry. It is the
+// pages that have already been navigated to that owe the distinction.
 export function usePatchFeature(): PatchFeature {
   const { data, isSuccess, isError } = useQuery(vulnerabilitiesQuery())
-  return { enabled: data?.enabled === true, resolved: isSuccess || isError }
+  return { enabled: data?.enabled === true, resolved: isSuccess || isError, failed: isError }
 }

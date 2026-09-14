@@ -13,19 +13,18 @@ import { agentsQuery } from '@/features/agents/queries'
 import { PatchBadge } from '../components/PatchBadge'
 import { Vulnerabilities } from '../components/Vulnerabilities'
 import { usePatchFeature } from '../enabled'
-import { groupRows, groupableFacts, toCSV, toRow, totals, type PatchRow } from '../posture'
-import { DateTooltip } from '@/components/DateTooltip'
 import {
-  ListCard,
-  ListEmpty,
-  ListLoading,
-  ListNoMatches,
-  ListSearch,
-  RowChevron,
-  RowFill,
-  RowLink,
-  RowName,
-} from '@/components/List'
+  groupRows,
+  groupableFacts,
+  toCSV,
+  toRow,
+  totals,
+  type PatchGroup,
+  type PatchRow,
+} from '../posture'
+import { DateTooltip } from '@/components/DateTooltip'
+import { labelClass } from '@/components/typography'
+import { ListBody, ListCard, ListSearch, RowChevron, RowLink, RowName } from '@/components/List'
 import { HintTooltip } from '@/components/HintTooltip'
 import { NotFound } from '@/pages/NotFound'
 import { PageHeader } from '@/components/PageHeader'
@@ -41,14 +40,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { Table, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 // The patch page reads facts and nothing else. There is no patch API, on
 // purpose: the agent reports `pending_updates`, `security_updates` and
@@ -93,12 +85,34 @@ function HostRow({ row }: { row: PatchRow }) {
       <TableCell className="w-8 pr-0">
         <StatusDot status={row.status} />
       </TableCell>
-      <RowName to="/agents/$agentId" params={{ agentId: row.id }}>
+      {/* The fill column is the name, not the posture badge where it used to
+          be: the badge holds one of five words we wrote ourselves, so it is
+          fixed-length by construction and was exactly the wrong column to hand
+          the table's spare width to - §4's "never on a fixed-length one".
+          whitespace-normal + break-words rather than RowFill's `truncate`: a
+          hostname is the row's subject and there is no tooltip or second copy
+          of it here, so wrapping it is readable where clipping it is not.
+          `w-full` with a `min-w-48` floor, and *not* RowFill's `w-full max-w-0`
+          - which is the geometry this carried, and it collapsed the column. In
+          a 1264px render it looked right; at a 560px container (a 1000px window
+          beside the 18rem sidebar) max-content of zero let every other column
+          take what it wanted and the host column was left about four characters
+          wide, so each hostname rendered as a fourteen-line stack of fragments
+          - `014.` / `rack` / `b12.` / `pro` / `d.ko` - and one row was 290px
+          tall. §3's collapse, reached through max-w-0 instead of break-all.
+          The floor is what auto layout cannot go below, and below it the
+          table's own container scrolls (ui/table) rather than the cell shredding
+          its content. */}
+      <RowName
+        to="/agents/$agentId"
+        params={{ agentId: row.id }}
+        className="w-full min-w-48 whitespace-normal break-words"
+      >
         {row.name}
       </RowName>
-      <RowFill>
+      <TableCell>
         <PatchBadge row={row} />
-      </RowFill>
+      </TableCell>
       <TableCell className="text-right tabular-nums">
         <Count value={row.pending} />
       </TableCell>
@@ -138,22 +152,70 @@ function HostTable({
           <TableHead className="w-10" />
         </TableRow>
       </TableHeader>
-      <TableBody>
-        {loading && <ListLoading colSpan={COLUMNS} />}
-        {!loading && rows.length === 0 && filtered && (
-          <ListNoMatches colSpan={COLUMNS} label="hosts" />
-        )}
-        {!loading && rows.length === 0 && !filtered && (
-          <ListEmpty
-            colSpan={COLUMNS}
-            icon={ShieldCheckIcon}
-            title="no agents are registered"
-            hint="an agent reports its patch posture on its heartbeat once KONFIG_PATCH_FACTS_ENABLED is set on it, so this fills in as the fleet enrols."
-          />
-        )}
-        {!loading && rows.map((row) => <HostRow key={row.id} row={row} />)}
-      </TableBody>
+      {/* ListBody rather than the four stacked conditions this was: it renders
+          the tbody itself, so the element whose content is being swapped is the
+          one carrying `aria-busy`, and the skeleton announces once instead of
+          once per grey bar.
+          `isError` is false on purpose. A failed fleet read replaces this whole
+          card with the wording below, which says the thing the shared error row
+          cannot - that nothing on screen is a claim about anybody's patch level
+          - so the table is never rendered in that state at all. Passing the
+          query's own `isError` here would put a second, weaker error reading
+          inside a card the page has already replaced. */}
+      <ListBody
+        state={{ isPending: loading, isError: false }}
+        rows={rows.length}
+        filtered={filtered}
+        colSpan={COLUMNS}
+        subject="hosts"
+        empty={{
+          icon: ShieldCheckIcon,
+          title: 'no agents are registered',
+          hint: 'an agent reports its patch posture on its heartbeat once KONFIG_PATCH_FACTS_ENABLED is set on it, so this fills in as the fleet enrols.',
+        }}
+      >
+        {rows.map((row) => (
+          <HostRow key={row.id} row={row} />
+        ))}
+      </ListBody>
     </Table>
+  )
+}
+
+// The heading over one group of hosts, when the reader has grouped the table by
+// a fact.
+//
+// Exported, and that is the only reason it is a component of its own: the
+// heading appears only once a fact is picked from the select below, which needs
+// a client mount, so it is unreachable from a static render of the page - and it
+// is the one element here holding an unbounded value (see the data-verbatim
+// note) in an `h3`, which is exactly what the layout harness has to be able to
+// look at.
+export function GroupHeading({ group }: { group: PatchGroup }) {
+  return (
+    <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      {/* data-verbatim, and not cosmetically: the heading is a fact *value* off
+          the agent - `Debian`, `eu-west-1`, a hostname - and index.css
+          lowercases every h3 as chrome. A group headed "debian" over hosts that
+          reported "Debian" is the console misquoting the fleet back to the
+          operator who named it. Our own "(not reported)" key is lowercase in the
+          source already.
+          break-words and a measure: a fact value is operator-written and
+          unbounded - a 58-character datacentre name, or the whole of
+          `Debian GNU/Linux 12 (bookworm), backports enabled` - so it needs to
+          be allowed to break, and it needs a measure so a long one does not run
+          the full width of a laptop screen. Not break-all, which would split
+          `frankfurt` across two lines to no purpose. */}
+      <h3 data-verbatim className="max-w-2xl min-w-0 text-sm font-medium break-words">
+        {group.key}
+      </h3>
+      {/* nowrap, with the wrap moved to the row: squeezed as a flex sibling of a
+          long heading this broke "1 host" into "1" and "host" on two lines. */}
+      <span className="text-ui whitespace-nowrap tabular-nums text-muted-foreground">
+        {group.totals.hosts} {group.totals.hosts === 1 ? 'host' : 'hosts'}
+        {group.totals.security > 0 && `, ${group.totals.security} with security updates`}
+      </span>
+    </div>
   )
 }
 
@@ -172,7 +234,14 @@ function downloadCSV(rows: PatchRow[]) {
 // that renders "not found" first and the fleet a moment later teaches the
 // reader to distrust both.
 export function View() {
-  const { data, isLoading, isError } = useQuery(agentsQuery())
+  // `isPending`, not v5's `isLoading` (which is `isPending && isFetching`). The
+  // two differ exactly when the query is pending but not fetching - a browser
+  // that has gone offline, so React Query has paused the request - and there
+  // `isLoading` is false, which sent the table straight to "no agents are
+  // registered": a fleet declared empty because the laptop lost its wifi. The
+  // fleet read polls every ten seconds, and `isPending` is false throughout a
+  // background refetch, so nothing here flashes a skeleton on a poll either.
+  const { data, isPending, isError } = useQuery(agentsQuery())
   const [groupBy, setGroupBy] = useState('')
   const [search, setSearch] = useState('')
   const patch = usePatchFeature()
@@ -197,10 +266,33 @@ export function View() {
   // reported 0" sitting directly above a card that says this is not a statement
   // about anybody's patch level. An em dash is the only honest value, the same
   // one an unreported cell uses and for the same reason.
-  const stat = (value: number) => (isError ? '—' : value)
+  //
+  // Through Stat's own `error` prop now, not the local helper that used to map
+  // each value to a dash string. Stat grew the prop for this page and says so;
+  // what the helper could not do from out here is attach the word - a dash
+  // swapped in as a value reads correctly and is announced as a bare "—", which
+  // is indistinguishable from a value that is legitimately absent. The tile now
+  // carries "unavailable" as sr-only text beside it, and §2 does not let "we do
+  // not know" be carried by a glyph alone.
 
   if (!patch.resolved) return null
-  if (!patch.enabled) return <NotFound />
+
+  // The sixth state, and the reason it is not folded into the fifth. `enabled`
+  // is false both for a deployment that never turned the feature on and for one
+  // whose report could not be fetched - the hook resolves a failed read to off,
+  // so that nothing *offers* a page that will not load - and this page read that
+  // boolean alone, so it answered both with "page not found". An operator whose
+  // controlplane was merely unreachable was told the patch page does not exist:
+  // a claim about their deployment the console had no basis for, on the one
+  // feature where the wrong reading is somebody believing a fleet is patched.
+  //
+  // What it renders instead is the page, because the page does not depend on the
+  // advisory read. Everything above the advisory panel comes from the fleet's own
+  // facts, and blanking all of it because one panel's request failed is the
+  // partial-failure bug the standard names - the advisory panel says what
+  // happened to *it*, in the card the reader is looking at, and the posture that
+  // is genuinely known stays on screen.
+  if (!patch.enabled && !patch.failed) return <NotFound />
 
   return (
     <div>
@@ -228,14 +320,26 @@ export function View() {
       <FleetFlow subject="patch" className="mb-6" />
 
       <div className="mb-4">
-        <StatBand cols="grid-cols-2 sm:grid-cols-4">
+        {/* auto-fit on the *container*, not `sm:grid-cols-4` on the viewport,
+            which is what this was. The sidebar is a fixed 18rem, so a 1000px
+            window gives the page about 650px of container while `sm:` is very
+            much on - four tracks of ~160px, and Stat truncates its label to fit,
+            so the band read "security…  updates …  awaiting…  not repo…". Every
+            one of the four labels, on the page whose whole subject they name.
+            13rem is the measured floor for the longest of them; below three
+            tracks' worth of room the band drops to two and then one, which is
+            the point of auto-fit. It does mean a 3-up row with the fourth tile
+            beneath it at some widths - the same trade the agent detail page's
+            band already makes, and the readable end of it. */}
+        <StatBand cols="grid-cols-[repeat(auto-fit,minmax(13rem,1fr))]">
           {/* The tile counts *hosts*; the sub counts the updates waiting on them,
               which is a sum across hosts and not a number of distinct packages -
               "8 packages across the fleet" read as the latter and was wrong. It is
               dropped at zero, where it says nothing the headline has not. */}
           <Stat
             label="security updates"
-            value={stat(counts.security)}
+            value={counts.security}
+            error={isError}
             sub={
               !isError && counts.securityPackages > 0
                 ? `${counts.securityPackages} waiting in total`
@@ -243,35 +347,38 @@ export function View() {
             }
             icon={<ShieldAlertIcon className="size-4" />}
             alert={!isError && counts.security > 0}
-            loading={isLoading}
+            loading={isPending}
           />
           <Stat
             label="updates pending"
-            value={stat(counts.pending)}
+            value={counts.pending}
+            error={isError}
             sub={
               !isError && counts.pendingPackages > 0
                 ? `${counts.pendingPackages} waiting in total`
                 : undefined
             }
             icon={<PackageIcon className="size-4" />}
-            loading={isLoading}
+            loading={isPending}
           />
           <Stat
             label="awaiting reboot"
-            value={stat(counts.reboot)}
+            value={counts.reboot}
+            error={isError}
             sub="a patch applied that is not running yet"
             icon={<RotateCcwIcon className="size-4" />}
-            loading={isLoading}
+            loading={isPending}
           />
           {/* Its own tile rather than folded into a clean count. A host that
               reported nothing has not said it is patched, and a page that quietly
               counted it as clean would be the one thing this page must not do. */}
           <Stat
             label="not reported"
-            value={stat(counts.unknown)}
+            value={counts.unknown}
+            error={isError}
             sub="no posture from these hosts, which is not the same as clean"
             icon={<CircleHelpIcon className="size-4" />}
-            loading={isLoading}
+            loading={isPending}
           />
         </StatBand>
       </div>
@@ -282,7 +389,13 @@ export function View() {
       <Vulnerabilities />
 
       <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <h2 className="text-sm font-medium">hosts</h2>
+        {/* labelClass rather than the hand-written `text-sm font-medium` this
+            was: §4 and components/typography name one style for a section
+            heading, and this page had the third of the three variants that
+            existed before it was extracted, so "hosts" and "known advisories"
+            read as a different kind of thing from "fleet convergence" one page
+            over. */}
+        <h2 className={labelClass}>hosts</h2>
         {facts.length > 0 && (
           <div className="flex items-center gap-2">
             <span className="text-ui text-muted-foreground">group by</span>
@@ -291,7 +404,14 @@ export function View() {
               onValueChange={(value) => setGroupBy(value === 'none' ? '' : value)}
             >
               <SelectTrigger className="h-8 w-44" aria-label="group hosts by a fact">
-                <SelectValue />
+                {/* data-verbatim: the selected value is a fact *key*, which is
+                    whatever the operator named it in their konfig.hcl, and the
+                    trigger is a <button> - which index.css lowercases as
+                    chrome. `Location` and `location` are two different facts,
+                    and only one of them exists. The one value that is our own
+                    copy ("nothing") is written lowercase already, so exempting
+                    the whole trigger changes nothing about it. */}
+                <SelectValue data-verbatim />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">nothing</SelectItem>
@@ -314,14 +434,14 @@ export function View() {
         <ListSearch value={search} onChange={setSearch} placeholder="search hosts by name" />
       )}
 
-      {/* An unreachable control plane must not render as a patched fleet, which
+      {/* An unreachable controlplane must not render as a patched fleet, which
           is what an empty table would read as here. Its own wording rather than
           the shared ListError row: the sentence this page needs is not "we could
           not load hosts" but that none of what is on screen is a claim about
           anybody's patch level. */}
       {isError ? (
         <Card className="py-10 text-center text-sm text-muted-foreground">
-          could not load the fleet. the request to the control plane failed, so this is not a
+          could not load the fleet. the request to the controlplane failed, so this is not a
           statement about anybody&rsquo;s patch level.
         </Card>
       ) : (
@@ -333,18 +453,9 @@ export function View() {
         (groups.length > 0 ? groups : [{ key: '', rows: [] as PatchRow[], totals: counts }]).map(
           (group) => (
             <div key={group.key || 'all'} className="mb-4">
-              {group.key && (
-                <div className="mb-1.5 flex items-baseline gap-2">
-                  <h3 className="text-sm font-medium">{group.key}</h3>
-                  <span className="text-ui tabular-nums text-muted-foreground">
-                    {group.totals.hosts} {group.totals.hosts === 1 ? 'host' : 'hosts'}
-                    {group.totals.security > 0 &&
-                      `, ${group.totals.security} with security updates`}
-                  </span>
-                </div>
-              )}
+              {group.key && <GroupHeading group={group} />}
               <ListCard>
-                <HostTable rows={group.rows} loading={isLoading} filtered={wanted !== ''} />
+                <HostTable rows={group.rows} loading={isPending} filtered={wanted !== ''} />
               </ListCard>
             </div>
           ),

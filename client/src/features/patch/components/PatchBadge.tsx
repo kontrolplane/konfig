@@ -1,31 +1,12 @@
-import type { ComponentProps } from 'react'
-
-import { rowState, toRow, type PatchRow, type PatchState } from '../posture'
+import { rowState, toRow, type PatchRow } from '../posture'
+import { PATCH_STATE } from './patch-state'
 import type { Agent } from '@/lib/api/types'
 import { Badge } from '@/components/ui/badge'
 
-// One vocabulary for a host's patch posture, wherever it appears.
-//
-// The patch page is not the only place this shows now - the dashboard counts it,
-// the fleet list badges it, an agent's own page leads with it - and four surfaces
-// each deciding what "security updates" looks like is four surfaces that drift
-// apart. The label and the colour are decided once, here.
-//
-// Through Badge's variants rather than hand-written colours, which is what those
-// variants exist for: a call site writing `text-amber-600 dark:text-amber-400`
-// gets the dark half wrong and stops matching the pages either side of it.
-type BadgeVariant = ComponentProps<typeof Badge>['variant']
-
-export const PATCH_STATE: Record<PatchState, { label: string; variant: BadgeVariant }> = {
-  security: { label: 'security updates', variant: 'error' },
-  reboot: { label: 'reboot pending', variant: 'warning' },
-  pending: { label: 'updates pending', variant: 'info' },
-  clean: { label: 'up to date', variant: 'success' },
-  // Neither an alarm nor an all-clear. A host that reported nothing has not told
-  // anybody it is patched, and every surface has to keep that distinction or the
-  // fleet reads as cleaner than it is.
-  unknown: { label: 'not reported', variant: 'secondary' },
-}
+// The two badges that read a host's patch posture. The vocabulary they read from
+// - the label and the Badge variant for each state - lives in ./patch-state, so
+// this file exports components and nothing else and keeps react-refresh.
+export { PATCH_STATE } from './patch-state'
 
 export function PatchBadge({ row }: { row: PatchRow }) {
   const state = PATCH_STATE[rowState(row)]

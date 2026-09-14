@@ -1,4 +1,4 @@
-import type { LegalDoc } from './LegalDocument'
+import { DocLink, type LegalDoc } from './LegalDocument'
 
 // Source copy for both the in-app and public legal pages. These are
 // comprehensive placeholder drafts grounded in what konfig actually does (github
@@ -10,8 +10,19 @@ import type { LegalDoc } from './LegalDocument'
 // They are NOT legal advice. konfig is self-hostable, so operator-specific values
 // are left as bracketed [placeholders] - the operator and their counsel must
 // fill these in and review the whole text before relying on it.
+//
+// On casing: our own words stay lowercase, in the console's voice, and the
+// document's proper nouns do not. They used to - the whole text was flattened,
+// so the privacy policy explained "gdpr", told a californian about "ccpa/cpra"
+// and named "github" as the identity provider. A legal document quotes
+// regulations, jurisdictions and third parties by name, and a name rendered in
+// the wrong case is a name misquoted, which is a different class of mistake
+// from a heading that looks stylish. The headings additionally need
+// `data-verbatim` on the page rendering them, because index.css lowercases
+// every h1-h6 as chrome; LegalDocument.tsx carries it and says why.
 
 export const termsDoc: LegalDoc = {
+  id: 'terms',
   title: 'terms of service',
   effectiveDate: 'placeholder - set on launch',
   intro: (
@@ -20,15 +31,15 @@ export const termsDoc: LegalDoc = {
         these terms of service (the <strong>"terms"</strong>) form a binding agreement between you
         and <strong>konfig</strong> (<strong>"konfig"</strong>, <strong>"we"</strong>,{' '}
         <strong>"us"</strong>, or <strong>"our"</strong>) governing your access to and use of the
-        konfig configuration-management and remote-execution platform and related websites, apis,
+        konfig configuration-management and remote-execution platform and related websites, APIs,
         and software (collectively, the <strong>"service"</strong>).
       </p>
       <p>
         by signing in, accessing, or using the service, you agree to be bound by these terms and by
-        our <a href="/legal/privacy">privacy policy</a>, which is incorporated by reference. if you
-        do not agree, do not use the service. if you use the service on behalf of an organisation,
-        you represent that you are authorised to bind that organisation, and <strong>"you"</strong>{' '}
-        refers to that organisation.
+        our <DocLink doc="privacy">privacy policy</DocLink>, which is incorporated by reference. if
+        you do not agree, do not use the service. if you use the service on behalf of an
+        organisation, you represent that you are authorised to bind that organisation, and{' '}
+        <strong>"you"</strong> refers to that organisation.
       </p>
     </>
   ),
@@ -51,8 +62,8 @@ export const termsDoc: LegalDoc = {
       body: (
         <ul>
           <li>
-            <strong>"account"</strong> - your authenticated identity, established through github
-            oauth.
+            <strong>"account"</strong> - your authenticated identity, established through GitHub
+            OAuth.
           </li>
           <li>
             <strong>"organisation"</strong> - the tenant to which your account belongs;{' '}
@@ -80,8 +91,8 @@ export const termsDoc: LegalDoc = {
       body: (
         <>
           <p>
-            you authenticate using github. you are responsible for all activity under your account,
-            for maintaining the security of your github credentials, and for the access you grant to
+            you authenticate using GitHub. you are responsible for all activity under your account,
+            for maintaining the security of your GitHub credentials, and for the access you grant to
             members of your organisation and teams. notify us promptly of any unauthorised use.
           </p>
           <p>
@@ -157,7 +168,7 @@ export const termsDoc: LegalDoc = {
           <p>
             konfig connects to hosts you already operate; you are responsible for owning or being
             authorised to manage every host you enrol, and for the effect that applying
-            configuration or running commands has on it. agent enrolment tokens and the api token
+            configuration or running commands has on it. agent enrolment tokens and the API token
             issued at sign-in grant the ability to manage your hosts; you are responsible for
             safeguarding any credentials you hold or download.
           </p>
@@ -169,7 +180,7 @@ export const termsDoc: LegalDoc = {
       title: '7. third-party services',
       body: (
         <p>
-          the service relies on third parties, including github for authentication, and interacts
+          the service relies on third parties, including GitHub for authentication, and interacts
           with the hosts, package repositories, and git or artifact sources you configure. your use
           of those services is governed by their own terms and policies, and we are not responsible
           for their acts, omissions, availability, or charges. you are responsible for the
@@ -238,7 +249,7 @@ export const termsDoc: LegalDoc = {
           profits, revenue, data, or goodwill, arising out of or relating to the service, even if
           advised of the possibility. our aggregate liability for all claims relating to the service
           will not exceed the greater of the amounts you paid us for the service in the twelve
-          months before the event giving rise to the claim, or one hundred ([100]) us dollars.
+          months before the event giving rise to the claim, or one hundred ([100]) US dollars.
           nothing in these terms excludes liability that cannot be excluded under applicable law
           (for example, for death or personal injury caused by negligence, or for fraud).
         </p>
@@ -278,7 +289,7 @@ export const termsDoc: LegalDoc = {
           these terms and any dispute arising out of or relating to them or the service are governed
           by the laws of{' '}
           <strong>[governing jurisdiction, e.g. the state/country of the operator]</strong>, without
-          regard to its conflict-of-laws rules and excluding the united nations convention on
+          regard to its conflict-of-laws rules and excluding the United Nations convention on
           contracts for the international sale of goods. subject to the dispute-resolution section
           below, the courts located in <strong>[venue]</strong> will have exclusive jurisdiction,
           and you consent to their personal jurisdiction. mandatory consumer-protection rights in
@@ -296,7 +307,7 @@ export const termsDoc: LegalDoc = {
             other. if unresolved within thirty (30) days, the dispute will, to the extent permitted
             by applicable law, be finally settled by binding arbitration administered by{' '}
             <strong>[arbitral institution]</strong> under its rules, seated in{' '}
-            <strong>[seat]</strong>, in the english language, by a single arbitrator.
+            <strong>[seat]</strong>, in the English language, by a single arbitrator.
           </p>
           <p>
             <strong>class-action waiver.</strong> to the extent permitted by law, disputes will be
@@ -304,7 +315,7 @@ export const termsDoc: LegalDoc = {
             collective, or representative action. this section does not apply where prohibited by
             law, and nothing here prevents either party from seeking injunctive relief in a court of
             competent jurisdiction or, where applicable, bringing a claim in a small-claims court.
-            consumers in the eea and other jurisdictions may have the right to bring proceedings in
+            consumers in the EEA and other jurisdictions may have the right to bring proceedings in
             their local courts and to use online dispute-resolution mechanisms; those rights are
             preserved.
           </p>
@@ -317,7 +328,7 @@ export const termsDoc: LegalDoc = {
       body: (
         <p>
           you must comply with all applicable export control and economic sanctions laws, including
-          those of the united states, the european union, and the united kingdom. you represent that
+          those of the United States, the European Union, and the United Kingdom. you represent that
           you are not located in, or a resident of, an embargoed territory, that you are not on any
           restricted-party list, and that you will not use the service for any purpose prohibited by
           such laws.
@@ -330,7 +341,7 @@ export const termsDoc: LegalDoc = {
       body: (
         <p>
           we are not liable for any failure or delay in performance caused by events beyond our
-          reasonable control, including acts of god, war, terrorism, civil unrest, labour disputes,
+          reasonable control, including acts of God, war, terrorism, civil unrest, labour disputes,
           internet or utility failures, governmental action, or failures of third-party services or
           the hosts and infrastructure you operate.
         </p>
@@ -396,6 +407,7 @@ export const termsDoc: LegalDoc = {
 }
 
 export const privacyDoc: LegalDoc = {
+  id: 'privacy',
   title: 'privacy policy',
   effectiveDate: 'placeholder - set on launch',
   intro: (
@@ -403,7 +415,7 @@ export const privacyDoc: LegalDoc = {
       this privacy policy explains how <strong>konfig</strong> (<strong>"konfig"</strong>,{' '}
       <strong>"we"</strong>, <strong>"us"</strong>) collects, uses, shares, and protects personal
       data when you use the konfig configuration-management and remote-execution service, and the
-      rights you have. it applies alongside our <a href="/legal/terms">terms of service</a>.
+      rights you have. it applies alongside our <DocLink doc="terms">terms of service</DocLink>.
     </p>
   ),
   sections: [
@@ -412,11 +424,11 @@ export const privacyDoc: LegalDoc = {
       title: '1. who we are (controller)',
       body: (
         <p>
-          for the purposes of the eu and uk general data protection regulations (
-          <strong>"gdpr"</strong>), the data controller is{' '}
-          <strong>[operator legal entity, address]</strong>. where required, our eu/uk
+          for the purposes of the EU and UK general data protection regulations (
+          <strong>"GDPR"</strong>), the data controller is{' '}
+          <strong>[operator legal entity, address]</strong>. where required, our EU/UK
           representative and data protection officer can be reached at{' '}
-          <strong>[dpo / representative contact]</strong>. where we process personal data on your
+          <strong>[DPO / representative contact]</strong>. where we process personal data on your
           behalf as part of managing your hosts, we may act as a <strong>processor</strong> and you
           as the controller; in that case a separate data processing agreement may apply.
         </p>
@@ -428,7 +440,7 @@ export const privacyDoc: LegalDoc = {
       body: (
         <ul>
           <li>
-            <strong>account data</strong> from github when you sign in, such as your username,
+            <strong>account data</strong> from GitHub when you sign in, such as your username,
             profile, and email address, used to identify you and establish your organisation;
           </li>
           <li>
@@ -438,7 +450,7 @@ export const privacyDoc: LegalDoc = {
           </li>
           <li>
             <strong>operational and log data</strong>, such as agent status, task and job history,
-            api requests, ip address, device/browser information, and timestamps, used to operate
+            API requests, IP address, device/browser information, and timestamps, used to operate
             and secure the service;
           </li>
           <li>
@@ -452,7 +464,7 @@ export const privacyDoc: LegalDoc = {
       title: '3. cookies & local storage',
       body: (
         <p>
-          we use a strictly necessary authentication cookie to keep you signed in (a json web token
+          we use a strictly necessary authentication cookie to keep you signed in (a JSON Web Token
           in the <code>authorization</code> cookie) and may use local storage for preferences. these
           are essential to provide the service; we do not use them for advertising. you can clear
           them through your browser, but the service may not function without the authentication
@@ -468,7 +480,7 @@ export const privacyDoc: LegalDoc = {
           <p>
             we use personal data to operate, secure, maintain, and improve the service; to
             authenticate you; to converge and manage your hosts; to communicate with you; to prevent
-            abuse and fraud; and to comply with legal obligations. under the gdpr, our legal bases
+            abuse and fraud; and to comply with legal obligations. under the GDPR, our legal bases
             are:
           </p>
           <ul>
@@ -494,7 +506,7 @@ export const privacyDoc: LegalDoc = {
       title: '5. credentials & security',
       body: (
         <p>
-          credentials such as agent enrolment tokens and api tokens are stored{' '}
+          credentials such as agent enrolment tokens and API tokens are stored{' '}
           <strong>encrypted at rest</strong> and decrypted only when needed to operate the service.
           we apply technical and organisational measures appropriate to the risk, including access
           controls and encryption. no system is perfectly secure; treat any token you hold like a
@@ -514,7 +526,7 @@ export const privacyDoc: LegalDoc = {
               providers) strictly as needed to operate and run the service;
             </li>
             <li>
-              with <strong>github</strong>, to authenticate you;
+              with <strong>GitHub</strong>, to authenticate you;
             </li>
             <li>
               with professional advisors, or in connection with a merger, acquisition, or asset sale
@@ -538,10 +550,10 @@ export const privacyDoc: LegalDoc = {
       body: (
         <p>
           your data may be processed in countries other than your own, including where we and our
-          sub-processors operate. where we transfer personal data out of the eea, the uk, or
-          switzerland to a country without an adequacy decision, we rely on appropriate safeguards
-          such as the european commission's <strong>standard contractual clauses</strong> (and the
-          uk international data transfer addendum), together with supplementary measures where
+          sub-processors operate. where we transfer personal data out of the EEA, the UK, or
+          Switzerland to a country without an adequacy decision, we rely on appropriate safeguards
+          such as the European Commission's <strong>Standard Contractual Clauses</strong> (and the
+          UK international data transfer addendum), together with supplementary measures where
           needed. you may request a copy of the relevant safeguards at{' '}
           <strong>[contact email]</strong>.
         </p>
@@ -562,15 +574,15 @@ export const privacyDoc: LegalDoc = {
     },
     {
       id: 'rights-eea',
-      title: '9. your rights (eea, uk & switzerland)',
+      title: '9. your rights (EEA, UK & Switzerland)',
       body: (
         <>
           <p>
             subject to applicable law, you have the right to access, rectify, erase, restrict, or
             object to processing of your personal data, the right to data portability, and the right
             to withdraw consent. you may also lodge a complaint with your local supervisory
-            authority (for example, your national data protection authority in the eea, or the ico
-            in the uk).
+            authority (for example, your national data protection authority in the EEA, or the ICO
+            in the UK).
           </p>
           <p>
             to exercise these rights, contact us at <strong>[contact email]</strong>. we will
@@ -581,14 +593,14 @@ export const privacyDoc: LegalDoc = {
     },
     {
       id: 'rights-us',
-      title: '10. your rights (california & other us states)',
+      title: '10. your rights (California & other US states)',
       body: (
         <p>
-          if you are a resident of california, the ccpa/cpra gives you rights to know, access,
+          if you are a resident of California, the CCPA/CPRA gives you rights to know, access,
           correct, and delete personal information, and to opt out of its "sale" or "sharing" - we
           do not sell or share personal information as those terms are defined. residents of other
-          us states with comprehensive privacy laws (such as virginia, colorado, connecticut, and
-          utah) have comparable rights. we will not discriminate against you for exercising any of
+          US states with comprehensive privacy laws (such as Virginia, Colorado, Connecticut, and
+          Utah) have comparable rights. we will not discriminate against you for exercising any of
           these rights. submit requests to <strong>[contact email]</strong>; we may need to verify
           your identity.
         </p>
@@ -633,7 +645,7 @@ export const privacyDoc: LegalDoc = {
         <p>
           for questions about this policy or to exercise your rights, contact{' '}
           <strong>konfig</strong> at <strong>[contact email / address]</strong>, or our data
-          protection officer at <strong>[dpo contact]</strong>.
+          protection officer at <strong>[DPO contact]</strong>.
         </p>
       ),
     },
