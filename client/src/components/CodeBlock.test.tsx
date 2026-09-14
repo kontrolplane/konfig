@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { CodeBlock } from './CodeBlock'
+import { labelClass } from './typography'
 
 // CodeBlock renders every config document the console shows - a profile's HCL, a
 // reactor's args, the documentation samples - so its two obligations are
@@ -82,5 +83,80 @@ describe('CodeBlock', () => {
 
   it('threads a caller class onto the figure', () => {
     expect(renderToStaticMarkup(<CodeBlock code="x" className="mt-6" />)).toContain('mt-6')
+  })
+
+  // The chrome bar's language is a label, and labelClass is where the console's
+  // label style is defined. Fifteen places once hand-typed this triple, which is
+  // how three variants of it ended up in the app at once.
+  it('sets the language through labelClass rather than hand-typing it', () => {
+    expect(html('x')).toContain(labelClass)
+  })
+
+  describe('a document bigger than the highlighter', () => {
+    // The highlighter is a naive scan emitting a span per token, so a large
+    // synced file used to stall the render and build a DOM node per word. What
+    // must not happen is losing the document: an operator opened this to read
+    // it, and truncating what they came for to save the colours is the wrong
+    // trade.
+    it('keeps every byte and drops only the highlighting', () => {
+      const long = 'x'.repeat(100_001)
+      const markup = html(long)
+
+      expect(markup).toContain(long)
+      expect(markup).not.toContain('token')
+    })
+
+    // This branch has no highlighter in front of it, so its escaping is React's
+    // rather than escapeHtml's. If it were ever switched to
+    // dangerouslySetInnerHTML for symmetry, a large config file containing
+    // markup would become markup.
+    it('is still not a way to inject markup', () => {
+      const markup = html('<img src=x onerror="alert(1)">' + 'x'.repeat(100_001))
+
+      expect(markup).toContain('&lt;img')
+      expect(markup).not.toContain('<img')
+    })
+
+    it('highlights a document right up to the limit', () => {
+      expect(html('true' + ' '.repeat(99_000))).toContain('token boolean')
+    })
+  })
+
+  // The language is typed, but it arrives from a document's own metadata at some
+  // call sites, so an unexpected value has to degrade rather than throw.
+  // lib/highlight falls back to the HCL rules; the pane still says what it was
+  // told, because claiming the sample is HCL when it is not is the worse lie.
+  it('degrades to plain text for a language it does not know', () => {
+    const markup = html('key: value', 'toml' as 'hcl')
+
+    expect(markup).toContain('key: value')
+    expect(markup).toContain('aria-label="toml code sample"')
+  })
+
+  // index.css sets `tab-size: 2` on every pre in the console, so a tab-indented
+  // document must reach the pre as a tab rather than being expanded on the way.
+  it('passes tabs through for the pre to render at the console tab size', () => {
+    expect(html('block {\n\tname = "web"\n}')).toContain('\t')
+  })
+
+  // Wide content scrolls inside its own container; the page body never scrolls
+  // sideways (standard §6). The pane is the container, which is also why it
+  // needs the tab stop above.
+  it('scrolls a long line inside the pane rather than the page', () => {
+    const markup = html('x'.repeat(400))
+
+    expect(markup).toMatch(/<pre[^>]*class="[^"]*overflow-x-auto/)
+    expect(markup).toMatch(/<figure[^>]*class="[^"]*overflow-hidden/)
+  })
+
+  // The button's accessible name is fixed at "copy code" - aria-label wins over
+  // the content - so the label swapping to "copied" is invisible to a screen
+  // reader. The status node is the only thing that reports the outcome, and it
+  // has to be in the tree while empty for the live region to fire at all.
+  it('has a live region for the copy outcome, present before anything is copied', () => {
+    const markup = html('x')
+
+    expect(markup).toContain('role="status"')
+    expect(markup).not.toContain('copied to the clipboard')
   })
 })

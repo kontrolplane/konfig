@@ -69,6 +69,21 @@ describe('Prose', () => {
     expect(nested).toMatch(/<pre[^>]*>\s*<code/)
   })
 
+  // A measure is the point of this component: `max-w-2xl` for documentation and
+  // legal body, per the standard. A sentence spanning a 2560px monitor is not
+  // long-form reading.
+  it('holds a reading measure', () => {
+    expect(html()).toContain('max-w-2xl')
+  })
+
+  // The documents this renders are full of values with no break opportunity in
+  // them - a konfig:// uri, a clone url, a fully-qualified module name inside a
+  // sentence. Without a break rule one of those sets the container's min-content
+  // and the measure above stops being a measure.
+  it('lets an unbreakable value break rather than defeat the measure', () => {
+    expect(html()).toContain('break-words')
+  })
+
   it('takes a caller class without losing its own', () => {
     const withClass = classes(<Prose className="mt-8">body</Prose>)
 

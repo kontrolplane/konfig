@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { FolderGit2 } from 'lucide-react'
 import { gitSourceQuery } from '@/features/files/queries'
 import { HintTooltip } from '@/components/HintTooltip'
+import { permalink } from '@/components/declared-in'
 
 // Where a read-only object is declared, and a link to it.
 //
@@ -15,23 +16,6 @@ import { HintTooltip } from '@/components/HintTooltip'
 // Pinned to the synced sha rather than to the branch, deliberately: the branch
 // shows what the repo says now, and the question this row answers is what *this
 // object* was reconciled from.
-
-// permalink builds a forge URL for a path at a commit. GitHub and GitLab share
-// the /blob/<ref>/<path> shape, which covers what konfig clones today; anything
-// else gets no link rather than a wrong one.
-//
-// Normalise the clone URL: strip a trailing .git and an ssh-style prefix.
-export function permalink(repo: string, sha: string, path: string): string | undefined {
-  if (!repo || !sha || !path) return undefined
-
-  let base = repo.replace(/\.git$/, '')
-  const ssh = base.match(/^git@([^:]+):(.+)$/)
-  if (ssh) base = `https://${ssh[1]}/${ssh[2]}`
-  if (!base.startsWith('http')) return undefined
-  if (!/github\.com|gitlab\./.test(base)) return undefined
-
-  return `${base}/blob/${sha}/${path}`
-}
 
 // No path means the object predates the column and has not been re-synced, or
 // there is no git source at all. Saying nothing is better than guessing.
@@ -47,17 +31,34 @@ export function DeclaredIn({ path }: { path?: string }) {
     <p className="mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-ui text-muted-foreground">
       <FolderGit2 aria-hidden className="size-3.5 shrink-0" />
       declared in{' '}
+      {/* min-w-0 + break-words on both branches: a templated path or a
+          fully-qualified module name is one unbroken token, and as a flex child
+          at min-width:auto it was pinned to its own content width and pushed the
+          row past the detail column.
+          break-words, not the break-all this carried. A typical `profiles/web.hcl`
+          is one line under either, but the deep path was rendered as
+          `environments/production/eu-central-1/profi`/`les/web-tier-prod.hcl` -
+          a segment sliced in half with its own `/` one character away. WebKit
+          treats a hyphen as a break opportunity and `/`, `.` and `_` as none, so
+          break-words breaks this path after `web-` and keeps every segment
+          readable; min-w-0 is still what lets it yield at all.
+          data-verbatim because a git path is data - `Modules/Nginx.hcl` is a
+          different file from `modules/nginx.hcl`, and this row's whole claim is
+          that the path is real enough to click. */}
       {href ? (
         <a
+          data-verbatim
           href={href}
           target="_blank"
           rel="noreferrer"
-          className="font-mono underline decoration-border underline-offset-4 hover:decoration-foreground"
+          className="focus-ring min-w-0 rounded-sm font-mono break-words underline decoration-border underline-offset-4 hover:decoration-foreground"
         >
           {path}
         </a>
       ) : (
-        <code className="font-mono">{path}</code>
+        <code data-verbatim className="min-w-0 font-mono break-words">
+          {path}
+        </code>
       )}
       {sha && (
         <>

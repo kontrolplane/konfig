@@ -18,6 +18,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 //
 // `hint` is also rendered sr-only so the meaning survives the tooltip being
 // switched off, which is the whole reason the preference is safe to offer.
+//
+// Both the trigger and the panel carry `data-verbatim`. The trigger is a
+// `<button>` and the panel is `[data-slot='tooltip-content']`, and index.css
+// lowercases both - but what this component wraps is almost never our own
+// words. It is an audit entry's target, a file name, an agent's hostname, a
+// sha, a module path: values somebody else owns, where lowercasing is not a
+// restyle but a misreport. Our own hints are written lowercase in the source
+// already, so exempting them changes nothing.
 export function HintTooltip({
   hint,
   children,
@@ -50,6 +58,7 @@ export function HintTooltip({
       <TooltipTrigger asChild>
         <button
           type="button"
+          data-verbatim
           data-hint-passthrough={passthrough ? '' : undefined}
           className={cn(
             'focus-ring cursor-default rounded-sm text-left',
@@ -62,7 +71,9 @@ export function HintTooltip({
           <span className="sr-only"> ({hint})</span>
         </button>
       </TooltipTrigger>
-      <TooltipContent className={contentClassName}>{hint}</TooltipContent>
+      <TooltipContent data-verbatim className={contentClassName}>
+        {hint}
+      </TooltipContent>
     </Tooltip>
   )
 }

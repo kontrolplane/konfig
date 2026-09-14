@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { TableCell, TableRow } from '@/components/ui/table'
+import { TableBody, TableCell, TableRow } from '@/components/ui/table'
 
 // Shared chrome for the configuration list pages (profiles, values, modules,
 // files, reactors, orchestrations, schedules). They all render the same shape:
@@ -34,7 +34,11 @@ export function ListSearch({
 }) {
   return (
     <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
-      <div className="relative flex-1">
+      {/* min-w-0 on the flex child, not just flex-1: an `<input>` carries an
+          intrinsic min-content width of about twenty characters, so on a 375px
+          phone the box and a sibling filter control together overflowed the bar
+          rather than the box giving up its spare width. */}
+      <div className="relative min-w-0 flex-1">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           value={value}
@@ -48,6 +52,65 @@ export function ListSearch({
     </div>
   )
 }
+
+// Everything a click can land on inside a row that must keep its own click
+// rather than being turned into a navigation.
+//
+// The first four (`a,button,input,[role="menuitem"]`) were the original list,
+// and the `[role="menuitem"]` in it is the clue to why the rest are here:
+// Radix portals its menus and dialogs to `document.body`, but React events
+// still bubble along the *React* tree, so a menu item rendered inside a RowLink
+// reaches this handler even though it is nowhere near the row in the DOM. The
+// same is true of a Select's options and of every inch of a dialog opened from
+// a row - `closest` finds them because the portalled subtree is still a DOM
+// ancestor chain of its own, which is what makes this list the right shape for
+// the fix.
+//
+// So, in three groups:
+//
+//   - the natively interactive elements a cell can hold. `select`, `textarea`,
+//     `label` and `summary` were the gap: a row click that closes a native
+//     select the operator just opened, or that fires while the browser is
+//     forwarding a label click to its control, is a click the operator has no
+//     way to make land.
+//   - the Radix roles that are *not* rendered as a button and therefore matched
+//     nothing above: `option` (SelectItem is a div), `dialog`/`alertdialog`
+//     (the content panel, so reading a confirmation's description does not
+//     navigate the row behind it), and the two checkable menu items.
+//   - the roles Radix currently does render as a `<button>` (`combobox`,
+//     `checkbox`, `switch`, `radio`, `tab`). Already covered today, listed
+//     because `asChild` on a span is one prop away from silently un-covering
+//     them, and the failure mode is a control that cannot be used at all.
+//
+// Nothing in the console renders these inside a row yet - HintTooltip's real
+// `<button>` is the only control any RowLink currently holds - so this is the
+// guard being correct in advance rather than a bug being fixed. The alternative
+// was a `data-` opt-out at each new call site, which is the same list written
+// fourteen times and forgotten once.
+//
+// Exported only so List.test.tsx can pin the contents: there is no DOM in the
+// test run, so `closest` itself cannot be exercised, and the regression worth
+// guarding is somebody trimming this back to the four selectors it started as.
+export const ROW_CONTROLS = [
+  'a',
+  'button',
+  'input',
+  'select',
+  'textarea',
+  'label',
+  'summary',
+  '[role="menuitem"]',
+  '[role="menuitemcheckbox"]',
+  '[role="menuitemradio"]',
+  '[role="option"]',
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="combobox"]',
+  '[role="checkbox"]',
+  '[role="switch"]',
+  '[role="radio"]',
+  '[role="tab"]',
+].join(',')
 
 // A row that navigates on click. The name cell holds the real link (see
 // RowName), so the keyboard and screen-reader path is an anchor and this row
@@ -68,7 +131,7 @@ export function RowLink({
   // that control; otherwise the row would hijack them.
   function onClick(event: MouseEvent<HTMLTableRowElement>) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-    const control = (event.target as HTMLElement).closest('a,button,input,[role="menuitem"]')
+    const control = (event.target as HTMLElement).closest(ROW_CONTROLS)
     // A hint trigger marked passthrough is not a control the row should defer
     // to: it wraps the row's own content (see HintTooltip), so treating it as
     // one would make the widest cell in the row the one place a click does
@@ -132,13 +195,47 @@ export function RowFill({ children, className }: { children: ReactNode; classNam
 }
 
 // Placeholder rows while the list loads.
-export function ListLoading({ colSpan, rows = 3 }: { colSpan: number; rows?: number }) {
+//
+// The placeholders are decoration and had no accessibility story at all: six
+// grey bars in six rows announced as six blank rows of a table, so the one
+// reading that could not see them was "this table has rows and they are all
+// empty" - which is the empty state, said with more confidence than the page
+// has any right to.
+//
+// What replaces it: every row past the first is `aria-hidden`, so the table
+// announces as one row rather than six; the Skeletons themselves are hidden
+// too (`ui/skeleton.tsx` now defaults that, and it is still passed here because
+// `ui/` is shadcn-generated and a regeneration would take the default with it);
+// and that row's cell
+// carries the single `role="status"` node for the whole surface, with sr-only
+// text naming what is on its way. One announcement per surface, not one per
+// skeleton, which is the pattern `features/agents/components/TestReport.tsx`
+// and `features/profiles/components/ProfileDryRunDialog.tsx` already use.
+//
+// The status node sits inside the first row rather than in a row of its own on
+// purpose: an extra `<tr>` for sr-only text is a real row with a real border
+// in the visual layout, and the point of a skeleton is that nothing moves when
+// the data lands.
+//
+// `label` is the plural noun being loaded ("agents", "reactors"). It is
+// optional because ListLoading is called from fourteen pages that do not pass
+// one, and "loading the list" is at least not a claim about the data.
+export function ListLoading({
+  colSpan,
+  rows = 3,
+  label = 'the list',
+}: {
+  colSpan: number
+  rows?: number
+  label?: string
+}) {
   return (
     <>
       {Array.from({ length: rows }).map((_, i) => (
-        <TableRow key={i} className="hover:bg-transparent">
+        <TableRow key={i} aria-hidden={i > 0 || undefined} className="hover:bg-transparent">
           <TableCell colSpan={colSpan}>
-            <Skeleton className="h-5 w-full" />
+            <Skeleton aria-hidden className="h-5 w-full" />
+            {i === 0 && <span role="status" className="sr-only">{`loading ${label}`}</span>}
           </TableCell>
         </TableRow>
       ))}
@@ -169,7 +266,16 @@ export function EmptyState({
   tone?: 'default' | 'error'
 }) {
   return (
-    <div className="mx-auto flex max-w-sm flex-col items-center gap-3 text-center">
+    // px-6 here rather than at each call site. `ListEmpty` wraps this in a
+    // TableCell, which brings its own horizontal padding, so the table path was
+    // always fine - but the card path (`<Card className="py-16">` on the agents
+    // list, the agent state tab, the dashboard) supplies none: Card's own
+    // padding lives on CardContent, which this does not use. Rendered at a
+    // 340px card the hint started 3px from the card's border and ran to the
+    // other edge; `max-w-sm` hid it at any card wider than 24rem, which is why
+    // it survived review. The fleet list had patched it locally, which is the
+    // tell that it belongs here.
+    <div className="mx-auto flex max-w-sm flex-col items-center gap-3 px-6 text-center">
       <div
         className={cn(
           'flex size-10 items-center justify-center rounded-full',
@@ -246,6 +352,93 @@ export function ListError({ colSpan, subject }: { colSpan: number; subject: stri
   )
 }
 
+// The five states of §1 as one declarative primitive, and the reason it exists
+// rather than five exports a page branches between by hand.
+//
+// Fourteen list pages each re-typed the same four conditions above their rows -
+// `isPending && <ListLoading/>`, `isError && <ListError/>`,
+// `all.length === 0 && <ListEmpty/>`, `shown.length === 0 && <ListNoMatches/>`
+// - and the *order* of those conditions is the whole contract. A page that
+// reaches the empty branch before the error branch renders the first-run panel
+// on an unreachable controlplane, which sends an operator to fix a config repo
+// that is fine while the broken thing says nothing. That is the exact bug
+// `features/list-failure.test.tsx` exists to catch, and re-typing the guard
+// fourteen times is how it got in. Written once, it cannot be got wrong at a
+// call site.
+//
+// It renders the `<TableBody>` itself rather than a fragment of rows, because
+// the element whose content is being swapped is the one that has to carry
+// `aria-busy` (§2). A fragment has nothing to hang it on, and leaving it to the
+// call site puts the accessibility of the loading state back in fourteen
+// places, which is the problem this is here to solve.
+//
+// The branch is exclusive: the error row replaces the rows rather than sitting
+// above them. The rejected alternative was to keep stale rows whenever the
+// query still holds data, so that a single failed poll on a 5s interval does
+// not blank a populated table - but it also means the two readings render at
+// once, and contradictory instructions in adjacent rows of one table is worse
+// than either alone. A page that would rather keep its rows can still say so
+// by passing `isError` that accounts for the data it has.
+export function ListBody({
+  state,
+  rows,
+  filtered = false,
+  colSpan,
+  subject,
+  label = subject,
+  empty,
+  skeletonRows,
+  children,
+}: {
+  // Shaped so a TanStack query result satisfies it structurally: a page can
+  // pass `state={query}` and get the two flags that matter. `isPending`, never
+  // `isLoading` - v5's `isLoading` is `isPending && isFetching`, which is false
+  // during the first load of a query that has been given placeholder data.
+  state: { isPending: boolean; isError: boolean }
+  // How many rows the page is about to render, after its own filtering.
+  rows: number
+  // Whether a filter is currently narrowing the list, which is what separates
+  // "nothing here yet" from "your search excluded everything".
+  //
+  // A count of the unfiltered items was the obvious alternative and is wrong
+  // for half the pages: jobs and audit filter server-side, so they never hold
+  // an unfiltered total to compare against. "is a filter active" is knowable
+  // everywhere.
+  filtered?: boolean
+  colSpan: number
+  // The plural noun the error sentence names - "<subject> could not be
+  // loaded". The audit page's is "the audit log".
+  subject: string
+  // The plural noun the search and loading sentences name - "no <label> match
+  // your search", "loading <label>". Usually the same word as `subject`, which
+  // is why it defaults to it; audit is the case where they differ ("entries").
+  label?: string
+  // The first-run panel: what this list is, and how something gets into it.
+  empty: { icon: ComponentType<{ className?: string }>; title: string; hint: ReactNode }
+  // Only for a page whose rows are tall enough that three placeholders leave
+  // the card visibly shorter than the data will.
+  skeletonRows?: number
+  children?: ReactNode
+}) {
+  return (
+    <TableBody aria-busy={state.isPending}>
+      {state.isPending ? (
+        <ListLoading colSpan={colSpan} rows={skeletonRows} label={label} />
+      ) : state.isError ? (
+        <ListError colSpan={colSpan} subject={subject} />
+      ) : rows === 0 ? (
+        filtered ? (
+          <ListNoMatches colSpan={colSpan} label={label} />
+        ) : (
+          <ListEmpty colSpan={colSpan} icon={empty.icon} title={empty.title} hint={empty.hint} />
+        )
+      ) : (
+        children
+      )}
+    </TableBody>
+  )
+}
+
 // The count of items declared in the git source, as one line of the source
 // page's inventory: label, count, and a link through to the list.
 export function InventoryRow({
@@ -272,7 +465,21 @@ export function InventoryRow({
       <Icon className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 truncate">{label}</span>
       <span className="ml-auto tabular-nums text-muted-foreground">
-        {loading ? <Skeleton className="h-4 w-6" /> : (count ?? '—')}
+        {loading ? (
+          // The skeleton is hidden and the word is what is announced, because
+          // the whole line is one link: without this the inventory read as
+          // "files" with no count at all, which is the same reading as a count
+          // of nothing. Not a `role="status"` - the source page draws seven of
+          // these at once, and seven live regions announcing in turn is the
+          // noise §2 exists to stop. As part of the link's accessible name it
+          // is read when the operator arrives at the line instead.
+          <>
+            <Skeleton aria-hidden className="h-4 w-6" />
+            <span className="sr-only">loading</span>
+          </>
+        ) : (
+          (count ?? '—')
+        )}
       </span>
       <ChevronRight
         aria-hidden

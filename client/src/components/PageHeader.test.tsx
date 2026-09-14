@@ -54,6 +54,35 @@ describe('PageHeader', () => {
     it('is omitted entirely when the caller passes no count', () => {
       expect(header({ title: 'agents' })).not.toContain('data-slot="badge"')
     })
+
+    // Why hiding zero is right rather than a lost fact: every list page passes
+    // `count={items.length}` unconditionally, above its own pending and error
+    // branches, so zero is equally what an unanswered request looks like. The
+    // two are deliberately the same rendering - a pill reading 0 beside a
+    // loading skeleton claims an empty fleet nobody has been told about. A page
+    // that wants to assert a real zero has to gate on `isSuccess` and would need
+    // an opt-in prop here.
+    it('renders a zero count exactly as it renders a count nobody has yet', () => {
+      expect(header({ title: 'agents', count: 0 })).toBe(header({ title: 'agents' }))
+    })
+  })
+
+  // The pill sits inside a Badge, and index.css lowercases `[data-slot='badge']`
+  // as chrome. Digits have no case, which is the only reason this needs no
+  // `data-verbatim`: keep the prop a number and there is nothing to misreport.
+  // A unit ("1.5 KB") passed through a widened prop would render "1.5 kb".
+  it('renders nothing in the pill but digits, so there is no casing to lose', () => {
+    const pill = renderToStaticMarkup(<CountPill count={1500} />)
+    const inner = /data-slot="badge"[^>]*>([^<]*)</.exec(pill)?.[1]
+
+    expect(inner).toBe('1500')
+    expect(inner).toMatch(/^\d+$/)
+  })
+
+  // At 375px "source" plus its two sync buttons is wider than the inset, and a
+  // title row that cannot wrap scrolls the whole page sideways instead.
+  it('wraps its title row rather than pushing the action off the viewport', () => {
+    expect(header({ title: 'source', action: <button>sync now</button> })).toContain('flex-wrap')
   })
 
   it('renders a description only when there is one', () => {

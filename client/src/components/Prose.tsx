@@ -19,7 +19,12 @@ export function Prose({ children, className }: { children: ReactNode; className?
   return (
     <div
       className={cn(
-        'max-w-2xl space-y-3 text-sm text-foreground/90',
+        // break-words because the documents this renders are full of values
+        // that have no break opportunity in them - a konfig:// uri, a clone
+        // url, a fully-qualified module name in a sentence. Without it one of
+        // those sets the container's min-content and the measure below stops
+        // being a measure.
+        'max-w-2xl space-y-3 text-sm break-words text-foreground/90',
         '[&_h3]:mt-6 [&_h3]:text-base [&_h3]:font-semibold [&_h3]:text-foreground',
         '[&_strong]:font-semibold [&_strong]:text-foreground',
         '[&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-4',

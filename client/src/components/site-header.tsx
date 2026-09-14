@@ -43,6 +43,15 @@ const SEGMENT_ROUTES: Record<string, LinkProps['to']> = {
   legal: '/legal',
 }
 
+// `isCurrent` above is the only thing that may mark a crumb as the current
+// page, and the router's own matching would have overruled it: `<Link>` adds
+// aria-current="page" whenever its target is active, and active is prefix-based,
+// so on /agents/a-1 the "agents" crumb - a link to the list the operator has
+// left - announced itself as the current page. Exact matching leaves
+// BreadcrumbPage as the one node that can carry it, which is the whole point of
+// deciding this from the pathname rather than from a link's opinion.
+const EXACT_MATCH = { exact: true } as const
+
 // The tab and history entry track the route too, not just the page's heading.
 // A segment pointing at the route already open is the current page rather than
 // somewhere to go, so only the ones that lead elsewhere become links - which on
@@ -57,32 +66,53 @@ export function SiteHeader() {
 
   return (
     <header className="flex h-(--header-height) shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-(--header-height)">
-      <div className="flex w-full items-center gap-1 px-4 lg:gap-2 lg:px-6">
+      <div className="flex w-full min-w-0 items-center gap-1 px-4 lg:gap-2 lg:px-6">
+        {/* aria-expanded comes from SidebarTrigger itself, so the trigger
+            already announces whether the sidebar is open. */}
         <SidebarTrigger className="-ml-1" />
-        <Separator orientation="vertical" className="mx-2 data-[orientation=vertical]:h-4" />
-        <Breadcrumb>
-          <BreadcrumbList className="text-base">
+        <Separator
+          orientation="vertical"
+          className="mx-2 shrink-0 data-[orientation=vertical]:h-4"
+        />
+        {/* The header is a fixed --header-height row, so a trail that wraps does
+            not make it taller - it overflows it. `configuration › automation ›
+            orchestrations` is the longest one the console can produce and it does
+            not fit a 375px phone, so the trail is held on one line and allowed
+            to ellipsise instead.
+            Which part gives way is the decision: the leading segments shrink and
+            the last one does not, so at the narrowest widths an operator keeps
+            the page they are on legible and loses the middle of the path. The
+            alternative - hiding the leading crumbs below sm: - reads the same to
+            the eye but takes them out of the accessibility tree too, and on a
+            phone the trail is the only place the section is named at all. */}
+        <Breadcrumb className="min-w-0">
+          <BreadcrumbList className="min-w-0 flex-nowrap text-base">
             {segments.map((segment, i) => {
               const isLast = i === segments.length - 1
               const to = SEGMENT_ROUTES[segment]
               const isCurrent = to !== undefined && to === pathname
               return (
                 <Fragment key={segment}>
-                  <BreadcrumbItem>
+                  <BreadcrumbItem className={isLast ? 'shrink-0' : 'min-w-0'}>
                     {to !== undefined && !isCurrent ? (
                       <BreadcrumbLink
                         asChild
                         className="focus-ring rounded-sm underline-offset-4 hover:underline"
                       >
-                        <Link to={to}>{segment}</Link>
+                        <Link to={to} activeOptions={EXACT_MATCH} className="truncate">
+                          {segment}
+                        </Link>
                       </BreadcrumbLink>
                     ) : isLast ? (
-                      <BreadcrumbPage className="font-medium">{segment}</BreadcrumbPage>
+                      <BreadcrumbPage className="truncate font-medium">{segment}</BreadcrumbPage>
                     ) : (
-                      segment
+                      // A grouping label ('fleet', 'configuration', 'access')
+                      // heads a sidebar group rather than a route, so it is text
+                      // - but it still needs a box of its own to truncate in.
+                      <span className="truncate">{segment}</span>
                     )}
                   </BreadcrumbItem>
-                  {!isLast && <BreadcrumbSeparator />}
+                  {!isLast && <BreadcrumbSeparator className="shrink-0" />}
                 </Fragment>
               )
             })}

@@ -106,6 +106,27 @@ describe('HintTooltip', () => {
     expect(html).toContain('focus-ring')
   })
 
+  // Almost nothing this wraps is our own words. The trigger is a `<button>` and
+  // the panel is `[data-slot='tooltip-content']`, and index.css lowercases both -
+  // so an audit entry's target, a file name, a hostname or a module path was
+  // being restated in a case the console was not given. Our own hints are
+  // written lowercase in the source already, so the exemption costs nothing.
+  describe('casing', () => {
+    it('exempts the trigger from the console’s lowercasing chrome', () => {
+      const html = render(<HintTooltip hint="the full id">Modules/Nginx.hcl</HintTooltip>)
+
+      expect(/<button[^>]*data-verbatim/.test(html)).toBe(true)
+      // The value itself is untouched in the markup either way; the attribute is
+      // the only thing that decides how it is painted.
+      expect(html).toContain('Modules/Nginx.hcl')
+    })
+
+    // The panel carries the same exemption for the same reason, but it is
+    // portalled and rendered only on open, so it is out of reach here - as the
+    // file header says of everything about the panel. Noted rather than
+    // silently untested.
+  })
+
   // A hint is often rich (a list of names, a payload line), not a string. If it
   // could only be text the call sites would go back to smuggling markup in.
   it('accepts a node as the hint and still exposes its text', () => {

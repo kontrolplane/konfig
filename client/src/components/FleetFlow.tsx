@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   Activity,
@@ -12,7 +11,7 @@ import {
   Workflow,
   Zap,
 } from 'lucide-react'
-import { FlowPanel, type FlowStage } from '@/components/Flow'
+import { FlowChainPanel, type FlowChain } from '@/components/Flow'
 
 // What happens *to* the fleet, drawn from whichever of its five pages you are
 // looking at.
@@ -24,11 +23,20 @@ import { FlowPanel, type FlowStage } from '@/components/Flow'
 // with its own object as the subject, the way ConfigFlow does for the
 // configuration model, so the relation between a job and a run and an event is
 // learnt by walking it rather than from three unrelated tables.
+//
+// Despite the name, nothing here reads the fleet: no counts, no agent list, no
+// query. That is deliberate and worth saying out loud, because a diagram is the
+// one surface where a stale or failed read is invisible - a chain that drew "0
+// agents" after a failed fetch would be a confident lie sitting above a list
+// that at least knows it is broken. The live numbers belong to the pages that
+// can say why they are missing; this is the mechanism, and it is true whether or
+// not the controlplane is answering.
 
 export type FleetSubject = 'agents' | 'patch' | 'jobs' | 'runs' | 'events'
 
-const chains: Record<FleetSubject, { stages: FlowStage[]; detail: ReactNode; docs: string }> = {
+const chains: Record<FleetSubject, FlowChain> = {
   agents: {
+    label: 'how an agent enrols and converges',
     stages: [
       { label: 'a host enrols', hint: "the organisation's agent token", icon: Server },
       {
@@ -55,6 +63,7 @@ const chains: Record<FleetSubject, { stages: FlowStage[]; detail: ReactNode; doc
     ),
   },
   patch: {
+    label: 'how patch exposure is reported and closed',
     stages: [
       {
         label: 'agent facts',
@@ -81,6 +90,7 @@ const chains: Record<FleetSubject, { stages: FlowStage[]; detail: ReactNode; doc
     ),
   },
   jobs: {
+    label: 'how a job fans out to the agents that match it',
     stages: [
       { label: 'a trigger', hint: 'cli, schedule, reactor, or step', icon: Zap },
       { label: 'job', hint: 'one fan-out', icon: Zap, subject: true },
@@ -105,6 +115,7 @@ const chains: Record<FleetSubject, { stages: FlowStage[]; detail: ReactNode; doc
     ),
   },
   runs: {
+    label: 'how a run walks an orchestration step by step',
     stages: [
       {
         label: 'a schedule or the cli',
@@ -139,6 +150,7 @@ const chains: Record<FleetSubject, { stages: FlowStage[]; detail: ReactNode; doc
     ),
   },
   events: {
+    label: 'how an event reaches a reactor and becomes work',
     stages: [
       { label: 'agents and the controlplane', hint: 'emit', icon: Server, to: '/agents' },
       {
@@ -171,11 +183,7 @@ const chains: Record<FleetSubject, { stages: FlowStage[]; detail: ReactNode; doc
 }
 
 export function FleetFlow({ subject, className }: { subject: FleetSubject; className?: string }) {
-  const chain = chains[subject]
-
-  return (
-    <FlowPanel stages={chain.stages} docs={chain.docs} className={className}>
-      <p>{chain.detail}</p>
-    </FlowPanel>
-  )
+  // Each of the five has its own documentation section, so each chain names its
+  // own anchor - unlike ConfigFlow, whose three objects share one.
+  return <FlowChainPanel chain={chains[subject]} className={className} />
 }

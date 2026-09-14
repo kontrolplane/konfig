@@ -65,14 +65,49 @@ describe('ConfirmDialog', () => {
   })
 
   // The open panel is genuinely out of reach here: Radix portals it, and with
-  // no DOM to portal into the whole render collapses to an empty string. So the
-  // parts that only exist while open - the confirm label, the pending state that
-  // disables both buttons, the fact that cancel is a DialogClose - are not
-  // covered by this file. They need a DOM, and this repo deliberately has none.
+  // no DOM to portal into the whole render collapses to an empty string -
+  // verified, not assumed: rendering this component with `open` returns ''. So
+  // everything that only exists while open is uncovered by this file, and the
+  // list is worth naming because it is the console's entire destructive-action
+  // guard:
+  //
+  //   - cancel being first in the DOM, which is what keeps Radix's open-focus
+  //     off the confirm button. A dialog that opens with "deregister" focused is
+  //     one stray Enter from a deregistration.
+  //   - `disabled` + `aria-busy` + the spinner on the confirm button while the
+  //     mutation runs, and `pendingLabel` replacing the verb.
+  //   - staying open on a rejected onConfirm and rendering the message in a
+  //     role="alert", instead of closing and losing it.
+  //   - the error clearing when the dialog is dismissed and reopened.
+  //   - Escape and the close button working mid-flight while a click outside
+  //     does not.
+  //   - `tone="default"` rendering a primary confirm instead of a red one.
+  //
+  // These need a DOM and this repo deliberately has none. They are behaviour a
+  // DOM-capable harness should cover; nothing below should be read as covering
+  // them.
   it('renders nothing but the trigger, which is the whole of the closed state', () => {
     const markup = dialog()
 
     expect(markup).not.toContain('data-slot="dialog-content"')
     expect(markup).not.toContain('data-slot="dialog-footer"')
+  })
+
+  it('renders as an empty string when open, which is why the list above exists', () => {
+    expect(dialog({ trigger: undefined, open: true })).toBe('')
+  })
+
+  // The closed state must stay the closed state for every combination of props,
+  // including the ones added for the in-flight and failure paths: a confirm
+  // label, an in-flight label or a tone leaking onto the page would put a
+  // destructive verb in front of an operator who has not asked for it.
+  it('leaks nothing for any combination of the confirm props', () => {
+    const markup = dialog({
+      confirmLabel: 'deregister',
+      pendingLabel: 'deregistering',
+      tone: 'default',
+    })
+
+    expect(text(markup)).toBe('delete agent')
   })
 })

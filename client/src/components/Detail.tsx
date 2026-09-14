@@ -14,11 +14,22 @@ import { labelClass } from '@/components/typography'
 // instead of a band of stat cards, and a wide two-column body, so the whole
 // console reads the same way and every page uses the full content width.
 
+// What a loading surface announces. The bare word "loading" is what every
+// detail page used to say, which tells a screen reader that something is busy
+// without saying which page it is standing on - and on a console where six
+// surfaces poll, that is the one fact the announcement has to carry. `title`
+// cannot do the job: while the entity loads there is no name yet, so the noun
+// comes from the caller instead.
+function loadingLabel(subject?: string) {
+  return subject ? `loading ${subject}` : 'loading'
+}
+
 // The page chrome: back link, title row, meta strip, then the body.
 export function DetailPage({
   backTo,
   backLabel,
   title,
+  subject,
   badges,
   meta,
   actions,
@@ -28,6 +39,9 @@ export function DetailPage({
   backTo: LinkProps['to']
   backLabel: string
   title: ReactNode
+  // The noun this page is about, singular and lowercase ('agent', 'profile').
+  // Only used to name the loading announcement.
+  subject?: string
   badges?: ReactNode
   // The facts that used to sit in a card band above the page: rendered as one
   // dot-separated line under the title. Falsy entries drop out.
@@ -42,7 +56,10 @@ export function DetailPage({
   const facts = (meta ?? []).filter(Boolean)
 
   return (
-    <div>
+    // aria-busy on the container whose content is being swapped, not on the
+    // placeholder: it is what tells assistive tech that the title and body it is
+    // reading are not the final ones yet.
+    <div aria-busy={loading}>
       <Link
         to={backTo}
         className="mb-4 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
@@ -59,11 +76,41 @@ export function DetailPage({
             beside it. */}
         {loading ? (
           <>
-            <h1 className="sr-only">loading</h1>
-            <Skeleton className="h-7 w-64" />
+            {/* role="status" on the wrapper rather than as a second sr-only node
+                beside the h1: both would carry the same sentence, and a screen
+                reader then reads it twice - once as the page's heading, once as
+                the live region. One node is the name of the page and the
+                announcement that it is loading, because here they are the same
+                words. */}
+            <div role="status" className="sr-only">
+              <h1>{loadingLabel(subject)}</h1>
+            </div>
+            {/* aria-hidden spelled out even though ui/skeleton now defaults to
+                it: that file is shadcn-generated and a regeneration would drop
+                the default, and this is the one placeholder that stands where a
+                page's name goes - a screen reader reading a blank node there
+                instead of the status line above is the whole bug. */}
+            <Skeleton aria-hidden className="h-7 w-64" />
           </>
         ) : (
-          <h1 className="min-w-0 truncate text-xl font-semibold">{title}</h1>
+          // data-verbatim because this title is the entity's own name - a
+          // hostname, a module path, an operator's name - and index.css
+          // lowercases every h1 as chrome. "web-01.EU" rendered as "web-01.eu"
+          // is not a restyle, it is the console misreporting what the
+          // controlplane told it.
+          //
+          // break-words rather than the `truncate` this carried. Truncating the
+          // one string that says which entity the page is about, with no tooltip
+          // and no second copy of it anywhere on the page, is clipping data with
+          // no recourse - three separate page audits reported it. Nothing is
+          // lost at the widths that matter: the row is `flex flex-wrap`, so a
+          // typical name keeps its own line beside the badges and a long one
+          // pushes them down and takes two lines instead of ending in an
+          // ellipsis. min-w-0 stays because the h1 is still a flex child that
+          // has to be allowed to yield.
+          <h1 data-verbatim className="min-w-0 break-words text-xl font-semibold">
+            {title}
+          </h1>
         )}
         {badges}
         {actions && <div className="ml-auto flex items-center gap-2">{actions}</div>}
@@ -78,7 +125,14 @@ export function DetailPage({
                   &middot;
                 </span>
               )}
-              <span className="inline-flex items-center gap-1.5">{fact}</span>
+              {/* A div rather than a span: a loading page passes a Skeleton (a
+                  div) as its one fact, and a div is not phrasing content, so it
+                  had no business inside a span. inline-flex keeps the rendering
+                  identical. min-w-0 and break-words so a fact carrying an
+                  unbroken value - a reactor's subject pattern, a templated path,
+                  a digest - wraps inside the strip rather than widening the
+                  page. */}
+              <div className="inline-flex min-w-0 items-center gap-1.5 break-words">{fact}</div>
             </Fragment>
           ))}
         </div>
@@ -186,19 +240,70 @@ export function DetailCode({ children, language }: { children: string; language?
   return <CodeBlock code={children} language={language} />
 }
 
-// The loading and not-found states every detail page shares.
-export function DetailSkeleton() {
+// Which body a skeleton has to stand in for. The two are not interchangeable:
+// this file's placeholder hardcoded the DetailColumns grid, so the DetailGrid
+// pages (reactors, schedules) redrew from a wide column plus a narrow aside into
+// equal tiles on the frame their data landed. A skeleton that does not match
+// what replaces it is a layout jump, and a layout jump on a polling page is a
+// click that lands on the wrong row.
+export type DetailBodyLayout = 'columns' | 'grid'
+
+// The body placeholders, laid out by the same DetailColumns/DetailGrid the real
+// body uses rather than by a re-typed copy of their grid lines - which is how
+// the two shapes drifted apart in the first place.
+//
+// aria-hidden, and with no announcement of its own: both callers below own the
+// single role="status" for their surface, and six grey bars are not six things
+// to read out.
+function DetailSkeletonBody({ layout }: { layout: DetailBodyLayout }) {
   return (
-    <div className="space-y-6">
-      <Skeleton className="h-4 w-24" />
-      <div className="space-y-2">
-        <Skeleton className="h-7 w-64" />
-        <Skeleton className="h-4 w-80" />
+    <div aria-hidden>
+      {layout === 'grid' ? (
+        <DetailGrid>
+          <Skeleton className="h-44" />
+          <Skeleton className="h-44" />
+          <Skeleton className="h-44" />
+        </DetailGrid>
+      ) : (
+        <DetailColumns aside={<Skeleton className="h-40" />}>
+          <Skeleton className="h-64" />
+        </DetailColumns>
+      )}
+    </div>
+  )
+}
+
+// The loading and not-found states every detail page shares.
+//
+// `subject` names the announcement ('loading profile'); `layout` picks the body
+// shape. Both are optional because twelve pages already render `<DetailSkeleton />`
+// bare, and the columns layout is what they were getting.
+export function DetailSkeleton({
+  layout = 'columns',
+  subject,
+}: {
+  layout?: DetailBodyLayout
+  subject?: string
+}) {
+  return (
+    <div aria-busy>
+      <p role="status" className="sr-only">
+        {loadingLabel(subject)}
+      </p>
+      {/* The chrome placeholders (back link, title, description) sit in their own
+          block rather than sharing one space-y with the status line: space-y
+          puts its margin on every child after the first, so the invisible
+          sr-only line would have pushed 24px of air above the skeleton that the
+          real page does not have - a gap the page closes when the data lands,
+          which is the layout jump this whole component exists to avoid. */}
+      <div aria-hidden className="mb-6 space-y-6">
+        <Skeleton className="h-4 w-24" />
+        <div className="space-y-2">
+          <Skeleton className="h-7 w-64" />
+          <Skeleton className="h-4 w-80" />
+        </div>
       </div>
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <Skeleton className="h-64" />
-        <Skeleton className="h-40" />
-      </div>
+      <DetailSkeletonBody layout={layout} />
     </div>
   )
 }
@@ -207,12 +312,34 @@ export function DetailSkeleton() {
 // entity genuinely is not there. Every page that only branched on `!entity`
 // told an operator their agent "may have been deregistered" while the real
 // answer was that the controlplane did not answer.
-export function DetailError({ children }: { children?: ReactNode }) {
+//
+// `backTo`/`backLabel` are optional and additive: this card replaces the whole
+// page, back link included, so without them the operator's only way out of a
+// failed detail page is the browser's back button. DetailNotFound has always
+// offered the link; the two states differing on that was an accident of which
+// one was written first.
+export function DetailError({
+  backTo,
+  backLabel,
+  children,
+}: {
+  backTo?: LinkProps['to']
+  backLabel?: string
+  children?: ReactNode
+}) {
   return (
     <Card className="flex flex-col items-center gap-2 py-16 text-center">
       <p className="font-medium">{children ?? 'could not load this page'}</p>
       <p className="text-sm text-muted-foreground">
         the request to the controlplane failed; it may be unreachable.
+        {backTo && backLabel && (
+          <>
+            {' '}
+            <Link to={backTo} className="prose-link">
+              back to {backLabel}
+            </Link>
+          </>
+        )}
       </p>
     </Card>
   )
@@ -245,4 +372,108 @@ export function DetailNotFound({
       </p>
     </Card>
   )
+}
+
+// The states a detail page can be in, rendered in the one order that reads
+// correctly.
+//
+// Every detail page re-typed the same four branches, and their order is the
+// whole correctness story. Branching on `!entity` before `isError` is what told
+// an operator a profile "may have been removed from the git source" when the
+// controlplane had simply not answered - the page cannot tell the difference,
+// because a failed request and a deleted profile both leave `entity`
+// undefined. Branching on `isError` before `isPending` reports a failure for a
+// request still in flight. Typed out twelve times, some of them got it wrong,
+// so the order lives here once and a page supplies only its nouns.
+//
+// `children` is a function of the loaded entity rather than a node, because a
+// node has to be built by a page that has not yet checked whether the entity
+// exists - the same mistake in a different shape, and the reason the branches
+// were spread over a page in the first place. Here the entity arrives non-null
+// or the branch never runs.
+//
+// The flags are plain booleans rather than a query result: half of these pages
+// read two or three queries (a profile needs the modules and the fleet as well)
+// and have to combine the flags themselves anyway, and taking a
+// `UseQueryResult` would tie this to one query while hiding that fact. Pass
+// `isPending`, never v5's `isLoading`, or a background refetch throws the page
+// back to a skeleton.
+export function DetailStates<T>({
+  isPending,
+  isError,
+  entity,
+  subject,
+  backTo,
+  backLabel,
+  layout = 'columns',
+  error,
+  notFound,
+  notFoundHint,
+  children,
+}: {
+  isPending: boolean
+  isError: boolean
+  // Null or undefined is "loaded, and genuinely not there" - but only once
+  // isPending and isError are both false, which is what this ordering
+  // guarantees.
+  //
+  // A failed fetch wins over an entity still sitting in the cache, which is the
+  // standard's order and deliberate: the alternative - keep the last good page
+  // when a refetch fails - needs a stale marker on every card to be honest, and
+  // no primitive here offers one. A detail page silently ten minutes out of date
+  // is worse on an operations console than one saying the controlplane is
+  // unreachable.
+  entity: T | null | undefined
+  // The noun, singular and lowercase: 'profile', 'agent'. Names the loading
+  // announcement and the default copy for the other two states.
+  subject: string
+  backTo: LinkProps['to']
+  backLabel: string
+  // The body shape to stand in for while loading, so the page does not redraw
+  // when the data lands.
+  layout?: DetailBodyLayout
+  // The defaults name the subject ('could not load this profile', 'profile not
+  // found'); pass these where the page has a more specific sentence.
+  error?: ReactNode
+  notFound?: ReactNode
+  // An agent goes missing by being deregistered, not by the repo dropping it -
+  // see DetailNotFound, whose default is the git-source reason.
+  notFoundHint?: ReactNode
+  children: (entity: NonNullable<T>) => ReactNode
+}) {
+  if (isPending)
+    return (
+      // The chrome stays: a page that swaps itself for a bare skeleton takes the
+      // back link and tabs with it, and an operator who cannot read the page
+      // also cannot leave it.
+      <DetailPage
+        backTo={backTo}
+        backLabel={backLabel}
+        subject={subject}
+        loading
+        title=""
+        // Every detail page in the console carries a meta strip, so the
+        // placeholder carries one too - without it the body starts a line higher
+        // than it finishes.
+        meta={[<Skeleton aria-hidden className="h-4 w-72" />]}
+      >
+        <DetailSkeletonBody layout={layout} />
+      </DetailPage>
+    )
+
+  if (isError)
+    return (
+      <DetailError backTo={backTo} backLabel={backLabel}>
+        {error ?? `could not load this ${subject}`}
+      </DetailError>
+    )
+
+  if (entity == null)
+    return (
+      <DetailNotFound backTo={backTo} backLabel={backLabel} hint={notFoundHint}>
+        {notFound ?? `${subject} not found`}
+      </DetailNotFound>
+    )
+
+  return children(entity)
 }

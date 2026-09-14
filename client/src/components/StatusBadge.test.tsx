@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import type { AgentStatus, OrchestrationRunStatus, StepStatus, TaskStatus } from '@/lib/api/types'
-import {
-  RunStatusBadge,
-  StatusBadge,
-  StatusDot,
-  StepStatusBadge,
-  outcomeVariant,
-} from './StatusBadge'
+import { RunStatusBadge, StatusBadge, StatusDot, StepStatusBadge } from './StatusBadge'
+// From the sibling rather than through StatusBadge's re-export: the re-export
+// is gone, because a lowercase value export beside a component costs the whole
+// file its refresh boundary (this repo's eslint allows a constant, not a
+// function), and once every feature had moved to the sibling this test was the
+// only thing keeping the compat path alive.
+import { outcomeVariant } from '@/components/status-variant'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
 // One mapping, one answer. These maps used to live inline on three pages, two of
@@ -68,6 +68,17 @@ describe('StatusBadge', () => {
       expect(renderToStaticMarkup(<StatusBadge status={status} />)).toContain(`>${status}<`)
     }
   })
+
+  // The three statuses that decide whether an operator gets out of bed have to
+  // be told apart by something other than the word, or the colour is doing no
+  // work at all. Asserted as a set rather than pairwise so adding a fourth
+  // outcome hue cannot quietly collide with an existing one.
+  it('gives the actionable agent states distinct hues', () => {
+    const variants = AGENT_STATUSES.map((status) =>
+      variantOf(renderToStaticMarkup(<StatusBadge status={status} />)),
+    )
+    expect(new Set(variants).size).toBe(AGENT_STATUSES.length)
+  })
 })
 
 describe('RunStatusBadge', () => {
@@ -118,6 +129,38 @@ describe('outcomeVariant', () => {
     expect(outcomeVariant('failed', true)).toBe('error')
   })
 
+  // The agreement above, proved rather than sampled. The typed badges and the
+  // free-form path share one table now; this is what would catch them being
+  // split back into two that disagree about a word both unions carry.
+  it('agrees with the typed badges for every status in every union', () => {
+    for (const status of [...AGENT_STATUSES, ...TASK_STATUSES]) {
+      expect(outcomeVariant(status, false)).toBe(
+        variantOf(renderToStaticMarkup(<StatusBadge status={status} />)),
+      )
+    }
+    for (const status of RUN_STATUSES) {
+      expect(outcomeVariant(status, false)).toBe(
+        variantOf(renderToStaticMarkup(<RunStatusBadge status={status} />)),
+      )
+    }
+    for (const status of STEP_STATUSES) {
+      expect(outcomeVariant(status, false)).toBe(
+        variantOf(renderToStaticMarkup(<StepStatusBadge status={status} />)),
+      )
+    }
+  })
+
+  // The controlplane's own vocabulary, pinned whole. `converged` is not a status
+  // field - it is a gate's wait-for target and the word the events feed prints
+  // for a converge with nothing to report - and it has to read as clean rather
+  // than as a word this console has never heard of.
+  it('maps the agent statuses the event stream carries', () => {
+    expect(outcomeVariant('online', false)).toBe('success')
+    expect(outcomeVariant('offline', false)).toBe('secondary')
+    expect(outcomeVariant('unreachable', false)).toBe('warning')
+    expect(outcomeVariant('converged', false)).toBe('success')
+  })
+
   // `error` and `destructive` render near-identically today. Retune either one
   // and half the console's failures change colour, which is why the choice is
   // asserted rather than left to whichever the next call site reaches for.
@@ -136,12 +179,48 @@ describe('outcomeVariant', () => {
   })
 
   // The whole reason this function exists rather than an index into a map: the
-  // event stream carries statuses nothing here has heard of. Neutral says
-  // nothing, which is honest; the solid default pill would say something wrong.
-  it('falls back to neutral for a status it does not know', () => {
-    expect(outcomeVariant('', false)).toBe('secondary')
-    expect(outcomeVariant('quiesced', false)).toBe('secondary')
-    expect(outcomeVariant('RUNNING', false)).toBe('secondary')
+  // event stream carries statuses nothing here has heard of.
+  //
+  // It used to answer `secondary` for those, which is the same grey `pending`,
+  // `offline` and `skipped` use - all three of which are statements that
+  // nothing is wrong. An unrecognised status borrowing a deliberate all-clear's
+  // pill is the failure mode this component exists to avoid, so it now answers
+  // the one untinted variant instead. Changed deliberately, and asserted as
+  // "distinct from every reading we do have" rather than as a literal, so the
+  // property survives whichever variant carries it.
+  it('reads an unknown status as neither an outcome nor an all-clear', () => {
+    const known = [
+      ...AGENT_STATUSES,
+      ...TASK_STATUSES,
+      ...RUN_STATUSES,
+      ...STEP_STATUSES,
+      'converged',
+    ].map((status) => outcomeVariant(status, false))
+
+    for (const unknown of ['quiesced', 'RUNNING', 'draining', '', 'no-op', 'drifting']) {
+      expect(known).not.toContain(outcomeVariant(unknown, false))
+    }
+  })
+
+  it('reads an unknown status as the untinted outline pill', () => {
+    expect(outcomeVariant('quiesced', false)).toBe('outline')
+    // Case-sensitive on purpose: the wire is lowercase, and quietly
+    // canonicalising would make a genuinely wrong value look understood.
+    expect(outcomeVariant('RUNNING', false)).toBe('outline')
+    // "nothing was said" and "something was said that I cannot read" are the
+    // same claim on the console's part.
+    expect(outcomeVariant('', false)).toBe('outline')
+    // Still not the solid default pill, which means nothing at all.
+    expect(outcomeVariant('quiesced', false)).not.toBe('default')
+  })
+
+  // A bare object literal carries Object.prototype, so a lookup keyed straight
+  // off the wire answers `toString` with a function and the unknown branch never
+  // runs. These are the words an attacker or a buggy publisher gets for free.
+  it('does not mistake a prototype member for a status', () => {
+    for (const key of ['toString', 'constructor', 'hasOwnProperty', '__proto__', 'valueOf']) {
+      expect(outcomeVariant(key, false)).toBe('outline')
+    }
   })
 })
 
@@ -179,5 +258,23 @@ describe('StatusDot', () => {
     expect(dot('offline')).not.toContain('bg-warning')
     expect(dot('offline')).not.toContain('bg-success')
     expect(dot('offline')).toContain('bg-muted-foreground')
+  })
+
+  // Unreachable through the type, which is why it is cast here. Worth pinning
+  // anyway: without the fallback, a status added to pkg/types but not to the map
+  // renders a dot with no fill - an invisible light beside a hostname, which an
+  // operator scanning 200 rows reads as "nothing to see here". A hollow ring is
+  // visibly not one of the three real states.
+  it('renders a visible dot for a status added upstream and not mapped here', () => {
+    const markup = dot('quiesced' as AgentStatus)
+    expect(markup).toContain('bg-transparent')
+    expect(markup).toContain('ring-muted-foreground')
+    // And not the fill offline uses: an unmapped status must not read as a host
+    // that is merely disconnected and fine.
+    expect(markup).not.toContain('bg-muted-foreground')
+    expect(markup).not.toContain('bg-success')
+    expect(markup).not.toContain('bg-warning')
+    // And the word still arrives, which is the half that actually informs.
+    expect(markup).toContain('<span class="sr-only">quiesced</span>')
   })
 })

@@ -91,6 +91,39 @@ describe('DeclaredIn', () => {
     expect(markup).toContain('<code')
   })
 
+  // A git path is data. `Modules/Nginx.hcl` is a different file from
+  // `modules/nginx.hcl`, and this row's whole claim is that the path is real
+  // enough to click - so it must not be restated in a case the repo does not
+  // use, wherever on a detail page the row ends up.
+  it('exempts the path from the console’s lowercasing chrome', () => {
+    expect(/<a[^>]*data-verbatim/.test(render('Modules/Nginx.hcl', SOURCE))).toBe(true)
+    expect(
+      /<code[^>]*data-verbatim/.test(
+        render('Modules/Nginx.hcl', { repo: '/srv/c', last_sha: 'x' }),
+      ),
+    ).toBe(true)
+  })
+
+  // A templated path or a fully-qualified module name is one unbroken token, and
+  // the row is a flex container: as a flex child at min-width:auto the path was
+  // pinned to its own content width and pushed the row out of the narrow
+  // supporting column it usually sits in.
+  //
+  // break-words rather than the break-all this used to assert. A wrapping-quality
+  // render caught the difference: the deep path came out as
+  // `environments/production/eu-central-1/profi`/`les/web-tier-prod.hcl`, a
+  // segment sliced in half. WebKit treats a hyphen as a break opportunity, so
+  // break-words takes the one in `web-tier` and keeps every segment readable,
+  // while min-w-0 is still what lets the token yield at all.
+  it('lets a long path break rather than widening its column', () => {
+    const markup = render('modules/deeply/nested/very-long-template-name.hcl', SOURCE)
+    const anchor = /<a[^>]*class="([^"]*)"/.exec(markup)?.[1] ?? ''
+
+    expect(anchor).toContain('break-words')
+    expect(anchor).not.toContain('break-all')
+    expect(anchor).toContain('min-w-0')
+  })
+
   // Nothing synced yet: no commit to pin to, so no link and no "synced at"
   // claim either.
   it('omits the commit entirely when nothing has been synced', () => {

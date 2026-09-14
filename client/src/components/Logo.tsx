@@ -23,7 +23,19 @@ import { cn } from '@/lib/utils'
 // The wordtext is deliberately text and not the brand's wordmark.svg: that file
 // spells "kontrolplane". This console is konfig.
 
-type LogoVariant = 'lockup' | 'mark' | 'wordmark'
+export type LogoVariant = 'lockup' | 'mark' | 'wordmark'
+
+// The artwork's height, as one value rather than two.
+//
+// It is an arbitrary value, which §3 of the console standard bans, and it stays
+// one deliberately: the whole point is that the mark scales with the caller's
+// `text-*` class, and Tailwind's `h-*` scale is rem-based, so no step on it can
+// express "1.15 times the current font size". The PNG this replaced was a fixed
+// h-5, which is exactly the bug - on the login page (text-3xl) the mark
+// rendered at a third of the height of the word beside it. Written once here
+// instead of twice inline, because a value needed twice is a token; the token
+// belongs in index.css's @theme, which is not this file's to add.
+const ARTWORK = 'h-[1.15em] [&>svg]:block [&>svg]:h-full [&>svg]:w-auto'
 
 function Mark() {
   // aria-hidden hides the master's own <title>kontrolplane</title> along with
@@ -32,7 +44,7 @@ function Mark() {
   return (
     <span
       aria-hidden
-      className="inline-block h-[1.15em] shrink-0 [&>svg]:block [&>svg]:h-full [&>svg]:w-auto"
+      className={cn('inline-block shrink-0', ARTWORK)}
       dangerouslySetInnerHTML={{ __html: markSvg }}
     />
   )
@@ -69,10 +81,7 @@ export function KontrolplaneLockup({ className }: { className?: string }) {
     <span
       role="img"
       aria-label="kontrolplane"
-      className={cn(
-        'inline-block h-[1.15em] [&>svg]:block [&>svg]:h-full [&>svg]:w-auto',
-        className,
-      )}
+      className={cn('inline-block', ARTWORK, className)}
       dangerouslySetInnerHTML={{ __html: lockupSvg }}
     />
   )

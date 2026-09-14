@@ -31,10 +31,19 @@ export function UserAvatar({
   className?: string
   fallbackClassName?: string
 }) {
-  const initials = (name ? initialsOf(name) : (email ?? '?').slice(0, 2)).slice(0, 2).toUpperCase()
+  // Three fallbacks in order, because each one covers a real record: a name, a
+  // name that yields no letters at all (a display name of only whitespace or
+  // punctuation, which used to render an empty circle), then the email, then a
+  // placeholder for an invited row that has neither yet.
+  const initials = firstTwo(initialsOf(name ?? '') || (email ?? '?')).toUpperCase()
 
   return (
+    // data-verbatim because initials are derived from data, and this avatar's
+    // two busiest homes are nav-user.tsx - inside both a `nav` and a `button` -
+    // which index.css lowercases. "LV" rendered as "lv" is the console
+    // restating somebody's name in a case they did not write it in.
     <Avatar
+      data-verbatim
       className={cn('size-8 shrink-0 rounded-lg', className)}
       style={color ? { backgroundColor: color } : undefined}
     >
@@ -53,6 +62,14 @@ function initialsOf(name: string): string {
   return name
     .split(/\s+/)
     .filter(Boolean)
-    .map((part) => part[0])
+    .map((part) => Array.from(part)[0] ?? '')
     .join('')
+}
+
+// Code points, not UTF-16 units - as with `Array.from(part)[0]` above. `part[0]`
+// and `.slice(0, 2)` cut inside a surrogate pair, so a display name starting
+// with an emoji or sitting outside the BMP produced a lone half of a character:
+// a replacement glyph, in the one place on the page that identifies a person.
+function firstTwo(value: string): string {
+  return Array.from(value).slice(0, 2).join('')
 }

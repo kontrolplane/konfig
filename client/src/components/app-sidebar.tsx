@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 
 import { usePatchFeature } from '@/features/patch/enabled'
+import { pageTrail } from '@/lib/navigation'
 import { Logo } from '@/components/Logo'
 import { NavUser } from '@/components/nav-user'
 import {
@@ -81,24 +82,67 @@ type NavItem = (
   typeof overview | typeof fleet | typeof configuration | typeof access | typeof secondary
 )[number]
 
-function NavList({ items, pathname }: { items: readonly NavItem[]; pathname: string }) {
+// The router's own active state is unusable here, and it is wrong in both
+// directions at once.
+//
+// It is too wide: `<Link>` adds `aria-current="page"` by itself whenever its
+// target is active, matching is prefix-based, and `to="/"` is a prefix of every
+// route in the console - so the dashboard entry *and* the logo above it both
+// told a screen reader they were the current page, on every page. On /agents
+// that is three links claiming to be the one current page, with no visual
+// symptom at all, which is the same bug features/automation/nav-counts.test.tsx
+// was written for one screen down.
+//
+// It is also too narrow: a reactor, an orchestration and a schedule each have a
+// top-level detail route (/reactors/$id and friends), and no sidebar entry
+// points at those, so an operator reading one got no highlight anywhere while
+// the header's trail said "configuration › automation › reactors".
+//
+// `pageTrail` already answers "which section is this route in", and it is the
+// map the header reads, so deriving the highlight from it is what keeps the two
+// from disagreeing - every entry's title is exactly the trail segment of the
+// routes that belong to it, which Layout.test.tsx pins. `activeOptions`
+// then has to be exact on every link, because the router spreads its own active
+// props last and would otherwise put a second aria-current back.
+const EXACT_MATCH = { exact: true } as const
+
+function NavList({
+  items,
+  trail,
+  labelledBy,
+}: {
+  items: readonly NavItem[]
+  trail: readonly string[]
+  labelledBy?: string
+}) {
   return (
-    <SidebarMenu>
-      {items.map((item) => (
-        <SidebarMenuItem key={item.to}>
-          <SidebarMenuButton
-            asChild
-            isActive={item.to === '/' ? pathname === '/' : pathname.startsWith(item.to)}
-            tooltip={item.title}
-            className="relative data-active:before:absolute data-active:before:left-0 data-active:before:top-1/2 data-active:before:h-4 data-active:before:w-[3px] data-active:before:-translate-y-1/2 data-active:before:rounded-full data-active:before:bg-sidebar-foreground"
-          >
-            <Link to={item.to}>
-              <item.icon />
-              <span>{item.title}</span>
-            </Link>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-      ))}
+    <SidebarMenu aria-labelledby={labelledBy}>
+      {items.map((item) => {
+        const current = trail.includes(item.title)
+        return (
+          <SidebarMenuItem key={item.to}>
+            {/* The `before` bar is the active state's second carrier: data-active
+                also tints the row, and a tint is a colour, which §2 does not let
+                stand on its own. The cva variant adds font-medium on top, so the
+                current entry is marked by a rule, a weight and a ground. */}
+            <SidebarMenuButton
+              asChild
+              isActive={current}
+              tooltip={item.title}
+              className="relative data-active:before:absolute data-active:before:left-0 data-active:before:top-1/2 data-active:before:h-4 data-active:before:w-0.5 data-active:before:-translate-y-1/2 data-active:before:rounded-full data-active:before:bg-sidebar-foreground"
+            >
+              <Link
+                to={item.to}
+                activeOptions={EXACT_MATCH}
+                aria-current={current ? 'page' : undefined}
+              >
+                <item.icon />
+                <span>{item.title}</span>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        )
+      })}
     </SidebarMenu>
   )
 }
@@ -110,6 +154,7 @@ function NavList({ items, pathname }: { items: readonly NavItem[]; pathname: str
 // look like.
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const { pathname } = useLocation()
+  const trail = pageTrail(pathname)
 
   const { enabled: patchEnabled } = usePatchFeature()
   const fleetItems = patchEnabled ? fleet : fleet.filter((item) => item.to !== '/patch')
@@ -120,7 +165,10 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton asChild className="data-[slot=sidebar-menu-button]:p-1.5!">
-              <Link to="/">
+              {/* Exact, for the same reason the nav entries are: the brand link
+                  points at the dashboard, and left to itself the router would
+                  have it announce "current page" from every route in the app. */}
+              <Link to="/" activeOptions={EXACT_MATCH}>
                 <Logo className="text-base font-semibold" />
               </Link>
             </SidebarMenuButton>
@@ -128,34 +176,47 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupContent>
-            <NavList items={overview} pathname={pathname} />
-          </SidebarGroupContent>
-        </SidebarGroup>
-        <SidebarGroup>
-          <SidebarGroupLabel>fleet</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <NavList items={fleetItems} pathname={pathname} />
-          </SidebarGroupContent>
-        </SidebarGroup>
-        <SidebarGroup>
-          <SidebarGroupLabel>configuration</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <NavList items={configuration} pathname={pathname} />
-          </SidebarGroupContent>
-        </SidebarGroup>
-        <SidebarGroup className="mt-auto">
-          <SidebarGroupLabel>access</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <NavList items={access} pathname={pathname} />
-          </SidebarGroupContent>
-        </SidebarGroup>
-        <SidebarGroup>
-          <SidebarGroupContent>
-            <NavList items={secondary} pathname={pathname} />
-          </SidebarGroupContent>
-        </SidebarGroup>
+        {/* ui/sidebar builds the whole shell out of divs, so until this wrapper
+            the console's primary navigation was not a landmark: a screen-reader
+            user had no way to jump to it, and no way to tell it from the page
+            content around it. Named rather than bare, because the header's
+            breadcrumb is a <nav> too ("breadcrumb") and two unnamed navigation
+            landmarks are indistinguishable in a landmark list.
+            flex-1 rather than contents so the access group's mt-auto still has a
+            flex column to push against. */}
+        <nav aria-label="console" className="flex flex-1 flex-col">
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <NavList items={overview} trail={trail} />
+            </SidebarGroupContent>
+          </SidebarGroup>
+          {/* The group labels are plain divs; without aria-labelledby they are
+              text that happens to sit above a list rather than its name, and the
+              nav reads as 17 undifferentiated links. */}
+          <SidebarGroup>
+            <SidebarGroupLabel id="nav-group-fleet">fleet</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <NavList items={fleetItems} trail={trail} labelledBy="nav-group-fleet" />
+            </SidebarGroupContent>
+          </SidebarGroup>
+          <SidebarGroup>
+            <SidebarGroupLabel id="nav-group-configuration">configuration</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <NavList items={configuration} trail={trail} labelledBy="nav-group-configuration" />
+            </SidebarGroupContent>
+          </SidebarGroup>
+          <SidebarGroup className="mt-auto">
+            <SidebarGroupLabel id="nav-group-access">access</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <NavList items={access} trail={trail} labelledBy="nav-group-access" />
+            </SidebarGroupContent>
+          </SidebarGroup>
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <NavList items={secondary} trail={trail} />
+            </SidebarGroupContent>
+          </SidebarGroup>
+        </nav>
       </SidebarContent>
       <SidebarFooter>
         <NavUser />

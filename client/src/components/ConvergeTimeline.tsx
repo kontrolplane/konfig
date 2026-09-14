@@ -42,18 +42,45 @@ export interface ConvergeMark {
   skipped?: number
 }
 
-type Outcome = 'failed' | 'changed' | 'unchanged'
+type Outcome = 'failed' | 'skipped' | 'changed' | 'unchanged'
 
 // A converge is filed under the worst thing that happened in it: a run that
 // changed nine resources and failed one is a failure, because that is the one an
 // operator has to do something about.
+//
+// A skip outranks a change for the same reason. `Verdict` in the generated types
+// is exhaustive - changed, unchanged, skipped, failed - and a skip is the one
+// verdict that means declared work did not happen: a requisite was unmet or a
+// guard (`unless`, `only_if`, `creates`) said not now. A change is the system
+// working. So a run that changed nine and skipped one is filed as skipped,
+// because the skip is the line an operator has to go read.
+//
+// This field was declared here and then never read, which collapsed a skip into
+// the unchanged colour - the one distinction the product docs are explicit
+// about, because an unchanged resource is a converge that confirmed the host was
+// already right, and a skipped one is a converge that did not look.
 function outcomeOf(mark: ConvergeMark): Outcome {
   if (mark.failed > 0) return 'failed'
+  if ((mark.skipped ?? 0) > 0) return 'skipped'
   if (mark.changed > 0) return 'changed'
   return 'unchanged'
 }
 
-const RANK: Record<Outcome, number> = { unchanged: 0, changed: 1, failed: 2 }
+const RANK: Record<Outcome, number> = { unchanged: 0, changed: 1, skipped: 2, failed: 3 }
+
+// The colour each outcome draws its segment in, and the word that carries the
+// same meaning for anyone not reading the colours. Kept as one table so the
+// legend, the lane and the read-out below cannot disagree about which is which.
+//
+// Foreground-tuned tokens used as a solid fill is deliberate and allowed here:
+// these are 4px rules, non-text UI, where the tokens' ~5.2:1 against
+// `--background` is comfortably past the 3:1 that applies.
+const OUTCOME: Record<Outcome, { className: string; word: string }> = {
+  unchanged: { className: 'bg-success', word: 'unchanged' },
+  changed: { className: 'bg-info', word: 'changed' },
+  skipped: { className: 'bg-warning', word: 'skipped' },
+  failed: { className: 'bg-destructive', word: 'failed' },
+}
 
 const MIN_SPAN_MS = 15 * 60 * 1000
 const TICKS = 5
@@ -179,7 +206,18 @@ function toLanes(marks: ConvergeMark[], start: number, span: number): Lane[] {
     const bySlot = new Map<number, ConvergeMark[]>()
     let from = 1
     let to = 0
-    let latest = entries[0].time
+    // Seeded empty and compared on the parsed instant, not on the string.
+    //
+    // Two things went wrong with `latest = entries[0].time` plus a string
+    // comparison. A mark whose time the agent could not format sorted above
+    // every real one ("not-a-date" > "2026-.." lexically), so a single bad
+    // timestamp anywhere in a lane made its whole read-out say "last converge
+    // unknown". And an agent reporting "+02:00" rather than "Z" compared as
+    // text against a "Z" sibling for the same instant and won or lost by its
+    // first digit. `bySlot.size === 0` below drops a lane with no parseable
+    // mark at all, so this is never left empty on a lane that renders.
+    let latest = ''
+    let latestAt = Number.NEGATIVE_INFINITY
 
     for (const mark of entries) {
       const at = new Date(mark.time).getTime()
@@ -194,7 +232,10 @@ function toLanes(marks: ConvergeMark[], start: number, span: number): Lane[] {
       else bySlot.set(index, [mark])
       if (fraction < from) from = fraction
       if (fraction > to) to = fraction
-      if (mark.time > latest) latest = mark.time
+      if (at > latestAt) {
+        latestAt = at
+        latest = mark.time
+      }
     }
 
     if (bySlot.size === 0) continue
@@ -245,6 +286,17 @@ export interface ConvergeTimelineProps {
   showLaneLabels?: boolean
   className?: string
   emptyMessage?: string
+  // The query's first load and its failure, so the three readings a bare
+  // instrument can have stay three readings. Optional because a caller that
+  // already branches on them outside the panel passes neither, and because
+  // every existing call site does exactly that.
+  //
+  // Without these, "the controlplane did not answer" and "your fleet has never
+  // converged" were the same sentence over the same bare rails - the collapse
+  // §1 exists to prevent, and the one that sends an operator to audit a
+  // konfig.hcl that is fine while the broken thing says nothing.
+  isPending?: boolean
+  isError?: boolean
 }
 
 export function ConvergeTimeline({
@@ -254,6 +306,8 @@ export function ConvergeTimeline({
   showLaneLabels = true,
   className,
   emptyMessage = 'waiting for converge activity…',
+  isPending = false,
+  isError = false,
 }: ConvergeTimelineProps) {
   const model = useMemo(() => {
     const end = now ?? Date.now()
@@ -277,13 +331,35 @@ export function ConvergeTimeline({
     }
   }, [marks, now, maxLanes])
 
+  // Branched in §1's order - pending, then error, then empty - because any
+  // other order shows the wrong reading: `marks` is `[]` while the query is
+  // still in flight and again when it has failed, so testing emptiness first
+  // tells an operator their fleet has never converged when the truth is that
+  // the console has not been told yet, or has been refused.
+  //
+  // A background refetch is deliberately not a state here: these panels poll,
+  // `isPending` is false throughout a refetch, and a panel that blanks every
+  // five seconds is unreadable.
+  const state: 'pending' | 'error' | 'empty' | 'data' = isPending
+    ? 'pending'
+    : isError
+      ? 'error'
+      : model.lanes.length === 0
+        ? 'empty'
+        : 'data'
+
   // Nothing to draw yet is still drawn: the instrument renders with bare rails
   // and a live axis, and the message sits over it. A line of centred text was a
   // different component in the same slot - the panel changed shape the moment
   // the first converge landed, and until then it said nothing about what was
   // going to appear there. Empty rails say "lanes, on a time axis" before there
   // is anything in them.
-  const empty = model.lanes.length === 0
+  //
+  // All three non-data states use the same rails for the same reason: the shape
+  // must not move between loading, failing and waiting, or a click aimed at a
+  // lane lands somewhere else the instant the fetch resolves. Only the sentence
+  // over them changes, and that sentence is the whole content of the panel.
+  const empty = state !== 'data'
   const lanes: Lane[] = empty
     ? Array.from({ length: EMPTY_LANES }, (_, i) => ({
         agent: `empty-${i}`,
@@ -299,8 +375,26 @@ export function ConvergeTimeline({
 
   const labelColumn = showLaneLabels ? 'w-28' : 'w-0'
 
+  // The label column is dropped entirely in the three non-data states, not just
+  // zeroed. There is nothing to put in it - the lanes are synthetic and the
+  // label below is already blank while `empty` - so it was reserving 100.8px of
+  // `w-28` plus a 10.8px `gap-3` for nothing and starting the rails ~111px in.
+  // On the dashboard's converge activity panel that is most of a narrow grid
+  // cell: the instrument that is the whole content of the panel in that state
+  // was drawn across two thirds of it, indented for no reason.
+  //
+  // Not `w-0`: a zero-width flex child still takes the row's gap, so the rails
+  // would have kept a 10.8px offset. Removing the child leaves one flex item
+  // and no gap to apply.
+  //
+  // What must not move between states is the *lane* geometry - row height, lane
+  // count, the axis - and none of that changes. The left edge of the rails does
+  // shift at the moment the first converge lands, which is the trade: the
+  // alternative is a permanent empty gutter on every dashboard that is waiting.
+  const showLabels = showLaneLabels && !empty
+
   return (
-    <div className={className}>
+    <div className={className} aria-busy={state === 'pending' || undefined}>
       <div className="mb-3 flex items-center justify-between gap-4">
         <Legend />
         <span className="shrink-0 text-2xs text-muted-foreground">{formatSpan(model.span)}</span>
@@ -312,19 +406,38 @@ export function ConvergeTimeline({
           panel in this state. */}
       <div className="relative">
         {empty && (
-          <p className="pointer-events-none absolute inset-x-0 top-8 z-10 text-center text-ui text-muted-foreground">
-            <span className="bg-card px-2">{emptyMessage}</span>
+          <p
+            // Only the pending message is announced, and as one node rather
+            // than one per rail. The empty and error sentences are content a
+            // reader navigates to, not events - §2's rule, and wrapping the
+            // error in a live region would interrupt whatever else is being
+            // read every time the poll fails again.
+            role={state === 'pending' ? 'status' : undefined}
+            className={cn(
+              'pointer-events-none absolute inset-x-0 top-8 z-10 text-center text-ui',
+              // Tinted, not solid: these tokens are foreground colours, so the
+              // sentence takes the colour and the surface stays `bg-card`.
+              state === 'error' ? 'text-destructive' : 'text-muted-foreground',
+            )}
+          >
+            <span className="bg-card px-2">
+              {state === 'pending'
+                ? 'loading converge activity…'
+                : state === 'error'
+                  ? 'could not load converge activity. the controlplane did not answer.'
+                  : emptyMessage}
+            </span>
           </p>
         )}
         <div aria-hidden>
           <div className="space-y-1">
             {lanes.map((lane) => (
               <div key={lane.agent} className="flex items-center gap-3">
-                {showLaneLabels && (
+                {showLabels && (
                   <div
                     className={cn('shrink-0 truncate text-2xs text-muted-foreground', labelColumn)}
                   >
-                    {!empty && <code>{lane.agent}</code>}
+                    <code>{lane.agent}</code>
                   </div>
                 )}
                 <div className="relative h-7 min-w-0 flex-1">
@@ -353,11 +466,7 @@ export function ConvergeTimeline({
                       data-mark={segment.outcome}
                       className={cn(
                         'absolute top-1/2 h-1 -translate-y-1/2',
-                        segment.outcome === 'failed'
-                          ? 'bg-destructive'
-                          : segment.outcome === 'changed'
-                            ? 'bg-info'
-                            : 'bg-success',
+                        OUTCOME[segment.outcome].className,
                       )}
                       style={{
                         left: `${segment.from * 100}%`,
@@ -371,12 +480,20 @@ export function ConvergeTimeline({
           </div>
 
           <div className="mt-1.5 flex gap-3">
-            {showLaneLabels && <div className={cn('shrink-0', labelColumn)} />}
+            {showLabels && <div className={cn('shrink-0', labelColumn)} />}
             <div className="relative h-4 min-w-0 flex-1">
               {model.ticks.map((tick, i) => (
                 <span
                   key={tick.fraction}
-                  className="absolute text-2xs tabular-nums text-muted-foreground"
+                  className={cn(
+                    'absolute text-2xs tabular-nums text-muted-foreground',
+                    // At 375px the track is ~180px wide once the label column
+                    // is taken out, and five 40px timestamps in it overlap into
+                    // an unreadable smear. The ends carry the window, which is
+                    // what the axis is for; the three interior ticks are
+                    // resolution, and resolution is what a phone gives up.
+                    i !== 0 && i !== TICKS - 1 && 'max-sm:hidden',
+                  )}
                   style={
                     i === 0
                       ? { left: 0 }
@@ -411,11 +528,16 @@ export function ConvergeTimeline({
         {model.lanes.map((lane) => {
           const failed = lane.slots.filter((slot) => slot.outcome === 'failed').length
           const changed = lane.slots.filter((slot) => slot.outcome === 'changed').length
+          const skipped = lane.slots.filter((slot) => slot.outcome === 'skipped').length
 
           return (
             <li key={lane.agent}>
               {lane.agent}: {lane.total} converges in the {formatSpan(model.span)}, in {changed}{' '}
-              periods that changed something and {failed} that failed. last converge{' '}
+              periods that changed something and {failed} that failed
+              {/* Only stated when there were any. A trailing "and 0 skipped by
+                  a guard" on every lane is noise a reader has to listen past
+                  eight times before reaching the one lane it is true of. */}
+              {skipped > 0 && <>, and {skipped} where a guard skipped something</>}. last converge{' '}
               {relativeTime(lane.latest)}.
             </li>
           )
@@ -425,21 +547,20 @@ export function ConvergeTimeline({
   )
 }
 
+// The order the lane's colours are worth learning in, least to most demanding.
+const LEGEND: Outcome[] = ['unchanged', 'changed', 'skipped', 'failed']
+
 function Legend() {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-2xs text-muted-foreground">
-      <span className="flex items-center gap-1.5">
-        <span className="h-1 w-5 bg-success" />
-        unchanged
-      </span>
-      <span className="flex items-center gap-1.5">
-        <span className="h-1 w-5 bg-info" />
-        changed
-      </span>
-      <span className="flex items-center gap-1.5">
-        <span className="h-1 w-5 bg-destructive" />
-        failed
-      </span>
+      {LEGEND.map((outcome) => (
+        <span key={outcome} className="flex items-center gap-1.5">
+          {/* The swatch is the word restated in colour, so it is hidden: read
+              out, the row became "colour unchanged, colour changed". */}
+          <span aria-hidden className={cn('h-1 w-5', OUTCOME[outcome].className)} />
+          {OUTCOME[outcome].word}
+        </span>
+      ))}
       <span className="text-muted-foreground">gaps are stretches with no converge</span>
     </div>
   )

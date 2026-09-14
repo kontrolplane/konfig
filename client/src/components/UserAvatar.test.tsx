@@ -54,6 +54,51 @@ describe('UserAvatar', () => {
     expect(html({})).toContain('?')
   })
 
+  // A display name is not always Latin letters separated by spaces. `part[0]`
+  // and `.slice(0, 2)` index UTF-16 units, so a name starting outside the BMP
+  // was cut in the middle of a surrogate pair and rendered as half a character -
+  // a replacement glyph in the one place on the page that identifies a person.
+  describe('a name that is not two Latin words', () => {
+    it('keeps a whole emoji rather than half a surrogate pair', () => {
+      const markup = html({ name: '🎉 ops' })
+
+      expect(markup).toContain('🎉')
+      expect(markup).not.toContain('\ufffd')
+    })
+
+    it('takes whole characters from a single astral-plane word', () => {
+      const markup = html({ name: '𝒜𝒷' })
+
+      expect(markup).toContain('𝒜')
+      expect(markup).not.toContain('\ufffd')
+    })
+
+    it('handles a non-Latin script', () => {
+      expect(html({ name: '李 明' })).toContain('李明')
+      expect(html({ name: 'Ада Лавлейс' })).toContain('АЛ')
+    })
+
+    // A display name of nothing but whitespace produced an empty circle, which
+    // in a member list reads as a rendering failure rather than as a person who
+    // never set a name.
+    it('falls through to the email when a name yields no letters', () => {
+      expect(html({ name: '   ', email: 'ada@example.test' })).toContain('AD')
+      expect(html({ name: '   ' })).toContain('?')
+    })
+  })
+
+  // Initials are derived from a name off the JWT, and this avatar's two busiest
+  // homes are inside nav-user.tsx's `nav` and its `button` - both of which
+  // index.css lowercases. "LV" painted as "lv" is the console restating
+  // somebody's name in a case they did not write it in.
+  it('is exempt from the console’s lowercasing chrome', () => {
+    expect(
+      /data-slot="avatar"[^>]*data-verbatim|data-verbatim[^>]*data-slot="avatar"/.test(
+        html({ name: 'Levi van Noort' }),
+      ),
+    ).toBe(true)
+  })
+
   describe('the colour swatch', () => {
     // The border only appears when a colour is set: white against a light
     // surface is otherwise an invisible circle, and without the swatch's edge an

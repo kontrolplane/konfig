@@ -36,6 +36,22 @@ export function Stat({
   search,
   alert,
   loading,
+  // Whether the number could not be read at all.
+  //
+  // Optional and false by default so every existing call site keeps its
+  // behaviour, but a tile that takes a count needs it: on a failed fetch the
+  // query's `data` is undefined, so a page counting `(data ?? []).length`
+  // hands this component a perfectly well-formed `0`. A band reading
+  // "security updates 0 / not reported 0" is not a statement about anybody's
+  // patch level, and it is the one reading a fleet console must never invent -
+  // zero of something bad is the shape of good news.
+  //
+  // The patch page already works around its absence by mapping every value
+  // through a local `stat()` helper that swaps in an em dash (see
+  // features/patch/views/View.tsx). That gets the sighted reading right and
+  // leaves a screen reader hearing a bare dash, which is why the treatment
+  // belongs here instead: one tile, one answer, with the word attached.
+  error = false,
   size = 'default',
 }: {
   label: string
@@ -46,34 +62,100 @@ export function Stat({
   search?: Record<string, string | string[]>
   alert?: boolean
   loading?: boolean
+  error?: boolean
   size?: 'default' | 'compact'
 }) {
+  // pending before error before data, the order §1 of the console standard sets:
+  // the two flags are mutually exclusive in TanStack Query v5, and branching the
+  // other way would let a stale `isError` from a previous key paint over a
+  // first load that is still in flight.
+  //
+  // `alert` is suppressed in both. It paints the number and the icon
+  // destructive to say "this count is bad", and neither a skeleton nor an
+  // unreadable value is a count - a red em dash reads as a fleet on fire when
+  // the truth is that the console could not ask.
+  const unresolved = Boolean(loading) || error
+  const flagged = Boolean(alert) && !unresolved
+
   const inner = (
+    // min-w-0: this div (or the Link below it) is the grid item, and a grid item
+    // floors at its content width unless told otherwise - so a nine-digit count
+    // or a forty-character status pushes the whole band wider than its card and
+    // StatBand's overflow-hidden clips whichever cell was last. The truncation
+    // inside is what makes the floor safe to remove.
     <div
+      aria-busy={loading}
       className={cn(
-        'flex h-full flex-col bg-card px-5 py-4',
+        'flex h-full min-w-0 flex-col bg-card px-5 py-4',
         size === 'default' && 'min-h-28',
         to && 'transition-colors hover:bg-muted/40',
       )}
     >
-      <div className="flex items-center justify-between">
-        <span className={labelClass}>{label}</span>
-        <span className={cn('text-muted-foreground', alert && 'text-destructive')}>{icon}</span>
+      <div className="flex items-center justify-between gap-2">
+        <span className={cn(labelClass, 'min-w-0 truncate')}>{label}</span>
+        {/* Decorative: the label beside it says the same thing in words, and the
+            alert hue is already carried by the value. Marked here rather than at
+            each call site because half of them pass a bare <Server /> and half
+            pass `aria-hidden` themselves - one place is one answer. */}
+        <span
+          aria-hidden
+          className={cn('shrink-0 text-muted-foreground', flagged && 'text-destructive')}
+        >
+          {icon}
+        </span>
       </div>
+      {/* data-verbatim: the value is data somebody else owns - a count, a unit
+          off the facts ("1.5 GiB"), a hostname - and index.css lowercases by
+          [data-slot], so a tile dropped inside a card title or a dialog title
+          would quietly recase it. Cheap here, and the alternative is every call
+          site remembering. */}
       <div
+        data-verbatim
         className={cn(
-          'mt-2.5 font-semibold tabular-nums',
+          'mt-2.5 min-w-0 truncate font-semibold tabular-nums',
           size === 'default' ? 'text-2xl' : 'text-xl',
-          alert && 'text-destructive',
+          flagged && 'text-destructive',
         )}
       >
-        {loading ? <Skeleton className="h-7 w-12" /> : value}
+        {loading ? (
+          // Sized to the text it stands in for rather than to one fixed height:
+          // a skeleton a few pixels off the real line box is a band that jumps
+          // when the poll lands, and on a page of links that is a click landing
+          // somewhere else. text-2xl and text-xl are 2rem and 1.75rem of line
+          // box, so h-8 and h-7, with no margin of their own. It was h-7 for
+          // both, which left the headline band 4px short.
+          //
+          // ui/skeleton already carries aria-hidden, so the grey bar is not read
+          // out; the announcement belongs once per loading surface, and the
+          // surface here is the band, not the cell. aria-busy above is this
+          // cell's half of that.
+          <Skeleton className={size === 'default' ? 'h-8 w-16' : 'h-7 w-12'} />
+        ) : error ? (
+          // An em dash, muted, at the headline size: the band keeps its rhythm,
+          // and the dash is the console's existing word for "not told" (the
+          // patch table's unreported cells, relativeTime's unknown). The word
+          // rides along for assistive technology because the dash alone is
+          // indistinguishable from a legitimately absent value read aloud, and
+          // because §2 does not let a rendering of "we do not know" be carried
+          // by a glyph and a colour.
+          //
+          // Not `0`, and not the word at full size: a zero is a claim, and
+          // "unavailable" set in 2xl turns a four-tile band into a paragraph.
+          <span className="font-normal text-muted-foreground">
+            &mdash;<span className="sr-only"> unavailable</span>
+          </span>
+        ) : (
+          value
+        )}
       </div>
-      {sub && <p className="mt-1 text-ui text-muted-foreground">{sub}</p>}
+      {/* tabular-nums here too: the sub line counts things ("8 waiting in
+          total", "12 of 40 reporting a commit") and these pages poll every
+          5-10s, so proportional digits shift the sentence under the reader. */}
+      {sub && <p className="mt-1 min-w-0 text-ui text-muted-foreground tabular-nums">{sub}</p>}
     </div>
   )
   return to ? (
-    <Link to={to} search={search} className="block h-full">
+    <Link to={to} search={search} className="block h-full min-w-0">
       {inner}
     </Link>
   ) : (

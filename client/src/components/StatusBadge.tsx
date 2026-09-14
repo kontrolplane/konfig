@@ -2,78 +2,39 @@ import type { AgentStatus, OrchestrationRunStatus, StepStatus, TaskStatus } from
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { knownOutcomeVariant } from '@/components/status-variant'
 
-// The tinted outcome variants are one design that differs only by hue, so the
-// set reads as a family, and they carry the --success / --warning / --info
-// tokens rather than a hand-written colour, which is what keeps a status
-// legible in both themes. The mapping matches the run and step badges in
-// orchestration-runs: a failure reads as a failure wherever an operator lands.
-type StatusVariant = 'success' | 'warning' | 'error' | 'info' | 'secondary'
-
-// Keyed by the full union so adding a status to types.ts fails the build here,
-// instead of rendering as the solid default pill that means nothing.
-const variant: Record<AgentStatus | TaskStatus, StatusVariant> = {
-  // agent statuses
-  online: 'success',
-  // Not connected, but desired state is persisted and re-issued on reconnect,
-  // so there is nothing for an operator to do: neutral, not a warning.
-  offline: 'secondary',
-  // Enrolled, so it is expected to answer over nats and isn't. The one agent
-  // state that wants someone to look.
-  unreachable: 'warning',
-  // task statuses
-  pending: 'secondary',
-  running: 'info',
-  completed: 'success',
-  failed: 'error',
-}
+// The status-to-variant mapping lives in ./status-variant, which is the whole
+// point of that file: a module exporting both a component and a plain function
+// loses fast refresh for every component in it, so the badge's markup could not
+// be edited without a full page reload.
+//
+// `outcomeVariant` was re-exported from here for a while so existing call sites
+// kept resolving, but the re-export did not buy the boundary back - this repo's
+// eslint allows a re-exported *constant*, not a function - so it was the one
+// thing still costing the refresh. Every feature now imports the sibling
+// directly and the value re-export is gone. The type re-exports stay: types are
+// erased, so they cost nothing.
+export type { OutcomeStatus, StatusVariant } from '@/components/status-variant'
 
 // The status word is the label, so hue only reinforces it: an operator who
 // cannot separate the amber pill from the green one still reads the fleet.
-export function StatusBadge({ status }: { status: AgentStatus | TaskStatus }) {
-  return <Badge variant={variant[status]}>{status}</Badge>
-}
-
-// Run and step outcomes, keyed by their generated unions for the same reason
-// the map above is: a status added in pkg/types fails the build here rather
-// than falling through to the solid default pill, which means nothing.
 //
-// These lived inline on the orchestrations page, the orchestration-runs page
-// and the events feed - three copies of one mapping, two of which reached for
-// `destructive` where the third used `error`. The two render near-identically
-// today, which is exactly what made the drift invisible: retune either variant
-// and half the console's failures change colour. One map, one answer.
-const runVariant: Record<OrchestrationRunStatus, StatusVariant> = {
-  running: 'info',
-  succeeded: 'success',
-  failed: 'error',
+// The status arrives typed, so knownOutcomeVariant is a total lookup and no
+// status can fall through to the solid default pill that means nothing. The
+// three badges below share that one lookup instead of holding a map each: the
+// unions overlap on four words, and three maps is how one of them ends up
+// answering `destructive` where the others answer `error`.
+export function StatusBadge({ status }: { status: AgentStatus | TaskStatus }) {
+  return <Badge variant={knownOutcomeVariant(status)}>{status}</Badge>
 }
 
 export function RunStatusBadge({ status }: { status: OrchestrationRunStatus }) {
-  return <Badge variant={runVariant[status]}>{status}</Badge>
-}
-
-const stepVariant: Record<StepStatus, StatusVariant> = {
-  pending: 'secondary',
-  running: 'info',
-  succeeded: 'success',
-  failed: 'error',
-  skipped: 'secondary',
+  return <Badge variant={knownOutcomeVariant(status)}>{status}</Badge>
 }
 
 export function StepStatusBadge({ status }: { status: StepStatus }) {
-  return <Badge variant={stepVariant[status]}>{status}</Badge>
-}
-
-// The same mapping for a status that arrived as a free-form string off the
-// wire (the event stream), where the typed badges cannot be used. Falls back to
-// neutral rather than to the solid default pill.
-export function outcomeVariant(status: string, failed: boolean): StatusVariant {
-  if (failed) return 'error'
-  if (status === 'running') return 'info'
-  if (status === 'pending' || status === 'skipped') return 'secondary'
-  if (status === 'succeeded' || status === 'completed') return 'success'
-  return 'secondary'
+  return <Badge variant={knownOutcomeVariant(status)}>{status}</Badge>
 }
 
 // The leading status light: a small dot with a soft ring, read at a glance in
@@ -82,14 +43,43 @@ export function outcomeVariant(status: string, failed: boolean): StatusVariant {
 //
 // It carries the same --success / --warning tokens the badge does rather than a
 // hand-written `bg-green-500`, so the two cannot drift and the dark variant is
-// the token's problem rather than each call site's. Offline is deliberately the
-// muted foreground and not a hue: desired state is persisted and re-issued on
-// reconnect, so an offline agent wants no attention.
+// the token's problem rather than each call site's.
+//
+// Those tokens are tuned as *foreground* colours, which is a stricter
+// requirement than a 10px dot needs: measured against --background they are
+// 5.16:1 / 5.15:1 in light and 8.67:1 / 10.19:1 in dark, so as a solid fill the
+// dot clears the 3:1 floor for non-text UI several times over in both themes. It
+// reads deeper and less acid than the green-500/amber-500 it replaced, which is
+// what a 2.5px dot on a white card wants.
+//
+// What it does *not* survive is the absence of colour. Light's success and
+// warning are level by construction - the three outcome tokens were set to one
+// lightness so a row of badges reads as a family rather than a traffic light -
+// and level lightness means 1.00:1 against each other, 1.17:1 in dark. Two dots
+// that differ in hue and in nothing else are one dot on a monochrome display and
+// to an achromatopsic reader. So the word below is not a courtesy: for this
+// component it is the whole signal, and a surface that shows the dot without it
+// is reporting liveness in a channel some of its operators do not have.
+//
+// Offline is deliberately the muted foreground and not a hue: desired state is
+// persisted and re-issued on reconnect, so an offline agent wants no attention.
 const dot: Record<AgentStatus, string> = {
   online: 'bg-success ring-success/20',
   offline: 'bg-muted-foreground/40 ring-muted-foreground/10',
   unreachable: 'bg-warning ring-warning/20',
 }
+
+// A hollow ring for a status the console has never heard of, for the same reason
+// the badge's unknown case is an untinted `outline` pill: an unrecognised status
+// must not borrow the pill or the dot of a deliberate all-clear.
+//
+// Unreachable through the type, and kept anyway because the failure without it
+// is silent: `dot[status]` on a status added to pkg/types but not to the map
+// above is undefined, and the dot then renders with no fill at all - an
+// invisible light next to a hostname, which an operator scanning 200 rows reads
+// as "nothing to see here". The ring width is overridden rather than added to;
+// `cn` is tailwind-merge, so the later class wins.
+const unknownDot = 'bg-transparent ring-2 ring-muted-foreground'
 
 // Colour alone does not survive a monochrome display or a colour-blind
 // operator, and dropping the badge drops the word that carried the meaning - so
@@ -103,12 +93,23 @@ const dot: Record<AgentStatus, string> = {
 // disable-tooltips preference that ui/tooltip.tsx implements for every other
 // hint in the app. The sr-only text stays regardless, so the status is still
 // announced when tooltips are switched off.
+//
+// The trigger is a span and not a button on purpose: every call site renders
+// this inside a row-wide anchor, and a focusable trigger there would be both
+// invalid markup and the second tab stop per row that RowLink exists to avoid.
+// The consequence is that the *visible* word is pointer-only - a sighted
+// keyboard user gets the dot and nothing else. That is a call-site decision, not
+// one this component can make: a surface where hue is the only thing a sighted
+// operator gets should render the word beside the dot.
 export function StatusDot({ status, className }: { status: AgentStatus; className?: string }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <span className={cn('inline-flex shrink-0 items-center', className)}>
-          <span aria-hidden className={cn('size-2.5 rounded-full ring-4', dot[status])} />
+          <span
+            aria-hidden
+            className={cn('size-2.5 rounded-full ring-4', dot[status] ?? unknownDot)}
+          />
           <span className="sr-only">{status}</span>
         </span>
       </TooltipTrigger>

@@ -1,7 +1,6 @@
-import type { ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Braces, FileBracesCorner, Layers, Package, Server } from 'lucide-react'
-import { FlowPanel, type FlowStage } from '@/components/Flow'
+import { FlowChainPanel, type FlowChain } from '@/components/Flow'
 
 // The configuration model, drawn from whichever of its three objects you are
 // looking at.
@@ -12,11 +11,17 @@ import { FlowPanel, type FlowStage } from '@/components/Flow'
 // Each list page shows the same chain with its own object as the subject and the
 // neighbouring ones as links, so the relation is learnt by walking it rather than
 // by reading three unrelated tables.
+//
+// Nothing here reads the fleet. The chain is the model, not a measurement, so it
+// has no pending, error or empty reading to get wrong - it is the same four
+// stages whether or not the controlplane is answering, which is the point of
+// drawing it above a list that may be failing.
 
 export type ConfigSubject = 'profiles' | 'values' | 'modules'
 
-const chains: Record<ConfigSubject, { stages: FlowStage[]; detail: ReactNode }> = {
+const chains: Record<ConfigSubject, FlowChain> = {
   profiles: {
+    label: 'how a profile reaches an agent',
     stages: [
       { label: 'agent facts', hint: 'role=web', icon: Server, to: '/agents' },
       { label: 'profile', hint: 'selector + priority', icon: Layers, subject: true },
@@ -40,6 +45,7 @@ const chains: Record<ConfigSubject, { stages: FlowStage[]; detail: ReactNode }> 
     ),
   },
   values: {
+    label: 'how a value set reaches a document',
     stages: [
       { label: 'agent facts', hint: 'env=prod', icon: Server, to: '/agents' },
       { label: 'value', hint: 'selector + priority', icon: Braces, subject: true },
@@ -73,6 +79,7 @@ const chains: Record<ConfigSubject, { stages: FlowStage[]; detail: ReactNode }> 
     ),
   },
   modules: {
+    label: 'how a module reaches an agent',
     stages: [
       { label: 'profile', hint: 'includes it with args', icon: Layers, to: '/profiles' },
       { label: 'module', hint: 'parameters', icon: Package, subject: true },
@@ -98,11 +105,9 @@ const chains: Record<ConfigSubject, { stages: FlowStage[]; detail: ReactNode }> 
 }
 
 export function ConfigFlow({ subject, className }: { subject: ConfigSubject; className?: string }) {
-  const chain = chains[subject]
-
-  return (
-    <FlowPanel stages={chain.stages} docs="targeting" className={className}>
-      <p>{chain.detail}</p>
-    </FlowPanel>
-  )
+  // One documentation anchor for all three: selectors and priority are what
+  // these objects have in common and "targeting" is the section that covers
+  // them, so it is passed once here rather than repeated on each chain, where a
+  // rename of the section would have three places to be found in.
+  return <FlowChainPanel chain={chains[subject]} docs="targeting" className={className} />
 }

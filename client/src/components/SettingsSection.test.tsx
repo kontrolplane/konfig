@@ -34,6 +34,14 @@ describe('SettingsSection', () => {
     expect(section()).not.toContain('data-slot="card-footer"')
   })
 
+  // The Separator primitive rather than a hand-typed bordered div: it is
+  // decorative by default, so a screen reader does not announce a separator
+  // between every settings section on a five-section page, and index.css styles
+  // it by data-slot.
+  it('divides the header from the body with the separator primitive', () => {
+    expect(section()).toContain('data-slot="separator"')
+  })
+
   describe('heading level', () => {
     // The heading is what a screen-reader user navigates the settings page by.
     // Defaulting to h3 puts a section under the page's h1/h2 correctly.

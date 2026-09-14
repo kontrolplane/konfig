@@ -8,6 +8,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { Separator } from '@/components/ui/separator'
 
 // Shared settings-card shell (AGENTS.md pattern): title/description, separator,
 // body, optional footer for an update button.
@@ -46,7 +47,12 @@ export function SettingsSection({
         </CardTitle>
         {description && <CardDescription className="mt-2 text-ui">{description}</CardDescription>}
       </CardHeader>
-      <div className="border-t border-border" />
+      {/* The Separator primitive rather than a bordered div: it is decorative
+          by default, so it carries role="none" and a screen reader does not
+          announce a separator between every settings section, and index.css
+          styles by data-slot. The div it replaced was the same hairline
+          hand-typed. */}
+      <Separator />
       <CardContent className="px-6 py-4">{children}</CardContent>
       {footer && <CardFooter className="px-6 py-4">{footer}</CardFooter>}
     </Card>

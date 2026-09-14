@@ -1,7 +1,8 @@
 import type { ComponentProps } from 'react'
+import { useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useForm } from 'react-hook-form'
+import { useForm, useFormState, type UseFormReturn } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { cn } from '@/lib/utils'
@@ -16,20 +17,140 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Logo } from '@/components/Logo'
-import { api } from '@/lib/api'
+import { ApiError, BASE_URL, api } from '@/lib/api'
+
+// Whether the controlplane answered at all.
+//
+// `lib/api` throws `ApiError` only once a response came back, so an ApiError
+// means the controlplane is up and said something - and its status is what
+// separates "your credentials were rejected" from "that endpoint is not there".
+// Any other rejection is `fetch` itself failing: dns, connection refused, tls,
+// cors, an offline browser. Nothing answered and nothing was checked.
+//
+// §1's error-vs-empty rule applies on this page as error-vs-error, and it is the
+// distinction the page used to collapse. Every failure became "that username and
+// password did not match", so an operator whose controlplane was down was sent
+// to their password manager while the thing that was actually broken said
+// nothing at all. The inverse is the same lie pointing the other way: telling
+// someone the controlplane is unreachable when they simply mistyped.
+function answered(error: unknown): error is ApiError {
+  return error instanceof ApiError
+}
+
+// The two readings a rejected sign-in can produce, named because the whole point
+// is that they are two and never swap places. Exported so the test can assert
+// they stay distinct - the same promise `features/list-failure.test.tsx` makes
+// for a failed list against an empty one.
+export const CREDENTIALS_REJECTED = 'that username and password did not match'
+
+export const CONTROLPLANE_UNREACHABLE =
+  'the controlplane could not be reached, so your sign-in was never checked. it may be down, or this console may be pointed at the wrong address.'
 
 // Which doors this controlplane actually has. GitHub OAuth needs an app
-// configured; username/password needs BASIC_AUTH_USER/PASSWORD. Until the answer
-// arrives, assume GitHub (the common deployment) so the page does not flicker.
+// configured; username/password needs BASIC_AUTH_USER/PASSWORD.
+//
+// The query is returned whole rather than collapsed to
+// `data ?? { enabled: true, github: true, basic: false }`, which is what this
+// used to do. That guess merged three states into one: a controlplane with
+// username/password configured painted a github button and swapped it for two
+// input fields a moment later, and a controlplane that was simply down painted a
+// github button that could never work - a signed-out visitor's only reading of a
+// dead system was a button that did nothing.
 function useAuthenticationMethods() {
-  const { data } = useQuery({
+  return useQuery({
     queryKey: ['authentication', 'methods'],
     queryFn: () => api.authentication.methods(),
     staleTime: Infinity,
     retry: false,
   })
-  return data ?? { enabled: true, github: true, basic: false }
+}
+
+// The address this console is asking. It is the half of the problem the console
+// knows and the operator cannot see: a bundle served from the wrong host, or
+// built against a controlplane that has since moved, looks exactly like one that
+// is down. `data-verbatim` and `break-all` because it is configuration, not our
+// copy, and a fully-qualified url with a port will not fit on a phone.
+function ControlplaneAddress() {
+  return (
+    <span data-verbatim className="break-all text-foreground">
+      {BASE_URL}
+    </span>
+  )
+}
+
+// §1 pending, at the shape of what replaces it.
+//
+// A single full-width control, because github-only is the common deployment and
+// so the shape that most often lands; drawing the whole password form would be
+// the larger shift for everyone who does not get it. One `role="status"` for the
+// surface rather than one per bar, and the bar itself is `aria-hidden` by
+// Skeleton's own default.
+function MethodsPending() {
+  return (
+    <div className="flex flex-col gap-5">
+      <div role="status">
+        <span className="sr-only">checking which sign-in methods this controlplane offers</span>
+      </div>
+      <Skeleton className="h-8 w-full" />
+    </div>
+  )
+}
+
+// §1 error, and the worst-case first impression of the product: this is what a
+// signed-out visitor sees when the controlplane is unreachable. It has to say
+// so, because the alternatives - a spinner, or an empty card, or a sign-in
+// button that fails silently - all read as "your browser is broken".
+//
+// Not a live region: it is here on arrival and is content to navigate, not an
+// announcement (§2). The retry is a real one - a controlplane coming up a second
+// after the console loaded is the ordinary case on a fresh deployment, and
+// without it the only way forward is a page reload.
+function MethodsError({
+  error,
+  retry,
+  retrying,
+}: {
+  error: unknown
+  retry: () => void
+  retrying: boolean
+}) {
+  return (
+    <div className="flex flex-col gap-4 text-sm leading-relaxed text-muted-foreground">
+      {answered(error) ? (
+        <>
+          <p>
+            the controlplane answered, but could not say which sign-in methods it offers, so this
+            page does not know which of them would work.
+          </p>
+          {/* Verbatim: `lib/api` keeps a 4xx body exactly as the controlplane
+              wrote it and replaces a 5xx one with a generic line, so re-wording
+              it here would throw away the only specific thing on the page (§7).
+              `data-verbatim` in case it ever lands inside chrome that
+              lowercases - an api string is not our copy. */}
+          <p data-verbatim className="break-words text-foreground">
+            {error.message}
+          </p>
+        </>
+      ) : (
+        <p>
+          the controlplane could not be reached, so this page cannot tell which sign-in methods it
+          offers. it may be down, or this console may be pointed at the wrong address - it is asking{' '}
+          <ControlplaneAddress />.
+        </p>
+      )}
+      <Button
+        variant="outline"
+        className="w-full"
+        onClick={retry}
+        disabled={retrying}
+        aria-busy={retrying}
+      >
+        {retrying ? 'retrying…' : 'try again'}
+      </Button>
+    </div>
+  )
 }
 
 // Username/password sign-in. The server sets the Authorization cookie, so a full
@@ -42,37 +163,38 @@ const credentialsSchema = z.object({
 })
 type CredentialValues = z.infer<typeof credentialsSchema>
 
-// Username/password sign-in. The server sets the Authorization cookie, so a full
-// page load lands in the app with the session in place; that also resolves the
-// organisation the account belongs to (the fleet lives in one organisation, and
-// the console shows the caller's).
+// The fields as a call site writes them, with the form and the in-flight flag
+// passed in rather than created here.
 //
-// react-hook-form + zod like every other form in the console, rather than the
-// four useStates and hand-rolled `pending` this used to carry - and the Form
-// primitives specifically, because the rejection used to render as a loose <p>
-// with no role and no link to either field: a screen-reader user submitted the
-// only form standing between them and the console and heard nothing at all.
+// That split is the one `components/ui/form.test.tsx` already uses, and it is
+// what makes this form testable at all: there is no jsdom here, so a test cannot
+// type or click. Handed the form, it can put it into the exact state a rejected
+// submit leaves behind - a field error for a bad credential, a root error for an
+// unreachable controlplane - and assert the two render as different things in
+// different places. Handed `pending`, it can assert the button's in-flight
+// reading without waiting on a network call that does not exist.
 //
 // The rejection is set on both fields on purpose. The controlplane will not say
 // which half was wrong (and should not), so both are marked invalid, while only
 // the password carries the sentence - one message, two fields that need
 // revisiting.
-function PasswordForm() {
-  const form = useForm<CredentialValues>({
-    resolver: zodResolver(credentialsSchema),
-    defaultValues: { username: '', password: '' },
-    mode: 'onTouched',
-  })
-
-  async function submit(values: CredentialValues) {
-    try {
-      await api.authentication.login(values.username, values.password)
-      window.location.assign('/')
-    } catch {
-      form.setError('username', { message: '' })
-      form.setError('password', { message: 'that username and password did not match' })
-    }
-  }
+export function CredentialFields({
+  form,
+  pending,
+  submit,
+}: {
+  form: UseFormReturn<CredentialValues>
+  pending: boolean
+  submit: (values: CredentialValues) => void | Promise<void>
+}) {
+  // Read through `useFormState` rather than `form.formState`: the latter is a
+  // snapshot the owning component's `useForm` took at its last render, so a
+  // component handed the form reads an error that may not have arrived yet.
+  // `useFormState` subscribes to the form control itself, which is what
+  // FormMessage already does for the field errors below - so the root message
+  // and the field messages cannot end up describing different submits.
+  const { errors } = useFormState({ control: form.control })
+  const root = errors.root?.message
 
   return (
     <Form {...form}>
@@ -103,12 +225,91 @@ function PasswordForm() {
             </FormItem>
           )}
         />
-        <Button type="submit" className="w-full" disabled={form.formState.isSubmitting}>
-          {form.formState.isSubmitting ? 'signing in…' : 'sign in'}
+
+        {/* Anything that is not the credentials being rejected belongs to the
+            form, not to a field: "the controlplane could not be reached" under
+            the password input reads as a problem with the password. `role=alert`
+            because unlike the panels above it, this appears in response to
+            something the user just did, and a failed submit that is only drawn
+            is a silent no-op for anyone not watching this spot (§2).
+            `data-verbatim` because the sentence can be an api string. */}
+        {root && (
+          <p role="alert" data-verbatim className="text-ui leading-relaxed text-destructive">
+            {root}
+          </p>
+        )}
+
+        <Button type="submit" className="w-full" disabled={pending} aria-busy={pending}>
+          {pending ? 'signing in…' : 'sign in'}
         </Button>
       </form>
     </Form>
   )
+}
+
+function PasswordForm() {
+  const form = useForm<CredentialValues>({
+    resolver: zodResolver(credentialsSchema),
+    defaultValues: { username: '', password: '' },
+    mode: 'onTouched',
+  })
+
+  // A disabled submit button is what stops the browser's implicit submission on
+  // Enter - clicking a disabled default button does nothing - so the
+  // `disabled={pending}` in CredentialFields is a guard and not just a look.
+  // This ref is the rest of it: two
+  // Enters landing in the same frame beat the re-render that disables the
+  // button, and the second one posts the credentials again. `formState` cannot
+  // serve as the guard because react-hook-form flips `isSubmitting` before it
+  // calls this, so by here it is already true for *this* submit.
+  const inFlight = useRef(false)
+
+  async function submit(values: CredentialValues) {
+    if (inFlight.current) return
+    inFlight.current = true
+    form.clearErrors('root')
+
+    try {
+      await api.authentication.login(values.username, values.password)
+      // Deliberately a document navigation and not the router: the cookie has
+      // just been set and `lib/auth` decodes the account from it when the
+      // provider is constructed, so a full load is what puts the session in
+      // place. Nothing clears `inFlight` on this path on purpose - the page is
+      // on its way out, and a form that re-enables itself mid-navigation is a
+      // second sign-in waiting to happen.
+      //
+      // Always the root, because there is nothing else to go on: `app/routes.tsx`
+      // throws `redirect({ to: '/login' })` and `lib/api` assigns '/login' on a
+      // 401, neither carrying where the visitor was headed. So a bookmarked deep
+      // link loses its destination at sign-in. Landing it needs the param to be
+      // produced and validated first (`validateSearch` on `loginRoute`), and
+      // reading an unvalidated one off `window.location` here would be an open
+      // redirect off the back of a sign-in - so this stays '/' until it arrives.
+      window.location.assign('/')
+    } catch (error) {
+      inFlight.current = false
+
+      // A 401 here is the one 4xx whose body is worth less than the sentence we
+      // can write. `pkg/handlers/authentication_basic.go` answers
+      // `http.Error(w, "Unauthorized", 401)`, and `lib/api` falls back to
+      // `response.statusText` when there is no body at all, so verbatim means
+      // rendering the word "Unauthorized" under the password field - which tells
+      // an operator nothing the field does not already imply. The status carries
+      // the meaning, so we write the copy. Every other 4xx still goes through
+      // untouched, because those bodies are the specific thing (§7).
+      if (answered(error) && (error.status === 401 || error.status === 403)) {
+        form.setError('username', { message: '' })
+        form.setError('password', { message: CREDENTIALS_REJECTED })
+        return
+      }
+
+      form.setError('root', {
+        message: answered(error) ? error.message : CONTROLPLANE_UNREACHABLE,
+      })
+    }
+  }
+
+  return <CredentialFields form={form} pending={form.formState.isSubmitting} submit={submit} />
 }
 
 function GithubButton() {
@@ -124,7 +325,66 @@ function GithubButton() {
   )
 }
 
+// The sign-in options, once the controlplane has said which it has. Four
+// distinguishable readings and not one: both methods, one method, authentication
+// switched off entirely, and enabled-but-nothing-configured - which is this
+// surface's §1 empty state, and the only one that is an operator's own mistake
+// rather than a deployment choice.
+function Methods({
+  enabled,
+  github,
+  basic,
+}: {
+  enabled: boolean
+  github: boolean
+  basic: boolean
+}) {
+  return (
+    <>
+      {basic && <PasswordForm />}
+
+      {basic && github && (
+        <div className="flex items-center gap-3 text-ui text-muted-foreground">
+          <span className="h-px flex-1 bg-border" />
+          or
+          <span className="h-px flex-1 bg-border" />
+        </div>
+      )}
+
+      {github && <GithubButton />}
+
+      {/* A controlplane with no database has authentication off: every route
+          is open, so there is nothing to sign in to. */}
+      {!enabled && (
+        <div className="space-y-3 text-sm text-muted-foreground">
+          <p>
+            this controlplane runs without a database, so authentication is off and no sign-in is
+            needed.
+          </p>
+          <Button asChild variant="outline" className="w-full">
+            <a href="/">continue to the console</a>
+          </Button>
+        </div>
+      )}
+
+      {enabled && !basic && !github && (
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          no sign-in method is configured on this controlplane. set{' '}
+          <code className="text-ui">GITHUB_CLIENT_ID</code>/
+          <code className="text-ui">GITHUB_CLIENT_SECRET</code> for github, or{' '}
+          <code className="text-ui">BASIC_AUTH_USER</code>/
+          <code className="text-ui">BASIC_AUTH_PASSWORD</code> for username and password.
+        </p>
+      )}
+    </>
+  )
+}
+
 export function LoginForm({ className, ...props }: ComponentProps<'div'>) {
+  // Kept as the query object rather than destructured: TanStack v5's result is a
+  // discriminated union, and reading `isPending` off it is what narrows `data`
+  // to defined in the branch below. Pulling the fields into separate consts
+  // compiles the narrowing away and puts a `data!` back in the markup.
   const methods = useAuthenticationMethods()
 
   return (
@@ -140,47 +400,36 @@ export function LoginForm({ className, ...props }: ComponentProps<'div'>) {
             keep an eye on every host, all from a single place.
           </CardDescription>
         </CardHeader>
-        <CardContent className="flex flex-col gap-5 pt-4">
-          {methods.basic && <PasswordForm />}
-
-          {methods.basic && methods.github && (
-            <div className="flex items-center gap-3 text-ui text-muted-foreground">
-              <span className="h-px flex-1 bg-border" />
-              or
-              <span className="h-px flex-1 bg-border" />
-            </div>
-          )}
-
-          {methods.github && <GithubButton />}
-
-          {/* A controlplane with no database has authentication off: every route
-              is open, so there is nothing to sign in to. */}
-          {!methods.enabled && (
-            <div className="space-y-3 text-sm text-muted-foreground">
-              <p>
-                this controlplane runs without a database, so authentication is off and no sign-in
-                is needed.
-              </p>
-              <Button asChild variant="outline" className="w-full">
-                <a href="/">continue to the console</a>
-              </Button>
-            </div>
-          )}
-
-          {methods.enabled && !methods.basic && !methods.github && (
-            <p className="text-sm text-muted-foreground">
-              no sign-in method is configured on this controlplane. set{' '}
-              <code className="text-ui">GITHUB_CLIENT_ID</code>/
-              <code className="text-ui">GITHUB_CLIENT_SECRET</code> for github, or{' '}
-              <code className="text-ui">BASIC_AUTH_USER</code>/
-              <code className="text-ui">BASIC_AUTH_PASSWORD</code> for username and password.
-            </p>
+        {/* aria-busy on the container whose content is being swapped, not on the
+            skeleton inside it (§2). */}
+        <CardContent className="flex flex-col gap-5 pt-4" aria-busy={methods.isPending}>
+          {methods.isPending ? (
+            <MethodsPending />
+          ) : methods.isError ? (
+            <MethodsError
+              error={methods.error}
+              retry={() => void methods.refetch()}
+              retrying={methods.isFetching}
+            />
+          ) : (
+            <Methods
+              enabled={methods.data.enabled}
+              github={methods.data.github}
+              basic={methods.data.basic}
+            />
           )}
         </CardContent>
       </Card>
-      <p className="px-6 text-left text-ui leading-relaxed text-muted-foreground [&_a]:underline">
-        by continuing, you agree to our <Link to="/legal/terms">terms of service</Link> and{' '}
-        <Link to="/legal/privacy">privacy policy</Link>.
+      <p className="px-6 text-left text-ui leading-relaxed text-muted-foreground">
+        by continuing, you agree to our{' '}
+        <Link to="/legal/terms" className="prose-link">
+          terms of service
+        </Link>{' '}
+        and{' '}
+        <Link to="/legal/privacy" className="prose-link">
+          privacy policy
+        </Link>
+        .
       </p>
     </div>
   )
