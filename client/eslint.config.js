@@ -7,7 +7,7 @@ import prettier from 'eslint-config-prettier'
 
 export default tseslint.config(
   // Generated ShadCN components and build output are not ours to lint.
-  { ignores: ['dist', 'src/components/ui'] },
+  { ignores: ['dist', 'src/components/ui', 'src/__audit__'] },
   {
     files: ['**/*.{ts,tsx}'],
     extends: [js.configs.recommended, ...tseslint.configs.recommended],

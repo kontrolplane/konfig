@@ -14,5 +14,8 @@
     "resolveJsonModule": true,
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["src"]
+  "include": ["src"],
+  // Dev-only layout harness: it runs under vitest (esbuild, no typecheck) and
+  // uses node builtins, which would need @types/node in the app's graph.
+  "exclude": ["src/__audit__"]
 }

@@ -49,4 +49,27 @@ export default defineConfig({
   // usePolling: inotify events don't cross the Docker bind mount on macOS, so
   // poll the filesystem to keep HMR working inside the container.
   server: { port: 5173, watch: { usePolling: true } },
+  test: {
+    // src/__audit__ holds the layout harness and its per-page render scripts.
+    // They are named *.audit.test.tsx so vitest can run them on demand - they
+    // need its resolver and its TSX transform - but they are not tests: they
+    // assert nothing and their only output is an .html file for a WebKit
+    // render. Left in the default run they inflate the suite count, and a
+    // half-written one turns `npx vitest run` red for everybody, which is the
+    // command this repo uses as its gate.
+    //
+    // Keyed on AUDIT_OUT, which is the variable the harness reads for its
+    // output directory and which the documented invocation already sets:
+    //
+    //   AUDIT_OUT=$OUT npx vitest run src/__audit__/<name>.audit.test.tsx
+    //
+    // So the render scripts run when somebody is asking for a render, and are
+    // invisible to the plain `npx vitest run` gate otherwise. A blanket
+    // `exclude` was the first attempt and is wrong: vitest applies it even to a
+    // file named explicitly on the command line, so the render silently wrote
+    // nothing.
+    exclude: process.env.AUDIT_OUT
+      ? ['**/node_modules/**', '**/dist/**']
+      : ['**/node_modules/**', '**/dist/**', 'src/__audit__/**'],
+  },
 })
