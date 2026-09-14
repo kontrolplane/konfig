@@ -40,17 +40,27 @@ export function matchesSelector(selector: Selector, facts: Record<string, string
 function requirementHolds(r: Requirement, facts: Record<string, string>): boolean {
   const present = Object.prototype.hasOwnProperty.call(facts, r.fact)
   const value = facts[r.fact] ?? ''
+  // A requirement's expected value is `string` server-side, not an optional, and
+  // `pkg/types.Requirement` tags it `json:"value,omitempty"` - so a requirement
+  // written against an empty value (`env == ""`, `env != ""`) marshals with the
+  // field *absent* and reaches the console as undefined. Comparing the fact
+  // against undefined then answered the opposite of what the controlplane
+  // answers: `equals` could never hold, so the console predicted no agents for an
+  // operation that lands on every agent whose fact is empty; and `not_equals`
+  // always held, so it listed agents the controlplane excludes. Normalising to Go's
+  // zero value is what makes the mirror a mirror. `matches` already did this.
+  const expected = r.value ?? ''
 
   switch (r.operator) {
     case 'exists':
       return present
     case 'equals':
-      return present && value === r.value
+      return present && value === expected
     // Absent counts as not-equal, as it does server-side.
     case 'not_equals':
-      return value !== r.value
+      return value !== expected
     case 'matches':
-      return present && globMatches(r.value ?? '', value)
+      return present && globMatches(expected, value)
     case 'in':
       return present && (r.values ?? []).includes(value)
     default:
@@ -66,18 +76,22 @@ function globMatches(pattern: string, value: string): boolean {
 
   for (let i = 0; i < pattern.length; i++) {
     const character = pattern[i]
-    if (character === '\\' && i + 1 < pattern.length) {
+    if (character === '\\') {
+      // A trailing `\` with nothing to escape is ErrBadPattern in path.Match, and
+      // an error there is not a match. This used to fall through to the literal
+      // branch and match a value ending in a backslash, which the controlplane
+      // would not have matched.
+      if (i + 1 >= pattern.length) return false
       expression += escapeRegExp(pattern[++i])
     } else if (character === '*') {
       expression += '[^/]*'
     } else if (character === '?') {
       expression += '[^/]'
     } else if (character === '[') {
-      const close = pattern.indexOf(']', i + 1)
-      if (close === -1) return false // an unterminated class is a bad pattern
-      const body = pattern.slice(i + 1, close).replace(/\\/g, '\\\\')
-      expression += `[${body.startsWith('^') ? `^${body.slice(1)}` : body}]`
-      i = close
+      const translated = translateClass(pattern, i)
+      if (!translated) return false // an unterminated class is a bad pattern
+      expression += translated.expression
+      i = translated.end
     } else {
       expression += escapeRegExp(character)
     }
@@ -88,6 +102,81 @@ function globMatches(pattern: string, value: string): boolean {
   } catch {
     return false
   }
+}
+
+// One `[...]` class, translated to a JS character class, or undefined if
+// path.Match would call the pattern malformed - in which case Matches answers
+// false server-side, because an error there is not a match.
+//
+// It is walked element by element rather than sliced out, because a slice got
+// three things wrong. `indexOf(']')` stopped at an *escaped* `]`, so `[a\]b]` - a
+// class of three characters - was read as the class `[a\]` plus the literal text
+// `b]`, matching two-character values instead of one. Blanket-doubling the
+// backslashes in the body to make them literal then destroyed the escape that
+// made the `]` part of the class in the first place. And a JS character class is
+// forgiving where Go's is not: `[-a]`, `[a-]` and `[^]` are all ErrBadPattern in
+// path.Match and matched nothing, while the regexp they translated to matched
+// happily - the console showing agents in a matched set that the controlplane
+// would never send the operation to.
+function translateClass(
+  pattern: string,
+  start: number,
+): { expression: string; end: number } | undefined {
+  let index = start + 1
+  const negated = pattern[index] === '^'
+  if (negated) index++
+
+  let body = ''
+  // A `]` in the first position closes nothing: path.Match reads it as an
+  // element, and getEsc then rejects it.
+  let first = true
+
+  for (;;) {
+    if (index >= pattern.length) return undefined // never closed
+    if (pattern[index] === ']' && !first) {
+      return { expression: `[${negated ? '^' : ''}${body}]`, end: index }
+    }
+
+    const lo = classElement(pattern, index)
+    if (!lo) return undefined
+    index = lo.end
+    body += escapeClassCharacter(lo.character)
+
+    // A range, which both grammars have. The hi half goes through the same
+    // reader, so `[a-]` is rejected rather than read as a literal dash.
+    if (pattern[index] === '-') {
+      const hi = classElement(pattern, index + 1)
+      if (!hi) return undefined
+      index = hi.end
+      body += `-${escapeClassCharacter(hi.character)}`
+    }
+
+    first = false
+  }
+}
+
+// One element of a character class, as Go's getEsc reads it: `\` escapes the
+// next character, and a bare `-` or `]` in this position is ErrBadPattern rather
+// than a literal.
+function classElement(
+  pattern: string,
+  index: number,
+): { character: string; end: number } | undefined {
+  if (index >= pattern.length) return undefined
+  let character = pattern[index]
+  if (character === '-' || character === ']') return undefined
+  if (character === '\\') {
+    index++
+    if (index >= pattern.length) return undefined
+    character = pattern[index]
+  }
+  return { character, end: index + 1 }
+}
+
+// Escapes what is special inside a JS character class but not inside
+// path.Match's. A `-` that got here came through an escape, so it is a literal.
+function escapeClassCharacter(character: string): string {
+  return /[\\\]^-]/.test(character) ? `\\${character}` : character
 }
 
 function escapeRegExp(text: string): string {

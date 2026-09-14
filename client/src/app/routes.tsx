@@ -14,6 +14,7 @@ import { createRootRoute, createRoute, redirect, Outlet } from '@tanstack/react-
 import { Layout } from '@/components/Layout'
 import { currentAccount } from '@/lib/auth'
 import { NotFound } from '@/pages/NotFound'
+import { queryClient } from '@/app/query-client'
 
 // The root is a bare outlet; the app shell + auth gate live in the layout route
 // below, so /login and /invite/$token can render outside the shell.
@@ -25,8 +26,25 @@ export const rootRoute = createRootRoute({ component: () => <Outlet /> })
 export const appRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: 'app',
-  beforeLoad: () => {
-    if (!currentAccount()) throw redirect({ to: '/login' })
+  beforeLoad: ({ location }) => {
+    if (currentAccount()) return
+
+    // This is the only point at which the running app learns there is no
+    // session, so it is where the previous one's data has to go. Nothing else
+    // clears it: signing out navigates here client-side (nav-user calls
+    // `navigate({ to: '/login' })`), so without this the whole fleet, every
+    // profile and the audit log an operator just read stay in memory, and a
+    // token that expires mid-session leaves them there for the next person at
+    // the keyboard.
+    queryClient.clear()
+
+    // Carry where they were going. A bookmarked deep link to an agent used to
+    // become a bare /login, so after signing in the operator landed on the
+    // dashboard and had to navigate back to the page the link was for - and the
+    // link they were sent by a colleague at 3am was the whole point of opening
+    // the browser. `location.href` is path + search + hash, so a filtered fleet
+    // view survives too; loginRoute validates it before it is trusted.
+    throw redirect({ to: '/login', search: { redirect: location.href } })
   },
   component: Layout,
   notFoundComponent: NotFound,

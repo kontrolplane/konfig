@@ -14,6 +14,7 @@
 
 import { createRouter } from '@tanstack/react-router'
 
+import { AppError } from '@/app/AppError'
 import { appRoute, rootRoute } from '@/app/routes'
 
 import { accessRoutes } from '@/features/access/routes'
@@ -73,7 +74,21 @@ const routeTree = rootRoute.addChildren([
   ]),
 ])
 
-export const router = createRouter({ routeTree })
+// defaultErrorComponent rather than an errorComponent on each route, because
+// TanStack only mounts a CatchBoundary around a match that has one: set it per
+// route and every feature route that forgot is still a white screen, set it
+// here and the forty-odd routes above are covered by construction, including
+// the ones another feature adds tomorrow.
+//
+// It lands on the match that threw, which for a page is the child inside the
+// Layout's Outlet - so the sidebar, the header and the way out survive. Only an
+// error thrown by the shell itself replaces the shell, which is the right
+// degradation for the one case where the shell is what is broken.
+//
+// Deliberately no defaultPendingComponent: it would swap a whole page for a
+// generic spinner on the way in, and every list and detail page here already
+// renders a skeleton in the shape of the layout it is about to become.
+export const router = createRouter({ routeTree, defaultErrorComponent: AppError })
 
 declare module '@tanstack/react-router' {
   interface Register {

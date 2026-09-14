@@ -54,6 +54,44 @@ export function applyTheme(theme: Theme): void {
   const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
   const dark = theme === 'dark' || (theme === 'system' && prefersDark)
   document.documentElement.classList.toggle('dark', dark)
+  followSystem()
+}
+
+// `system` has to keep following the OS rather than latch to whatever it was at
+// load. applyTheme was a one-shot: main.tsx called it once at startup and
+// setTheme called it on a click, so an operator on `system` whose OS flipped at
+// sunset kept this morning's class until they reloaded - and because
+// useResolvedTheme *does* subscribe to the media query, the Toaster flipped
+// while <html> did not. That is the same light-toasts-over-a-dark-app split this
+// module was written to close, arriving from the other direction. It also took
+// `color-scheme` with it, which index.css sets on `:root` and `.dark`: the
+// scrollbars, caret and native selects the browser owns stayed on the old side.
+//
+// The listener lives here rather than in an effect in main.tsx because the class
+// on <html> is not owned by any component, and an effect would tear it down on
+// unmount and double-install under StrictMode. It reads `current` at fire time,
+// not the theme it was installed with, so a preference changed since install is
+// respected - and it re-reads window/document through applyTheme, so nothing is
+// captured from the environment that existed when it was attached.
+let following = false
+
+function followSystem(): void {
+  if (following) return
+  const query = window.matchMedia?.('(prefers-color-scheme: dark)')
+  if (typeof query?.addEventListener !== 'function') return
+  following = true
+  // Never removed: this is one listener for the life of the document, matching
+  // the inline script in index.html that applies the same preference before
+  // first paint. There is nothing to unsubscribe from - the alternative was an
+  // effect, which is the bug described above.
+  query.addEventListener('change', () => {
+    if (current !== 'system') return
+    applyTheme('system')
+    // The preference has not changed, so the store's value is the same; but
+    // anything that renders the *resolved* theme without going through
+    // useResolvedTheme's own subscription would otherwise not hear about it.
+    for (const listener of listeners) listener()
+  })
 }
 
 // Whether the preference survived being written. The settings page reports the

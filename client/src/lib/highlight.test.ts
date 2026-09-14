@@ -1,6 +1,13 @@
+// index.css is read off disk rather than imported. `?raw` is the idiomatic vite
+// way and does not work here: vitest stubs CSS imports, so `index.css?raw`
+// resolves to an empty string and the assertion below would pass against
+// nothing at all. The suppression is because @types/node is not a dependency of
+// this client - the import is real, only its types are missing.
+// @ts-expect-error - no @types/node; readFileSync is untyped here
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-import { highlightCode } from './highlight'
+import { highlightCode, type CodeLanguage } from './highlight'
 
 // The highlighter's output goes straight into `dangerouslySetInnerHTML` (see
 // CodeBlock), and it is fed real config files off the wire - a profile's HCL, a
@@ -62,6 +69,47 @@ describe('highlightCode', () => {
 
       expect(html).not.toContain('<b>')
       expect(html).toContain('&lt;/span&gt;')
+    })
+
+    // What makes escaping `&`, `<` and `>` *sufficient* here rather than merely
+    // conventional: no input ever lands in an attribute position. The only
+    // attribute the highlighter writes is `class`, and its value comes from the
+    // hard-coded rule table - so a quote in the source cannot close an attribute,
+    // because there is no attribute open around it. This is the assertion that
+    // holds that property: every class attribute in the output, for input chosen
+    // to break out of one, is a name from the table.
+    it('never lets input reach an attribute, which is why quotes need no escaping', () => {
+      const hostile = '" class="evil" onclick="x" y="'
+      const tag =
+        /^(?:<\/span>|<span class="token (?:comment|punctuation|string|number|boolean|property|attr-name|function|variable)">)$/
+
+      for (const language of ['hcl', 'conf', 'bash', 'json'] as const) {
+        // Every tag in the output, not every `name=` in the text: the hostile
+        // input reads back as `onclick="x"` inside a span, which is inert text
+        // precisely because its brackets were escaped.
+        for (const emitted of highlightCode(hostile, language).match(/<[^>]*>/g) ?? []) {
+          expect(emitted).toMatch(tag)
+        }
+      }
+    })
+
+    // A single pass over `[&<>]`, so an entity already in the source is escaped
+    // once and reads back as itself. Escaping `<` and then `&` would turn a
+    // literal `&lt;` in a config file into `&amp;lt;` on one pass and back into a
+    // live `<` on a naive unescape - the classic double-encoding hole.
+    it('escapes an ampersand once, not twice', () => {
+      expect(highlightCode('a = "&lt;b&gt;"', 'hcl')).toContain('&amp;lt;b&amp;gt;')
+      expect(highlightCode('a & b', 'bash')).toContain('&amp;')
+      expect(highlightCode('a & b', 'bash')).not.toContain('&amp;amp;')
+    })
+
+    // The last character of a document is its own branch: a `<` there is the
+    // final token emitted, and an off-by-one in the scan would drop it or emit
+    // it raw as the loop exits.
+    it('escapes a bracket at the very end of the document', () => {
+      expect(highlightCode('role <', 'bash')).toContain('&lt;')
+      expect(highlightCode('role <', 'bash')).not.toMatch(/<(?!\/?span)/)
+      expect(highlightCode('<', 'json')).toBe('&lt;')
     })
   })
 
@@ -178,5 +226,80 @@ describe('highlightCode', () => {
 
   it('renders an empty document as an empty string rather than hanging', () => {
     expect(highlightCode('', 'hcl')).toBe('')
+  })
+
+  // A language the rule table has no entry for can only arrive through a cast or
+  // off the wire, and the honest answer is no colours rather than HCL's: the
+  // chrome bar names the language, and dressing a shell script in HCL's property
+  // colours is the bug the language-aware rules were added to fix. It still has
+  // to escape, because the caller puts the result in dangerouslySetInnerHTML
+  // whatever came back.
+  it('degrades an unknown language to escaped plain text rather than guessing', () => {
+    const unknown = 'yaml' as CodeLanguage
+
+    expect(highlightCode('name: web', unknown)).toBe('name: web')
+    expect(highlightCode('<img src=x onerror=alert(1)>', unknown)).toBe(
+      '&lt;img src=x onerror=alert(1)&gt;',
+    )
+    expect(highlightCode('a = "x"', unknown)).not.toContain('<span')
+  })
+
+  // The scan consumes the input one match at a time, so a rule that matched
+  // nothing would spin forever - a hung tab on a config document an operator is
+  // reading, with no error anywhere. The guard makes that structurally
+  // impossible; these are the inputs most likely to find a gap in the rule
+  // tables, and the assertion is simply that the call returns at all.
+  it('always terminates, on input no rule was written for', () => {
+    const awkward = [
+      '\u0000\u0001\u007f',
+      '\\',
+      '"unterminated',
+      "'",
+      '###',
+      '--',
+      '$',
+      '${',
+      '\r\n\r\n',
+      '\u00e9\u4e16\ud83d\ude80',
+      '\ud83d', // a lone surrogate, which is one code unit and not a character
+      '-',
+      '[',
+      '='.repeat(500),
+    ]
+
+    for (const language of ['hcl', 'conf', 'bash', 'json'] as const) {
+      for (const input of awkward) {
+        expect(() => highlightCode(input, language)).not.toThrow()
+        expect(highlightCode(input, language).length).toBeGreaterThanOrEqual(input.length)
+      }
+    }
+  })
+
+  // The token names are a contract with index.css, which is where they get their
+  // colour: `.token.variable` and the rest resolve to `--sh-*`, defined on
+  // `:root` and re-defined on `.dark`. A name emitted here with no rule there is
+  // an unhighlighted fragment - and because the two files are edited by different
+  // hands for different reasons, the drift is silent and shows up as one token
+  // type quietly going plain.
+  it('emits only token names index.css gives a colour', () => {
+    const css: string = readFileSync(new URL('../index.css', import.meta.url), 'utf8')
+    const styled = new Set([...css.matchAll(/\.token\.([a-z-]+)/g)].map((m) => m[1]))
+
+    const samples: Record<CodeLanguage, string> = {
+      hcl: '# note\n// note\nname = "web"\nport = 8080\nenabled = true\nlist = [1, 2]',
+      conf: '# note\nlisten = 8080\nname = "web"\ntls = true',
+      bash: '# note\nkonfig apply --profile web $VAR "quoted" 8080 | tail -n 1',
+      json: '{"name": "web", "port": 8080, "enabled": true, "extra": null}',
+    }
+
+    const emitted = new Set<string>()
+    for (const language of Object.keys(samples) as CodeLanguage[]) {
+      for (const name of tokens(highlightCode(samples[language], language))) emitted.add(name)
+    }
+
+    // If the samples above stop exercising the rule tables this test proves
+    // nothing, so the breadth is asserted too.
+    expect(emitted.size).toBeGreaterThanOrEqual(9)
+    for (const name of emitted) expect(styled).toContain(name)
   })
 })

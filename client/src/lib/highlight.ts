@@ -67,26 +67,49 @@ const RULES_BY_LANGUAGE: Record<CodeLanguage, Rule[]> = {
 // the `//` rule can tell an indented comment from a url, and so the bash
 // `function` rule only fires on a command position rather than every bare word.
 export function highlightCode(code: string, language: CodeLanguage = 'hcl'): string {
-  const RULES = RULES_BY_LANGUAGE[language] ?? HCL_RULES
+  // A language with no rule table becomes escaped plain text rather than being
+  // run through HCL's rules. The union is closed, so this is only reachable by a
+  // cast or by a value that came off the wire - but colouring a document with a
+  // grammar that is not its own is exactly the bug the BASH_RULES note above
+  // describes: the chrome bar names a language and the colours contradict it.
+  // Uncoloured and correct beats coloured and wrong. It still escapes, because
+  // the return value reaches dangerouslySetInnerHTML on every path.
+  const RULES = RULES_BY_LANGUAGE[language]
+  if (!RULES) return escapeHtml(code)
+
   let out = ''
   let rest = code
   let lineStart = true
 
   while (rest.length > 0) {
+    let consumed = 0
+
     for (const [type, re] of RULES) {
       if (type === 'line-comment' && !lineStart) continue
       if (type === 'function' && !lineStart) continue
       const match = re.exec(rest)
-      if (!match) continue
+      if (!match || match[0].length === 0) continue
 
       const raw = match[0]
       const text = escapeHtml(raw)
       const token = type === 'line-comment' ? 'comment' : type
       out += type === 'plain' ? text : `<span class="token ${token}">${text}</span>`
-      rest = rest.slice(raw.length)
+      consumed = raw.length
       lineStart = /\S/.test(raw) ? /\n\s*$/.test(raw) : lineStart || raw.includes('\n')
       break
     }
+
+    // Nothing consumed means the scan cannot advance, and the loop would spin
+    // forever on a document an operator is trying to read - a hung tab, not a
+    // wrong colour. PLAIN's trailing `[\s\S]` means no rule table here can
+    // reach this today; the guard is for the rule added later, because the
+    // failure mode is severe and silent until it happens on real config.
+    if (consumed === 0) {
+      out += escapeHtml(rest.slice(0, 1))
+      consumed = 1
+    }
+
+    rest = rest.slice(consumed)
   }
   return out
 }

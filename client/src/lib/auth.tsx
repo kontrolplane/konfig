@@ -1,53 +1,40 @@
 // Auth is the server's `Authorization` cookie (set by the GitHub OAuth callback,
 // HttpOnly:false). We treat that cookie as the single source of truth: decode
 // its JWT for the account, and let credentials:'include' carry it on API calls.
+//
+// The reading half of that - the cookie parsing, the JWT decoding, and the note
+// on what may and may not be trusted out of an unverified payload - lives in
+// ./auth-session, so it can be exercised without standing up a provider. It is
+// re-exported here because `@/lib/auth` is the import path the console already
+// uses everywhere and it stays the only one.
 
-import { createContext, useCallback, useContext, useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api, clearAuthCookie } from '@/lib/api'
-import type { Account, Role } from '@/lib/api/types'
+import type { Account } from '@/lib/api/types'
+import { AuthContext, currentAccount } from './auth-session'
 
-function readCookie(): string | null {
-  const match = document.cookie.match(/(?:^|;\s*)Authorization=([^;]+)/)
-  return match ? decodeURIComponent(match[1]) : null
-}
-
-function decodeAccount(token: string): Account | null {
-  try {
-    const base64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
-    const claims = JSON.parse(atob(base64))
-    if (claims.exp && claims.exp * 1000 < Date.now()) return null
-    return {
-      id: claims.user_id,
-      organisation_id: claims.organisation_id,
-      email: claims.email,
-      role: (claims.role ?? 'member') as Role,
-      first_name: claims.first_name ?? '',
-      last_name: claims.last_name ?? '',
-      avatar: claims.avatar ?? '',
-      avatar_color: claims.avatar_color ?? '',
-    }
-  } catch {
-    return null
-  }
-}
-
-export function currentAccount(): Account | null {
-  const token = readCookie()
-  return token ? decodeAccount(token) : null
-}
-
-interface AuthState {
-  account: Account | null
-  isAuthenticated: boolean
-  logout: () => Promise<void>
-  // Re-read the account from the cookie (the server re-mints it on profile save).
-  refresh: () => void
-}
-
-const AuthContext = createContext<AuthState | null>(null)
+// Re-exported rather than moved: `@/lib/auth` is the path eight files already
+// import these from, and it stays the one to use.
+//
+// eslint-plugin-react-refresh flags the value re-export below, once per name,
+// and it is not wrong to. The rule is about what a module exports, not where
+// the code
+// was written, so this module still offers a component next to two functions -
+// which means editing it in development costs a full reload rather than a
+// refresh, exactly as it did before the split. Clearing the warning means
+// pointing those eight call sites at ./auth-session, after which this file
+// exports only AuthProvider. Worth doing, but not on its own: the cost it
+// describes is paid by whoever edits this file, and nobody does.
+export { currentAccount, useAuth } from './auth-session'
+export type { AuthState } from './auth-session'
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  // Read once per mount rather than on every render, and via an initialiser so
+  // the first render already knows who is signed in - a provider that starts at
+  // `null` and corrects itself in an effect flashes the login page over a valid
+  // session. The read is pure, so StrictMode calling this twice costs one extra
+  // cookie parse and changes nothing.
   const [account, setAccount] = useState<Account | null>(() => currentAccount())
 
   const logout = useCallback(async () => {
@@ -66,10 +53,4 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       {children}
     </AuthContext.Provider>
   )
-}
-
-export function useAuth(): AuthState {
-  const ctx = useContext(AuthContext)
-  if (!ctx) throw new Error('useAuth must be used within AuthProvider')
-  return ctx
 }

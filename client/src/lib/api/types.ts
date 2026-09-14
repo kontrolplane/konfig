@@ -99,6 +99,21 @@ export type {
   OrphanedResource,
 } from './generated'
 
+// Two fields in generated.ts are optional where the wire is nullable, because
+// tygo renders a Go pointer as `field?: T` and has nowhere to put the `null` a
+// `*T` with no `omitempty` actually serialises to:
+//
+//   types.Invitation.TeamId    `json:"team_id"`        -> team_id?: string
+//   types.GitSource.LastSyncedAt `json:"last_synced_at"` -> last_synced_at?: string
+//
+// Both are sent as `null`, never absent. Nothing in the console breaks on it
+// today - the one reader of each is a truthiness check, and `api.invitations
+// .create` already takes `team_id: string | null` on the way in - so they are
+// not re-declared here: widening them would be a type change landing on files
+// other agents hold, for no behaviour. The fix belongs upstream, as
+// `json:"...,omitempty"` on both tags (making the generated optional honest) or
+// a tygo mapping that emits `T | null` for a non-omitempty pointer.
+
 // The envelopes below wrap a generated type with fields the endpoint adds.
 //
 // Each is an anonymous or unexported struct in the controlplane - the agent-state
@@ -139,8 +154,16 @@ export interface JobAgentResult {
 
 // GET /jobs/{id}: the job plus its per-agent results and roll-up. The extras are
 // optional because the list endpoint serves the bare record with summaries.
+//
+// `agents` is `| null` and not merely optional, because the list endpoint sends
+// the key with a null value rather than omitting it: controlplane jobReport
+// declares `Agents []jobAgentResult` with no `omitempty`, GET /jobs sets it to
+// nil, and encoding/json writes a nil slice as `null`. Typed as `?:` alone this
+// was a lie that happened not to bite - every reader uses `?.` or `?? []`, both
+// of which absorb null - and the first one to write `job.agents !== undefined`
+// would have got an array-shaped nothing and mapped over it.
 export interface Job extends JobRecord {
-  agents?: JobAgentResult[]
+  agents?: JobAgentResult[] | null
   returned?: number
   total?: number
   complete?: boolean

@@ -1,3 +1,9 @@
+// Vite strips `?raw` and hands back the file's text, which is how the two
+// cross-file pacts below are checked from a test. The suppression is needed
+// because vite-env.d.ts only declares `*.svg?raw`; `*.css?raw` and `*.html?raw`
+// belong there too, and that file is owned elsewhere.
+// @ts-expect-error - vite resolves ?raw at transform time; see vite-env.d.ts
+import indexHtml from '../../index.html?raw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
@@ -40,6 +46,24 @@ vi.mock('react', async (importOriginal) => {
   }
 })
 
+// Every listener the module has attached to the OS-preference query, across
+// every stub this file installs. followSystem() attaches exactly one for the
+// life of the module - it is a document-lifetime subscription, not a per-render
+// one - and when it fires it re-reads `window` and `document` through
+// applyTheme, so the listener captured under the first stub keeps working
+// against whichever stub is current. That is what lets the behaviour be
+// asserted at all without exporting the listener.
+const osListeners: (() => void)[] = []
+
+// osChanged is the OS flipping its colour scheme mid-session: sunset, or an
+// operator toggling their system appearance with the console open.
+function osChanged() {
+  if (osListeners.length === 0) {
+    throw new Error('applyTheme never subscribed to the OS colour-scheme preference')
+  }
+  for (const listener of osListeners) listener()
+}
+
 // browser installs the globals `applyTheme` touches. `matches` is the OS
 // preference, which is the only thing `system` resolves against.
 function browser(prefersDark: boolean) {
@@ -47,7 +71,9 @@ function browser(prefersDark: boolean) {
   vi.stubGlobal('window', {
     matchMedia: () => ({
       matches: prefersDark,
-      addEventListener: () => {},
+      addEventListener: (_event: string, listener: () => void) => {
+        osListeners.push(listener)
+      },
       removeEventListener: () => {},
     }),
   })
@@ -152,6 +178,125 @@ describe('applyTheme', () => {
 
     applyTheme('dark')
     expect(classes.has('dark')).toBe(true)
+  })
+
+  // The class name is not an implementation detail: `.dark` is the selector
+  // index.css hangs every dark-theme token off, and it is also where
+  // `color-scheme: dark` lives - the declaration that tells the browser which
+  // way to paint the UI we cannot style (scrollbars, the login form's autofill
+  // background, the caret, native select popups). A different class name, or the
+  // class landing on anything other than <html>, leaves those on the light side
+  // over a dark console.
+  it('toggles exactly the class index.css keys its tokens and color-scheme off', () => {
+    const classes = browser(false)
+
+    applyTheme('dark')
+    expect([...classes]).toEqual(['dark'])
+
+    applyTheme('light')
+    expect([...classes]).toEqual([])
+  })
+
+  // A browser-shaped environment with no matchMedia (an older test dom, a
+  // webview) must still get the class for an explicit choice rather than a
+  // throw: the theme is chrome, and losing the whole page for it is the wrong
+  // trade. `system` there has nothing to resolve against and falls to light,
+  // which is what `?? false` says.
+  it('survives a window with no matchMedia at all', () => {
+    const classList = new Set<string>()
+    vi.stubGlobal('window', {})
+    vi.stubGlobal('document', {
+      documentElement: {
+        classList: {
+          toggle: (name: string, on: boolean) =>
+            on ? classList.add(name) : classList.delete(name),
+        },
+      },
+    })
+
+    expect(() => applyTheme('system')).not.toThrow()
+    expect(classList.has('dark')).toBe(false)
+
+    expect(() => applyTheme('dark')).not.toThrow()
+    expect(classList.has('dark')).toBe(true)
+  })
+})
+
+// `system` is a standing promise to follow the OS, not a reading taken once when
+// the tab opened. applyTheme used to be a one-shot - main.tsx called it at
+// startup, setTheme called it on a click - so an operator on `system` whose OS
+// flipped at sunset kept this morning's class until they reloaded. And because
+// useResolvedTheme subscribes to the media query on its own, the Toaster flipped
+// while <html> did not: dark toasts over a light console, which is the same
+// split this module was written to close, arriving from the other direction.
+describe('following the OS while the preference is `system`', () => {
+  it('re-applies on an OS change for `system`, and holds for an explicit choice', () => {
+    browser(false)
+    storage()
+
+    // The first half proves the listener exists, fires, and reaches whatever
+    // document is current when it fires - not the one it was attached under.
+    setTheme('system')
+    const flipped = browser(true)
+    osChanged()
+    expect(flipped.has('dark')).toBe(true)
+
+    const flippedBack = browser(false)
+    osChanged()
+    expect(flippedBack.has('dark')).toBe(false)
+
+    // The second half is the distinction that matters: an operator who chose
+    // light chose light, and the OS going dark must not overrule them. The OS is
+    // still dark here, so a listener that ignored the preference would show it.
+    setTheme('light')
+    const pinned = browser(true)
+    osChanged()
+    expect(pinned.has('dark')).toBe(false)
+
+    setTheme('dark')
+    const alsoPinned = browser(false)
+    osChanged()
+    expect(alsoPinned.has('dark')).toBe(false)
+    // …and the explicit choice is still the one being painted: the OS change was
+    // ignored, it did not reset anything.
+    expect(getTheme()).toBe('dark')
+  })
+
+  // One listener for the life of the document, however many times applyTheme is
+  // called. setTheme runs it on every click on the settings page, so a listener
+  // per call would be an unbounded set of handlers on a page an operator leaves
+  // open for days - and each one would re-apply the class, which is harmless but
+  // is exactly the leak the effect-in-main.tsx alternative was rejected for.
+  it('subscribes once however many times applyTheme runs', () => {
+    browser(false)
+    storage()
+
+    const before = osListeners.length
+    applyTheme('system')
+    applyTheme('dark')
+    setTheme('light')
+    setTheme('system')
+
+    expect(osListeners.length).toBe(before)
+  })
+})
+
+// index.html applies the same preference inline, at parse time, before first
+// paint - main.tsx is a deferred module, and <html> used to ship class="dark"
+// hardcoded, so anyone who had chosen light got a full dark page flash on every
+// load. Two copies of the same three lines are kept in step by a comment in each
+// file, which is the kind of pact that rots silently: the symptom of a drift is a
+// flash on load, which nobody files a bug for. This pins the three things that
+// have to match - the storage key, the stored values that are honoured, and the
+// default - so a change to one file fails here rather than on someone's screen.
+describe('the pre-paint script in index.html', () => {
+  it('reads the same key, honours the same values and defaults the same way', () => {
+    const html: string = indexHtml
+
+    expect(html).toMatch(/localStorage\.getItem\(\s*'theme'\s*\)/)
+    expect(html).toMatch(/stored === 'light' \|\| stored === 'system' \? stored : 'dark'/)
+    expect(html).toMatch(/matchMedia\(\s*'\(prefers-color-scheme: dark\)'\s*\)/)
+    expect(html).toMatch(/classList\.add\(\s*'dark'\s*\)/)
   })
 })
 

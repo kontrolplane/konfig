@@ -92,6 +92,224 @@ describe('matchesSelector', () => {
   })
 })
 
+// The wire omits an empty expected value, and that used to invert the answer.
+//
+// `pkg/types.Requirement` tags the field `json:"value,omitempty"` over a Go
+// `string`, so a requirement written against an empty fact value - `env == ""`,
+// `env != ""` - marshals with `value` *absent*, and the generated type says
+// `value?: string` for exactly that reason. Comparing a fact against `undefined`
+// then gave the opposite of what the controlplane gives, in both directions:
+// `equals` could never hold, so the console predicted nothing for an operation
+// that lands on every agent whose fact is empty; and `not_equals` always held,
+// so the console listed agents the controlplane excludes. The second reading is
+// the one that gets an operator to press the button.
+//
+// The expected values below were taken from Go: pkg/targeting.requirementHolds
+// and pkg/types.Requirement transcribed verbatim, `omitempty` tag included, run
+// over the same JSON. They belong in selector-parity.json so TestSelectorParity
+// enforces them from the Go side too - that file is shared with the server and
+// is not this scope's to edit.
+describe('an absent `value`, which is how an empty one arrives', () => {
+  const req = (requirement: Record<string, unknown>) =>
+    ({ requirements: [requirement] }) as unknown as Selector
+
+  it('reads an absent value as the empty string, the way Go reads its zero value', () => {
+    // equals: present and equal to "" holds; a set fact does not; absent does not.
+    expect(matchesSelector(req({ fact: 'env', operator: 'equals' }), { env: '' })).toBe(true)
+    expect(matchesSelector(req({ fact: 'env', operator: 'equals' }), { env: 'prod' })).toBe(false)
+    expect(matchesSelector(req({ fact: 'env', operator: 'equals' }), {})).toBe(false)
+
+    // not_equals: only a fact that is actually something other than "" holds -
+    // and an absent fact reads as "" server-side, so it does not.
+    expect(matchesSelector(req({ fact: 'env', operator: 'not_equals' }), { env: 'prod' })).toBe(
+      true,
+    )
+    expect(matchesSelector(req({ fact: 'env', operator: 'not_equals' }), { env: '' })).toBe(false)
+    expect(matchesSelector(req({ fact: 'env', operator: 'not_equals' }), {})).toBe(false)
+
+    // The same requirement written with the field present and empty has to give
+    // the same answers, because on the wire these are the same requirement.
+    expect(matchesSelector(req({ fact: 'env', operator: 'equals', value: '' }), { env: '' })).toBe(
+      true,
+    )
+    expect(
+      matchesSelector(req({ fact: 'env', operator: 'not_equals', value: '' }), { env: 'prod' }),
+    ).toBe(true)
+    expect(matchesSelector(req({ fact: 'env', operator: 'not_equals', value: '' }), {})).toBe(false)
+  })
+
+  it('treats an absent glob as the empty pattern, which matches only an empty value', () => {
+    expect(matchesSelector(req({ fact: 'env', operator: 'matches' }), { env: '' })).toBe(true)
+    expect(matchesSelector(req({ fact: 'env', operator: 'matches' }), { env: 'prod' })).toBe(false)
+  })
+
+  it('matches nothing for `in` with no values, however the field arrived', () => {
+    expect(matchesSelector(req({ fact: 'env', operator: 'in' }), { env: 'prod' })).toBe(false)
+    expect(matchesSelector(req({ fact: 'env', operator: 'in', values: [] }), { env: 'prod' })).toBe(
+      false,
+    )
+    // An empty string *listed* is a real member, not an absent value.
+    expect(
+      matchesSelector(req({ fact: 'env', operator: 'in', values: ['', 'prod'] }), { env: '' }),
+    ).toBe(true)
+  })
+})
+
+// The shapes an operator can actually write, and the ones a malformed document
+// can produce. Every expectation here was taken from the Go transcription
+// described above; a selector targets machines, so "probably right" is not a
+// standard this file can hold itself to.
+describe('the selectors that decide which machines an operation runs on', () => {
+  const req = (...requirements: Record<string, unknown>[]) =>
+    ({ requirements }) as unknown as Selector
+
+  // Nothing is trimmed, on either side of the comparison. Go compares raw map
+  // keys and raw strings, so a fact or a value with stray whitespace is a
+  // different fact and a different value - and a console that helpfully trimmed
+  // would show an operator a matched set the controlplane does not agree with.
+  it('does not trim whitespace off a fact name or a value', () => {
+    expect(
+      matchesSelector(req({ fact: 'env', operator: 'equals', value: ' prod' }), {
+        env: 'prod',
+      }),
+    ).toBe(false)
+    expect(matchesSelector(req({ fact: ' env', operator: 'exists' }), { env: 'prod' })).toBe(false)
+    expect(matchesSelector(req({ fact: 'env', operator: 'exists' }), { env: '  ' })).toBe(true)
+  })
+
+  // A fact value is opaque: it is whatever the agent reported. `=`, `,`, `|` and
+  // spaces have no meaning to the matcher, only to the summaries that render it.
+  it('treats a value as opaque, whatever punctuation is in it', () => {
+    for (const value of ['a=b', 'a, b', 'a|b', 'a b', '=', ',', '  ', 'a\\b']) {
+      expect(matchesSelector(req({ fact: 'cmd', operator: 'equals', value }), { cmd: value })).toBe(
+        true,
+      )
+      expect(
+        matchesSelector(req({ fact: 'cmd', operator: 'equals', value }), { cmd: `${value}x` }),
+      ).toBe(false)
+    }
+  })
+
+  // Two requirements on one fact are ANDed like any others, so a contradictory
+  // pair matches nothing rather than the first or the last one winning. Worth
+  // pinning because a de-duplicating implementation - keyed by fact, as a map -
+  // would quietly answer something else.
+  it('ANDs duplicate requirements on one fact rather than letting one win', () => {
+    expect(
+      matchesSelector(
+        req(
+          { fact: 'env', operator: 'equals', value: 'prod' },
+          { fact: 'env', operator: 'exists' },
+        ),
+        { env: 'prod' },
+      ),
+    ).toBe(true)
+    expect(
+      matchesSelector(
+        req(
+          { fact: 'env', operator: 'equals', value: 'prod' },
+          { fact: 'env', operator: 'equals', value: 'staging' },
+        ),
+        { env: 'prod' },
+      ),
+    ).toBe(false)
+    expect(
+      matchesSelector(
+        req(
+          { fact: 'env', operator: 'equals', value: 'prod' },
+          { fact: 'env', operator: 'not_equals', value: 'prod' },
+        ),
+        { env: 'prod' },
+      ),
+    ).toBe(false)
+  })
+
+  // An operator the console does not know is a selector it cannot predict, and
+  // the safe answer is "matches nothing" rather than "matches everything": an
+  // over-broad prediction is what gets an operator to run an operation on a
+  // fleet they did not mean to touch. `default:` gives that, and this pins it
+  // for an empty and an absent operator too.
+  it('matches nothing on an operator it cannot read', () => {
+    expect(
+      matchesSelector(req({ fact: 'env', operator: 'startswith', value: 'pro' }), { env: 'prod' }),
+    ).toBe(false)
+    expect(matchesSelector(req({ fact: 'env', operator: '' }), { env: 'prod' })).toBe(false)
+    expect(matchesSelector(req({ fact: 'env' }), { env: 'prod' })).toBe(false)
+    expect(
+      matchesSelector(req({ fact: 'env', operator: 'EQUALS', value: 'prod' }), {
+        env: 'prod',
+      }),
+    ).toBe(false)
+  })
+
+  // A fact name of "" is a lookup for a key no agent has, not a wildcard. The
+  // JS version reads the fact through hasOwnProperty rather than a truthiness
+  // check, which is what keeps a fact whose value is "" distinguishable from one
+  // that is absent - the whole difference between `exists` and `equals ""`.
+  it('looks an empty fact name up literally rather than treating it as a wildcard', () => {
+    expect(matchesSelector(req({ fact: '', operator: 'exists' }), { env: 'prod' })).toBe(false)
+    expect(matchesSelector(req({ fact: '', operator: 'exists' }), { '': '' })).toBe(true)
+  })
+
+  // A glob path.Match calls malformed is an error server-side, and an error is
+  // not a match. A JS character class is more forgiving than Go's, so each of
+  // these translated to a regexp that matched happily while the controlplane
+  // matched nothing - the console showing agents in a set the operation will
+  // never reach. Verified against Go's path.Match directly, not inferred.
+  it('refuses a glob path.Match would call malformed', () => {
+    const glob = (value: string, hostname: string) =>
+      matchesSelector(req({ fact: 'h', operator: 'matches', value }), { h: hostname })
+
+    expect(glob('[a-', 'a')).toBe(false) // unterminated class
+    expect(glob('[-a]', 'a')).toBe(false) // a leading dash is not a literal
+    expect(glob('[-a]', '-')).toBe(false)
+    expect(glob('[a-]', 'a')).toBe(false) // a range with no upper bound
+    expect(glob('[a-]', '-')).toBe(false)
+    expect(glob('[^]', '^')).toBe(false) // `]` closes nothing in first position
+    expect(glob('[]', 'x')).toBe(false)
+    expect(glob('[]]', ']')).toBe(false)
+    expect(glob('a\\', 'a\\')).toBe(false) // a trailing escape with nothing to escape
+  })
+
+  // And the malformed-looking globs that are in fact legal, so the guard above
+  // did not simply start refusing character classes.
+  it('still accepts the classes and escapes path.Match accepts', () => {
+    const glob = (value: string, hostname: string) =>
+      matchesSelector(req({ fact: 'h', operator: 'matches', value }), { h: hostname })
+
+    expect(glob('[0-9]', '7')).toBe(true)
+    expect(glob('[^0-9]', 'a')).toBe(true)
+    expect(glob('[^0-9]', '7')).toBe(false)
+    // An escaped `]` is a member of the class, not the end of it: `indexOf(']')`
+    // used to stop here and read the rest of the pattern as literal text.
+    expect(glob('[a\\]b]', ']')).toBe(true)
+    expect(glob('[a\\]b]', 'b')).toBe(true)
+    expect(glob('[a\\]b]', 'a]')).toBe(false)
+    expect(glob('[a\\-z]', '-')).toBe(true) // an escaped dash is a literal
+    expect(glob('[a\\-z]', 'b')).toBe(false)
+    expect(glob('[\\^a]', '^')).toBe(true) // an escaped caret is not a negation
+    expect(glob('\\*', '*')).toBe(true) // an escaped star is a literal star
+    expect(glob('\\*', 'x')).toBe(false)
+    expect(glob('[!0-9]', '5')).toBe(true) // `!` is not negation in path.Match
+    expect(glob('[!0-9]', '!')).toBe(true)
+  })
+
+  // A `*` that crossed a separator would silently widen every hostname and path
+  // selector in the console, which is the single most likely way for this file
+  // to target more machines than the controlplane will.
+  it('keeps a star inside one path segment', () => {
+    const glob = (value: string, path: string) =>
+      matchesSelector(req({ fact: 'p', operator: 'matches', value }), { p: path })
+
+    expect(glob('*', 'a')).toBe(true)
+    expect(glob('*', 'a/b')).toBe(false)
+    expect(glob('*', '')).toBe(true)
+    expect(glob('?', '/')).toBe(false)
+    expect(glob('*.hcl', 'web.hcl')).toBe(true)
+    expect(glob('*.hcl', 'profiles/web.hcl')).toBe(false)
+  })
+})
+
 // The shared fixture: every case here is also run against pkg/targeting.Matches
 // by TestSelectorParity in Go, so the two implementations cannot drift apart
 // without one of them failing.

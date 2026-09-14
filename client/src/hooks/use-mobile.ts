@@ -1,19 +1,71 @@
-import * as React from 'react'
+import { useSyncExternalStore } from 'react'
 
-const MOBILE_BREAKPOINT = 768
+// The viewport width the navigation switches on, in px.
+//
+// It has to be *Tailwind's* `md`, because the switch is shared: ui/sidebar.tsx
+// renders the desktop rail with `hidden md:block` and asks this hook whether to
+// render the mobile sheet instead. Where the two disagree the operator gets
+// both navigations or - the direction that actually happened - neither, which
+// is a console with no way out of the page it is on.
+//
+// Tailwind v4's `md` is `min-width: 48rem`, and rem in a media query always
+// resolves against the browser's initial 16px: never against the 90% root
+// font-size `index.css` sets (index.css makes the same point from the other
+// side, where it explains why moving the root does not shift breakpoints). So
+// 48 x 16 = 768, and this px literal stays right while the document's own rem
+// does not equal 16px.
+export const MOBILE_BREAKPOINT = 768
 
-export function useIsMobile() {
-  const [isMobile, setIsMobile] = React.useState<boolean | undefined>(undefined)
+// The query is the *desktop* one, read negated, rather than a `max-width` one
+// pixel below the breakpoint. `(max-width: 767px)` is false at a viewport of
+// 767.5 - which is what a fractional device pixel ratio or a dragged window
+// edge gives you - and `(min-width: 768px)` is false there too, so the hook
+// said desktop while the CSS said mobile and both navigations hid. The exact
+// complement of the query Tailwind emits cannot have a gap in it.
+const DESKTOP_QUERY = `(min-width: ${MOBILE_BREAKPOINT}px)`
 
-  React.useEffect(() => {
-    const mql = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`)
-    const onChange = () => {
-      setIsMobile(window.innerWidth < MOBILE_BREAKPOINT)
-    }
-    mql.addEventListener('change', onChange)
-    setIsMobile(window.innerWidth < MOBILE_BREAKPOINT)
-    return () => mql.removeEventListener('change', onChange)
-  }, [])
+// Deliberately not cached in a module-scope constant: this module is imported
+// by the sidebar, which is imported by the layout, which is imported by every
+// view test - and those run with no `window` at all, so a `matchMedia` call at
+// module evaluation would throw before a single test rendered. The list is
+// cheap and the snapshot it produces is a boolean, so React's identity check
+// never sees the allocation.
+function media(): MediaQueryList | null {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return null
+  return window.matchMedia(DESKTOP_QUERY)
+}
 
-  return !!isMobile
+// useSyncExternalStore rather than useState + useEffect, which is what this was:
+// that version seeded `undefined`, so the first render of a phone said desktop
+// and the sidebar rendered the rail it was about to throw away. The subscription
+// form reads the real answer during the first render instead, and React owns the
+// unsubscribe - including under StrictMode, which mounts and unmounts it twice.
+//
+// The old version also asked two different questions: it subscribed to a media
+// query but read `window.innerWidth`. Those disagree by the scrollbar width in
+// Chrome, so at a window whose viewport is 767 but whose innerWidth is 782 the
+// listener fired and then reported the wrong side of the breakpoint.
+function subscribe(onStoreChange: () => void): () => void {
+  const mql = media()
+  if (!mql) return () => {}
+  mql.addEventListener('change', onStoreChange)
+  return () => mql.removeEventListener('change', onStoreChange)
+}
+
+function snapshot(): boolean {
+  const mql = media()
+  return mql ? !mql.matches : false
+}
+
+// No DOM, and therefore no viewport to measure: `renderToStaticMarkup` is how
+// every test in this repo renders, and React requires this third argument for
+// it. Desktop is the assumption, because it is the layout the static markup is
+// written against and the one a `matchMedia`-less environment is least likely
+// to be.
+function serverSnapshot(): boolean {
+  return false
+}
+
+export function useIsMobile(): boolean {
+  return useSyncExternalStore(subscribe, snapshot, serverSnapshot)
 }
