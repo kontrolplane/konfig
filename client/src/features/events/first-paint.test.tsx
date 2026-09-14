@@ -10,7 +10,6 @@ import {
 } from '@tanstack/react-router'
 
 import type { Agent } from '@/lib/api/types'
-import catalogue from '@/lib/event-catalogue.json'
 import { View } from './views/View'
 import { agentKeys } from '@/features/agents/queries'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -31,35 +30,22 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 const host = (id: string): Agent =>
   ({ id, name: id, status: 'online', last_seen: '2026-08-26T08:00:00Z', facts: {} }) as Agent
 
-// The tail reads its filter and its open event through `eventsRoute.useSearch()`,
-// which resolves by route id - so the tree here has to mirror the real one's
-// shape: the pathless `app` layout route with `/events` beneath it. That is also
-// what makes the filtered cases reachable from a string render at all, since the
-// filter is a query string and can be set by navigating rather than by typing.
-async function render(fleet: Agent[], search = ''): Promise<{ markup: string; body: string }> {
+async function render(fleet: Agent[]): Promise<{ markup: string; body: string }> {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(agentKeys.all, fleet)
 
   const rootRoute = createRootRoute()
-  const appRoute = createRoute({ getParentRoute: () => rootRoute, id: 'app' })
   const router = createRouter({
     routeTree: rootRoute.addChildren([
-      appRoute.addChildren([
-        createRoute({
-          getParentRoute: () => appRoute,
-          path: '/events',
-          component: View,
-          validateSearch: (raw: Record<string, unknown>) => raw,
-        }),
-        createRoute({ getParentRoute: () => appRoute, path: '/agents' }),
-        createRoute({ getParentRoute: () => appRoute, path: '/agents/$agentId' }),
-        createRoute({ getParentRoute: () => appRoute, path: '/automation' }),
-        createRoute({ getParentRoute: () => appRoute, path: '/jobs' }),
-        createRoute({ getParentRoute: () => appRoute, path: '/documentation' }),
-        createRoute({ getParentRoute: () => appRoute, path: '/access/organisation' }),
-      ]),
+      createRoute({ getParentRoute: () => rootRoute, path: '/events', component: View }),
+      createRoute({ getParentRoute: () => rootRoute, path: '/agents' }),
+      createRoute({ getParentRoute: () => rootRoute, path: '/agents/$agentId' }),
+      createRoute({ getParentRoute: () => rootRoute, path: '/automation' }),
+      createRoute({ getParentRoute: () => rootRoute, path: '/jobs' }),
+      createRoute({ getParentRoute: () => rootRoute, path: '/documentation' }),
+      createRoute({ getParentRoute: () => rootRoute, path: '/access/organisation' }),
     ]),
-    history: createMemoryHistory({ initialEntries: [`/events${search}`] }),
+    history: createMemoryHistory({ initialEntries: ['/events'] }),
   })
   await router.load()
 
@@ -144,51 +130,6 @@ describe('the first paint of the events page', () => {
 
     expect(body).toContain('all 0')
     expect(body).not.toContain('waiting for events')
-  })
-
-  // This is the page an operator opens during an incident, and the question
-  // there is "what happened to web-07" or "which beacons mention nginx". It was
-  // the only list in the console with nowhere to type either: nine category
-  // chips and no free-text box, so the agent column and the detail column - the
-  // two an operator actually scans - were unfilterable.
-  it('offers the same free-text box every other list has', async () => {
-    const { markup } = await render([host('web-01')])
-
-    expect(markup).toContain('search the tail')
-  })
-
-  // The category list was a hand-kept copy of the event catalogue and had fallen
-  // one behind it, so `inventory.collected` landed in the tail and in the "all"
-  // count but could never be isolated. It is derived from the catalogue now, and
-  // this pins that the derivation is what is rendered.
-  it('offers every category the catalogue declares, including inventory', async () => {
-    const { body } = await render([host('web-01')])
-
-    for (const category of Object.keys(catalogue.categories)) {
-      expect(body).toContain(category)
-    }
-  })
-})
-
-// The filter and the open event live in the URL, which is what makes "the
-// beacons mentioning nginx" and "this event" things an operator can paste into
-// an incident channel. All four used to be useState, so the page had exactly one
-// address no matter what was on screen.
-describe('the events page filter in the URL', () => {
-  it('takes the search term from the query string rather than only feeding it', async () => {
-    const { markup } = await render([host('web-01')], '?q=nginx')
-
-    expect(markup).toContain('value="nginx"')
-  })
-
-  it('presses the category chip named in the query string', async () => {
-    const { markup } = await render([host('web-01')], '?category=beacon')
-
-    // The pressed chip is the only aria-pressed=true button on a page whose
-    // hide-unchanged toggle is absent while nothing has arrived to hide.
-    const pressed = markup.split('aria-pressed="true"')
-    expect(pressed).toHaveLength(2)
-    expect(pressed[1].slice(0, 200)).toContain('beacon')
   })
 })
 

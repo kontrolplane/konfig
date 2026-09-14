@@ -13,7 +13,7 @@ import {
   Terminal,
   Users,
 } from 'lucide-react'
-import type { DesiredState, Requisites } from '@/lib/api/types'
+import type { DesiredState } from '@/lib/api/types'
 import type { CodeLanguage } from '@/lib/highlight'
 
 // Reading a desired state for display: one section per resource kind, each row a
@@ -33,10 +33,6 @@ export interface StateRow {
   name: string
   detail?: string
   badges: string[]
-  // The resources this one is ordered against, spelled out. The badges carry
-  // counts; this carries what they count, so a `skipped` verdict has something
-  // to point at.
-  requisites?: string[]
   body?: string
   // Highlights the body with the shared tokeniser, the same one the docs and the
   // config documents use. Omitted for bodies that are a bare url or path, where
@@ -56,39 +52,6 @@ type RowFields = Omit<StateRow, 'id' | 'name'>
 
 // Only truthy values become chips, so optional fields stay out of the way.
 const chips = (...values: (string | undefined)[]) => values.filter((v): v is string => !!v)
-
-// The ordering graph, as chips.
-//
-// Every resource kind extends Requisites, and this read only `creates`/`unless`/
-// `only_if`, and only for commands - so the require/watch/on_changes/on_fail
-// edges that make a desired state a program rather than a list were not rendered
-// anywhere in the console. That mattered most for the one outcome that has no
-// explanation without them: a resource is badged `skipped` precisely *because* a
-// requisite failed, and an operator looking at that badge had nowhere to look.
-//
-// Counted rather than listed, because a resource can require a dozen others and
-// twelve ids inline would bury the resource's own name; the ids themselves ride
-// along in the row's hint.
-const requisiteChips = (r: Requisites): string[] =>
-  chips(
-    r.require?.length ? `requires ${r.require.length}` : undefined,
-    r.watch?.length ? `watches ${r.watch.length}` : undefined,
-    r.on_changes?.length ? `on_changes ${r.on_changes.length}` : undefined,
-    r.on_fail?.length ? `on_fail ${r.on_fail.length}` : undefined,
-  )
-
-// The ids behind those counts, for the row's tooltip. Undefined when the
-// resource has no requisites at all, so a row with nothing to say carries no
-// hint rather than an empty one.
-const requisiteIds = (r: Requisites): string[] | undefined => {
-  const ids = [
-    ...(r.require ?? []).map((id) => `requires ${id}`),
-    ...(r.watch ?? []).map((id) => `watches ${id}`),
-    ...(r.on_changes ?? []).map((id) => `on changes of ${id}`),
-    ...(r.on_fail ?? []).map((id) => `on failure of ${id}`),
-  ]
-  return ids.length > 0 ? ids : undefined
-}
 
 // Boot persistence reads as words, not as "enabled: false": the interesting case
 // is a service that runs now and will not come back after a reboot, and that has
@@ -113,21 +76,11 @@ function section<T extends { name: string }>(
   return {
     icon,
     label,
-    rows: (items ?? []).map((item) => {
-      const row = fields(item)
-      // Requisites are common to every kind, so they are appended here once
-      // rather than in fourteen `fields` functions - which is also what keeps
-      // them from being remembered for some kinds and forgotten for others.
-      // After the kind's own chips: what a resource *is* reads before what it
-      // waits on.
-      return {
-        id: `${kind}.${item.name}`,
-        name: item.name,
-        ...row,
-        badges: [...row.badges, ...requisiteChips(item as T & Requisites)],
-        requisites: requisiteIds(item as T & Requisites),
-      }
-    }),
+    rows: (items ?? []).map((item) => ({
+      id: `${kind}.${item.name}`,
+      name: item.name,
+      ...fields(item),
+    })),
   }
 }
 

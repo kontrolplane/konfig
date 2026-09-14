@@ -52,20 +52,9 @@ const RETRYLESS = { retry: false, retryOnMount: false } as const
 async function render(
   fleet: Agent[] | 'failed',
   minimum = 1000,
-  // The advisory read, separately failable. It gates the whole feature, so a
-  // failure here used to be the end of the page rather than the end of one
-  // panel on it - which is the thing the last describe in this file pins.
-  advisories: 'ok' | 'failed' = 'ok',
 ): Promise<{ markup: string; body: string }> {
   const client = new QueryClient({ defaultOptions: { queries: RETRYLESS } })
-  if (advisories === 'failed') {
-    await client.prefetchQuery({
-      queryKey: patchKeys.vulnerabilities(undefined),
-      queryFn: () => Promise.reject(new Error('the controlplane is unreachable')),
-    })
-  } else {
-    client.setQueryData(patchKeys.vulnerabilities(undefined), REPORT)
-  }
+  client.setQueryData(patchKeys.vulnerabilities(undefined), REPORT)
 
   if (fleet === 'failed') {
     await client.prefetchQuery({
@@ -181,7 +170,7 @@ describe('the patch page when the fleet could not be read', () => {
     const { body } = await render('failed')
 
     expect(body).toContain('could not load the fleet')
-    expect(body).toContain('the request to the controlplane failed')
+    expect(body).toContain('the request to the control plane failed')
     expect(body).toContain('not a statement about anybody')
     expect(body).not.toContain('no agents are registered')
   })
@@ -262,37 +251,5 @@ describe('the host table shell', () => {
     expect(groupRows([], 'role')).toEqual([])
     // ...whereas the ungrouped call always returns the one group the shell needs.
     expect(groupRows([], '')).toHaveLength(1)
-  })
-})
-
-// One failed GET /vulnerabilities used to take the entire feature offline.
-//
-// `usePatchFeature` collapsed "the request failed" into `enabled: false`, and
-// everything gates on that boolean - the sidebar entry, this route, the agent
-// packages tab - so a transient failure replaced the page with a 404. The fleet
-// posture half of this page needs no advisory data whatsoever: it reads agent
-// facts, which arrived perfectly well. And the panel's own "the request for
-// advisory data failed" copy was unreachable code the whole time, because the
-// same failure had already sent the view to NotFound before it could render.
-describe('the patch page when the advisory lookup could not be reached', () => {
-  it('still renders the fleet posture it can read from facts', async () => {
-    const { body } = await render(
-      [host('web-01', { pending_updates: '9', security_updates: '2' })],
-      1000,
-      'failed',
-    )
-
-    expect(body).toContain('patch posture')
-    expect(body).toContain('web-01')
-    expect(body).not.toContain('page not found')
-    // ...and not the not-enabled page either: nobody said this was switched off.
-    expect(body).not.toContain('advisory lookup is not enabled')
-  })
-
-  it('says the advisory request failed rather than that nothing is known', async () => {
-    const { body } = await render([host('web-01', { pending_updates: '9' })], 1000, 'failed')
-
-    expect(body).toContain('the request for advisory data failed')
-    expect(body).not.toContain('nothing known against the packages')
   })
 })

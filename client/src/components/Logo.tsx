@@ -6,15 +6,15 @@ import { cn } from '@/lib/utils'
 // wordtext.
 //
 // The mark is the brandbook's `currentColor` master, inlined rather than
-// fetched as an <img> so it inherits `color` from whatever it sits on - navy
-// ink on the cream page, cream on the navy plate, one file and no filter.
+// fetched as an <img> so it inherits `color` from whatever it sits on - one
+// file, both themes, no filter.
 //
 // It replaces a white PNG of the *retired* three-bar mark that was turned black
-// by `invert` for the light theme. That trick only worked because the light
-// ground was oklch(1 0 0): the brand's light ground is cream #F4E8C1, and
-// inverting a white PNG onto cream produces pure black, which is not one of the
-// two inks. The correctness is structural now rather than conditional - every
-// surface this sits on defines its foreground as one of the two inks.
+// by `invert` for the light theme. That worked, but only for as long as every
+// ground it landed on stayed near-white: `invert` maps the asset, not the
+// surface, so it produces black regardless of what is behind it. Inheriting
+// `currentColor` makes the mark whatever the surface already declares its
+// foreground to be, which is correct on any ground rather than on a white one.
 //
 // Sized in `em` so the whole lockup scales with the caller's text-* class. The
 // PNG was `h-5`, a fixed 1.25rem, so on the login page (text-3xl) the mark

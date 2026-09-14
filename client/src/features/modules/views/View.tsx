@@ -35,7 +35,7 @@ const COLUMNS = 6
 export function View() {
   const [search, setSearch] = useState('')
   const { data: modules, isLoading, isError } = useQuery(modulesQuery())
-  const { data: profiles, isError: profilesFailed } = useQuery(profilesQuery())
+  const { data: profiles } = useQuery(profilesQuery())
 
   const usage = new Map<string, number>()
   for (const profile of profiles ?? []) {
@@ -126,39 +126,20 @@ export function View() {
                   {/* A module with no parameters is a fixed bundle, not a gap in
                       the data, so it reads as a dash like the other columns
                       rather than as empty monospace. */}
-                  {/* The parameter list is truncated by RowFill, and a native
-                      `title` is pointer-only: the column an operator reads to
-                      see what a module takes could not be read at all without a
-                      mouse. `passthrough` keeps the row's own click, which a
-                      plain hint trigger would otherwise swallow. */}
                   <RowFill>
                     {params.length === 0 ? (
                       <span className="text-muted-foreground/40">—</span>
                     ) : (
-                      <HintTooltip
-                        passthrough
-                        underline={false}
-                        hint={<span className="break-words font-mono text-ui">{names}</span>}
-                        className="block min-w-0 max-w-full truncate"
-                      >
-                        <code className="text-ui text-muted-foreground">{names}</code>
-                      </HintTooltip>
+                      <code className="text-ui text-muted-foreground" title={names}>
+                        {names}
+                      </code>
                     )}
                   </RowFill>
                   <TableCell className="text-right tabular-nums text-muted-foreground">
                     {required}
                   </TableCell>
                   <TableCell className="text-right tabular-nums text-muted-foreground">
-                    {profilesFailed ? (
-                      // A dash on its own reads as "nothing includes this"; this
-                      // one means the question was never answered.
-                      <HintTooltip
-                        hint="could not load the profiles, so usage is unknown"
-                        className="text-muted-foreground/40"
-                      >
-                        —
-                      </HintTooltip>
-                    ) : !profiles ? (
+                    {!profiles ? (
                       <span className="text-muted-foreground/40">—</span>
                     ) : used === 0 ? (
                       <HintTooltip

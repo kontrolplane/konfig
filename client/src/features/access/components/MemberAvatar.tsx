@@ -1,17 +1,8 @@
-import { UserAvatar } from '@/components/UserAvatar'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { cn } from '@/lib/utils'
 
 // Avatar for a person in a directory list: the uploaded picture if there is one,
-// otherwise neutral initials (no per-user colour - passing no `color` is what
-// makes it neutral).
-//
-// The body used to be a fourth hand-rolled copy of the same avatar: its own
-// split/slice for the initials (a near-duplicate of UserAvatar's initialsOf,
-// minus the .filter(Boolean), so a double space produced an empty initial) and a
-// fallback that restated the bg-muted/text-muted-foreground AvatarFallback
-// already sets. UserAvatar's own header comment names this file as one of the
-// four copies it was written to absorb; this is that absorption. The wrapper
-// survives only to keep the first_name/last_name shape the member and invitation
-// rows actually hold.
+// otherwise neutral initials (no per-user colour).
 export function MemberAvatar({
   firstName,
   lastName,
@@ -25,13 +16,24 @@ export function MemberAvatar({
   avatar?: string
   className?: string
 }) {
+  const fullName = [firstName, lastName].filter(Boolean).join(' ')
+  const initials = (
+    fullName
+      ? fullName
+          .split(/\s+/)
+          .map((p) => p[0])
+          .join('')
+      : email.slice(0, 2)
+  )
+    .slice(0, 2)
+    .toUpperCase()
+
   return (
-    <UserAvatar
-      name={[firstName, lastName].filter(Boolean).join(' ')}
-      email={email}
-      avatar={avatar}
-      className={className}
-      fallbackClassName="text-2xs font-medium"
-    />
+    <Avatar className={cn('size-8 shrink-0 rounded-lg', className)}>
+      <AvatarImage src={avatar || undefined} alt="" />
+      <AvatarFallback className="rounded-lg bg-muted text-2xs font-medium text-muted-foreground">
+        {initials}
+      </AvatarFallback>
+    </Avatar>
   )
 }

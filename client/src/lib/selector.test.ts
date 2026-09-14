@@ -133,13 +133,6 @@ describe('summaries', () => {
 
   it('says an empty selector matches everything, rather than saying nothing', () => {
     expect(selectorSummary(selector())).toBe('all agents')
-  })
-
-  // Requirements are ANDed - matchesSelector needs every one to hold, as
-  // pkg/targeting.Matches does - so the summary has to say "and". A comma alone
-  // reads as a list of alternatives, which is the opposite of what runs, on a
-  // card whose whole job is telling an operator which hosts a converge reaches.
-  it('joins requirements with and, because every one of them has to hold', () => {
     expect(
       selectorSummary(
         selector(
@@ -147,21 +140,7 @@ describe('summaries', () => {
           { fact: 'env', operator: 'exists' },
         ),
       ),
-    ).toBe('role equals web and env exists')
-  })
-
-  // Three or more keeps the serial commas and puts the "and" before the last,
-  // so it still reads as one sentence rather than a run-on.
-  it('keeps commas before the final and once there are three', () => {
-    expect(
-      selectorSummary(
-        selector(
-          { fact: 'role', operator: 'equals', value: 'web' },
-          { fact: 'env', operator: 'exists' },
-          { fact: 'tier', operator: 'equals', value: 'prod' },
-        ),
-      ),
-    ).toBe('role equals web, env exists and tier equals prod')
+    ).toBe('role equals web, env exists')
   })
 })
 

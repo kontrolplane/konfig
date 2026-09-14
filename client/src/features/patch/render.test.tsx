@@ -131,7 +131,6 @@ async function render(
       createRoute({ getParentRoute: () => rootRoute, path: '/', component: View }),
       createRoute({ getParentRoute: () => rootRoute, path: '/agents/$agentId' }),
       createRoute({ getParentRoute: () => rootRoute, path: '/automation' }),
-      createRoute({ getParentRoute: () => rootRoute, path: '/documentation' }),
     ]),
     history: createMemoryHistory({ initialEntries: ['/'] }),
   })
@@ -188,14 +187,7 @@ describe('the patch page', () => {
   // the switch decides, not the data. What must never happen is the page
   // rendering its counts with the advisory panel quietly missing, because a
   // half-page is the one outcome that reads as a broken console.
-  //
-  // It used to render `NotFound`, whose copy is "the page you're looking for
-  // doesn't exist or has moved" and "a link to a config object that has since
-  // been removed from the git source lands here too". Both sentences are false
-  // here, and both send the operator hunting for a mistyped URL or a deleted
-  // object when the answer is one environment variable - which the report was
-  // already carrying, in the `error` field the gate threw away.
-  it('says what to switch on rather than that the page does not exist', async () => {
+  it('does not exist at all when the feature is off', async () => {
     const body = text(
       await render(
         fleet,
@@ -210,13 +202,8 @@ describe('the patch page', () => {
       ),
     )
 
-    expect(body).toContain('advisory lookup is not enabled')
-    expect(body).toContain('KONFIG_ADVISORIES_ENABLED')
-    // The controlplane's own reason, relayed rather than discarded.
-    expect(body).toContain('advisory lookup is not configured')
-    expect(body).not.toContain('page not found')
-    expect(body).not.toContain("doesn't exist or has moved")
-    // Still not the page: no fleet, no counts, no advisory panel.
+    expect(body).toContain('page not found')
+    expect(body).not.toContain('patch posture')
     expect(body).not.toContain('web-01')
     expect(body).not.toContain('known advisories')
   })
@@ -279,89 +266,5 @@ describe('the patch page', () => {
     expect(body).toContain('DSA-5610-1')
     expect(body).toContain('CVE-2024-2398')
     expect(markup).toContain('href="/agents/web-01"')
-  })
-
-  // Going and reading the advisory is the most likely next action on a security
-  // surface, and it was a copy-paste into a search engine: the id, the CVE and
-  // even `source` - a URL - were all inert text.
-  it('links the advisory, the CVE and the source through to where they live', async () => {
-    const markup = await render(fleet, withAdvisories)
-
-    expect(markup).toContain('href="https://osv.dev/vulnerability/DSA-5610-1"')
-    expect(markup).toContain('href="https://nvd.nist.gov/vuln/detail/CVE-2024-2398"')
-    expect(markup).toContain('href="https://api.osv.dev"')
-    // Leaving the console is stated rather than left to the icon alone.
-    expect(markup).toContain('rel="noreferrer"')
-    expect(markup).toContain('opens in a new tab')
-  })
-
-  // The ecosystem is what makes a package name mean anything: the API type's own
-  // doc comment says so ("a package name means different code in two
-  // distributions"), and the row dropped it, so two rows reading `curl` gave no
-  // sign they were different distributions.
-  it('says which ecosystem a package name was matched in', async () => {
-    const body = text(await render(fleet, withAdvisories))
-
-    expect(body).toContain('Debian:12')
-  })
-
-  // The table rendered the controlplane's order, which sorts by affected-host
-  // count - so a CRITICAL on one host sat below a LOW on nine, on the page whose
-  // first question is what is worst.
-  it('leads with the worst advisory, not the widest one', async () => {
-    const markup = await render(fleet, {
-      enabled: true,
-      source: 'https://api.osv.dev',
-      inventoried_hosts: 4,
-      total_hosts: 4,
-      vulnerabilities: [
-        {
-          id: 'DSA-LOW-1',
-          severity: 'LOW',
-          ecosystem: 'Debian:12',
-          package: 'zlib',
-          version: '1:1.2.13',
-          agents: ['web-01', 'db-01', 'db-02'],
-        },
-        {
-          id: 'DSA-CRIT-1',
-          severity: 'CRITICAL',
-          ecosystem: 'Debian:12',
-          package: 'curl',
-          version: '7.88.1',
-          agents: ['web-01'],
-        },
-      ],
-    } as VulnerabilityReport)
-
-    expect(markup.indexOf('DSA-CRIT-1')).toBeLessThan(markup.indexOf('DSA-LOW-1'))
-  })
-
-  // An advisory the source database published no rating for used to render as a
-  // bare em dash: silent to a screen reader, and easily read as "none" on a page
-  // where the neighbouring cells are severities.
-  it('says an advisory is unrated rather than showing a bare dash', async () => {
-    const body = text(
-      await render(fleet, {
-        enabled: true,
-        source: 'https://api.osv.dev',
-        inventoried_hosts: 4,
-        total_hosts: 4,
-        vulnerabilities: [
-          {
-            id: 'GHSA-xxxx',
-            ecosystem: '',
-            package: 'left-pad',
-            version: '1.0.0',
-            agents: ['web-01'],
-          },
-        ],
-      } as VulnerabilityReport),
-    )
-
-    expect(body).toContain('unrated')
-    expect(body).toContain('no severity rating from the source database')
-    // An ecosystem konfig could not map is stated too, rather than left blank.
-    expect(body).toContain('unmapped')
   })
 })

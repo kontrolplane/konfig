@@ -1,4 +1,4 @@
-import type { Agent, Vulnerability } from '@/lib/api/types'
+import type { Agent } from '@/lib/api/types'
 
 // Reading a fleet's patch posture out of the facts its agents already report.
 //
@@ -149,54 +149,6 @@ export function sortRows(rows: PatchRow[]): PatchRow[] {
   })
 }
 
-/** The columns the host table can be ordered by. */
-export type HostSort = 'posture' | 'pending' | 'security' | 'lastSeen'
-export type SortDirection = 'asc' | 'desc'
-
-/**
- * sortHostRows orders the table by one column.
- *
- * `sortRows` answers "what needs doing" and stays the default, but it is the
- * only answer the table could give: "which host has the most pending updates"
- * and "which host has not checked in longest" were both unanswerable without
- * exporting the CSV and opening a spreadsheet, on three columns already
- * rendered as sortable-looking `tabular-nums`.
- *
- * A host that does not report the fact sorts last in *both* directions rather
- * than being treated as a zero. That is the same rule the rest of this module
- * follows: ascending by pending updates must not put the hosts nobody can vouch
- * for at the top of a list that reads as "these are the clean ones".
- */
-export function sortHostRows(
-  rows: PatchRow[],
-  sort: HostSort = 'posture',
-  direction: SortDirection = sort === 'posture' ? 'asc' : 'desc',
-): PatchRow[] {
-  if (sort === 'posture') {
-    const ordered = sortRows(rows)
-    return direction === 'asc' ? ordered : ordered.reverse()
-  }
-
-  const sign = direction === 'desc' ? -1 : 1
-  return [...rows].sort((left, right) => {
-    if (sort === 'lastSeen') {
-      const byDate = +new Date(left.lastSeen) - +new Date(right.lastSeen)
-      if (byDate !== 0 && !Number.isNaN(byDate)) return sign * byDate
-      return left.name.localeCompare(right.name)
-    }
-
-    const a = left[sort]
-    const b = right[sort]
-    // Unreported last whichever way the column is pointing.
-    if (a === null || b === null) {
-      if (a === b) return left.name.localeCompare(right.name)
-      return a === null ? 1 : -1
-    }
-    if (a !== b) return sign * (a - b)
-    return left.name.localeCompare(right.name)
-  })
-}
-
 /**
  * groupableFacts is every fact the fleet reports that is worth grouping by: the
  * posture facts themselves are excluded (grouping "hosts with 4 pending updates"
@@ -231,17 +183,8 @@ export interface PatchGroup {
  * under a stated "(not reported)" rather than dropped, because a page about what
  * a fleet is waiting on cannot quietly leave hosts out of it.
  */
-// `order` is how the rows inside a group are arranged. It is a parameter rather
-// than `sortRows` hard-wired because the table's column sort has to reach inside
-// the groups too: a page grouped by role where the reader has asked for "most
-// pending first" and gets worst-posture-first within each role is a control that
-// silently stopped working as soon as a grouping was chosen.
-export function groupRows(
-  rows: PatchRow[],
-  fact: string,
-  order: (rows: PatchRow[]) => PatchRow[] = sortRows,
-): PatchGroup[] {
-  if (!fact) return [{ key: '', rows: order(rows), totals: totals(rows) }]
+export function groupRows(rows: PatchRow[], fact: string): PatchGroup[] {
+  if (!fact) return [{ key: '', rows: sortRows(rows), totals: totals(rows) }]
 
   const groups = new Map<string, PatchRow[]>()
   for (const row of rows) {
@@ -252,7 +195,7 @@ export function groupRows(
 
   return (
     [...groups.entries()]
-      .map(([key, grouped]) => ({ key, rows: order(grouped), totals: totals(grouped) }))
+      .map(([key, grouped]) => ({ key, rows: sortRows(grouped), totals: totals(grouped) }))
       // Worst group first, for the same reason the rows within one are ordered
       // that way: the reader is looking for what to do.
       .sort((left, right) => {
@@ -332,24 +275,15 @@ export function severityRank(severity: string): number {
 }
 
 /**
- * sortAdvisories puts the worst advisory at the top.
+ * anyReported is whether a single host in the fleet has said anything about its
+ * patch posture.
  *
- * The controlplane returns these ordered by *number of affected hosts*, which
- * is the right tiebreak and the wrong headline: a CRITICAL on one host sat
- * below a LOW on nine, on the one page whose first question is "what is the
- * worst thing known against us". `severityRank` has always existed to answer
- * exactly this and was only ever read for a badge colour.
- *
- * The controlplane's order survives underneath as the tiebreak, so within a
- * severity the widest blast radius still leads, and the advisory id last so the
- * table does not shuffle under the reader between polls.
+ * It is what surfaces outside the patch page gate on. A dashboard tile reading
+ * "0 security updates" across a fleet whose agents predate these facts is not a
+ * reassuring number, it is a wrong one - so those surfaces show nothing at all
+ * rather than a zero nobody can stand behind, and the patch page (which explains
+ * coverage properly) is where an operator finds out why.
  */
-export function sortAdvisories(rows: Vulnerability[]): Vulnerability[] {
-  return [...rows].sort((left, right) => {
-    const bySeverity = severityRank(right.severity ?? '') - severityRank(left.severity ?? '')
-    if (bySeverity !== 0) return bySeverity
-    const byHosts = right.agents.length - left.agents.length
-    if (byHosts !== 0) return byHosts
-    return left.id.localeCompare(right.id) || left.package.localeCompare(right.package)
-  })
+export function anyReported(rows: PatchRow[]): boolean {
+  return rows.some((row) => rowState(row) !== 'unknown')
 }

@@ -55,7 +55,7 @@ export function clearAuthCookie() {
 // it. A 5xx body leaks internal detail such as database errors, so users get a
 // generic message, while 4xx messages - an apply parse error, say - are
 // meaningful and are kept. An empty body decodes to undefined.
-async function send(path: string, init?: RequestInit): Promise<Response> {
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${BASE_URL}${path}`, {
     ...init,
     credentials: 'include',
@@ -73,27 +73,8 @@ async function send(path: string, init?: RequestInit): Promise<Response> {
     throw new ApiError(response.status, message)
   }
 
-  return response
-}
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await send(path, init)
   const text = await response.text()
   return (text ? JSON.parse(text) : undefined) as T
-}
-
-// The same call, without the JSON decode.
-//
-// A handful of routes answer with bytes rather than a document - `GET
-// /files/{name}` returns the artifact itself, an nginx.conf or a certificate -
-// and putting those through `request` throws on the way in, because it parses
-// every body. This shares `send`, so the session handling, the 5xx message
-// scrubbing and the ApiError shape are identical; only the decode differs.
-// Here rather than in a feature, so there stays one place that knows how this
-// console talks to the controlplane.
-export async function requestText(path: string, init?: RequestInit): Promise<string> {
-  const response = await send(path, init)
-  return response.text()
 }
 
 const qs = (params: Record<string, string | number | undefined>) => {
@@ -183,32 +164,12 @@ export const api = {
   // it is what turns a colleague's CLI run, a schedule, a reactor and an
   // orchestration step into one auditable surface instead of four.
   jobs: {
-    // `status` and `trigger` are the controlplane's own filters (listJobs reads
-    // both), so the jobs list can narrow server-side rather than filtering the
-    // page in hand the way it does today.
-    list: (params: { page?: number; limit?: number; status?: string; trigger?: string } = {}) =>
+    list: (params: { page?: number; limit?: number } = {}) =>
       request<Page<Job>>(`/jobs${qs(params)}`),
     get: (id: string) => request<Job>(`/jobs/${encodeURIComponent(id)}`),
     // Per-agent results as they land, then a final done event. An EventSource
     // consumes it, so only the URL lives here.
     streamUrl: (id: string) => `${BASE_URL}/jobs/${encodeURIComponent(id)}/stream`,
-    // Stops the waves that have not gone out yet. Deliberately not called
-    // "cancelled" anywhere it surfaces: the handler answers `already_dispatched`
-    // and a note saying the hosts already sent this job will still run it, and
-    // an operator acts on that difference. Manager-gated.
-    cancel: (id: string) =>
-      request<{
-        job_id: string
-        status: string
-        already_dispatched: number
-        note: string
-      }>(`/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
-    // Re-dispatches only the agents that failed, and answers the new job plus
-    // the agent ids it went to. Manager-gated.
-    rerun: (id: string) =>
-      request<{ job: Job; agents: string[] }>(`/jobs/${encodeURIComponent(id)}/rerun`, {
-        method: 'POST',
-      }),
   },
 
   // Who ran what across the fleet. Manager-gated on the controlplane, read-only

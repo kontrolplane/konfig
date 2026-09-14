@@ -1,4 +1,4 @@
-import { useState, type ComponentProps } from 'react'
+import type { ComponentProps } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useForm } from 'react-hook-form'
@@ -16,32 +16,20 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Skeleton } from '@/components/ui/skeleton'
 import { Logo } from '@/components/Logo'
-import { api, ApiError, BASE_URL } from '@/lib/api'
+import { api } from '@/lib/api'
 
 // Which doors this controlplane actually has. GitHub OAuth needs an app
 // configured; username/password needs BASIC_AUTH_USER/PASSWORD. Until the answer
 // arrives, assume GitHub (the common deployment) so the page does not flicker.
 function useAuthenticationMethods() {
-  const { data, isPending, isError } = useQuery({
+  const { data } = useQuery({
     queryKey: ['authentication', 'methods'],
     queryFn: () => api.authentication.methods(),
     staleTime: Infinity,
     retry: false,
   })
-  // The fallback is for the moment before the answer lands, not for a
-  // controlplane that never answers. Returning it on error too meant an
-  // unreachable deployment rendered a confident github button that goes
-  // nowhere, on the one page whose entire job is getting somebody in - the same
-  // shape as the bare catch below, which used to blame the operator's password
-  // for the server being down.
-  return {
-    methods: data ?? { enabled: true, github: true, basic: false },
-    isPending,
-    isError,
-  }
+  return data ?? { enabled: true, github: true, basic: false }
 }
 
 // Username/password sign-in. The server sets the Authorization cookie, so a full
@@ -75,46 +63,20 @@ function PasswordForm() {
     defaultValues: { username: '', password: '' },
     mode: 'onTouched',
   })
-  // Everything that is not a rejected credential. Held outside react-hook-form
-  // because it is not about a field.
-  const [failure, setFailure] = useState<string | null>(null)
 
-  // Only a 401 means the credentials were wrong.
-  //
-  // A bare catch reported every failure that way - an unreachable controlplane,
-  // a 500, a TLS error - so the one person whose backend was down was told to go
-  // and reset a password that was never the problem. The two cases want
-  // different words and different placement: a rejected credential belongs on
-  // the field, and everything else is about the server rather than about
-  // anything the operator typed, so it goes above the form where it is not
-  // mistaken for a validation message.
   async function submit(values: CredentialValues) {
-    setFailure(null)
     try {
       await api.authentication.login(values.username, values.password)
       window.location.assign('/')
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        form.setError('username', { message: '' })
-        form.setError('password', { message: 'that username and password did not match' })
-        return
-      }
-      setFailure(
-        error instanceof ApiError
-          ? `the controlplane refused the sign-in (${error.status}). ${error.message}`
-          : 'could not reach the controlplane. check that it is running and try again.',
-      )
+    } catch {
+      form.setError('username', { message: '' })
+      form.setError('password', { message: 'that username and password did not match' })
     }
   }
 
   return (
     <Form {...form}>
       <form onSubmit={form.handleSubmit(submit)} className="flex flex-col gap-4" noValidate>
-        {failure && (
-          <Alert variant="destructive" role="alert">
-            <AlertDescription data-verbatim>{failure}</AlertDescription>
-          </Alert>
-        )}
         <FormField
           control={form.control}
           name="username"
@@ -163,7 +125,7 @@ function GithubButton() {
 }
 
 export function LoginForm({ className, ...props }: ComponentProps<'div'>) {
-  const { methods, isPending, isError } = useAuthenticationMethods()
+  const methods = useAuthenticationMethods()
 
   return (
     <div className={cn('flex flex-col gap-12', className)} {...props}>
@@ -172,51 +134,16 @@ export function LoginForm({ className, ...props }: ComponentProps<'div'>) {
       </div>
       <Card>
         <CardHeader className="gap-4 text-left">
-          {/* asChild so the card's visible title IS the page's h1. It was a
-              div, so the first screen anyone reaches had no heading at all, and
-              Login.tsx carried an sr-only h1 to stand in for it - two titles
-              saying the same thing, one of them invisible. */}
-          <CardTitle asChild className="text-2xl tracking-tight">
-            <h1>welcome back</h1>
-          </CardTitle>
+          <CardTitle className="text-2xl tracking-tight">welcome back</CardTitle>
           <CardDescription className="text-balance leading-relaxed">
-            one controlplane for your fleet of agents. declare desired state, dispatch tasks, and
+            one control plane for your fleet of agents. declare desired state, dispatch tasks, and
             keep an eye on every host, all from a single place.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-5 pt-4">
-          {/* Which doors exist is not known yet. A skeleton pair rather than the
-              optimistic guess: rendering a github button and then swapping it
-              for a password form is a worse first impression than a beat of
-              nothing, and on a slow link somebody clicks the wrong one. */}
-          {isPending && (
-            <div className="flex flex-col gap-3" aria-hidden>
-              <Skeleton className="h-9 w-full" />
-              <Skeleton className="h-9 w-full" />
-            </div>
-          )}
+          {methods.basic && <PasswordForm />}
 
-          {/* The controlplane did not answer, so there is nothing honest to
-              offer. Naming the url is what turns this from "it's broken" into
-              something the reader can act on - it is almost always a
-              misconfigured VITE_API_URL or a stack that is not up. */}
-          {isError && (
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>
-                <span>could not reach the controlplane at </span>
-                <code data-verbatim className="text-ui">
-                  {BASE_URL || window.location.origin}
-                </code>
-                <span>
-                  , so the sign-in methods it offers are unknown. check that it is running.
-                </span>
-              </AlertDescription>
-            </Alert>
-          )}
-
-          {!isPending && !isError && methods.basic && <PasswordForm />}
-
-          {!isPending && !isError && methods.basic && methods.github && (
+          {methods.basic && methods.github && (
             <div className="flex items-center gap-3 text-ui text-muted-foreground">
               <span className="h-px flex-1 bg-border" />
               or
@@ -224,11 +151,11 @@ export function LoginForm({ className, ...props }: ComponentProps<'div'>) {
             </div>
           )}
 
-          {!isPending && !isError && methods.github && <GithubButton />}
+          {methods.github && <GithubButton />}
 
           {/* A controlplane with no database has authentication off: every route
               is open, so there is nothing to sign in to. */}
-          {!isPending && !isError && !methods.enabled && (
+          {!methods.enabled && (
             <div className="space-y-3 text-sm text-muted-foreground">
               <p>
                 this controlplane runs without a database, so authentication is off and no sign-in
@@ -240,7 +167,7 @@ export function LoginForm({ className, ...props }: ComponentProps<'div'>) {
             </div>
           )}
 
-          {!isPending && !isError && methods.enabled && !methods.basic && !methods.github && (
+          {methods.enabled && !methods.basic && !methods.github && (
             <p className="text-sm text-muted-foreground">
               no sign-in method is configured on this controlplane. set{' '}
               <code className="text-ui">GITHUB_CLIENT_ID</code>/

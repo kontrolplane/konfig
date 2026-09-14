@@ -3,7 +3,7 @@ import { CheckIcon, ChevronDown, ChevronRight, CopyIcon } from 'lucide-react'
 import type { DesiredState } from '@/lib/api/types'
 import { buildStateSections, countStateResources, type StateRow } from '@/features/agents/state'
 import { highlightCode, type CodeLanguage } from '@/lib/highlight'
-import { cn, useCopyFlash } from '@/lib/utils'
+import { cn } from '@/lib/utils'
 import { labelClass } from '@/components/typography'
 
 // A dispatched payload, read as what it is rather than as a JSON dump.
@@ -59,22 +59,7 @@ function Body({ body, language, label }: { body: string; language?: CodeLanguage
         </button>
       )}
       {open && (
-        // tabIndex + a named group for the same reason CodeBlock carries them: a
-        // rendered template or a wide json block is a horizontally scrollable
-        // region, and without a tab stop it can be panned with a pointer and by
-        // no other means (WCAG 2.1.1). A payload holds twenty of these, so the
-        // name says which resource this one is - the same reasoning as the
-        // collapse button's label above.
-        //
-        // bg-muted at full strength, not /50: the light ground is cream and
-        // --muted is a cream a shade deeper, so half of that difference was a
-        // box with no visible edge. The /50 was tuned against a white page.
-        <pre
-          tabIndex={0}
-          role="group"
-          aria-label={label}
-          className="focus-ring-inset mt-1.5 overflow-x-auto rounded-md bg-muted px-2.5 py-2 font-mono text-2xs leading-relaxed ring-1 ring-foreground/10"
-        >
+        <pre className="mt-1.5 overflow-x-auto rounded-md bg-muted/50 px-2.5 py-2 font-mono text-2xs leading-relaxed ring-1 ring-foreground/10">
           {language ? (
             <code className={`language-${language}`} dangerouslySetInnerHTML={{ __html: html }} />
           ) : (
@@ -199,7 +184,7 @@ export function PayloadView({
   className?: string
 }) {
   const [raw, setRaw] = useState(false)
-  const { copied, copy } = useCopyFlash('payload copied')
+  const [copied, setCopied] = useState(false)
 
   const data = useMemo(() => payload ?? {}, [payload])
   const json = useMemo(() => JSON.stringify(data, null, 2), [data])
@@ -231,23 +216,17 @@ export function PayloadView({
         className,
       )}
     >
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-muted px-3 py-2">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-muted/40 px-3 py-2">
         <span className="truncate text-2xs text-muted-foreground">{summary}</span>
         <div className="flex shrink-0 items-center gap-3">
-          {/* The write is awaited now, via the shared copyToClipboard: this
-              hand-rolled one fired navigator.clipboard?.writeText and set
-              `copied` regardless, so on an insecure origin or a denied
-              permission the button said "copied" while the rejection went
-              unhandled and the clipboard was untouched. Its setTimeout was also
-              never cleared, and this pane lives in a dialog an operator closes
-              while the tick is still up.
-              No static aria-label either - one overrode the visible text, so the
-              name stayed "copy payload as json" after the button read "copied"
-              and nothing was announced. The toast is the announcement, and it
-              reports a failure instead of inventing a success. */}
           <button
             type="button"
-            onClick={() => copy(json)}
+            aria-label="copy payload as json"
+            onClick={() => {
+              navigator.clipboard?.writeText(json)
+              setCopied(true)
+              setTimeout(() => setCopied(false), 1400)
+            }}
             className="focus-ring flex items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground"
           >
             {copied ? (
@@ -256,7 +235,6 @@ export function PayloadView({
               <CopyIcon aria-hidden className="size-3" />
             )}
             {copied ? 'copied' : 'copy'}
-            <span className="sr-only"> payload as json</span>
           </button>
           {/* The laid-out view is a reading of the payload; this is the payload.
               Anything the reading gets wrong has to stay one click away. */}
@@ -276,17 +254,7 @@ export function PayloadView({
 
       <div className="min-h-0 flex-1 overflow-auto">
         {raw ? (
-          // Deliberately not rendered through CodeBlock: that brings its own
-          // chrome bar with its own copy button, and this pane already has one
-          // three pixels above it. What it was actually missing is the keyboard
-          // affordance CodeBlock argues for at length, so that is what is
-          // borrowed - tab stop, named group, inset ring.
-          <pre
-            tabIndex={0}
-            role="group"
-            aria-label="payload as json"
-            className="focus-ring-inset overflow-x-auto px-3 py-2.5 font-mono text-2xs leading-relaxed"
-          >
+          <pre className="overflow-x-auto px-3 py-2.5 font-mono text-2xs leading-relaxed">
             <code className="language-json" dangerouslySetInnerHTML={{ __html: jsonHtml }} />
           </pre>
         ) : keys.length === 0 ? (
@@ -309,7 +277,7 @@ export function PayloadView({
                         <h4
                           className={cn(
                             labelClass,
-                            'flex items-center gap-1.5 bg-muted/60 px-3 py-1.5',
+                            'flex items-center gap-1.5 bg-muted/30 px-3 py-1.5',
                           )}
                         >
                           <Icon aria-hidden className="size-3.5" /> {label}

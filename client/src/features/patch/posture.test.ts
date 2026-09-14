@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import type { Agent, Vulnerability } from '@/lib/api/types'
+import type { Agent } from '@/lib/api/types'
 import {
+  anyReported,
   cveOf,
   groupRows,
   groupableFacts,
@@ -9,8 +10,6 @@ import {
   parseFlag,
   rowState,
   severityRank,
-  sortAdvisories,
-  sortHostRows,
   sortRows,
   toCSV,
   toRow,
@@ -245,105 +244,24 @@ describe('advisory helpers', () => {
   })
 })
 
-// Worst first. The controlplane returns advisories ordered by how many hosts
-// they affect, which is the right tiebreak and the wrong headline: the table
-// rendered that order untouched, so a CRITICAL on one host sat below a LOW on
-// nine on the one page whose first question is "what is the worst thing known
-// against us".
-describe('the order advisories are read in', () => {
-  const advisory = (id: string, severity: string, hosts: number): Vulnerability =>
-    ({
-      id,
-      severity,
-      package: 'curl',
-      version: '1',
-      ecosystem: 'Debian:12',
-      agents: Array.from({ length: hosts }, (_, i) => `h-${i}`),
-    }) as Vulnerability
-
-  it('puts a critical on one host above a low on nine', () => {
-    const sorted = sortAdvisories([advisory('LOW-1', 'LOW', 9), advisory('CRIT-1', 'CRITICAL', 1)])
-
-    expect(sorted.map((row) => row.id)).toEqual(['CRIT-1', 'LOW-1'])
+// What every surface outside the patch page gates on. A dashboard band reading
+// "0 security updates" across a fleet whose agents predate these facts is not a
+// reassuring number, it is a wrong one.
+describe('whether a fleet says anything about its posture', () => {
+  it('is false when no host has reported', () => {
+    const silent = [agent('a', { role: 'web' }), agent('b', { role: 'db' })].map(toRow)
+    expect(anyReported(silent)).toBe(false)
   })
 
-  // The controlplane's own order survives as the tiebreak, so within one
-  // severity the widest blast radius still leads.
-  it('falls back to the affected-host count within a severity', () => {
-    const sorted = sortAdvisories([advisory('B', 'HIGH', 1), advisory('A', 'HIGH', 4)])
-
-    expect(sorted.map((row) => row.id)).toEqual(['A', 'B'])
+  it('is true as soon as one host has, even reporting clean', () => {
+    const mixed = [
+      agent('a', { role: 'web' }),
+      agent('b', { pending_updates: '0', reboot_required: 'false' }),
+    ].map(toRow)
+    expect(anyReported(mixed)).toBe(true)
   })
 
-  // A severity nobody mapped ranks as unknown, not as low - so it sorts below
-  // an advisory that does carry a rating rather than being quietly promoted.
-  it('sorts an unrated advisory below a rated one', () => {
-    const sorted = sortAdvisories([advisory('X', '', 9), advisory('Y', 'LOW', 1)])
-
-    expect(sorted.map((row) => row.id)).toEqual(['Y', 'X'])
-  })
-
-  it('is stable between polls for two rows that tie on everything', () => {
-    const rows = [advisory('DSA-2', 'HIGH', 1), advisory('DSA-1', 'HIGH', 1)]
-
-    expect(sortAdvisories(rows).map((row) => row.id)).toEqual(['DSA-1', 'DSA-2'])
-    expect(sortAdvisories([...rows].reverse()).map((row) => row.id)).toEqual(['DSA-1', 'DSA-2'])
-  })
-
-  it('leaves the array it was given alone', () => {
-    const rows = [advisory('LOW-1', 'LOW', 9), advisory('CRIT-1', 'CRITICAL', 1)]
-    sortAdvisories(rows)
-
-    expect(rows.map((row) => row.id)).toEqual(['LOW-1', 'CRIT-1'])
-  })
-})
-
-// The table's column sort. `sortRows` answers "what needs doing" and stays the
-// default, but it was the only answer available: "which host has the most
-// pending updates" and "which host has not checked in longest" both needed the
-// CSV export and a spreadsheet.
-describe('sorting the host table by a column', () => {
-  const fleet = [
-    agent('web-01', { pending_updates: '9', security_updates: '2' }),
-    agent('db-01', { pending_updates: '3', security_updates: '0' }),
-    agent('legacy-01', { role: 'legacy' }),
-  ].map(toRow)
-
-  it('defaults to the posture order', () => {
-    expect(sortHostRows(fleet).map((row) => row.name)).toEqual(
-      sortRows(fleet).map((row) => row.name),
-    )
-  })
-
-  it('orders a column both ways', () => {
-    expect(sortHostRows(fleet, 'pending', 'desc')[0].name).toBe('web-01')
-    expect(sortHostRows(fleet, 'pending', 'asc')[0].name).toBe('db-01')
-  })
-
-  // The rule the whole module turns on, applied to sorting: a host that does
-  // not report the fact is not a zero. Ascending by pending updates must not
-  // open with the hosts nobody can vouch for at the top of a list that reads as
-  // "these are the ones with least to do".
-  it('sorts an unreported count last whichever way the column points', () => {
-    expect(sortHostRows(fleet, 'pending', 'asc').at(-1)!.name).toBe('legacy-01')
-    expect(sortHostRows(fleet, 'pending', 'desc').at(-1)!.name).toBe('legacy-01')
-  })
-
-  it('orders by last seen, oldest first when ascending', () => {
-    const seen = [
-      { ...fleet[0], name: 'old', lastSeen: '2026-08-01T00:00:00Z' },
-      { ...fleet[1], name: 'new', lastSeen: '2026-08-25T00:00:00Z' },
-    ]
-
-    expect(sortHostRows(seen, 'lastSeen', 'asc').map((row) => row.name)).toEqual(['old', 'new'])
-    expect(sortHostRows(seen, 'lastSeen', 'desc').map((row) => row.name)).toEqual(['new', 'old'])
-  })
-
-  // The grouped table has to sort inside its groups too, or the control
-  // silently stopped working as soon as a grouping was chosen.
-  it('reaches inside the groups when one is passed to groupRows', () => {
-    const grouped = groupRows(fleet, 'role', (rows) => sortHostRows(rows, 'pending', 'asc'))
-
-    expect(grouped.every((group) => group.rows.length > 0)).toBe(true)
+  it('is false for an empty fleet', () => {
+    expect(anyReported([])).toBe(false)
   })
 })

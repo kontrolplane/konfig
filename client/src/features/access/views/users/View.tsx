@@ -7,16 +7,14 @@ import { toast } from 'sonner'
 import { Copy, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { isManager, type Member, type Role, type User } from '@/lib/api/types'
-import { organisationKeys, membersQuery, MEMBER_PAGE_LIMIT } from '@/features/access/queries'
+import { organisationKeys, membersQuery } from '@/features/access/queries'
 import { invitationKeys, invitationsQuery } from '@/features/access/invitations'
 import { userQuery } from '@/features/account/queries'
-import { ROLE_HELP, grantableRoles, toRole } from '@/features/access/roles'
 import { copyToClipboard } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import {
   Form,
   FormControl,
-  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -40,7 +38,8 @@ import { SettingsSection } from '@/components/SettingsSection'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { MemberAvatar } from '@/features/access/components/MemberAvatar'
 import { RoleBadge } from '@/features/access/components/RoleBadge'
-import { ExpiresAt } from '@/features/access/components/ExpiresAt'
+
+const ROLES: Role[] = ['member', 'admin', 'owner']
 
 function inviteLink(token: string) {
   return `${window.location.origin}/invite/${token}`
@@ -48,6 +47,12 @@ function inviteLink(token: string) {
 function displayName(m: { first_name: string; last_name: string; email: string }) {
   return [m.first_name, m.last_name].filter(Boolean).join(' ') || m.email
 }
+// The select hands back a bare string; narrow it against the roles we offer so
+// an unknown value is dropped rather than sent on to the controlplane.
+function toRole(value: string): Role | undefined {
+  return ROLES.find((r) => r === value)
+}
+
 // Why a member's role/removal is locked for the current manager, or null if they
 // may manage it. Conservative guards: an org must keep at least one owner, and
 // only an owner can manage another owner.
@@ -83,17 +88,11 @@ export function View({
   const manager = isManager(me?.role)
 
   const {
-    data: membersPage,
+    data: members,
     isLoading: membersLoading,
     isError: membersFailed,
   } = useQuery(membersQuery())
-  const { data: invitationsPage, isError: invitationsFailed } = useQuery(invitationsQuery(manager))
-  const members = membersPage?.items
-  const invitations = invitationsPage?.items
-  // The list is one page, so the headcount comes from the envelope's total
-  // rather than from the slice - and when the slice is all we have, the section
-  // says so instead of letting member 101 be unfindable in silence.
-  const truncated = !!membersPage && membersPage.total > membersPage.items.length
+  const { data: invitations, isError: invitationsFailed } = useQuery(invitationsQuery(manager))
 
   const [link, setLink] = useState('')
   const [query, setQuery] = useState('')
@@ -103,10 +102,6 @@ export function View({
   // confirmation is opened by a value change rather than a trigger, which is
   // what ConfirmDialog's controlled mode is for.
   const [promotion, setPromotion] = useState<{ id: string; name: string } | null>(null)
-
-  // Only the roles this account can hand out; see grantableRoles() for why an
-  // admin must not be offered `owner`.
-  const grantable = grantableRoles(me?.role)
 
   const inviteForm = useForm<InviteValues>({
     resolver: zodResolver(inviteSchema),
@@ -197,7 +192,7 @@ export function View({
                 control={inviteForm.control}
                 name="role"
                 render={({ field }) => (
-                  <FormItem className="w-40">
+                  <FormItem className="w-32">
                     <FormLabel>role</FormLabel>
                     <Select value={field.value} onValueChange={field.onChange}>
                       <FormControl>
@@ -205,26 +200,14 @@ export function View({
                           <SelectValue />
                         </SelectTrigger>
                       </FormControl>
-                      <SelectContent className="max-w-72">
-                        {grantable.map((r) => (
+                      <SelectContent>
+                        {ROLES.map((r) => (
                           <SelectItem key={r} value={r}>
-                            <span className="flex flex-col items-start gap-0.5">
-                              {r}
-                              <span className="text-2xs text-muted-foreground">{ROLE_HELP[r]}</span>
-                            </span>
+                            {r}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
-                    {/* The choice used to be three bare words with nothing in
-                        the console saying what any of them granted. The sentence
-                        is visible on each option, where the decision is actually
-                        made, rather than as a line under the field: this row is
-                        items-end, so a permanent second line under one control
-                        would sink the email input and the button below the
-                        select for good. The description stays for the screen
-                        reader, which otherwise hears only the word. */}
-                    <FormDescription className="sr-only">{ROLE_HELP[field.value]}</FormDescription>
                   </FormItem>
                 )}
               />
@@ -274,15 +257,10 @@ export function View({
       <SettingsSection
         title="members"
         // Only claim a headcount once one is known: "0 people" while the request
-        // is still out would read as an empty organisation. The number is the
-        // envelope's total rather than the length of the page - a 250-person org
-        // was being announced as "100 people" - and when the page is only part of
-        // the org the section says so, because the search box below filters the
-        // fetched slice and nothing else hinted that anyone was missing.
+        // is still out would read as an empty organisation.
         description={
-          membersPage
-            ? `${membersPage.total} ${membersPage.total === 1 ? 'person' : 'people'} in your organisation.` +
-              (truncated ? ` showing the first ${members?.length ?? MEMBER_PAGE_LIMIT}.` : '')
+          members
+            ? `${members.length} ${members.length === 1 ? 'person' : 'people'} in your organisation.`
             : undefined
         }
       >
@@ -342,13 +320,11 @@ export function View({
                     {editable ? (
                       <Select
                         value={m.role}
-                        // Locked while a role write against *this* row is in
-                        // flight: the select was live throughout, so a fast
-                        // operator could queue two conflicting writes against the
-                        // same row and the last one to land won. Scoped by the
-                        // mutation's variables, because reading isPending alone
-                        // greyed out the role control on every other row too.
-                        disabled={changeRole.isPending && changeRole.variables?.id === m.user_id}
+                        // Locked while a role write is in flight: the select was
+                        // live throughout, so a fast operator could queue two
+                        // conflicting writes against the same row and the last
+                        // one to land won.
+                        disabled={changeRole.isPending}
                         onValueChange={(v) => {
                           const role = toRole(v)
                           if (!role) return
@@ -362,15 +338,10 @@ export function View({
                         <SelectTrigger className="h-8 w-28" aria-label={`role for ${nameOf}`}>
                           <SelectValue />
                         </SelectTrigger>
-                        <SelectContent className="max-w-72">
-                          {grantable.map((r) => (
+                        <SelectContent>
+                          {ROLES.map((r) => (
                             <SelectItem key={r} value={r}>
-                              <span className="flex flex-col items-start gap-0.5">
-                                {r}
-                                <span className="text-2xs text-muted-foreground">
-                                  {ROLE_HELP[r]}
-                                </span>
-                              </span>
+                              {r}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -381,17 +352,14 @@ export function View({
                       // just silently refuses to be edited.
                       <Tooltip>
                         <TooltipTrigger asChild>
-                          {/* focus-ring rather than nothing: this span exists
-                              only to give the tooltip something focusable, so
-                              without it the row carries an invisible tab stop. */}
-                          <span tabIndex={0} className="focus-ring rounded-sm">
+                          <span tabIndex={0}>
                             <RoleBadge role={m.role} />
                           </span>
                         </TooltipTrigger>
                         <TooltipContent>{reason}</TooltipContent>
                       </Tooltip>
                     ) : (
-                      <RoleBadge role={m.role} explain />
+                      <RoleBadge role={m.role} />
                     )}
                     {editable ? (
                       <ConfirmDialog
@@ -420,20 +388,13 @@ export function View({
                       reason && (
                         <Tooltip>
                           <TooltipTrigger asChild>
-                            {/* The name lives on the wrapper, not on the Button
-                                inside it: the Button is disabled and so cannot
-                                take focus, which left this tab stop with no
-                                accessible name at all - a screen-reader user
-                                tabbing the row heard nothing and never learned
-                                why removal was locked. */}
-                            <span
-                              tabIndex={0}
-                              role="button"
-                              aria-disabled="true"
-                              aria-label={`remove ${nameOf} - ${reason}`}
-                              className="focus-ring rounded-md"
-                            >
-                              <Button variant="destructive" size="icon-sm" disabled aria-hidden>
+                            <span tabIndex={0}>
+                              <Button
+                                variant="destructive"
+                                size="icon-sm"
+                                aria-label={`remove ${nameOf}`}
+                                disabled
+                              >
                                 <Trash2 aria-hidden />
                               </Button>
                             </span>
@@ -474,40 +435,36 @@ export function View({
                       <div className="min-w-0">
                         <div className="truncate text-sm font-medium">{inv.email}</div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-ui text-muted-foreground">
-                          <RoleBadge role={inv.role} explain />
+                          <RoleBadge role={inv.role} />
                           {inv.team_name && <span>· {inv.team_name}</span>}
                           {expired ? (
-                            <>
-                              <Badge variant="error">expired</Badge>
-                              {/* The row names its own next action: an expired
-                                  link cannot be revived, so the only move left
-                                  is to revoke it and issue a fresh one. */}
-                              <span>· revoke and invite again</span>
-                            </>
+                            <Badge variant="error">expired</Badge>
                           ) : (
-                            // The shared component, so this date keeps the console's
-                            // contract - <time dateTime>, a screen-reader copy of the
-                            // instant, no tab stop. It was a focusable span whose only
-                            // copy of the timestamp was on hover.
-                            <ExpiresAt date={inv.expires_at} prefix="expires " />
+                            // Paired with the full timestamp, per the date-tooltip
+                            // rule; DateTooltip itself only phrases past instants.
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span tabIndex={0}>
+                                  expires {new Date(inv.expires_at).toLocaleDateString()}
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                {new Date(inv.expires_at).toLocaleString()}
+                              </TooltipContent>
+                            </Tooltip>
                           )}
                         </div>
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      {/* Withheld once the link has expired: copy stayed live on
-                          an expired row, so a manager could hand over a link that
-                          is guaranteed to dead-end on the invite page. */}
-                      {!expired && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          aria-label={`copy link for ${inv.email}`}
-                          onClick={() => copyToClipboard(inviteLink(inv.token), 'link copied')}
-                        >
-                          copy link
-                        </Button>
-                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`copy link for ${inv.email}`}
+                        onClick={() => copyToClipboard(inviteLink(inv.token), 'link copied')}
+                      >
+                        copy link
+                      </Button>
                       <ConfirmDialog
                         title="revoke invitation"
                         description={
@@ -548,11 +505,10 @@ export function View({
           </>
         }
         confirmLabel="make owner"
-        // mutateAsync, not mutate: ConfirmDialog awaits whatever onConfirm
-        // returns, and a bare mutate() returns undefined, so this dialog used to
-        // dismiss instantly and never show the pending lock the page's other two
-        // destructive flows get.
-        onConfirm={() => promotion && changeRole.mutateAsync({ id: promotion.id, role: 'owner' })}
+        onConfirm={() => {
+          if (!promotion) return
+          changeRole.mutate({ id: promotion.id, role: 'owner' })
+        }}
       />
 
       {extra}

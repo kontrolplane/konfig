@@ -9,20 +9,10 @@ export const organisationKeys = {
   agentToken: ['organisation', 'agent-token'] as const,
 }
 
-// How many members one read brings back. Exported because the view has to say
-// so when the list is truncated: the page cannot claim a headcount it only has
-// the first slice of.
-export const MEMBER_PAGE_LIMIT = 100
-
-// The Page envelope is kept rather than thrown away with `.then((r) => r.items)`.
-// The members section used to take its headcount from `items.length` - the size
-// of the page, not of the organisation - so an org of 250 people was announced
-// as "100 people in your organisation", and the search box silently filtered
-// only the fetched slice.
 export const membersQuery = () =>
   queryOptions({
     queryKey: organisationKeys.members,
-    queryFn: () => api.organisation.members({ page: 1, limit: MEMBER_PAGE_LIMIT }),
+    queryFn: () => api.organisation.members({ page: 1, limit: 100 }).then((r) => r.items),
   })
 
 // The enrolment token an agent sets as AGENT_TOKEN to join this organisation.

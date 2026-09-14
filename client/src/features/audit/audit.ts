@@ -73,22 +73,6 @@ export function isPerson(kind: ActorKind): boolean {
   return kind === 'user'
 }
 
-// Whether this action's `target` is an agent id, and therefore whether the
-// target cell is a link to that host.
-//
-// The column was plain text, so the only way from "web-07 was converged at
-// 03:00" to the host itself was retyping its name into the fleet list. But the
-// column is not uniformly agent ids: `profile.converge` targets a profile,
-// `orchestration.run` an orchestration, `secrets.reveal` a secret name. Linking
-// those to /agents/<name> would hand an incident review a 404 wearing the
-// clothes of a host page, which is worse than plain text - so the link is
-// offered only for the actions whose target genuinely is a machine.
-const AGENT_TARGET_ACTIONS = ['run.command', 'run.function', 'agent.'] as const
-
-export function targetsAnAgent(action: string): boolean {
-  return AGENT_TARGET_ACTIONS.some((prefix) => action.startsWith(prefix))
-}
-
 // The structured context, as chips.
 //
 // `detail` is a free-form map the controlplane fills per action, so the console
@@ -101,15 +85,7 @@ export function targetsAnAgent(action: string): boolean {
 // Nothing here is a security boundary: the controlplane already refuses to store
 // arguments, so a detail map holds counts, ids and selectors by construction. The
 // truncation is about legibility.
-//
-// 48 rather than the 72 this used to allow. A chip is a Badge, which is
-// `whitespace-nowrap w-fit`, and the table's auto layout sizes the action column
-// to its widest cell - so one 72-character selector pushed that column to around
-// 400px and squeezed actor, target and outcome into what was left. The row now
-// also clamps the chip visually (`max-w-64 truncate` in the view), and a shorter
-// character cap keeps the truncated chip and the tooltip that reveals it from
-// disagreeing about where the value ends.
-const DETAIL_MAX = 48
+const DETAIL_MAX = 72
 
 // Objects and arrays are skipped rather than stringified: a row is one line,
 // and a nested structure is not readable as one.
@@ -132,22 +108,6 @@ export function detailChips(detail: AuditEntry['detail']): string[] {
   return chips.sort()
 }
 
-// The keys `detailChips` dropped because their values are structures.
-//
-// Skipping them is still right for a one-line row, but skipping them *silently*
-// was not: an action whose whole detail is `{selector: {...}}` rendered a row
-// with no chips at all, indistinguishable from one the controlplane recorded no
-// context for. The row now shows a `+N more` chip counting these and opens the
-// full record in a dialog, the same shape the events tail already uses - so a
-// dropped key is visible, and the thing it was dropped from is reachable.
-export function structuredDetailKeys(detail: AuditEntry['detail']): string[] {
-  if (!detail) return []
-  return Object.entries(detail)
-    .filter(([, value]) => value !== null && typeof value === 'object')
-    .map(([key]) => key)
-    .sort()
-}
-
 // The `since` filter, as the three windows a review actually uses. Returned as an
 // RFC3339 string because that is what the controlplane parses; `undefined` means
 // no filter, which is how "all time" is expressed.
@@ -160,17 +120,6 @@ export const AUDIT_WINDOWS = [
 
 export type AuditWindow = (typeof AUDIT_WINDOWS)[number]['value']
 
-// Floored to the minute, which is what makes this safe to call during a render.
-//
-// It is read straight into the query key (`auditQuery({ since: ... })`), and an
-// unfloored `new Date()` produces a different millisecond on every render: the
-// key changed, react-query fetched, the fetch re-rendered, and the window
-// filters put the page into a refetch loop that also grew a cache entry per
-// pass. Only the `all` window escaped it, by returning undefined.
-//
-// A minute is the right granularity for a log that is read after an incident
-// rather than during one - the boundary moves once a minute instead of once a
-// frame, and the extra second of range costs a reviewer nothing.
 export function windowSince(window: AuditWindow, now = new Date()): string | undefined {
   const hours: Record<Exclude<AuditWindow, 'all'>, number> = {
     '24h': 24,
@@ -178,6 +127,5 @@ export function windowSince(window: AuditWindow, now = new Date()): string | und
     '30d': 24 * 30,
   }
   if (window === 'all') return undefined
-  const floored = Math.floor(now.getTime() / 60_000) * 60_000
-  return new Date(floored - hours[window] * 60 * 60 * 1000).toISOString()
+  return new Date(now.getTime() - hours[window] * 60 * 60 * 1000).toISOString()
 }

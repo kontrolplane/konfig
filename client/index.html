@@ -1,10 +1,5 @@
 <!doctype html>
-<!--
-  class="dark" is a constant, not a preference. The console paints one theme;
-  the class is here so the shadcn primitives' upstream `dark:` refinements still
-  apply (see the note in src/index.css). Nothing toggles it.
--->
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -26,26 +21,7 @@
     <link rel="icon" type="image/svg+xml" href="/favicons/favicon.svg" />
     <link rel="apple-touch-icon" href="/favicons/favicon-180x180.png" />
     <link rel="manifest" href="/manifest.json" />
-    <!-- The colour the browser paints its own chrome with. One value, because
-         the console paints one theme; it is --background from src/index.css,
-         which is oklch(0.145 0 0). -->
-    <meta name="theme-color" content="#0a0a0a" />
     <title>konfig</title>
-
-    <!--
-      The plate, before the stylesheet arrives. src/index.css paints the body
-      via `@apply bg-background`, which is a separate <link> in a production
-      build, so until it lands the browser paints its own white - a flash of
-      white before a dark page on every cold load.
-
-      This is the only place outside src/index.css that names a colour, and it
-      has to agree with --background there.
-    -->
-    <style>
-      html {
-        background: #0a0a0a;
-      }
-    </style>
 
     <!--
       Per-deployment configuration, read by src/lib/runtime-config.ts before the
@@ -57,6 +33,28 @@
       being rebuilt per environment.
     -->
     <script src="/config.js"></script>
+
+    <!--
+      Theme, applied before first paint. src/lib/theme.ts owns the preference,
+      but main.tsx is a deferred module: <html> used to ship `class="dark"`
+      hardcoded, so anyone who chose light got a full dark page flash on every
+      load. This is the same three lines as applyTheme(), run at parse time.
+      Kept in sync with src/lib/theme.ts (default is dark).
+    -->
+    <script>
+      ;(function () {
+        try {
+          var stored = localStorage.getItem('theme')
+          var theme = stored === 'light' || stored === 'system' ? stored : 'dark'
+          var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+          if (theme === 'dark' || (theme === 'system' && prefersDark)) {
+            document.documentElement.classList.add('dark')
+          }
+        } catch (e) {
+          document.documentElement.classList.add('dark')
+        }
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -12,7 +12,6 @@
 import { createRootRoute, createRoute, redirect, Outlet } from '@tanstack/react-router'
 
 import { Layout } from '@/components/Layout'
-import { takeAfterLogin } from '@/features/access/invite/return-path'
 import { currentAccount } from '@/lib/auth'
 import { NotFound } from '@/pages/NotFound'
 
@@ -26,24 +25,8 @@ export const rootRoute = createRootRoute({ component: () => <Outlet /> })
 export const appRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: 'app',
-  beforeLoad: ({ location }) => {
+  beforeLoad: () => {
     if (!currentAccount()) throw redirect({ to: '/login' })
-    // Someone who signed in from an invitation is sent back to it.
-    //
-    // Both doors land on the root - the password form assigns '/', and the
-    // github button leaves the app and returns through the controlplane's
-    // callback - so the invitation was simply lost, on the one page whose whole
-    // audience is signed out. Only the first landing counts: the check is
-    // scoped to '/' and takeAfterLogin reads-and-clears, so a later visit
-    // cannot be bounced by a stale entry.
-    //
-    // `href` rather than `to`: the stored value is a runtime string, and `to` is
-    // typed against the route tree. return-path.ts is what keeps it safe -
-    // nothing but a single-slash-rooted path is ever stored or returned.
-    if (location.pathname === '/') {
-      const next = takeAfterLogin()
-      if (next) throw redirect({ href: next })
-    }
   },
   component: Layout,
   notFoundComponent: NotFound,

@@ -17,7 +17,6 @@ import {
   DetailCard,
   DetailCode,
   DetailEmpty,
-  DetailError,
   DetailGrid,
   DetailNotFound,
   DetailPage,
@@ -26,6 +25,7 @@ import {
   DetailSkeleton,
 } from '@/components/Detail'
 import { Badge } from '@/components/ui/badge'
+import { Card } from '@/components/ui/card'
 
 // What the action's target row is called, per action kind. The controlplane
 // carries the action as a plain string, so a repo declaring an action this
@@ -131,12 +131,7 @@ function ReactorDetail({ reactor }: { reactor: Reactor }) {
 
   return (
     <div className="space-y-6">
-      {/* The docs anchor every other FlowPanel in the console passes, and the
-          same one the automation hub resolves for its reactors section. This is
-          the page where an operator meets a concrete rule carrying a warning
-          ("this reactor can never fire"), and it was the only flow panel with
-          no route to the fine print. */}
-      <FlowPanel stages={stages(reactor)} docs="events">
+      <FlowPanel stages={stages(reactor)}>
         <p>
           <Sentence reactor={reactor} />{' '}
           {debounced && (
@@ -145,7 +140,7 @@ function ReactorDetail({ reactor }: { reactor: Reactor }) {
               result cannot spin into a loop.{' '}
             </>
           )}
-          <Link to="/events" className="prose-link">
+          <Link to="/events" className="underline underline-offset-4 hover:text-foreground">
             watch the event stream
           </Link>{' '}
           to see what is reaching it.
@@ -245,20 +240,18 @@ export function View() {
   const { data: reactors, isPending, isError } = useQuery(reactorsQuery())
   const reactor = reactors?.find((r) => r.id === reactorId)
 
-  // layout="grid", because this page's body is a DetailGrid: the default
-  // two-column placeholder relaid out into three tiles the moment the data
-  // landed, which is the shift a skeleton exists to avoid.
-  if (isPending) return <DetailSkeleton layout="grid" />
-  // DetailError rather than a hand-built card: this page was one of the seven
-  // that rebuilt the same centred card, and its copy had drifted ("the request
-  // to the controlplane failed." against the shared "it may be unreachable") -
-  // which is the drift the shared component exists to stop. It takes the same
-  // backTo/backLabel pair DetailNotFound does, so the way out survives.
+  if (isPending) return <DetailSkeleton />
   if (isError)
     return (
-      <DetailError backTo="/automation" backLabel="reactors">
-        reactors could not be loaded
-      </DetailError>
+      <Card className="flex flex-col items-center gap-2 py-16 text-center">
+        <p className="font-medium">reactors could not be loaded</p>
+        <p className="text-sm text-muted-foreground">
+          the request to the controlplane failed.{' '}
+          <Link to="/automation" className="underline underline-offset-4">
+            back to reactors
+          </Link>
+        </p>
+      </Card>
     )
   if (!reactor)
     return (
@@ -273,13 +266,7 @@ export function View() {
     <DetailPage
       backTo="/automation"
       backLabel="reactors"
-      // The reactor's name is data - it is spelled the way the config repo
-      // declared it - and the title lands in an h1, which the brand voice
-      // lowercases. A reactor declared `reactor "DiskAlert"` therefore read
-      // "diskalert" here and "DiskAlert" in the list, the same object spelled
-      // two ways on two screens. data-verbatim is the escape hatch for exactly
-      // this.
-      title={<span data-verbatim>{reactor.name}</span>}
+      title={reactor.name}
       badges={<Badge variant="secondary">{reactor.action}</Badge>}
       meta={[
         <>

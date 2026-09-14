@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { useNavigate } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { CircleUserRoundIcon, EllipsisVerticalIcon, LogOutIcon } from 'lucide-react'
@@ -106,28 +106,12 @@ export function NavUser() {
               </div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
-            {/* A link, not a div with a click handler: the item used to
-                navigate() from a plain DropdownMenuItem, which renders a div -
-                so middle-click, cmd-click and "copy link address" all did
-                nothing, and nothing announced it as a link. */}
-            <DropdownMenuItem asChild>
-              <Link to="/account">
-                <CircleUserRoundIcon />
-                account
-              </Link>
+            <DropdownMenuItem onClick={() => navigate({ to: '/account' })}>
+              <CircleUserRoundIcon />
+              account
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            {/* preventDefault keeps the menu mounted while /logout is in
-                flight. Without it Radix closed the menu in the same tick as
-                setLoggingOut(true), which unmounted the content and made both
-                the disabled state and the 'signing out…' label unreachable:
-                against a slow controlplane the operator clicked and then got
-                several seconds of nothing. */}
-            <DropdownMenuItem
-              disabled={loggingOut}
-              onSelect={(event) => event.preventDefault()}
-              onClick={handleLogout}
-            >
+            <DropdownMenuItem disabled={loggingOut} onClick={handleLogout}>
               <LogOutIcon />
               {loggingOut ? 'signing out…' : 'log out'}
             </DropdownMenuItem>

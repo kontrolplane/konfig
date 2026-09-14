@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Link, type LinkProps } from '@tanstack/react-router'
+import { Link } from '@tanstack/react-router'
 import { cn } from '@/lib/utils'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -42,13 +42,8 @@ export function Stat({
   value: ReactNode
   icon: ReactNode
   sub?: ReactNode
-  // The router's own types, not `string` and a loose record. Typed as strings
-  // these bypassed TanStack's route inference entirely, so a renamed or deleted
-  // route broke a dashboard tile at runtime rather than at tsc - and the tile's
-  // whole point is being the way to the filtered list it counts. Flow.tsx gets
-  // this right two files over.
-  to?: LinkProps['to']
-  search?: LinkProps['search']
+  to?: string
+  search?: Record<string, string | string[]>
   alert?: boolean
   loading?: boolean
   size?: 'default' | 'compact'
@@ -58,11 +53,7 @@ export function Stat({
       className={cn(
         'flex h-full flex-col bg-card px-5 py-4',
         size === 'default' && 'min-h-28',
-        // --accent, which the brand defines as the hover/selection surface, and
-        // not `muted/40`: the light ground is cream and --muted is a cream a
-        // shade deeper, so 40% of that difference was a hover with no visible
-        // state change at all. The /40 was tuned against a white page.
-        to && 'transition-colors hover:bg-accent',
+        to && 'transition-colors hover:bg-muted/40',
       )}
     >
       <div className="flex items-center justify-between">
@@ -82,10 +73,7 @@ export function Stat({
     </div>
   )
   return to ? (
-    // focus-ring, not the UA outline: this is a hand-built interactive element,
-    // and index.css names the ring precisely so tabbing from a primitive onto
-    // one of these does not visibly change ring weight mid-page.
-    <Link to={to} search={search} className="focus-ring block h-full">
+    <Link to={to} search={search} className="block h-full">
       {inner}
     </Link>
   ) : (

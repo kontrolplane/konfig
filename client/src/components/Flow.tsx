@@ -41,16 +41,11 @@ export function Flow({ stages, className }: { stages: FlowStage[]; className?: s
             {stage.icon && (
               <stage.icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
             )}
-            {/* Not truncated. The <ol> and the <li> already wrap, so a long
-                chip takes two lines instead of losing its words - and a stage
-                that reads "lifecycle, job returns, state…" on a narrow window
-                defeats the entire point of a panel whose job is teaching the
-                mechanism to someone who does not know it yet. There was no
-                tooltip and no title behind the clip, so the words were simply
-                gone. */}
-            <span className="min-w-0">{stage.label}</span>
+            <span className="min-w-0 truncate">{stage.label}</span>
             {stage.hint && (
-              <span className="min-w-0 font-normal text-muted-foreground">{stage.hint}</span>
+              <span className="min-w-0 truncate font-normal text-muted-foreground">
+                {stage.hint}
+              </span>
             )}
           </>
         )
@@ -140,30 +135,4 @@ export function FlowPanel({
       )}
     </div>
   )
-}
-
-// A chain table's entry: the strip, the paragraph under it, and the
-// documentation section carrying the fine print.
-export type Chain = {
-  stages: FlowStage[]
-  detail: ReactNode
-  docs: string
-}
-
-// ConfigFlow and FleetFlow were the same eight lines of wrapper over two chain
-// tables - `const chain = chains[subject]` and a FlowPanel around a paragraph -
-// and the one structural difference between them was that ConfigFlow had no
-// `docs` field, so its three subjects were pinned to a single hardcoded anchor.
-// Making the wrapper a function of the table removes both: a section flow is now
-// its chain table and one call, and the anchor is per-subject by construction.
-export function chainPanel<Subject extends string>(chains: Record<Subject, Chain>) {
-  return function ChainPanel({ subject, className }: { subject: Subject; className?: string }) {
-    const chain = chains[subject]
-
-    return (
-      <FlowPanel stages={chain.stages} docs={chain.docs} className={className}>
-        <p>{chain.detail}</p>
-      </FlowPanel>
-    )
-  }
 }

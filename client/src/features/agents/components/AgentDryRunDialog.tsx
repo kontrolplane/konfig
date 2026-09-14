@@ -20,11 +20,7 @@ export function AgentDryRunDialog({ agentId }: { agentId: string }) {
   const [taskId, setTaskId] = useState<string | undefined>()
   const [starting, setStarting] = useState(false)
 
-  // Gated on `open`. Closing the dialog only flipped `open`; `taskId` stayed
-  // set, so the poll kept firing every 1500ms until the task reached a terminal
-  // state - and this component lives in the header actions of every agent tab,
-  // so the polling outlived the dialog on a page the operator had moved on from.
-  const { data: task, isLoading } = useTestTask(open ? taskId : undefined)
+  const { data: task, isLoading } = useTestTask(taskId)
 
   async function start() {
     setStarting(true)

@@ -1,13 +1,4 @@
-// The console's label style, defined once - in src/index.css, as the
-// `label-text` utility. This is the alias the app code still imports.
-//
-// It used to be the definition itself: the literal
-// 'font-mono text-2xs font-medium text-muted-foreground'. That made
-// components/ui/table.tsx import app code to style a `th`, which inverts the
-// shadcn dependency direction - ui/ is the generated layer, so the next
-// `npx shadcn add table` would silently drop the console's header style. A
-// utility in index.css is a name both sides can say without either importing
-// the other, which is what prose-link and focus-ring are already there for.
+// The console's label style, defined once.
 //
 // Named labelClass rather than label because Stat, DetailRow and PayloadView all
 // take a `label` prop: an import called `label` is shadowed by the prop inside
@@ -21,6 +12,10 @@
 // uppercase in most places, text-xs semibold uppercase in the table header, and
 // plain text-sm medium in a few sections - so nothing read as one system.
 //
-// The reasoning behind the style itself now lives beside the utility. New code
-// should say `className="label-text"` directly and skip the import.
-export const labelClass = 'label-text'
+// Mono, because index.css already reserves JetBrains Mono for exactly this role
+// (labels, badges, tags, code) and a label set in the body face is the odd one
+// out. Sentence case, because the app's voice is lowercase and fifteen headings
+// in caps shout over it. Muted and a step below the body text, so a label is
+// chrome that introduces data rather than a row competing with it - the job
+// weight and capitals were doing before, less quietly.
+export const labelClass = 'font-mono text-2xs font-medium text-muted-foreground'

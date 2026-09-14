@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { Pagination, pageBounds } from './Pagination'
+import { Pagination } from './Pagination'
 
 // The range line is the only place the console states how much data there is, so
 // its arithmetic is what an operator trusts when they are counting agents or
@@ -28,22 +28,6 @@ describe('Pagination', () => {
       expect(render(0, 25, 25)).toBe('')
       expect(render(0, 25, 4)).toBe('')
       expect(render(0, 25, 0)).toBe('')
-    })
-
-    // Unless the reader is not on that page. Hiding on the fit alone stranded
-    // them: a filter that narrows the result set to ten rows under someone
-    // sitting on page 3 removed the only control that could take them back,
-    // leaving an empty table, no pager and no explanation while the caller's
-    // page state stayed at 3.
-    it('stays mounted when the reader is past the end of it', () => {
-      const stranded = render(3, 25, 10)
-
-      expect(stranded).not.toBe('')
-      expect(text(stranded)).toContain('page 1 of 1')
-      expect(text(stranded)).toContain('showing 1 to 10 of 10')
-      // Nowhere to go from here, so neither control invites a click.
-      expect(/aria-label="previous page"[^>]*disabled/.test(stranded)).toBe(true)
-      expect(/aria-label="next page"[^>]*disabled/.test(stranded)).toBe(true)
     })
 
     // The boundary: exactly one full page is hidden, one item more is not.
@@ -136,69 +120,6 @@ describe('Pagination', () => {
 
       expect(/aria-label="previous page"[^>]*disabled/.test(middle)).toBe(false)
       expect(/aria-label="next page"[^>]*disabled/.test(middle)).toBe(false)
-    })
-  })
-
-  describe('what a screen reader is given', () => {
-    // A named landmark rather than an unnamed div between the table and
-    // whatever follows it.
-    it('is a pagination landmark', () => {
-      const markup = render(1, 25, 60)
-
-      expect(markup).toContain('<nav')
-      expect(markup).toContain('aria-label="pagination"')
-    })
-
-    // The range line is the only statement of what changed when the page moves;
-    // without this a page change is silent while the table swaps underneath.
-    it('announces the range when it changes', () => {
-      expect(render(1, 25, 60)).toMatch(/aria-live="polite"/)
-    })
-
-    // Stepping to an end disables the button that was just pressed, and a
-    // focused control that disables drops focus to <body>. The range line is
-    // where focus goes instead, which is why it is focusable at all.
-    it('keeps somewhere for focus to land when a control disables', () => {
-      expect(render(1, 25, 60)).toMatch(/tabindex="-1"/i)
-    })
-  })
-})
-
-// The clamp used to be private to the component, and the caller is the one
-// slicing the rows: two agent tabs had copied it back out verbatim to stay in
-// step, and the pages that had not disagreed with their own pager.
-describe('pageBounds', () => {
-  it('gives the slice and the human range from the same numbers', () => {
-    const bounds = pageBounds(1, 25, 60)
-
-    expect(bounds).toMatchObject({ page: 1, pageCount: 3, start: 25, end: 50, from: 26, to: 50 })
-  })
-
-  it('stops the slice at the total on a partial last page', () => {
-    expect(pageBounds(2, 25, 60)).toMatchObject({ start: 50, end: 60, from: 51, to: 60 })
-  })
-
-  // The same clamp the pager applies, now visible to the caller: unclamped, a
-  // reader on page 4 of a result set that shrank to 20 rows was sliced rows
-  // 30-40 of 20 - an empty table under a pager that said page 2.
-  it('clamps a page past the end onto the last one', () => {
-    expect(pageBounds(3, 10, 20)).toMatchObject({ page: 1, pageCount: 2, start: 10, end: 20 })
-  })
-
-  it('clamps a negative page onto the first', () => {
-    expect(pageBounds(-2, 10, 20)).toMatchObject({ page: 0, start: 0, end: 10, from: 1 })
-  })
-
-  // An empty result set is one page, not zero, and counts from zero rather than
-  // claiming to be showing item 1.
-  it('reads as one empty page when there is nothing at all', () => {
-    expect(pageBounds(0, 25, 0)).toMatchObject({
-      page: 0,
-      pageCount: 1,
-      start: 0,
-      end: 0,
-      from: 0,
-      to: 0,
     })
   })
 })

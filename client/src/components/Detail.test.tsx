@@ -12,7 +12,6 @@ import {
 import {
   DetailCard,
   DetailCode,
-  DetailColumns,
   DetailEmpty,
   DetailError,
   DetailNotFound,
@@ -169,47 +168,6 @@ describe('DetailError versus DetailNotFound', () => {
     expect(text(renderToStaticMarkup(<DetailError />))).toContain('could not load this page')
   })
 
-  // Without a way back this card was one prop short of usable, so seven detail
-  // pages rebuilt it by hand and the copy drifted into five wordings of the same
-  // sentence. The link is the same pair DetailNotFound takes.
-  describe('the way back', () => {
-    it('offers one when the page gives it a destination', async () => {
-      const markup = await routed(
-        <DetailError backTo="/profiles" backLabel="profiles">
-          this profile could not be loaded
-        </DetailError>,
-      )
-      const body = text(markup)
-
-      expect(body).toContain('this profile could not be loaded')
-      expect(body).toContain('controlplane')
-      expect(body).toContain('back to profiles')
-      expect(markup).toContain('<a')
-    })
-
-    // The six hand-rolled copies each wrote the link as
-    // `underline underline-offset-4`, re-typing the utility that exists so a
-    // link in a sentence has one appearance.
-    it('renders the link through the prose-link utility', async () => {
-      expect(
-        await routed(
-          <DetailError backTo="/profiles" backLabel="profiles">
-            x
-          </DetailError>,
-        ),
-      ).toContain('prose-link')
-    })
-
-    // A page inside another page's chrome (the agent tabs) already has a back
-    // link above it, so the card does not grow a second one.
-    it('renders no link at all for a page that does not want one', () => {
-      const markup = renderToStaticMarkup(<DetailError>could not load this agent</DetailError>)
-
-      expect(markup).not.toContain('<a')
-      expect(text(markup)).not.toContain('back to')
-    })
-  })
-
   describe('DetailNotFound', () => {
     it('explains the git source and offers the way back', async () => {
       const markup = await routed(
@@ -355,29 +313,6 @@ describe('the remaining pieces', () => {
 
     expect(text(markup)).toBe('')
     expect(markup.split('data-slot="skeleton"').length - 1).toBeGreaterThan(1)
-  })
-
-  // The grid is the real page's grid rather than a string copy of it: the
-  // skeleton used to re-type DetailColumns' template, and the pages built on
-  // DetailGrid called it anyway - so a reactor showed a two-column placeholder
-  // and then relaid out into three tiles, which is the shift a skeleton exists
-  // to avoid.
-  it('DetailSkeleton stands in for the body the page actually uses', () => {
-    const columns = renderToStaticMarkup(<DetailSkeleton />)
-    const grid = renderToStaticMarkup(<DetailSkeleton layout="grid" />)
-    const real = renderToStaticMarkup(
-      <DetailColumns aside={<p>aside</p>}>
-        <p>body</p>
-      </DetailColumns>,
-    )
-
-    expect(columns).toContain('lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]')
-    // The same template the page renders, not a second copy of it that can
-    // drift.
-    expect(real).toContain('lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]')
-
-    expect(grid).toContain('xl:grid-cols-3')
-    expect(grid).not.toContain('minmax(0,2fr)')
   })
 
   // A document on a detail page has to be the same pane the documentation uses,

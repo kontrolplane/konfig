@@ -3,8 +3,6 @@ import { useQuery } from '@tanstack/react-query'
 import { History } from 'lucide-react'
 import type { OrchestrationRun, OrchestrationRunStatus } from '@/lib/api/types'
 import { orchestrationRunsQuery } from '@/features/orchestrations/queries'
-import { durationBetween, formatDuration } from '@/features/orchestrations/duration'
-import { StepProgress } from '@/features/orchestrations/StepProgress'
 import { PageHeader } from '@/components/PageHeader'
 import { FleetFlow } from '@/components/FleetFlow'
 import { DateTooltip } from '@/components/DateTooltip'
@@ -38,7 +36,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 
-const COLUMNS = 6
+const COLUMNS = 5
 
 const STATUSES: OrchestrationRunStatus[] = ['running', 'succeeded', 'failed']
 
@@ -53,19 +51,10 @@ const STATUSES: OrchestrationRunStatus[] = ['running', 'succeeded', 'failed']
 // thousand rows into one table.
 const LIMIT = 25
 
-// How far a run got: steps that finished one way or another.
-function settled(run: OrchestrationRun): number {
-  return run.steps.filter((s) => s.status !== 'pending' && s.status !== 'running').length
-}
-
-// How long it ran. A settled run has both ends; a live one counts up from its
-// start, which the list's poll re-renders. There was no duration column at all
-// before, on either of the two pages that show a fan-out - the one question
-// after "did it work" had no answer anywhere in the console.
-function took(run: OrchestrationRun): string | undefined {
-  if (run.status === 'running')
-    return formatDuration(Date.now() - new Date(run.created_at).getTime())
-  return durationBetween(run.created_at, run.updated_at)
+// How far a run got: steps that finished one way or another, over the total.
+function progress(run: OrchestrationRun): string {
+  const done = run.steps.filter((s) => s.status !== 'pending' && s.status !== 'running').length
+  return `${done}/${run.steps.length}`
 }
 
 // Runs accumulate, and the one being looked for is usually a failure or a named
@@ -129,7 +118,6 @@ export function View() {
               <TableHead>steps</TableHead>
               <TableHead>status</TableHead>
               <TableHead>started</TableHead>
-              <TableHead className="text-right">took</TableHead>
               <TableHead aria-hidden className="w-10" />
             </TableRow>
           </TableHeader>
@@ -158,21 +146,9 @@ export function View() {
                 <RowName to="/orchestration-runs/$runId" params={{ runId: run.id }}>
                   {run.name}
                 </RowName>
-                {/* The same geometry the run detail draws, so a fan-out reads
-                    the same on the list it is found in and the page it opens
-                    into. The count stays beside it: the bar is aria-hidden and
-                    a width is not a number. */}
                 <RowFill>
-                  <span className="flex items-center gap-2.5">
-                    <span className="shrink-0 tabular-nums text-muted-foreground">
-                      {settled(run)}/{run.steps.length} complete
-                    </span>
-                    <StepProgress
-                      value={settled(run)}
-                      total={run.steps.length}
-                      status={run.status}
-                      className="w-16 shrink-0"
-                    />
+                  <span className="tabular-nums text-muted-foreground">
+                    {progress(run)} complete
                   </span>
                 </RowFill>
                 <TableCell>
@@ -180,9 +156,6 @@ export function View() {
                 </TableCell>
                 <TableCell className="text-muted-foreground">
                   <DateTooltip date={run.created_at} />
-                </TableCell>
-                <TableCell className="text-right tabular-nums text-muted-foreground">
-                  {took(run) ?? <span className="text-muted-foreground/50">&mdash;</span>}
                 </TableCell>
                 <RowChevron />
               </RowLink>

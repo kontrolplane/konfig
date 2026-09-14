@@ -7,7 +7,6 @@ import { agentKeys } from '@/features/agents/queries'
 import { Button } from '@/components/ui/button'
 import { SettingsSection } from '@/components/SettingsSection'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { TabHeader } from '../TabHeader'
 import { useAgent, useAgentId } from '../agent'
 
 // Loading and not-found are handled by the detail layout, which only renders
@@ -34,13 +33,6 @@ export function View() {
 
   return (
     <div className="space-y-6">
-      {/* The tab now leads with its own heading, like the three beside it. It
-          had none at all, so its only h2 was "danger zone" and the page read as
-          though deregistering were the whole tab. */}
-      <TabHeader
-        title="settings"
-        description="what can be changed about this agent from the console. an agent's configuration is declared in your git source, so what is configurable here is its registration itself."
-      />
       {/* SettingsSection, like every other settings surface in the console.
           This tab hand-built the Card, header, title and description itself,
           with its own padding and no separator - so the one page an operator
@@ -49,13 +41,12 @@ export function View() {
           a border: Card draws its outline with ring-1, so a border colour alone
           never shows up), and `titleAs` puts the heading at the level under the
           agent name the detail layout renders as h1, instead of nesting a bare
-          h2 inside a styled div and inheriting its type; it is an h3 now that
-          the tab has a heading of its own above it. */}
+          h2 inside a styled div and inheriting its type. */}
       <SettingsSection
         tone="destructive"
-        titleAs="h3"
+        titleAs="h2"
         title="danger zone"
-        description="deregistering removes this agent, its task history, and its desired state from the controlplane. an agent that is still running enrols again on its next check-in if it still holds the organisation's agent token."
+        description="deregistering removes this agent, its task history, and its desired state from the control plane. an agent that is still running enrols again on its next check-in if it still holds the organisation's agent token."
       >
         <ConfirmDialog
           trigger={

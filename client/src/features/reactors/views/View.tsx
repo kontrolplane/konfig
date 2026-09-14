@@ -87,22 +87,9 @@ function Effect({ reactor }: { reactor: Reactor }) {
         {reactor.action}
       </Badge>
       {target ? (
-        // The full value goes through HintTooltip rather than a native `title`,
-        // for the reasons DeadMark states twenty lines up: `title` arrives after
-        // a browser-owned delay, cannot be styled, is unreachable by keyboard,
-        // ignores the console's disable-tooltips preference, and DateTooltip
-        // adds that it stacks a second browser tooltip over the styled one. A
-        // truncated webhook url is exactly the value an operator needs in full.
-        // `passthrough` keeps the row's click working through the trigger.
-        <HintTooltip
-          hint={target}
-          underline={false}
-          passthrough
-          className="min-w-0"
-          contentClassName="max-w-md break-all"
-        >
-          <code className="block truncate text-ui text-muted-foreground">{target}</code>
-        </HintTooltip>
+        <code className="min-w-0 truncate text-ui text-muted-foreground" title={target}>
+          {target}
+        </code>
       ) : (
         // A converge names no target of its own: it re-applies the desired state
         // of whichever agent the matched event came from.
@@ -120,17 +107,12 @@ export function View() {
 
   const query = search.trim().toLowerCase()
   const all = reactors ?? []
-  // The action is in the predicate because it is on screen: the "do this"
-  // column renders `webhook` or `converge` as a Badge on every row, and typing
-  // either of them returned "no matches" against a table that was visibly full
-  // of them.
   const shown = all.filter(
     (r) =>
       query === '' ||
       r.name.toLowerCase().includes(query) ||
       reactorPattern(r).toLowerCase().includes(query) ||
-      reactorTarget(r).toLowerCase().includes(query) ||
-      r.action.toLowerCase().includes(query),
+      reactorTarget(r).toLowerCase().includes(query),
   )
 
   return (

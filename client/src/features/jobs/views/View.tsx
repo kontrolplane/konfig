@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Zap } from 'lucide-react'
 import type { Job } from '@/lib/api/types'
-import { JOBS_PAGE, jobsQuery } from '@/features/jobs/queries'
+import { api } from '@/lib/api'
+import { jobsQuery } from '@/features/jobs/queries'
 import { PageHeader } from '@/components/PageHeader'
 import { FleetFlow } from '@/components/FleetFlow'
 import { DateTooltip } from '@/components/DateTooltip'
@@ -29,13 +30,13 @@ import {
 
 const COLUMNS = 6
 
-// The page length lives in queries.ts as JOBS_PAGE, because it is part of the
-// cache key. This page used to spread jobsQuery(page) and then override its
-// queryFn to pass a limit, which left the key saying only `['jobs','list',page]`
-// - so this page and any caller taking the controlplane's own 500-row cap would
-// have shared one cache entry and served each other's data. It is the same
-// length the audit log uses: two paginated read-only logs that disagree on how
-// many rows a page holds make the pager feel like a different control on each.
+// The same page length the audit log uses. Two paginated read-only logs that
+// disagree on how many rows a page holds make the pager feel like a different
+// control on each. The controlplane's own default for /jobs is MaxJobs (500),
+// which is a cap rather than a page, so the length is stated here; jobsQuery
+// does not take a limit yet, so the queryFn is overridden rather than the shared
+// factory being widened for one call site.
+const LIMIT = 25
 
 // How a job's completion reads.
 //
@@ -47,19 +48,8 @@ const COLUMNS = 6
 // `default` is the solid primary pill, so an in-flight job used to be the
 // loudest thing on the page - louder than a failure - and `destructive` sat
 // outside the family every other failure badge belongs to.
-//
-// The count comes from `job.failed`, not from `job.agents`. The list endpoint
-// sends `Agents: nil` deliberately (listJobs serves the bare record plus
-// summaries) and sends the roll-up in `failed` instead, so counting the agent
-// array here always produced zero and the "N failed" branch below was
-// unreachable on this page. A job where twelve of forty hosts failed rendered
-// as a grey "complete" - the intent was in the code, only the wiring was
-// missing. `agents` is still preferred when it is present, because the detail
-// page passes the same shape through with the array populated.
 function completion(job: Job): { label: string; variant: 'error' | 'secondary' | 'info' } {
-  const failed = job.agents
-    ? job.agents.filter((agent) => agent.status === 'failed').length
-    : (job.failed ?? 0)
+  const failed = job.agents?.filter((agent) => agent.status === 'failed').length ?? 0
   if (failed > 0) return { label: `${failed} failed`, variant: 'error' }
   if (job.complete) return { label: 'complete', variant: 'secondary' }
   return { label: `${job.returned}/${job.total}`, variant: 'info' }
@@ -67,7 +57,10 @@ function completion(job: Job): { label: string; variant: 'error' | 'secondary' |
 
 export function View() {
   const [page, setPage] = useState(0)
-  const { data, isLoading, isError } = useQuery(jobsQuery(page + 1))
+  const { data, isLoading, isError } = useQuery({
+    ...jobsQuery(page + 1),
+    queryFn: () => api.jobs.list({ page: page + 1, limit: LIMIT }),
+  })
 
   const jobs = data?.items ?? []
   const total = data?.total ?? 0
@@ -95,10 +88,7 @@ export function View() {
               <TableHead>function</TableHead>
               <TableHead>triggered by</TableHead>
               <TableHead className="text-right">agents</TableHead>
-              {/* "outcome" rather than "returned": the badge under it says
-                  `12 failed` as often as it says `3/40`, and a column headed
-                  "returned" made a failure count read as a return count. */}
-              <TableHead>outcome</TableHead>
+              <TableHead>returned</TableHead>
               <TableHead>started</TableHead>
               <TableHead aria-hidden className="w-10" />
             </TableRow>
@@ -156,12 +146,7 @@ export function View() {
         </Table>
       </ListCard>
 
-      <Pagination
-        page={page}
-        limit={data?.limit ?? JOBS_PAGE}
-        total={total}
-        onPageChange={setPage}
-      />
+      <Pagination page={page} limit={data?.limit ?? LIMIT} total={total} onPageChange={setPage} />
     </div>
   )
 }

@@ -1,15 +1,12 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   BookOpen,
   Braces,
   CalendarClock,
-  Copy,
   ExternalLink,
-  Eye,
-  EyeOff,
   FileBracesCorner,
   FolderGit2,
   Layers,
@@ -23,10 +20,8 @@ import {
 import { toast } from 'sonner'
 import { useAuth } from '@/lib/auth'
 import { isManager } from '@/lib/api/types'
-import { api, BASE_URL } from '@/lib/api'
-import { copyToClipboard } from '@/lib/utils'
+import { api } from '@/lib/api'
 import { fileKeys, filesQuery, gitSourceQuery } from '@/features/files/queries'
-import { agentsQuery } from '@/features/agents/queries'
 import { profilesQuery } from '@/features/profiles/queries'
 import { valuesQuery } from '@/features/values/queries'
 import { modulesQuery } from '@/features/modules/queries'
@@ -36,7 +31,6 @@ import { schedulesQuery } from '@/features/schedules/queries'
 import { PageHeader } from '@/components/PageHeader'
 import { DateTooltip } from '@/components/DateTooltip'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { HintTooltip } from '@/components/HintTooltip'
 import { EmptyState, InventoryRow } from '@/components/List'
 import {
   DetailCard,
@@ -45,8 +39,7 @@ import {
   DetailRow,
   DetailSection,
 } from '@/components/Detail'
-import { PLAN_ANCHOR, PlanPanel } from '@/features/source/components/PlanPanel'
-import { sourceRoute } from '@/features/source/routes'
+import { PlanPanel } from '@/features/source/components/PlanPanel'
 import { FlowPanel, type FlowStage } from '@/components/Flow'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -62,13 +55,6 @@ function looksLikeAuthError(error: string): boolean {
   return /authentication|could not read username|terminal prompts disabled|403|permission denied|repository not found/i.test(
     error,
   )
-}
-
-// The url a forge posts to so a push triggers a sync. The secret in the path is
-// the capability: GET /git-source returns it precisely so the console can show
-// an operator what to paste into GitHub's webhook settings.
-function webhookUrl(secret: string): string {
-  return `${BASE_URL}/git-source/webhook/${secret}`
 }
 
 // A browsable url for the repo, when it is one we can link to. A local path or
@@ -183,34 +169,22 @@ export function View() {
   const manager = isManager(account?.role)
   const queryClient = useQueryClient()
 
-  const { data: gitSource, isPending, isError, isFetching, refetch } = useQuery(gitSourceQuery())
-  // How far a sync reaches, for the confirmation below. A count we could not
-  // fetch is reported as "every online agent" rather than as a wrong number.
-  const { data: agents } = useQuery(agentsQuery())
-  const online = agents?.filter((agent) => agent.status === 'online').length
+  const { data: gitSource, isPending, isError } = useQuery(gitSourceQuery())
 
   const [repo, setRepo] = useState('')
   const [branch, setBranch] = useState('')
-  const [syncOpen, setSyncOpen] = useState(false)
-  const [webhookShown, setWebhookShown] = useState(false)
 
   const invalidateGit = () => queryClient.invalidateQueries({ queryKey: fileKeys.gitSource })
 
-  // The GitHub App round-trip, read off the route rather than off
-  // window.location: the params are typed, and clearing them is a navigation the
-  // router knows about instead of a history.replaceState that left the router's
-  // own search state disagreeing with the address bar.
-  const search = sourceRoute.useSearch()
-  const navigate = useNavigate({ from: sourceRoute.fullPath })
-
   useEffect(() => {
-    if (!search.connected && !search.error) return
-    if (search.connected) toast.success('github app connected')
-    if (search.error) toast.error(search.error)
-    // Replace, so a refresh does not repeat the message and Back does not step
-    // through it.
-    void navigate({ search: {}, replace: true })
-  }, [search.connected, search.error, navigate])
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('connected')) toast.success('github app connected')
+    const error = params.get('error')
+    if (error) toast.error(error)
+    if (params.get('connected') || error) {
+      window.history.replaceState({}, '', window.location.pathname)
+    }
+  }, [])
 
   const setGit = useMutation({
     mutationFn: () => api.gitSource.set(repo.trim(), branch.trim() || 'main'),
@@ -231,17 +205,6 @@ export function View() {
       toast.success(`synced ${result.sha.slice(0, 7)}`)
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : 'sync failed'),
-    // onSettled, not just onSuccess: a failed sync used to leave every fact on
-    // this page describing the *previous* attempt - "last sync failed" with the
-    // old error, "last synced" with the old timestamp, the old commit - while
-    // the only record of what had just happened was a toast that disappeared.
-    // It matters here more than elsewhere because the request is synchronous
-    // server-side and unbounded: a proxy timeout surfaces as "sync failed" for a
-    // sync that actually succeeded, and only a refetch of last_error /
-    // last_synced_at / last_sha can correct the impression.
-    onSettled: () => {
-      void invalidateGit()
-    },
   })
 
   const removeGit = useMutation({
@@ -280,69 +243,19 @@ export function View() {
           gitSource &&
           manager && (
             <div className="flex items-center gap-2">
-              {/* Confirmed, and controlled so the "plan it first" link can close
-                  it. This was the one button on the page that reaches every host
-                  in the fleet - a sync reconciles everything konfig.hcl declares,
-                  prunes what it does not, and then (converge-on-sync is the
-                  controlplane's default) dispatches a converge to every online
-                  agent - and it fired on a single click, while `disconnect`,
-                  which changes nothing on any host, was the action behind a
-                  dialog. The risk gradient was exactly inverted. */}
-              <ConfirmDialog
-                open={syncOpen}
-                onOpenChange={setSyncOpen}
-                trigger={
-                  <Button size="sm" disabled={syncGit.isPending} aria-busy={syncGit.isPending}>
-                    <RefreshCw aria-hidden className={syncGit.isPending ? 'animate-spin' : ''} />
-                    {syncGit.isPending ? 'syncing' : 'sync now'}
-                  </Button>
-                }
-                title={`sync from ${gitSource.branch}`}
-                description={
-                  <>
-                    reconcile this organisation from <code>{gitSource.repo}</code> at{' '}
-                    <code>{gitSource.branch}</code>. the sync adds and updates everything{' '}
-                    <code>konfig.hcl</code> declares and prunes what it no longer does, then - with
-                    converge-on-sync enabled, which is the default - converges{' '}
-                    {online === undefined
-                      ? 'every online agent'
-                      : `${online} online agent${online === 1 ? '' : 's'}`}{' '}
-                    as soon as anything changed.
-                    <br />
-                    {/* The plan panel is the pre-flight this dialog is asking the
-                        operator to have done, and it is further down this same
-                        page: a button rather than an anchor, so the dialog closes
-                        before the scroll instead of moving the page underneath a
-                        modal. */}
-                    <button
-                      type="button"
-                      className="prose-link mt-2 inline-flex"
-                      onClick={() => {
-                        setSyncOpen(false)
-                        document
-                          .getElementById(PLAN_ANCHOR)
-                          ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                      }}
-                    >
-                      plan this ref first
-                    </button>
-                  </>
-                }
-                confirmLabel="sync now"
-                onConfirm={() => syncGit.mutateAsync()}
-              />
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => syncGit.mutate()}
+                disabled={syncGit.isPending}
+                aria-busy={syncGit.isPending}
+              >
+                <RefreshCw aria-hidden className={syncGit.isPending ? 'animate-spin' : ''} />
+                {syncGit.isPending ? 'syncing' : 'sync now'}
+              </Button>
               <ConfirmDialog
                 trigger={
-                  // Destructive rather than the muted override this carried: a
-                  // ghost button dialled down further than ghost already is, for
-                  // the action that stops the organisation's configuration being
-                  // reconciled at all. The trigger now matches the confirm it
-                  // opens.
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="text-destructive hover:text-destructive"
-                  >
+                  <Button size="sm" variant="ghost" className="text-muted-foreground">
                     disconnect
                   </Button>
                 }
@@ -360,26 +273,11 @@ export function View() {
           )
         }
       />
-      {/* "nothing is applied to a host until that host next converges" read as
-          "not now", which is the opposite of what the default configuration
-          does: converge-on-sync dispatches to every online agent the moment a
-          sync changes anything. */}
       <FlowPanel stages={sourceStages} docs="config-repo" className="mb-6">
-        a sync reads the repository at the configured branch and reconciles what it declares, and
-        matching agents converge once the sync completes. the objects below are what the last sync
-        produced.
+        a sync reads the repository at the configured branch and reconciles what it declares;
+        nothing is applied to a host until that host next converges. the objects below are what the
+        last sync produced.
       </FlowPanel>
-
-      {/* A sync clones the repo, renders every profile, and dispatches: on a
-          large repo that is tens of seconds of a spinning button and no other
-          sign of life, which reads as a click that did nothing. */}
-      {syncGit.isPending && (
-        <p role="status" className="mb-6 flex items-center gap-2 text-ui text-muted-foreground">
-          <RefreshCw aria-hidden className="size-3.5 animate-spin" />
-          cloning {gitSource?.repo} and reconciling what it declares. this can take a while on a
-          large repository; leaving the page does not cancel it.
-        </p>
-      )}
     </>
   )
 
@@ -402,25 +300,7 @@ export function View() {
     return (
       <div>
         {header}
-        {/* Reachable again. gitSourceQuery used to map every failure - a 500, a
-            dropped connection - onto the same `null` a real 404 produced, so
-            this branch was dead code and an outage fell through to the
-            "no git source connected" form below: the page told an operator their
-            source was gone and invited them to type it in again while the
-            controlplane was simply unreachable. */}
         <DetailError>could not load the git source</DetailError>
-        <div className="mt-4 flex justify-center">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void refetch()}
-            disabled={isFetching}
-            aria-busy={isFetching}
-          >
-            <RefreshCw aria-hidden className={isFetching ? 'animate-spin' : ''} />
-            {isFetching ? 'retrying' : 'try again'}
-          </Button>
-        </div>
       </div>
     )
   }
@@ -588,72 +468,13 @@ export function View() {
               {gitSource.last_sha ? (
                 // Abbreviated to stay on one line, with the full 40 characters
                 // on hover: an operator comparing against the repo needs it.
-                // HintTooltip rather than a native `title`, which is pointer-only
-                // and ignores the tooltip preference; and since a sha is compared
-                // rather than read, clicking copies it.
-                <span className="inline-flex items-center gap-1.5">
-                  <HintTooltip
-                    hint={gitSource.last_sha}
-                    className="font-mono text-ui font-normal"
-                    underline={false}
-                  >
-                    {gitSource.last_sha.slice(0, 7)}
-                  </HintTooltip>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="copy the full commit sha"
-                    onClick={() => void copyToClipboard(gitSource.last_sha, 'commit copied')}
-                  >
-                    <Copy aria-hidden />
-                  </Button>
-                </span>
+                <code className="text-ui font-normal" title={gitSource.last_sha}>
+                  {gitSource.last_sha.slice(0, 7)}
+                </code>
               ) : (
                 <span className="font-normal text-muted-foreground">—</span>
               )}
             </DetailRow>
-            {/* The flow panel's sync stage says "push, webhook, or by hand" and
-                the webhook was the one of the three the console never showed, so
-                the only advertised path to push-triggered sync was reachable
-                only from the CLI. The url is a capability - anyone holding it can
-                trigger a sync - so it is manager-only and revealed on request
-                rather than printed into the page for a screenshot to leak. */}
-            {manager && gitSource.webhook_secret && (
-              <DetailRow label="webhook">
-                <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                  {webhookShown ? (
-                    <code className="break-all text-ui font-normal">
-                      {webhookUrl(gitSource.webhook_secret)}
-                    </code>
-                  ) : (
-                    <code aria-hidden className="text-ui font-normal text-muted-foreground">
-                      ••••••••••••
-                    </code>
-                  )}
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={webhookShown ? 'hide the webhook url' : 'reveal the webhook url'}
-                    onClick={() => setWebhookShown((shown) => !shown)}
-                  >
-                    {webhookShown ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="copy the webhook url"
-                    onClick={() =>
-                      void copyToClipboard(
-                        webhookUrl(gitSource.webhook_secret ?? ''),
-                        'webhook url copied',
-                      )
-                    }
-                  >
-                    <Copy aria-hidden />
-                  </Button>
-                </span>
-              </DetailRow>
-            )}
             <DetailRow label="access">
               {gitSource.github_installation_id > 0 ? (
                 <span className="inline-flex items-center gap-1.5 font-normal">

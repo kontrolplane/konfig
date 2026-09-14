@@ -85,19 +85,10 @@ export function outcomeVariant(status: string, failed: boolean): StatusVariant {
 // the token's problem rather than each call site's. Offline is deliberately the
 // muted foreground and not a hue: desired state is persisted and re-issued on
 // reconnect, so an offline agent wants no attention.
-//
-// Fill is a second channel, because hue on its own is not one. The three were
-// the same circle in three colours, and the mitigations underneath - the sr-only
-// word and the tooltip - are for assistive tech and for a pointer; neither helps
-// the sighted colour-blind operator scanning a list of two hundred agents, which
-// is the reader this dot was invented for. So the three differ in greyscale too:
-// online is solid, offline is hollow (nothing filled in, which is what "not
-// connected" looks like), and unreachable is solid inside a halo you can
-// actually see - the one state that wants somebody to look.
 const dot: Record<AgentStatus, string> = {
   online: 'bg-success ring-success/20',
-  offline: 'border border-muted-foreground/60 bg-transparent ring-muted-foreground/10',
-  unreachable: 'bg-warning ring-warning/50',
+  offline: 'bg-muted-foreground/40 ring-muted-foreground/10',
+  unreachable: 'bg-warning ring-warning/20',
 }
 
 // Colour alone does not survive a monochrome display or a colour-blind

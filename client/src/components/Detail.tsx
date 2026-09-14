@@ -15,30 +15,6 @@ import { labelClass } from '@/components/typography'
 // console reads the same way and every page uses the full content width.
 
 // The page chrome: back link, title row, meta strip, then the body.
-//
-// `title` and `loading` are a discriminated pair rather than two independent
-// props: with `loading` set the title is never rendered (the placeholder takes
-// its place), so the only consumer was passing `title=""` to satisfy a type that
-// still demanded it - which reads as "this page has an empty title" rather than
-// "there is no title yet". Split like this, the signature says which props are
-// live in which mode.
-type DetailPageProps = {
-  backTo: LinkProps['to']
-  backLabel: string
-  badges?: ReactNode
-  // The facts that used to sit in a card band above the page: rendered as one
-  // dot-separated line under the title. Falsy entries drop out.
-  meta?: ReactNode[]
-  actions?: ReactNode
-  children: ReactNode
-} & (
-  | { loading?: false; title: ReactNode }
-  // Renders the title as a placeholder while the entity loads, so a detail page
-  // keeps its chrome (back link, tabs) instead of swapping the whole page for a
-  // skeleton and shifting everything when the data lands.
-  | { loading: true; title?: ReactNode }
-)
-
 export function DetailPage({
   backTo,
   backLabel,
@@ -48,20 +24,28 @@ export function DetailPage({
   actions,
   loading = false,
   children,
-}: DetailPageProps) {
+}: {
+  backTo: LinkProps['to']
+  backLabel: string
+  title: ReactNode
+  badges?: ReactNode
+  // The facts that used to sit in a card band above the page: rendered as one
+  // dot-separated line under the title. Falsy entries drop out.
+  meta?: ReactNode[]
+  actions?: ReactNode
+  // Renders the title as a placeholder while the entity loads, so a detail page
+  // keeps its chrome (back link, tabs) instead of swapping the whole page for a
+  // skeleton and shifting everything when the data lands.
+  loading?: boolean
+  children: ReactNode
+}) {
   const facts = (meta ?? []).filter(Boolean)
 
   return (
     <div>
-      {/* focus-ring, because this is the one navigation affordance in the
-          console that was still falling back to the UA outline: every other
-          hand-built interactive element in this layer (a list row link, an
-          inventory row, the header's controls) says focus-ring or
-          focus-ring-inset, and the utility exists so ring weight does not change
-          as you tab. This link is on every detail page in the console. */}
       <Link
         to={backTo}
-        className="focus-ring mb-4 inline-flex items-center gap-1.5 rounded-sm text-sm text-muted-foreground hover:text-foreground"
+        className="mb-4 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
       >
         <ArrowLeft className="size-4" />
         {backLabel}
@@ -198,27 +182,12 @@ export function DetailEmpty({ children }: { children: ReactNode }) {
 
 // A document, args payload, or other raw config, rendered as the same
 // highlighted editor pane the documentation uses.
-// A document rendered on a detail page - a profile's HCL, a module's body.
-//
-// Capped and numbered, which a bare CodeBlock is not. These are whole files, not
-// the short samples the documentation page shows: an operator reading a 400-line
-// profile needs a line to refer to, and without a cap the page's own controls
-// end up several screens below a document nobody scrolled to the end of.
 export function DetailCode({ children, language }: { children: string; language?: CodeLanguage }) {
-  return <CodeBlock code={children} language={language} maxHeight="32rem" lineNumbers />
+  return <CodeBlock code={children} language={language} />
 }
 
 // The loading and not-found states every detail page shares.
-//
-// The body renders through DetailColumns/DetailGrid rather than re-typing their
-// grids: the skeleton used to carry its own copy of
-// `lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]` as a string literal, so the
-// placeholder and the page it stands in for could drift apart silently. Worse,
-// the pages built on DetailGrid (reactors, schedules - three tiles across)
-// called this same skeleton and showed a two-column placeholder that relaid out
-// into three the moment the data landed, which is the shift a skeleton exists to
-// avoid. `layout` is which of the two bodies the page uses.
-export function DetailSkeleton({ layout = 'columns' }: { layout?: 'columns' | 'grid' }) {
+export function DetailSkeleton() {
   return (
     <div className="space-y-6">
       <Skeleton className="h-4 w-24" />
@@ -226,17 +195,10 @@ export function DetailSkeleton({ layout = 'columns' }: { layout?: 'columns' | 'g
         <Skeleton className="h-7 w-64" />
         <Skeleton className="h-4 w-80" />
       </div>
-      {layout === 'grid' ? (
-        <DetailGrid>
-          <Skeleton className="h-40" />
-          <Skeleton className="h-40" />
-          <Skeleton className="h-40" />
-        </DetailGrid>
-      ) : (
-        <DetailColumns aside={<Skeleton className="h-40" />}>
-          <Skeleton className="h-64" />
-        </DetailColumns>
-      )}
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <Skeleton className="h-64" />
+        <Skeleton className="h-40" />
+      </div>
     </div>
   )
 }
@@ -245,36 +207,12 @@ export function DetailSkeleton({ layout = 'columns' }: { layout?: 'columns' | 'g
 // entity genuinely is not there. Every page that only branched on `!entity`
 // told an operator their agent "may have been deregistered" while the real
 // answer was that the controlplane did not answer.
-//
-// `backTo`/`backLabel` are the same pair DetailNotFound takes, and they are here
-// because without them this component was one prop short of usable: a page that
-// wanted to report a failed fetch *and* leave the operator somewhere to go could
-// not use it, so seven detail pages rebuilt this card by hand and the copy
-// drifted into five wordings of the same sentence ("the request to the
-// controlplane failed", "the controlplane did not answer", "the controlplane
-// did not respond"). Six of the copies also wrote the link as
-// `underline underline-offset-4`, re-typing the prose-link utility.
-//
-// The two are typed as a pair rather than as two optionals: a back link with no
-// destination and a destination with no name are both broken, and neither should
-// be expressible.
-type BackLink =
-  { backTo: LinkProps['to']; backLabel: string } | { backTo?: never; backLabel?: never }
-
-export function DetailError({ backTo, backLabel, children }: BackLink & { children?: ReactNode }) {
+export function DetailError({ children }: { children?: ReactNode }) {
   return (
     <Card className="flex flex-col items-center gap-2 py-16 text-center">
       <p className="font-medium">{children ?? 'could not load this page'}</p>
       <p className="text-sm text-muted-foreground">
         the request to the controlplane failed; it may be unreachable.
-        {backTo && (
-          <>
-            {' '}
-            <Link to={backTo} className="prose-link">
-              back to {backLabel}
-            </Link>
-          </>
-        )}
       </p>
     </Card>
   )

@@ -2,6 +2,7 @@
 
 import * as React from "react"
 
+import { labelClass } from "@/components/typography"
 import { cn } from "@/lib/utils"
 
 function Table({ className, ...props }: React.ComponentProps<"table">) {
@@ -88,10 +89,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
       data-slot="table-head"
       className={cn(
         "px-4 py-3 text-left align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
-        // "label-text", not an import from @/components/typography: a ui/
-        // primitive reaching back into app code inverts the layering, and this
-        // utility exists in index.css precisely so it does not have to.
-        "label-text",
+        labelClass,
         className
       )}
       {...props}

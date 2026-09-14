@@ -27,7 +27,7 @@ export function SettingsSection({
   children,
   footer,
   tone = 'default',
-  titleAs: TitleTag = 'h2',
+  titleAs: TitleTag = 'h3',
 }: {
   title: string
   description?: string
@@ -36,13 +36,6 @@ export function SettingsSection({
   tone?: 'default' | 'destructive'
   // The heading level, so a section can sit correctly in the page's outline
   // instead of nesting an h2 inside a styled div and inheriting its type.
-  //
-  // h2 by default because the top-level case is the common one: settings,
-  // account and the users page are built entirely from a PageHeader h1 and
-  // these sections, and with an h3 default all three went h1 -> h3 with nothing
-  // at level 2 - a gap a screen-reader user navigating by heading falls
-  // straight through. The nested case (the agent settings tab, which sits under
-  // the agent detail page's own h1 and tab nav) says h3 explicitly.
   titleAs?: 'h2' | 'h3'
 }) {
   return (

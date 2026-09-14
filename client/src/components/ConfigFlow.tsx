@@ -1,6 +1,7 @@
+import type { ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Braces, FileBracesCorner, Layers, Package, Server } from 'lucide-react'
-import { chainPanel, type Chain } from '@/components/Flow'
+import { FlowPanel, type FlowStage } from '@/components/Flow'
 
 // The configuration model, drawn from whichever of its three objects you are
 // looking at.
@@ -14,13 +15,7 @@ import { chainPanel, type Chain } from '@/components/Flow'
 
 export type ConfigSubject = 'profiles' | 'values' | 'modules'
 
-// `docs` is per-subject rather than one anchor hardcoded in the wrapper, which
-// is what it used to be. All three still resolve to the same section today, and
-// deliberately: the documentation's #targeting is titled "profiles, values &
-// modules" and covers the three together, so there is nothing more specific to
-// point a modules chain at. When one is written, this is the field that changes
-// rather than the component.
-const chains: Record<ConfigSubject, Chain> = {
+const chains: Record<ConfigSubject, { stages: FlowStage[]; detail: ReactNode }> = {
   profiles: {
     stages: [
       { label: 'agent facts', hint: 'role=web', icon: Server, to: '/agents' },
@@ -28,7 +23,6 @@ const chains: Record<ConfigSubject, Chain> = {
       { label: 'renders its document', hint: 'with modules and values', icon: FileBracesCorner },
       { label: 'desired state', hint: 'converged on every match', icon: Server },
     ],
-    docs: 'targeting',
     detail: (
       <>
         a profile is a config document plus a selector: every agent whose facts match gets it, and
@@ -61,7 +55,6 @@ const chains: Record<ConfigSubject, Chain> = {
         to: '/profiles',
       },
     ],
-    docs: 'targeting',
     detail: (
       <>
         a value set is targeted exactly like a{' '}
@@ -86,7 +79,6 @@ const chains: Record<ConfigSubject, Chain> = {
       { label: 'renders', hint: 'params, facts, values', icon: FileBracesCorner },
       { label: 'resources', hint: 'merged into the profile', icon: Layers },
     ],
-    docs: 'targeting',
     detail: (
       <>
         a module is config written once and reused: a parameterised document a{' '}
@@ -105,4 +97,12 @@ const chains: Record<ConfigSubject, Chain> = {
   },
 }
 
-export const ConfigFlow = chainPanel(chains)
+export function ConfigFlow({ subject, className }: { subject: ConfigSubject; className?: string }) {
+  const chain = chains[subject]
+
+  return (
+    <FlowPanel stages={chain.stages} docs="targeting" className={className}>
+      <p>{chain.detail}</p>
+    </FlowPanel>
+  )
+}

@@ -1,12 +1,22 @@
+import type { ReactNode } from 'react'
 import { Link, Outlet, useLocation } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { History } from 'lucide-react'
+import {
+  Activity,
+  CalendarClock,
+  Clock,
+  History,
+  ListOrdered,
+  Server,
+  Terminal,
+  Workflow,
+  Zap,
+} from 'lucide-react'
 import { reactorsQuery } from '@/features/reactors/queries'
 import { orchestrationsQuery } from '@/features/orchestrations/queries'
 import { schedulesQuery } from '@/features/schedules/queries'
-import { sections, type Section } from '@/features/automation/sections'
 import { CountPill, PageHeader } from '@/components/PageHeader'
-import { FlowPanel } from '@/components/Flow'
+import { FlowPanel, type FlowStage } from '@/components/Flow'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { cva } from 'class-variance-authority'
@@ -17,10 +27,26 @@ import { cn } from '@/lib/utils'
 // one home rather than three separate nav entries.
 //
 // They are also the three objects nobody in the console triggers by hand, which
-// is why this hub explains as much as it navigates. What each one *is* lives in
-// sections.tsx: it is editorial copy, and as three blocks of prose inline here
-// it was most of this file, so changing a sentence meant opening the layout.
-//
+// is why this hub explains as much as it navigates: each section carries what it
+// is, the chain it belongs to, and how it relates to the other two: an event
+// fires a reactor, the clock fires a schedule, and an orchestration is the
+// ordered work either of them (or the cli) sets off.
+type Section = {
+  label: 'reactors' | 'orchestrations' | 'schedules'
+  to: '/automation' | '/automation/orchestrations' | '/automation/schedules'
+  exact: boolean
+  icon: typeof Zap
+  // One line on the nav card: what this thing is, before it is clicked.
+  blurb: string
+  // The mechanism, generically: trigger, the object, effect.
+  stages: FlowStage[]
+  // The mechanics the chain cannot draw: wildcards, gating, the clock konfig
+  // reads. Shown for the section being looked at.
+  detail: ReactNode
+  // Where the documentation spells the whole thing out.
+  docs: string
+}
+
 // The nav card's surface, as a variant rather than a ternary inside cn(): the
 // active and resting states are one design with one axis, and written as a
 // ternary the two strings drifted (different border colours, different hover)
@@ -35,6 +61,87 @@ const navCard = cva('w-full min-w-0 gap-1 transition-colors', {
   },
   defaultVariants: { active: false },
 })
+
+const sections: Section[] = [
+  {
+    label: 'reactors',
+    to: '/automation',
+    exact: true,
+    icon: Zap,
+    blurb: 'when an event matches, act on the agent that emitted it',
+    stages: [
+      { label: 'fleet event', hint: 'category.event', icon: Activity },
+      { label: 'reactor', hint: 'pattern match', icon: Zap, subject: true },
+      { label: 'converge · run · webhook', icon: Server },
+    ],
+    detail: (
+      <>
+        a reactor is a standing rule on the controlplane: it watches the{' '}
+        <Link to="/events" className="underline underline-offset-4 hover:text-foreground">
+          event stream
+        </Link>{' '}
+        and, on a match, converges the agent that emitted the event, runs a function against it, or
+        posts the event json to a webhook. an empty <code className="text-ui">category</code> or{' '}
+        <code className="text-ui">event</code> is a wildcard, so one rule can watch a whole
+        category. converge and run are debounced per reactor and agent, which is what stops a rule
+        that reacts to its own result from looping.
+      </>
+    ),
+    docs: 'events',
+  },
+  {
+    label: 'orchestrations',
+    to: '/automation/orchestrations',
+    exact: false,
+    icon: Workflow,
+    blurb: 'ordered, multi-agent work: one step at a time across the fleet',
+    stages: [
+      { label: 'cli or schedule', icon: Terminal },
+      { label: 'orchestration', icon: Workflow, subject: true },
+      { label: 'step → step → step', hint: 'each a fan-out', icon: ListOrdered },
+      { label: 'run', hint: 'recorded', icon: History },
+    ],
+    detail: (
+      <>
+        an orchestration is what a single fan-out cannot express: migrate the database,{' '}
+        <em>then</em> rolling-restart the web tier. each step targets its own slice of the fleet
+        with a selector and runs one function there; the next step waits for it to return.{' '}
+        <code className="text-ui">require</code> gates a step behind earlier ones, a failed step
+        stops the run unless it is marked continue-on-failure, and every trigger (the cli or a
+        schedule) leaves a{' '}
+        <Link
+          to="/orchestration-runs"
+          className="underline underline-offset-4 hover:text-foreground"
+        >
+          run
+        </Link>{' '}
+        behind.
+      </>
+    ),
+    docs: 'orchestrations',
+  },
+  {
+    label: 'schedules',
+    to: '/automation/schedules',
+    exact: false,
+    icon: CalendarClock,
+    blurb: 'on a cron: fan a function out, or start an orchestration',
+    stages: [
+      { label: 'cron', hint: '*/15 * * * *', icon: Clock },
+      { label: 'schedule', icon: CalendarClock, subject: true },
+      { label: 'function fan-out or orchestration run', icon: Workflow },
+    ],
+    detail: (
+      <>
+        a schedule is the clock half of automation. on each match it either fans one function out to
+        the agents its selector matches (with <code className="text-ui">converge</code>, that is a
+        periodic state apply) or starts an orchestration run. the expression is standard 5-field
+        cron, matched to the minute in the controlplane&apos;s own local time.
+      </>
+    ),
+    docs: 'orchestrations',
+  },
+]
 
 // A per-section count mirrors the agent detail nav, giving each one's volume at
 // a glance without opening it. Keyed to the labels so a renamed section cannot
@@ -136,15 +243,8 @@ export function Layout() {
                             padding, so one pill was two sizes on one screen. */}
                         <span className="ml-auto">
                           {count === undefined ? (
-                            // The dash is the visual answer to "we could not
-                            // ask", and on its own it is only a visual one: a
-                            // screen reader announced "reactors, em dash", which
-                            // carries none of the distinction the comment above
-                            // is careful to preserve. The mark is hidden and the
-                            // meaning said in words.
                             <span className="text-ui tabular-nums text-muted-foreground">
-                              <span aria-hidden>&mdash;</span>
-                              <span className="sr-only">count unavailable</span>
+                              &mdash;
                             </span>
                           ) : (
                             <CountPill count={count} />

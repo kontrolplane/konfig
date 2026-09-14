@@ -15,16 +15,6 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 
 // The organisation's agent enrolment token. It is a secret, so it is hidden
 // behind a reveal toggle by default; copy and regenerate work without revealing.
-//
-// Two facts about it were left for an operator to infer. What the token does:
-// anyone holding it can enrol a host into this organisation, which is a far
-// larger blast radius than "set this as AGENT_TOKEN" suggests. And who can read
-// it: GET /organisation/agent-token is open to any member (pkg/handlers/
-// profile.go has no requireManager on it, unlike the POST that rotates it), so a
-// plain member landing on /access/organisation reveals a fleet-wide secret and
-// sees no rotate button and no explanation of either fact. Hiding the field from
-// members would be false assurance while the endpoint stays open, so what
-// changes here is the copy.
 export function AgentTokenSection() {
   const queryClient = useQueryClient()
   const { data: me } = useQuery(userQuery())
@@ -46,7 +36,7 @@ export function AgentTokenSection() {
   return (
     <SettingsSection
       title="agent enrolment token"
-      description="set this as an agent's AGENT_TOKEN to enrol it in this organisation. anyone holding it can enrol a host here, and every member of the organisation can read it - treat it as a shared credential and rotate it when someone leaves."
+      description="set this as an agent's AGENT_TOKEN to enrol it in this organisation."
     >
       {tokenFailed ? (
         /* A failed fetch is not an unissued token: a blank field would read as

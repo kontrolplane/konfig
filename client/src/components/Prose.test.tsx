@@ -25,51 +25,15 @@ describe('Prose', () => {
   // scanning the reference for a section had nothing to scan by.
   it('styles h3, which is how subheadings stop reading as body text', () => {
     expect(html()).toContain('[&_h3]:font-semibold')
-    // A step above the body rather than level with it: the body is text-base,
-    // so an h3 at text-base is a bold paragraph.
-    expect(html()).toContain('[&_h3]:text-lg')
+    expect(html()).toContain('[&_h3]:text-base')
   })
 
   // This is the one surface in the console that is nothing but primary reading.
   // Muted is the secondary colour, and setting a whole document in it is what
   // makes long-form documentation tiring to read.
   it('sets the body in the foreground colour rather than muted', () => {
-    expect(html()).toContain('text-foreground')
+    expect(html()).toContain('text-foreground/90')
     expect(html()).not.toContain('text-muted-foreground')
-    // The /90 contradicted the decision above: a document in 90% foreground is
-    // a document set in a colour the console uses for nothing else.
-    expect(html()).not.toContain('text-foreground/90')
-  })
-
-  // The readability fix this component was sized wrong for. text-sm is the
-  // console's dense ui step - 12.6px under the 90% root - and max-w-2xl is a
-  // ~92-character measure; the two of them together were what the 641-line
-  // legal document and the 1353-line reference were being read at. Reading size
-  // is a step up from the interface, on a shorter line, which is the same call
-  // the brand's own tokens make (--fs-prose on --measure).
-  it('reads at a reading size on a reading measure, not at ui density', () => {
-    const classes = html()
-
-    expect(classes).toContain('text-base')
-    expect(classes).not.toContain('text-sm')
-    expect(classes).toContain('max-w-[68ch]')
-    expect(classes).not.toContain('max-w-2xl')
-  })
-
-  // Long-form gets the most open of the brand's four leading roles, and it is
-  // taken from the token rather than re-picked here.
-  it('takes its leading from the brand prose token', () => {
-    expect(html()).toContain('leading-(--lh-prose)')
-  })
-
-  // prose-link is the utility that exists because "a link in a sentence" had
-  // drifted into three appearances. The component named for prose was the one
-  // place still spelling it out by hand.
-  it('links through the shared prose-link utility rather than re-typing it', () => {
-    const classes = html()
-
-    expect(classes).toContain('[&_a]:prose-link')
-    expect(classes).not.toContain('[&_a]:underline-offset-4')
   })
 
   it('gives lists their markers back, both ordered and unordered', () => {

@@ -1,23 +1,9 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
-/* The typefaces, and only those.
-   Generated in kontrolplane/assets and vendored by `make brand.sync`;
-   `make brand.check` fails when the copy goes stale. fonts.css registers the
-   two families and nothing else - the brand's colour contract (app.css) is
-   deliberately not imported, because this console paints one theme and that
-   theme is its own. */
-@import './brand/fonts.css';
+@import '@fontsource-variable/jetbrains-mono';
+@import '@fontsource-variable/space-grotesk';
 
-/* The console paints one theme, but the `dark:` variant stays and <html> stays
-   marked `class="dark"` in index.html.
-   Not left over: the shadcn primitives under components/ui carry upstream's own
-   dark-ground refinements - a destructive badge is `bg-destructive/10` with
-   `dark:bg-destructive/20`, and the /20 is the one meant for a dark page.
-   Dropping the variant would silently take the weaker value everywhere and
-   diverge eleven generated files from upstream to get it back. So the class is
-   a constant rather than a preference: nothing toggles it, nothing reads it,
-   and `:root` below is the only palette. */
 @custom-variant dark (&:is(.dark *));
 
 @layer base {
@@ -104,23 +90,68 @@
   }
 }
 
-/* Categorical series for recharts, via ui/chart.tsx. Not from the brand: a
-   duotone has two hues and five series that have to be told apart need five, so
-   this palette is open design work rather than something to resolve onto navy.
-   Unchanged from before the brand landed. */
-/* THE PALETTE. One theme, so one block.
-   The console used to carry two - this neutral dark, and a cream-and-navy light
-   one from the brand - plus a preference, a pre-paint script, a media-query
-   listener and a `dark:` variant to switch between them. It ships dark, it is
-   read dark, and the second theme was a second thing to keep correct for a
-   surface almost nobody looked at. `:root` rather than `.dark`: there is
-   nothing to distinguish it from.
-   The outcome colours are lightened for a dark ground, so the ink on top of a
-   filled one is the ground itself - `bg-destructive text-destructive-foreground`
-   in ui/button, the filled CRITICAL swatch on the advisories table. */
 :root {
-  color-scheme: dark;
+  /* Tells the browser which way to paint the UI it owns and we cannot style:
+     scrollbars, the autofill background on the login form, the caret, native
+     select popups. Without it those stayed light over the dark surface. */
+  color-scheme: light;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  /* Outcome colours. The palette is otherwise monochrome plus --destructive,
+     which left every "converged clean" / "drifting" / "running" state reaching
+     for a raw green-600 or amber-500 and hand-writing its own dark variant. A
+     fleet tool's whole job is reporting outcomes, so those three deserve tokens:
+     healthy, needs-attention, and in-flight. Chroma is kept near --destructive's
+     so a row of badges reads as one family rather than a traffic light.
 
+     Lightness is set by contrast, not by eye. These are used as *foreground* -
+     `text-warning` on a `bg-warning/10` tint, per the badge variants - so each
+     has to clear 4.5:1 against --background. The values they replace were
+     picked to look right and measured 2.93:1 (warning), 3.67:1 (success) and
+     4.18:1 (info): the pills reporting whether the fleet was healthy were the
+     least readable text on the page, and warning sat below even the 3:1 floor
+     for non-text. The dark set below was already fine at 8.7-10.2:1.
+
+     Landed at ~5.2:1 each rather than scraping 4.5: the three stay level with
+     one another, so the family still reads as one set rather than a traffic
+     light, and there is headroom for the /10 tint they sit on. */
+  --success: oklch(0.51 0.14 163.225);
+  --warning: oklch(0.54 0.14 75.834);
+  --info: oklch(0.52 0.17 254.624);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+  --radius: 0.625rem;
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+}
+
+.dark {
+  color-scheme: dark;
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
@@ -142,15 +173,6 @@
   --success: oklch(0.723 0.158 163.225);
   --warning: oklch(0.795 0.162 75.834);
   --info: oklch(0.707 0.161 254.624);
-  /* The brand introduced these four names, and components now rely on them
-     (`bg-destructive text-destructive-foreground`, the filled CRITICAL swatch on
-     the advisories table). The dark outcome colours above are light, so the ink
-     on top of them is the dark ground rather than the light one. Without these
-     the dark theme would inherit the brand's cream and paint cream on amber. */
-  --destructive-foreground: oklch(0.145 0 0);
-  --success-foreground: oklch(0.145 0 0);
-  --warning-foreground: oklch(0.145 0 0);
-  --info-foreground: oklch(0.145 0 0);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.556 0 0);
@@ -169,32 +191,9 @@
   --sidebar-ring: oklch(0.556 0 0);
 }
 
-/* Categorical series for recharts, via ui/chart.tsx. Five hues that have to be
-   told apart, which no two-colour system supplies - kept as they were. */
-:root {
-  --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
-  --chart-5: oklch(0.645 0.246 16.439);
-}
-
 @theme inline {
-  /* --font-sans and --font-mono name the brand's families (src/brand/fonts.css), and
-     are deliberately not restated here: the families its @font-face rules
-     register are 'Space Grotesk' and 'JetBrains Mono', with no "Variable"
-     suffix - that was fontsource's own naming. A local copy carrying the old
-     names would match no @font-face at all and the console would silently
-     render in the system font. Same two typefaces either way. */
-  /* src/brand/fonts.css registers the two faces; it declares no family
-     variables, so the names live here. They must be exactly the families its @font-face rules
-     register - unsuffixed. The "Variable" suffix was fontsource's own naming,
-     and carrying it would match no @font-face at all and render the whole
-     console in the system font, with no error anywhere. index.css.test.ts
-     reads both files and asserts these two names against what fonts.css
-     actually registers, because nothing else would catch it. */
-  --font-sans: 'Space Grotesk', ui-sans-serif, system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --font-sans: 'Space Grotesk Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', monospace;
   --font-heading: var(--font-sans);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
@@ -235,7 +234,6 @@
      bg-[var(--code)] arbitrary-value syntax. */
   --color-code: var(--code);
   --color-code-border: var(--code-border);
-  --color-scrim: var(--scrim);
   /* Two steps the interface leans on that the default scale does not carry: an
      11px label and the 13px used for dense ui text. Written as text-[11px] and
      text-[13px] they set a font-size and no line-height, so 45 of the 65 places
@@ -267,14 +265,21 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* Code syntax highlighting, tuned to the console's restrained, low-chroma
-   palette so highlighted code reads clearly without turning garish. These are
-   the values set against this pane; the light six went with the light theme.
-   Comment and punctuation defer to --muted-foreground so they stay a step
-   behind the code they annotate. */
+/* Code syntax highlighting tokens, tuned to the app's restrained,
+   low-chroma palette so highlighted code reads clearly without turning garish.
+   Tokens track light/dark via CSS variables. */
 :root {
   --sh-comment: var(--muted-foreground);
   --sh-punctuation: var(--muted-foreground);
+  --sh-string: oklch(0.5 0.1 150);
+  --sh-number: oklch(0.52 0.12 55);
+  --sh-keyword: oklch(0.5 0.14 290);
+  --sh-property: oklch(0.5 0.12 250);
+  --sh-function: oklch(0.5 0.12 225);
+  --sh-accent: oklch(0.55 0.15 25);
+}
+
+.dark {
   --sh-string: oklch(0.8 0.1 150);
   --sh-number: oklch(0.82 0.1 65);
   --sh-keyword: oklch(0.8 0.11 300);
@@ -331,25 +336,24 @@ code[class*='language-'] {
   color: var(--sh-accent);
 }
 
-/* The modal scrim. A token rather than an arbitrary value at three call sites
-   (dialog, sheet, alert-dialog), so the weight of the dimming is decided once. */
+/* Editor-pane surface for documentation code blocks: a touch deeper than the
+   card so highlighted code reads as its own crafted surface. */
 :root {
-  --scrim: rgba(0, 0, 0, 0.4);
+  --code: oklch(0.985 0 0);
+  --code-border: oklch(0.912 0 0);
 }
-
-/* Editor-pane surface for documentation code blocks: a step below the card, so
-   highlighted code reads as its own surface rather than as part of the page. */
-:root {
+.dark {
   --code: oklch(0.168 0 0);
   --code-border: oklch(1 0 0 / 8%);
 }
 
+/* An inline link inside running prose - the flow diagrams' captions, a detail
+   card's value. It was typed out 14 times across ConfigFlow, FleetFlow and
+   Flow, with Detail and the login form each carrying a slightly different
+   variant of the same idea, so "a link in a sentence" had three appearances
+   depending on where the sentence was. */
 @utility prose-link {
-  @apply rounded-sm underline underline-offset-4 hover:text-foreground;
-  outline: none;
-  &:focus-visible {
-    @apply ring-3 ring-ring/50;
-  }
+  @apply underline underline-offset-4 hover:text-foreground;
 }
 
 /* One focus ring for the whole console. The ui/ primitives carried
@@ -373,21 +377,6 @@ code[class*='language-'] {
   &:focus-visible {
     @apply ring-3 ring-inset ring-ring/50;
   }
-}
-
-/* The console's label style: any text that names something rather than being
-   the thing - a section heading above a card, a column header, a stat's
-   caption, the language on a code block.
-   It lived in components/typography.ts as a string, which meant ui/table.tsx
-   had to import app code to style a `th`: the wrong direction for the
-   shadcn-managed layer, and enough to make `npx shadcn add table` silently drop
-   the console's header style. As a utility both sides can just say the name.
-   Mono, because this file already reserves JetBrains Mono for exactly this role
-   (labels, badges, tags, code) and a label set in the body face is the odd one
-   out. Muted and a step below the body text, so a label is chrome that
-   introduces data rather than a row competing with it. */
-@utility label-text {
-  @apply font-mono text-2xs font-medium text-muted-foreground;
 }
 
 @layer base {

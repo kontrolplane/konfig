@@ -11,11 +11,6 @@ import { Button } from '@/components/ui/button'
 // renderToStaticMarkup has no DOM to portal into - and the closed state is
 // exactly where the regression would be: a dialog whose body leaked onto the
 // page, or a trigger that vanished.
-//
-// It is an AlertDialog, not a Dialog: role="alertdialog" is what tells a screen
-// reader the dialog demands a response, and the action/cancel pairing and
-// cancel-first focus become the primitive's contract instead of something this
-// component happens to get right by DOM order.
 
 const dialog = (props: Partial<Parameters<typeof ConfirmDialog>[0]> = {}) =>
   renderToStaticMarkup(
@@ -39,7 +34,7 @@ describe('ConfirmDialog', () => {
     const markup = dialog()
 
     expect(text(markup)).toContain('delete agent')
-    expect(markup).toContain('data-slot="alert-dialog-trigger"')
+    expect(markup).toContain('data-slot="dialog-trigger"')
   })
 
   // The confirmation copy is the entire safety mechanism. Leaking it into the
@@ -60,7 +55,7 @@ describe('ConfirmDialog', () => {
     it('renders without a trigger at all', () => {
       const markup = dialog({ trigger: undefined, open: false })
 
-      expect(markup).not.toContain('data-slot="alert-dialog-trigger"')
+      expect(markup).not.toContain('data-slot="dialog-trigger"')
       expect(text(markup)).not.toContain('delete web-01?')
     })
 
@@ -71,14 +66,13 @@ describe('ConfirmDialog', () => {
 
   // The open panel is genuinely out of reach here: Radix portals it, and with
   // no DOM to portal into the whole render collapses to an empty string. So the
-  // parts that only exist while open - the confirm label and its variant, the
-  // pending state that disables both buttons, the in-dialog error a rejected
-  // onConfirm leaves behind - are not covered by this file. They need a DOM, and
-  // this repo deliberately has none.
+  // parts that only exist while open - the confirm label, the pending state that
+  // disables both buttons, the fact that cancel is a DialogClose - are not
+  // covered by this file. They need a DOM, and this repo deliberately has none.
   it('renders nothing but the trigger, which is the whole of the closed state', () => {
     const markup = dialog()
 
-    expect(markup).not.toContain('data-slot="alert-dialog-content"')
-    expect(markup).not.toContain('data-slot="alert-dialog-footer"')
+    expect(markup).not.toContain('data-slot="dialog-content"')
+    expect(markup).not.toContain('data-slot="dialog-footer"')
   })
 })
