@@ -1,8 +1,10 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -191,9 +193,14 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 		if err != nil {
 			return Manifest{}, true, err
 		}
+		selector, err := toSelector(fmt.Sprintf("profile %q", p.Name), p.Requirements)
+		if err != nil {
+			return Manifest{}, true, err
+		}
+
 		manifest.Profiles = append(manifest.Profiles, types.Profile{
 			Name:         p.Name,
-			Selector:     toSelector(p.Requirements),
+			Selector:     selector,
 			Document:     document,
 			DocumentPath: p.Document,
 			Includes:     toIncludes(p.Includes),
@@ -223,9 +230,14 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 		if data == nil {
 			data = map[string]string{}
 		}
+		selector, err := toSelector(fmt.Sprintf("value %q", v.Name), v.Requirements)
+		if err != nil {
+			return Manifest{}, true, err
+		}
+
 		manifest.Values = append(manifest.Values, types.Value{
 			Name:     v.Name,
-			Selector: toSelector(v.Requirements),
+			Selector: selector,
 			Data:     data,
 			Priority: v.Priority,
 		})
@@ -299,9 +311,14 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 			if err != nil {
 				return Manifest{}, true, err
 			}
+			selector, err := toSelector(fmt.Sprintf("orchestration %q step %q", o.Name, s.Name), s.Requirements)
+			if err != nil {
+				return Manifest{}, true, err
+			}
+
 			steps = append(steps, types.Step{
 				Name:              s.Name,
-				Selector:          toSelector(s.Requirements),
+				Selector:          selector,
 				Function:          s.Function,
 				Args:              toArgs(s.Args, false),
 				Batch:             s.Batch,
@@ -329,8 +346,13 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 			schedule.Kind = types.ScheduleKindOrchestration
 		} else {
 			schedule.Kind = types.ScheduleKindRun
+			selector, err := toSelector(fmt.Sprintf("schedule %q", s.Name), s.Requirements)
+			if err != nil {
+				return Manifest{}, true, err
+			}
+
 			schedule.Target = types.ScheduleTarget{
-				Selector: toSelector(s.Requirements),
+				Selector: selector,
 				Function: s.Function,
 				Args:     toArgs(s.Args, false),
 				Batch:    s.Batch,
@@ -561,17 +583,122 @@ func within(dir, path string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func toSelector(requirements []hclRequirement) types.Selector {
+// toSelector converts a manifest's requirements, refusing one the matcher could
+// never evaluate.
+//
+// The operator used to be cast straight to types.SelectorOperator with nothing
+// checking it, and the matcher answers false for an operator it does not
+// recognise - correctly, since a selector that cannot be evaluated must not
+// match. Together those two reasonable decisions meant `operator = "eq"`
+// parsed, passed konfig validate, passed konfig plan with "0 of N agents would
+// change", synced, and then matched zero hosts forever, with nothing anywhere
+// reporting it. A config repository can be green on every gate the project
+// ships and still target nothing.
+//
+// Rejecting it here rather than in validate is deliberate: ParseManifest is
+// what the controlplane's git sync runs, so a failure here stops the selector
+// reaching the database rather than only failing somebody's pull request. It is
+// also the established shape in this file, which already fails hard on a bad
+// reactor action, a bad cron expression and a dangling reference.
+//
+// subject names what is being parsed - `profile "web"` - because a manifest can
+// hold dozens of selectors and the operator string alone does not say which one.
+func toSelector(subject string, requirements []hclRequirement) (types.Selector, error) {
+
 	out := types.Selector{Requirements: []types.Requirement{}}
+
 	for _, r := range requirements {
+
+		operator := types.SelectorOperator(r.Operator)
+
+		if !operator.Known() {
+			message := fmt.Sprintf("%s: requirement on fact %q has unknown operator %q, which matches no agent at all (operators: %s)",
+				subject, r.Fact, r.Operator, types.OperatorList())
+			if suggestion := nearestOperator(r.Operator); suggestion != "" {
+				message += fmt.Sprintf("; did you mean %q?", suggestion)
+			}
+			return types.Selector{}, errors.New(message)
+		}
+
+		// A list where the operator reads a single value, or the reverse. Both
+		// used to be accepted and then ignored by the matcher: `equals` with a
+		// values list degenerated to comparing against the empty string, which
+		// matches only hosts whose fact is empty - a selector that looks like it
+		// names three roles and in fact names none of them.
+		switch operator {
+		case types.OperatorIn:
+			// The wrong-field complaint first: `in` with a value and no values
+			// is true of both checks, and naming the confusion is more use than
+			// naming its consequence.
+			if r.Value != "" {
+				return types.Selector{}, fmt.Errorf("%s: requirement on fact %q uses operator \"in\", which reads values and ignores value",
+					subject, r.Fact)
+			}
+			if len(r.Values) == 0 {
+				return types.Selector{}, fmt.Errorf("%s: requirement on fact %q uses operator \"in\", which needs a non-empty values list",
+					subject, r.Fact)
+			}
+		case types.OperatorExists:
+			if r.Value != "" || len(r.Values) > 0 {
+				return types.Selector{}, fmt.Errorf("%s: requirement on fact %q uses operator \"exists\", which tests only that the fact is reported and ignores value and values",
+					subject, r.Fact)
+			}
+		default:
+			if len(r.Values) > 0 {
+				return types.Selector{}, fmt.Errorf("%s: requirement on fact %q uses operator %q, which reads value and ignores values",
+					subject, r.Fact, r.Operator)
+			}
+		}
+
+		// A pattern that cannot compile is a selector that can never match, and
+		// path.Match's error is discarded at match time for the same
+		// fail-closed reason the unknown operator was. Catching it costs one
+		// call, here, where there is somebody to tell.
+		if operator == types.OperatorMatches {
+			if _, err := path.Match(r.Value, ""); err != nil {
+				return types.Selector{}, fmt.Errorf("%s: requirement on fact %q has a malformed glob %q, which matches no agent at all: %w",
+					subject, r.Fact, r.Value, err)
+			}
+		}
+
 		out.Requirements = append(out.Requirements, types.Requirement{
 			Fact:     r.Fact,
-			Operator: types.SelectorOperator(r.Operator),
+			Operator: operator,
 			Value:    r.Value,
 			Values:   r.Values,
 		})
 	}
-	return out
+
+	return out, nil
+}
+
+// nearestOperator suggests a real operator for a near miss, so the common
+// mistakes - a symbol, a dash for an underscore, the wrong case, the
+// abbreviation every other tool uses - name their own fix.
+func nearestOperator(written string) string {
+
+	normalised := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(written), "-", "_"))
+
+	for _, operator := range types.Operators {
+		if normalised == string(operator) {
+			return string(operator)
+		}
+	}
+
+	switch normalised {
+	case "eq", "==", "=", "is", "equal":
+		return string(types.OperatorEquals)
+	case "ne", "!=", "<>", "not", "notequals", "isnt":
+		return string(types.OperatorNotEquals)
+	case "match", "glob", "like", "regex", "regexp", "pattern":
+		return string(types.OperatorMatches)
+	case "oneof", "one_of", "any", "contains", "includes":
+		return string(types.OperatorIn)
+	case "exist", "present", "has", "defined":
+		return string(types.OperatorExists)
+	}
+
+	return ""
 }
 
 func toIncludes(includes []hclManifestInclude) []types.Include {

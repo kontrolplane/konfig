@@ -1,6 +1,7 @@
 package types
 
 import (
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,41 @@ const (
 	OperatorIn        SelectorOperator = "in"
 	OperatorExists    SelectorOperator = "exists"
 )
+
+// Operators is the whole vocabulary, in the order a message should list them.
+//
+// A var rather than a loose set of constants because a parser has to validate
+// against it. The matcher answers false for an operator it has never heard of,
+// which is the right runtime behaviour - a selector that cannot be evaluated
+// must not match - but it means a misspelled operator is indistinguishable from
+// a fleet where nothing matches yet. The vocabulary has to be checkable at the
+// point the selector is written, and this is what makes it so.
+var Operators = []SelectorOperator{
+	OperatorEquals,
+	OperatorNotEquals,
+	OperatorMatches,
+	OperatorIn,
+	OperatorExists,
+}
+
+// Known reports whether o is an operator the matcher can evaluate.
+func (o SelectorOperator) Known() bool {
+	for _, operator := range Operators {
+		if o == operator {
+			return true
+		}
+	}
+	return false
+}
+
+// OperatorList renders the vocabulary for an error message.
+func OperatorList() string {
+	names := make([]string, 0, len(Operators))
+	for _, operator := range Operators {
+		names = append(names, string(operator))
+	}
+	return strings.Join(names, ", ")
+}
 
 // Requirement is one condition a Selector places on an agent's facts.
 type Requirement struct {

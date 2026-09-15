@@ -218,7 +218,10 @@ func TestArgsNormaliseToTheirStoredShape(t *testing.T) {
 // become indistinguishable from an absent selector.
 func TestToSelectorAlwaysHasAList(t *testing.T) {
 
-	empty := toSelector(nil)
+	empty, err := toSelector("profile \"any\"", nil)
+	if err != nil {
+		t.Fatalf("an empty selector was rejected: %v", err)
+	}
 	if empty.Requirements == nil {
 		t.Error("an empty selector produced a nil requirement list")
 	}
@@ -226,10 +229,13 @@ func TestToSelectorAlwaysHasAList(t *testing.T) {
 		t.Errorf("an empty selector produced %d requirements", len(empty.Requirements))
 	}
 
-	got := toSelector([]hclRequirement{
+	got, err := toSelector("profile \"any\"", []hclRequirement{
 		{Fact: "os", Operator: "equals", Value: "linux"},
 		{Fact: "env", Operator: "in", Values: []string{"prod", "staging"}},
 	})
+	if err != nil {
+		t.Fatalf("a valid selector was rejected: %v", err)
+	}
 	want := types.Selector{Requirements: []types.Requirement{
 		{Fact: "os", Operator: types.OperatorEquals, Value: "linux"},
 		{Fact: "env", Operator: types.OperatorIn, Values: []string{"prod", "staging"}},
