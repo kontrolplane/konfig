@@ -255,7 +255,16 @@ func (sy *Syncer) Watch() {
 		}
 
 		for _, source := range sources {
-			sy.runGitSync(sy.background, source)
+			// Guarded per source. panics.Go recovers at the top of the watcher
+			// goroutine and then lets it exit, with nothing to restart it - so a
+			// panic anywhere in one organisation's clone, parse or reconcile
+			// ended git sync for every tenant while the process stayed up
+			// serving the API. The converge path was given exactly this guard in
+			// 5d1f582; the sync path was not.
+			func() {
+				defer panics.Guard("git sync for " + source.OrganisationId.String())
+				sy.runGitSync(sy.background, source)
+			}()
 		}
 	}
 }
@@ -591,6 +600,34 @@ func (sy *Syncer) Sync(ctx context.Context, source types.GitSource) (string, syn
 
 	counts := syncCounts{}
 
+	token, err := sy.CloneCredential(ctx, source)
+	if err != nil {
+		return "", counts, err
+	}
+
+	// Ask the remote what it has before cloning it.
+	//
+	// The loop ran every two minutes and did a full clone every time: temp dir,
+	// TCP, TLS, auth, pack negotiation, pack written to disk, then a SHA-256 of
+	// every file and a parse of the manifest and eight SELECTs to compare it all
+	// against what was already there. On a repository whose head had not moved,
+	// which is nearly always, that is 720 clones per organisation per day to
+	// discover nothing. `source.LastSha` was already loaded and already stored;
+	// nothing read it.
+	//
+	// It is a fast path, not the only path. A sync is forced every
+	// forcedSyncAfter regardless, so a hand-edited database row, a file removed
+	// from the store, or anything else that drifts on this side still converges
+	// without waiting for somebody to push a commit. And a source whose last sync
+	// failed is never fast-pathed: LastSha may be stale or blanked, and the whole
+	// point is to retry it.
+	// Returned like any other sync: the sha it is still on and no counts, so
+	// runGitSync records the status, refreshes last_synced_at and skips the
+	// converge exactly as it does for a clone that found nothing.
+	if sha, ok := sy.remoteUnchanged(ctx, source, token); ok {
+		return sha, counts, nil
+	}
+
 	dir, err := os.MkdirTemp("", "konfig-git-")
 	if err != nil {
 		return "", counts, err
@@ -600,15 +637,19 @@ func (sy *Syncer) Sync(ctx context.Context, source types.GitSource) (string, syn
 	cloneCtx, cancel := context.WithTimeout(ctx, CloneTimeout)
 	defer cancel()
 
-	clone := exec.CommandContext(cloneCtx, "git", "clone", "--depth", "1", "--branch", source.Branch, source.Repo, dir)
+	clone := exec.CommandContext(cloneCtx, "git", "clone", "--depth", "1", "--no-tags", "--branch", source.Branch, source.Repo, dir)
 	clone.WaitDelay = 10 * time.Second
-
-	token, err := sy.CloneCredential(ctx, source)
-	if err != nil {
-		return "", counts, err
-	}
+	// Never prompt.
+	//
+	// clone.Env was set only when a token existed, so nothing ever told git not
+	// to reach for interactive credentials - which is what "could not read
+	// Username for 'https://github.com'" in the logs is. With a credential helper
+	// or an attached terminal that path can block for the full CloneTimeout
+	// instead of failing in a second, and because syncs are serial it blocks
+	// every other organisation behind it.
+	clone.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=")
 	if token != "" {
-		clone.Env = append(os.Environ(), githubapp.AuthHeaderEnv(token)...)
+		clone.Env = append(clone.Env, githubapp.AuthHeaderEnv(token)...)
 	}
 
 	if output, err := clone.CombinedOutput(); err != nil {
@@ -620,7 +661,24 @@ func (sy *Syncer) Sync(ctx context.Context, source types.GitSource) (string, syn
 		return "", counts, err
 	}
 
-	defer sy.fleet.InvalidateConfigCache()
+	// Invalidated only when the reconcile actually wrote something.
+	//
+	// A bare defer registered here fired on every sync that got as far as a sha,
+	// including the unchanged ones - and Invalidate rebuilds the sweep cache from
+	// scratch, so an unchanged sync every two minutes dropped a cache-clearing
+	// grenade into whatever drift sweep was in flight and made it re-query and
+	// re-parse every profile it had already loaded. With N git-backed orgs that
+	// is ~2.5N flushes per sweep, which recovers most of the query load the cache
+	// exists to remove.
+	//
+	// A deferred closure rather than a flag: syncCounts is a map, so the reconcile
+	// below fills the same one this reads, and it is therefore still correct on
+	// the partial-failure paths that wrote some objects before erroring.
+	defer func() {
+		if counts.changed() {
+			sy.fleet.InvalidateConfigCache()
+		}
+	}()
 
 	uploads, err := GatherFiles(filepath.Join(dir, "files"))
 	if err != nil {
@@ -674,7 +732,25 @@ func (sy *Syncer) Sync(ctx context.Context, source types.GitSource) (string, syn
 		}
 	}
 
-	slog.Info("git sync complete", slog.Any("organisation_id", source.OrganisationId), slog.Int("files", len(uploads)), slog.Int("profiles", len(manifest.Profiles)), slog.String("sha", sha[:min(7, len(sha))]), slog.Bool("changed", counts.changed()))
+	// A sync that changed nothing is a debug line, not an info one.
+	//
+	// The layer above already got this right: emitSyncEvent stays silent on an
+	// unchanged sync, with a comment saying publishing those would bury the
+	// stream. The log never got the same treatment, so on a live deployment 100
+	// of 110 lines were identical unchanged syncs - and the two that mattered, a
+	// credential prompt and a 401, were invisible among them.
+	attrs := []any{
+		slog.Any("organisation_id", source.OrganisationId),
+		slog.Int("files", len(uploads)),
+		slog.Int("profiles", len(manifest.Profiles)),
+		slog.String("sha", sha[:min(7, len(sha))]),
+		slog.Any("counts", counts),
+	}
+	if counts.changed() {
+		slog.Info("git sync applied a change", attrs...)
+	} else {
+		slog.Debug("git sync complete, nothing changed", attrs...)
+	}
 	return sha, counts, nil
 }
 
@@ -1242,6 +1318,12 @@ func (sy *Syncer) SyncNowHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sha, counts, err := sy.Sync(r.Context(), source)
+	// Observed like the poll loop's syncs. This one was not, so the console's
+	// "sync now" button - which is precisely what an operator presses while
+	// debugging a failing source - produced no metric at all, and a deployment
+	// recovering through the UI looked from /metrics like one that had stopped
+	// syncing.
+	sy.fleet.ObserveSync(err)
 	syncError := ""
 	if err != nil {
 		syncError = err.Error()
@@ -1292,4 +1374,66 @@ func (sy *Syncer) WebhookHandler(w http.ResponseWriter, r *http.Request) {
 
 	panics.Go("git sync from webhook", func() { sy.runGitSync(sy.background, source) })
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// forcedSyncAfter is how long a source may go without a full sync, however
+// still its repository is.
+//
+// The ls-remote fast path answers "has the repository moved", which is not quite
+// the same question as "does the database still match the repository". Anything
+// that drifts on this side - a file deleted from the store, a row edited by
+// hand, a reconcile that half-failed - would otherwise wait for somebody to push
+// a commit. An hour bounds that without giving back the 720-clones-a-day this
+// exists to stop.
+const forcedSyncAfter = time.Hour
+
+// lsRemoteTimeout bounds the fast path's own request. Much shorter than
+// CloneTimeout: this is one round trip that transfers a line of text, and a
+// remote too slow to answer it should fall through to the clone rather than hold
+// the whole fleet's sync loop.
+const lsRemoteTimeout = 30 * time.Second
+
+// remoteUnchanged reports the remote's head sha and whether the full sync can be
+// skipped for it.
+//
+// Every condition here is a reason to fall through to the clone rather than to
+// fail: the fast path is an optimisation, and anything it is unsure about is the
+// clone's business. A false return with an empty sha means "no opinion".
+func (sy *Syncer) remoteUnchanged(ctx context.Context, source types.GitSource, token string) (string, bool) {
+
+	// Nothing to compare against, or the last attempt did not work.
+	if source.LastSha == "" || source.LastError != "" || source.LastSyncedAt == nil {
+		return "", false
+	}
+	if time.Since(*source.LastSyncedAt) > forcedSyncAfter {
+		return "", false
+	}
+
+	lsCtx, cancel := context.WithTimeout(ctx, lsRemoteTimeout)
+	defer cancel()
+
+	lsRemote := exec.CommandContext(lsCtx, "git", "ls-remote", "--heads", source.Repo, "refs/heads/"+source.Branch)
+	lsRemote.WaitDelay = 10 * time.Second
+	lsRemote.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=")
+	if token != "" {
+		lsRemote.Env = append(lsRemote.Env, githubapp.AuthHeaderEnv(token)...)
+	}
+
+	output, err := lsRemote.Output()
+	if err != nil {
+		return "", false
+	}
+
+	// "<sha>\trefs/heads/<branch>". No line at all means the branch is gone,
+	// which the clone should report properly rather than this skipping over.
+	sha, _, found := strings.Cut(strings.TrimSpace(string(output)), "\t")
+	if !found || sha == "" {
+		return "", false
+	}
+
+	// LastSha is the abbreviated form HeadSha produces, so compare on that.
+	if !strings.HasPrefix(sha, source.LastSha) {
+		return "", false
+	}
+	return source.LastSha, true
 }

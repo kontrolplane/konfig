@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -126,7 +127,15 @@ func fetchInstallationToken(ctx context.Context, appId, privateKeyPEM string, in
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusCreated {
-		return "", time.Time{}, fmt.Errorf("installation token request failed: %s", response.Status)
+		// GitHub puts the actual reason in the body - a bad JWT, clock skew, a
+		// suspended installation - and discarding it left an operator with a bare
+		// "401 Unauthorized" and nothing to act on.
+		detail, _ := io.ReadAll(io.LimitReader(response.Body, 512))
+		reason := strings.TrimSpace(string(detail))
+		if reason == "" {
+			return "", time.Time{}, fmt.Errorf("installation token request failed: %s", response.Status)
+		}
+		return "", time.Time{}, fmt.Errorf("installation token request failed: %s: %s", response.Status, reason)
 	}
 
 	var body struct {
@@ -154,6 +163,14 @@ func (a *App) InstallationToken(ctx context.Context, installationId int64) (stri
 
 	token, expiry, err := fetchInstallationToken(ctx, a.appId, a.privateKeyPEM, installationId)
 	if err != nil {
+		// Drop whatever is cached for this installation.
+		//
+		// Only successes were cached, which sounds conservative and is the
+		// opposite: a token GitHub revoked mid-life stayed in the map, kept
+		// passing the expiry check above, and was handed to every clone for up to
+		// fifty-nine minutes - every one of them a 401 - with no way back short of
+		// restarting the controlplane.
+		delete(a.tokens, installationId)
 		return "", err
 	}
 

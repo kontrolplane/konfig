@@ -118,9 +118,21 @@ func ListGitSources(ctx context.Context, db *sql.DB) ([]types.GitSource, error) 
 // UpdateGitSourceStatus records the outcome of a sync attempt.
 func UpdateGitSourceStatus(ctx context.Context, db *sql.DB, organisationId uuid.UUID, sha, syncError string) error {
 
+	// last_sha is kept when the caller has none to offer.
+	//
+	// A failed sync returns an empty sha, and this wrote it - so one 401 blanked
+	// the column even though the organisation's config was still the last good
+	// commit. That column is not cosmetic: render reads it and it is stamped into
+	// every dispatched task as source_sha, so a single credential failure
+	// silently stripped provenance from every converge until a sync succeeded
+	// again. It is the same shape as the heartbeat fix in 8bdff5f, and the
+	// ls-remote fast path depends on the column being trustworthy.
 	_, err := db.ExecContext(ctx, `
 UPDATE git_sources
-SET last_sha = $2, last_error = $3, last_synced_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+SET last_sha = COALESCE(NULLIF($2, ''), last_sha),
+    last_error = $3,
+    last_synced_at = CURRENT_TIMESTAMP,
+    updated_at = CURRENT_TIMESTAMP
 WHERE organisation_id = $1;`, organisationId, sha, syncError)
 	if err != nil {
 		return fmt.Errorf("updating git source status: %w", err)
