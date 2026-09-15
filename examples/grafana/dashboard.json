@@ -747,7 +747,7 @@
     {
       "type": "timeseries",
       "title": "converge cost by resource kind (p95)",
-      "description": "Which kind of resource a converge actually spends its time in. The y-axis is logarithmic on purpose: a file check costs well under a millisecond while a package or service check costs milliseconds and an install costs tens of seconds, and a linear axis flattens every cheap kind to the floor. Kinds are the bounded set in types.Kinds, plus \"other\"; a kind appears only once a resource of it has been checked.",
+      "description": "Which kind of resource a converge actually spends its time in. The y-axis is logarithmic on purpose: measured against a live fleet, a file check costs well under a millisecond while a package or service check costs milliseconds and an install costs tens of seconds, and a linear axis flattens every cheap kind to the floor. Kinds are the bounded set in types.Kinds, plus \"other\"; a kind appears only once a resource of it has been checked. The floor of this panel is 1ms, not zero: durations arrive as whole milliseconds, so anything faster than that lands in the first bucket and cannot be told apart from anything else in it.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -814,7 +814,7 @@
     {
       "type": "bargauge",
       "title": "where converge time goes",
-      "description": "Check-seconds spent per second of wall clock, by kind, across the whole fleet. This is the total-cost reading rather than the per-check one beside it: a cheap kind checked ten thousand times can outweigh an expensive kind checked twice, and this panel is the one that says which. In a fleet at rest the bars are package and service; if file is anywhere near them, something is rendering far more file resources than anyone thinks.",
+      "description": "Check-seconds spent per second of wall clock, by kind, across the whole fleet. This is the total-cost reading rather than the per-check one beside it: a cheap kind checked ten thousand times can outweigh an expensive kind checked twice, and this panel is the one that says which. In a fleet at rest the bars are package and service. Read it with one caveat: the agent reports a resource's duration as whole milliseconds (time.Since(...).Milliseconds(), internal/agent/state.go), so every sub-millisecond check contributes exactly zero here. Cheap kinds - file, sysctl, user, group - are therefore under-reported rather than free, and this panel is a ranking of the expensive kinds rather than a full accounting of a converge's time.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

@@ -2,6 +2,7 @@ package middlewares
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/kontrolplane/konfig/pkg/panics"
 )
@@ -29,7 +30,17 @@ func Recover(next http.Handler) http.Handler {
 		defer func() {
 			// Guard logs the panic and the stack; this adds the request that
 			// caused it, which is the part that makes it reproducible.
-			defer panics.Guard(r.Method + " " + r.URL.Path)
+			//
+			// The first path segment, not the whole path. Two reasons, and the
+			// first is a leak: the git-source webhook is registered at
+			// /git-source/webhook/{secret}, and that secret is a capability - it
+			// is what lets an outside caller trigger a sync. A panic anywhere in
+			// that handler wrote it to the log at error. The second is
+			// cardinality: every other Guard label in the codebase is a static
+			// string, so raw paths carrying ids make this field unboundedly wide
+			// for anything faceting on it. The stack in the line below says which
+			// handler; the segment says which surface.
+			defer panics.Guard(r.Method + " " + firstPathSegment(r.URL.Path))
 
 			recovered := recover()
 			if recovered == nil {
@@ -50,4 +61,16 @@ func Recover(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+// firstPathSegment is "/git-source" for "/git-source/webhook/abc123".
+//
+// See the call site for why the rest is dropped.
+func firstPathSegment(path string) string {
+
+	trimmed := strings.TrimPrefix(path, "/")
+	if slash := strings.IndexByte(trimmed, '/'); slash >= 0 {
+		trimmed = trimmed[:slash]
+	}
+	return "/" + trimmed
 }

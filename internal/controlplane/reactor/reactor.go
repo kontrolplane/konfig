@@ -22,9 +22,11 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"sync"
 	"time"
@@ -341,7 +343,8 @@ func (e *Engine) PostWebhook(reactor types.Reactor, event *types.Event) {
 
 		request, err := http.NewRequest(http.MethodPost, reactor.WebhookURL, bytes.NewReader(data))
 		if err != nil {
-			slog.Error("reactor webhook url is unusable", slog.String("reactor", reactor.Name), slog.Any("error", err))
+			slog.Error("reactor webhook url is unusable",
+				slog.String("reactor", reactor.Name), slog.Any("error", safeWebhookError(err)))
 			return
 		}
 		request.Header.Set("Content-Type", "application/json")
@@ -354,8 +357,8 @@ func (e *Engine) PostWebhook(reactor types.Reactor, event *types.Event) {
 		response, err := webhookClient.Do(request)
 		if err != nil {
 			slog.Error("reactor webhook failed",
-				slog.String("reactor", reactor.Name), slog.String("url", reactor.WebhookURL),
-				slog.Int("attempt", attempt+1), slog.Any("error", err))
+				slog.String("reactor", reactor.Name), slog.String("url", safeWebhookURL(reactor.WebhookURL)),
+				slog.Int("attempt", attempt+1), slog.Any("error", safeWebhookError(err)))
 			continue
 		}
 		status := response.StatusCode
@@ -380,4 +383,40 @@ func (e *Engine) PostWebhook(reactor types.Reactor, event *types.Event) {
 
 	slog.Error("reactor webhook gave up",
 		slog.String("reactor", reactor.Name), slog.Int("attempts", Attempts))
+}
+
+// safeWebhookURL is a webhook's scheme and host, with the path, query and any
+// userinfo dropped.
+//
+// A webhook URL is a capability rather than an address: anyone holding
+// hooks.slack.com/services/T.../B.../<secret> can post to that channel, and the
+// same is true of Discord and Teams. It was being written to the log in full on
+// every failed delivery, at error, once per retry - so a flaky endpoint wrote
+// the credential repeatedly. Scheme and host say where a delivery went, which is
+// what an operator needs; the rest is what lets somebody else send one.
+//
+// The same reasoning is already applied to the bus URL in messagebus and to a
+// git remote in gitsync; this was the site that had not adopted it.
+func safeWebhookURL(raw string) string {
+
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return "(unparseable)"
+	}
+	return parsed.Scheme + "://" + parsed.Host
+}
+
+// safeWebhookError unwraps the *url.Error that net/http wraps every transport
+// failure in.
+//
+// Dropping the url attribute above is not enough on its own: url.Error's own
+// message embeds the full request URL, so the credential travelled in the error
+// even when it no longer travelled in the field beside it.
+func safeWebhookError(err error) error {
+
+	var wrapped *url.Error
+	if errors.As(err, &wrapped) {
+		return wrapped.Err
+	}
+	return err
 }

@@ -1,7 +1,14 @@
--- Seed the demonstration org and a login user so the stack is self-contained
--- (creating an org and user normally goes through GitHub login). Everything an
--- agent converges to comes from the git source (set GIT_SOURCE_URL), not from
--- here.
+-- Seed the demonstration organisation and a login user, because those are the
+-- two things that normally come from a GitHub sign-in and cannot come from git.
+--
+-- Nothing else is seeded here, and nothing else should be. The profile, the
+-- traefik file and service, the beacon and the reactor all live in
+-- ./konfig-state and reach the controlplane by being cloned from it
+-- (GIT_SOURCE_URL in compose.yaml points at the repository config-source builds
+-- out of that directory). gitsync reconciles the organisation to match the
+-- repository on every sync, so a reactor row inserted here would be deleted on
+-- the first one - config lives in git and nowhere else, in the demonstration as
+-- much as in a deployment.
 
 INSERT INTO organisations (id, name)
 VALUES ('00000000-0000-0000-0000-0000000000de', 'demonstration')

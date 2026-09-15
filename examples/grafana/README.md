@@ -9,20 +9,89 @@ the metrics.
 
 | file             | what it is                                                      |
 | ---------------- | --------------------------------------------------------------- |
-| `dashboard.json` | a grafana dashboard over every series `/metrics` serves          |
-| `alerts.yml`     | the three alerts worth paging on, in prometheus rule format      |
+| `dashboard.json` | a grafana dashboard over the series `/metrics` serves            |
+| `alerts.yml`     | ten alerts in three groups, in prometheus rule format            |
 
 ## scrape it
 
 ```yaml
 # prometheus.yml
+global:
+  scrape_interval: 15s
+
 scrape_configs:
   - job_name: konfig
+    metrics_path: /metrics
     static_configs:
       - targets: ['controlplane:10720']
 
 rule_files:
   - alerts.yml
+```
+
+### probe `/readyz` as well
+
+there are two health endpoints and they answer different questions.
+
+- **`/health`** is liveness: the process is up and serving. it deliberately
+  checks nothing else, because a controlplane whose database is briefly away
+  should be waited for rather than killed and restarted into the same outage.
+- **`/readyz`** is readiness: 200 when this instance can actually do its job,
+  **503** when the message bus or the database is unreachable. the body names
+  which one, as plain text.
+
+readiness is an endpoint rather than a metric, and the database half of it
+appears nowhere on `/metrics`, so two of the shipped alerts read it through a
+[blackbox_exporter](https://github.com/prometheus/blackbox_exporter) probe:
+
+```yaml
+# blackbox.yml
+modules:
+  readyz:
+    prober: http
+    timeout: 5s
+    http:
+      valid_status_codes: [200]
+      preferred_ip_protocol: ip4
+```
+
+```yaml
+# prometheus.yml — alongside the konfig job above
+  - job_name: konfig-readyz
+    metrics_path: /probe
+    params:
+      module: [readyz]
+    static_configs:
+      - targets: ['http://controlplane:10720/readyz']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+```
+
+the `job_name` matters: `KonfigControlplaneNotReady` and
+`KonfigReadinessFlapping` select `probe_success{job="konfig-readyz"}`. if you
+name the job something else, change the selector in `alerts.yml` to match.
+
+if you do not run blackbox, drop those two rules and keep `KonfigNatsFlapping`,
+which covers the bus half of readiness from `/metrics` alone. the database half
+is then uncovered — nothing on `/metrics` reports it, and
+`konfig_db_connections` disappearing from a scrape is not a reliable substitute,
+because it is also absent in the supported no-database mode.
+
+for an orchestrator, `/readyz` is the readiness probe and `/health` is the
+liveness probe — never the same endpoint for both:
+
+```yaml
+readinessProbe:
+  httpGet: { path: /readyz, port: 10720 }
+  periodSeconds: 10
+livenessProbe:
+  httpGet: { path: /health, port: 10720 }
+  periodSeconds: 10
 ```
 
 ## import the dashboard
@@ -66,21 +135,160 @@ two panels below deserve a note, because their obvious reading is wrong:
 - **drift sweeps** — a sweep is paced across the drift interval *by design*, so
   a long sweep is not a slow one. watch it change, not its absolute value.
 
-## the three alerts
+### why a converge is slow
 
-everything else konfig exposes is worth a graph and not a page: it explains an
-outage once you are looking, but it does not tell you to look. these three do,
-and each covers a failure that is invisible in every other number:
+the two panels under **converge duration** are the answer, and they are a pair
+because they answer different halves of the question.
 
-| alert                       | fires when                              | means                                             |
-| --------------------------- | --------------------------------------- | ------------------------------------------------- |
-| `KonfigNatsDisconnected`    | `konfig_nats_connected == 0` for 5m     | no task reaches any agent                          |
-| `KonfigGitSyncStale`        | sync age > 1h for 15m                   | the fleet is converging on a stale commit          |
-| `KonfigTaskDispatchFailing` | dispatch failures rising for 10m        | work is not reaching hosts                         |
+- **converge cost by resource kind (p95)** — `konfig_resource_duration_seconds`
+  bucketed by `kind`, so this is the cost of *one* check. the y-axis is
+  logarithmic on purpose: measured against a live fleet, `file`, `sysctl`,
+  `user` and `group` check in under a millisecond, `package` and `service` in
+  single-digit milliseconds, and an install or an index refresh in tens of
+  seconds. on a linear axis every cheap kind is pinned to the floor and the
+  panel says nothing.
+- **where converge time goes** — `rate(..._sum)` by kind, so this is
+  check-seconds spent per second of wall clock across the whole fleet. it is
+  the one that says which kind actually costs you, and the two readings
+  disagree more often than not: a kind that is cheap per check but rendered ten
+  thousand times outweighs an expensive kind rendered twice.
 
-thresholds are a starting point, not a recommendation: the git-sync hour is
-deliberately loose so it fires on a source that is stuck rather than one that
-missed a poll. tighten it once you know your own sync interval.
+the `kind` label is the bounded set in `types.Kinds` plus `other` — never the
+resource id, which is operator-authored, carries a name, and would put tenant
+data on an unauthenticated endpoint. a kind appears only once a resource of it
+has been checked, so a fresh controlplane shows nothing here until the first
+converge returns.
+
+**both panels have a one-millisecond floor.** the agent reports a resource's
+duration as whole milliseconds (`time.Since(started).Milliseconds()`,
+`internal/agent/state.go`), so a check faster than that is recorded as *zero*,
+not as a small number. two consequences worth knowing before you read either
+panel as gospel:
+
+- p95 for a cheap kind is pinned to the first bucket. it tells you the kind is
+  under a millisecond; it cannot tell you whether it is 50µs or 900µs.
+- **where converge time goes** under-reports cheap kinds rather than ranking
+  them low. ten thousand file checks at 0.4ms each are four seconds of real
+  work that this panel records as nothing at all. treat it as a ranking of the
+  expensive kinds, which is what it is good at, and not as a full accounting of
+  a converge.
+
+the fix is upstream of this directory — a microsecond-resolution duration on
+`types.ResourceResult` — and until it lands, the honest reading of a converge
+that is slow for no visible reason is "the time is in a kind too cheap to
+measure, multiplied by volume".
+
+### is the fleet still acting on its own
+
+the bottom row is the autonomous loop, which fails silently by construction:
+nothing errors when a reactor does not fire, because nothing asked it to.
+
+- **fleet events** — emitted by category, with `dropped` drawn in red. dropped
+  should be flat on zero forever. a dropped event is a reactor that never
+  fires.
+- **reactor fires** — `fired` / `cooldown` / `failed`, all seeded at zero, so a
+  flat line is a real zero rather than a missing series. `cooldown` is not a
+  fault; it is a reactor correctly declining to fire again too soon. cooldown
+  rising while fired falls is a matching rule that is too broad.
+
+## the alerts
+
+`alerts.yml` ships three groups, because they fail at different layers and
+route to different people.
+
+**`konfig`** — the controlplane is broken.
+
+| alert                        | fires when                                      | means                                            |
+| ---------------------------- | ----------------------------------------------- | ------------------------------------------------ |
+| `KonfigNatsDisconnected`     | `konfig_nats_connected == 0` for 5m              | no task reaches any agent                        |
+| `KonfigGitSyncStale`         | sync age > 1h for 15m                            | the fleet is converging on a stale commit        |
+| `KonfigTaskDispatchFailing`  | dispatch failures rising for 10m                 | work is not reaching hosts                       |
+| `KonfigControlplaneNotReady` | `/readyz` probe failing for 3m                   | the bus or the database is unreachable           |
+| `KonfigReadinessFlapping`    | > 6 readiness transitions in 30m                 | in and out of rotation; dispatches lost in gaps  |
+| `KonfigNatsFlapping`         | > 3 reconnects in 15m                            | the same flap, without blackbox                  |
+
+**`konfig-fleet`** — the controlplane is fine and the fleet is not converging.
+
+| alert                      | fires when                                            | means                                       |
+| -------------------------- | ----------------------------------------------------- | ------------------------------------------- |
+| `KonfigFleetNotConverging` | zero converges in 10m with agents online, for 10m      | the fleet has stopped                       |
+| `KonfigConvergesFailing`   | > 50% of converges failing over 15m, for 15m           | converges are happening and coming back bad |
+
+**`konfig-autonomy`** — konfig has stopped acting on itself.
+
+| alert                   | fires when                            | means                             |
+| ----------------------- | ------------------------------------- | --------------------------------- |
+| `KonfigEventsDropped`   | any drop in 15m                       | a reactor that never fired        |
+| `KonfigReactorsFailing` | failures continuously for 15m         | a reactor is structurally broken  |
+
+### what `KonfigFleetNotConverging` does and does not catch
+
+this is the one that covers the gap the other groups leave. every controlplane
+alert fires on a controlplane fault; none of them fires when konfig is up, NATS
+is connected, git is fresh, dispatch is not failing — and no host has converged
+in twenty minutes.
+
+```promql
+sum(rate(konfig_converges_total[10m])) == 0
+  and on() sum(konfig_agents{status="online"}) > 0
+```
+
+the window is two drift intervals. the drift loop converges every online agent
+once per `DRIFT_INTERVAL` (default 5m), so ten minutes should contain roughly
+two converges per online agent, and containing exactly zero means two
+consecutive sweeps produced nothing at all. `for: 10m` adds a third before
+paging, which is also what keeps a controlplane restart — counters reset to zero
+and stay there until the first sweep lands — from paging during a deploy. worst
+case to page is about twenty minutes, deliberately: this is "the fleet has
+stopped", not "a converge was slow". **raise the window if you raise
+`DRIFT_INTERVAL`**; it must stay above two intervals or a healthy fleet trips it
+between sweeps.
+
+the online-agent guard is what makes it safe on a fresh install: a deployment
+with no agents enrolled converges nothing, correctly, and without the guard this
+fires forever on an empty fleet.
+
+it catches:
+
+- the drift loop stopped — a panic in the sweep, a `DRIFT_INTERVAL` of 0, a
+  controlplane that came up without its background loops
+- dispatch leaving the controlplane and no result ever coming back: a bus that
+  accepts publishes and delivers nothing, agents subscribed to the wrong
+  subject, a NATS server partitioned from the fleet but not from the
+  controlplane
+- the whole fleet going quiet while still reporting online, since agent status
+  is written by heartbeat and a converge path can break without the heartbeat
+  path breaking
+
+it does not catch:
+
+- **a subset of the fleet.** the metric is deployment-wide by design — no agent
+  id, no organisation id — so 399 of 400 hosts dark while one keeps converging
+  looks identical to a healthy fleet. `konfig_agents{status="offline"}` moves if
+  the heartbeat stops too; nothing catches a host that heartbeats and never
+  converges. per-agent staleness is a query against the agents table, not a
+  scrape.
+- **converging on the wrong thing.** a fleet converging happily against a commit
+  from last month satisfies this alert completely. that is `KonfigGitSyncStale`.
+- **converges that fail.** a failed converge still increments
+  `konfig_converges_total`, so a fleet where every single converge fails keeps
+  this alert green. that is `KonfigConvergesFailing`, which is why the two ship
+  together.
+- **slowness.** this is a liveness check on the converge path, not a latency
+  one. a fleet converging at a tenth of its normal rate never trips it; the
+  converge duration panel is where that shows.
+- **the first twenty minutes after a restart** are inside its own debounce, so
+  a controlplane that comes up and immediately fails to converge is reported at
+  the same time as one that fails later.
+
+### thresholds
+
+every one is a starting point, and `alerts.yml` says what each was derived from
+so it can be re-derived against a fleet that is not the reference one. two
+depend on deployment settings and will be wrong if those differ:
+`KonfigGitSyncStale` against the git sync interval (the hour is deliberately
+loose, so it fires on a source that is stuck rather than one that missed a
+poll), and `KonfigFleetNotConverging` against `DRIFT_INTERVAL`.
 
 ## the full series list
 
@@ -88,3 +296,11 @@ the in-app documentation (**documentation → running & modes**) lists every
 series konfig serves, grouped by the four things a controlplane does. that list
 is gated by a test against the exposition itself, so it cannot drift from what
 `/metrics` actually returns.
+
+the files in this directory are gated in one direction only
+(`TestShippedDashboardQueriesRealMetrics`): a panel or a rule may not query a
+series `/metrics` does not serve, because that renders as no-data and reads the
+same as healthy. the reverse is not gated, deliberately — requiring a panel per
+series would make the dashboard exhaustive rather than a starting point — so a
+newly added metric can sit here unused without failing anything. if you add one,
+add it here too, or nobody will know it exists.
