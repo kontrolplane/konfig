@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -258,4 +259,75 @@ func TestOrphanedTasksDivergeBetweenBackends(t *testing.T) {
 			t.Error("postgres accepted a task for an agent that does not exist; migration 0019's foreign key is missing")
 		}
 	})
+}
+
+// TestAHeartbeatThatCarriesNoOrganisationKeepsTheStoredOne pins the half of
+// upsertAgentQuery that a heartbeat depends on.
+//
+// handleHeartbeat builds a fresh types.Agent on every full beat, and neither
+// the name nor the organisation is guaranteed to be on it: authorizeAgent
+// answers uuid.Nil whenever the presented token does not resolve to an
+// organisation, and nullableUUID stores that as SQL NULL. With the conflict
+// clause overwriting organisation_id unconditionally, a fleet still beating
+// with a rotated token had every host's organisation set to NULL - so the
+// hosts disappeared from their tenant's console (ListAgentsByOrganisation
+// filters on it) and the next converge rendered no profile layers at all,
+// because render.Ordered gates profile matching on a non-nil organisation.
+//
+// The second half matters too: a real organisation must still win, or a
+// genuine move between tenants would stop working.
+func TestAHeartbeatThatCarriesNoOrganisationKeepsTheStoredOne(t *testing.T) {
+
+	db := cascadeDB(t, "konfig_agent_upsert_test")
+	store := &Postgres{db: db}
+
+	var acme, globex uuid.UUID
+	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('acme') RETURNING id`).Scan(&acme); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('globex') RETURNING id`).Scan(&globex); err != nil {
+		t.Fatal(err)
+	}
+
+	registered := &types.Agent{
+		Id: "web-01", Name: "web-01", Status: types.AgentStatusOnline,
+		LastSeen: time.Now(), OrganisationId: acme,
+	}
+	if err := store.CreateAgent(t.Context(), registered); err != nil {
+		t.Fatal(err)
+	}
+
+	// The beat that used to blank it: no organisation, no name.
+	beat := &types.Agent{
+		Id: "web-01", Status: types.AgentStatusOnline, LastSeen: time.Now(),
+	}
+	if err := store.CreateAgent(t.Context(), beat); err != nil {
+		t.Fatal(err)
+	}
+
+	after, err := store.GetAgent(t.Context(), "web-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.OrganisationId != acme {
+		t.Errorf("organisation = %v, want %v: a heartbeat that named no organisation blanked the stored one, which hides the host from its tenant and renders it no profiles", after.OrganisationId, acme)
+	}
+	if after.Name != "web-01" {
+		t.Errorf("name = %q, want %q: a heartbeat that named no name blanked the stored one", after.Name, "web-01")
+	}
+
+	// And a real move still moves.
+	moved := &types.Agent{
+		Id: "web-01", Name: "web-01", Status: types.AgentStatusOnline,
+		LastSeen: time.Now(), OrganisationId: globex,
+	}
+	if err := store.CreateAgent(t.Context(), moved); err != nil {
+		t.Fatal(err)
+	}
+	if after, err = store.GetAgent(t.Context(), "web-01"); err != nil {
+		t.Fatal(err)
+	}
+	if after.OrganisationId != globex {
+		t.Errorf("organisation = %v, want %v: preserving on NULL must not stop a real move", after.OrganisationId, globex)
+	}
 }

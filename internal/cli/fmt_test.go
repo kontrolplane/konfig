@@ -260,29 +260,41 @@ func TestHclFilesSkipsArtifactsAndDotDirs(t *testing.T) {
 	}
 }
 
-// Sanity check against the real config repo at ~/personal/konfig-state: copied
-// to a temp dir first, so the original is never touched. Skipped when absent.
-func TestFmtAgainstRealRepoCopy(t *testing.T) {
+// A realistic multi-file config repo, committed as a fixture, is canonical and
+// parses. Two assertions rather than one, because the fixture is the only
+// konfig.hcl in the repository and both gates are worth having on it.
+//
+// This replaces a test that copied ~/personal/konfig-state - a sibling of the
+// author's checkout. It skipped when absent, so CI was green and never
+// exercised it, and it *failed* on any machine that happened to have that
+// directory with an unformatted file in it, reporting a formatting drift in an
+// unrelated repository as a konfig test failure. I hit exactly that. A test
+// whose result depends on what else is in $HOME is not a test of konfig.
+//
+// Copied to a temp dir before -check runs, so a future -w in this test can
+// never rewrite the committed fixture.
+func TestFmtAndValidateAgainstTheFixtureRepo(t *testing.T) {
 
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	source := filepath.Join(home, "personal", "konfig-state")
-	if _, err := os.Stat(filepath.Join(source, "konfig.hcl")); err != nil {
-		t.Skip("no config repo at", source)
-	}
+	source := filepath.Join("testdata", "repo")
 
 	dir := t.TempDir()
 	if err := os.CopyFS(dir, os.DirFS(source)); err != nil {
-		t.Skip("copying the repo:", err)
+		t.Fatalf("copying the fixture repo: %v", err)
 	}
 
 	output, err := captureOutput(t, func() error { return cmdFmt([]string{"-d", dir, "-check"}) })
 	if err != nil {
-		t.Fatalf("-check against %s failed: %v\n%s", source, err, output)
+		t.Fatalf("-check against the fixture repo failed: %v\n%s", err, output)
 	}
 	if !strings.Contains(output, "already canonical") {
-		t.Errorf("unexpected output %q", output)
+		t.Errorf("fmt -check said %q, want the fixture to be canonical", output)
+	}
+
+	// And that it still parses. Without this the fixture could drift into
+	// something canonical-but-invalid, which is the shape that makes an
+	// example config worse than none.
+	output, err = captureOutput(t, func() error { return cmdValidate([]string{"-d", dir}) })
+	if err != nil {
+		t.Fatalf("validate against the fixture repo failed: %v\n%s", err, output)
 	}
 }

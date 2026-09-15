@@ -163,11 +163,35 @@ INSERT INTO agents (
 	organisation_id
 ) VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (id) DO UPDATE SET
-	name = EXCLUDED.name,
+	-- COALESCE on the two columns a heartbeat is not required to carry, for the
+	-- same reason upsertTaskQuery below COALESCEs report and state_hash: an
+	-- update must not blank what the caller did not send.
+	--
+	-- handleHeartbeat builds a fresh types.Agent on every full beat, and
+	-- neither name nor organisation is guaranteed - authorizeAgent answers
+	-- uuid.Nil whenever the presented token does not resolve to an
+	-- organisation, and nullableUUID turns that into SQL NULL. So a fleet
+	-- whose organisation token was rotated, still beating with the old one,
+	-- had every host's organisation_id set to NULL: ListAgentsByOrganisation
+	-- stopped returning them, so they vanished from their tenant's console
+	-- while still beating, and render.Ordered gates profile matching on a
+	-- non-nil organisation, so the very next converge rendered no profile
+	-- layers at all and the host silently stopped enforcing everything the
+	-- organisation had declared.
+	--
+	-- A non-NULL value still wins, so a genuine move between organisations
+	-- works exactly as before; only "I was told nothing" is preserved.
+	--
+	-- facts is deliberately left as EXCLUDED.facts. It has the same shape of
+	-- risk, but the two callers that reach this both send facts, and
+	-- preserving a stale fact map is not obviously safer than clearing it -
+	-- stale facts mis-target a selector, where absent facts fail one. That is
+	-- a judgement for whoever owns targeting, not a silent change here.
+	name = COALESCE(NULLIF(EXCLUDED.name, ''), agents.name),
 	status = EXCLUDED.status,
 	last_seen = EXCLUDED.last_seen,
 	facts = EXCLUDED.facts,
-	organisation_id = EXCLUDED.organisation_id`
+	organisation_id = COALESCE(EXCLUDED.organisation_id, agents.organisation_id)`
 
 // CreateAgent stores the given agent, overwriting any agent with the same ID.
 func (p *Postgres) CreateAgent(ctx context.Context, agent *types.Agent) error {
