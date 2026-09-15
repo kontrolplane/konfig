@@ -57,7 +57,7 @@ because git is the source of truth, a change can be reviewed before it lands. `k
 
 anything you can declare, you can also run right now. `konfig run --fact role=edge command '...'` reaches the fleet over nats, streaming each result as it lands and rolling out in batches if you ask it to. across 1000 agents the first result arrives in about 20 ms and the job finishes in about 130 ms, roughly 20 ms more than the same run across 100 - measured with simulated agents in one process sharing a single nats connection, so that is konfig's own fan-out and not what a thousand real sockets cost the broker. machines that cannot run an agent are reached over ssh and join the same fan-out.
 
-the fleet can also act on its own. a beacon watches one condition on a host and emits an event when it changes; a reactor turns that event into a converge, a function call, or a webhook, with no human in the loop. `demonstration/` kills traefik on a real host and watches konfig put it back in about a second. for work that has to happen in order across different tiers, an orchestration runs its steps in sequence ("migrate the database, then rolling-restart the web tier"), gated on each other and batched, and a schedule fires one on a cron.
+the fleet can also act on its own. a beacon watches one condition on a host and emits an event when it changes; a reactor turns that event into a converge, a function call, or a webhook, with no human in the loop. `./demonstration/demonstration.sh` kills traefik on a host and watches konfig put it back, hands-free, in three to six seconds - it is self-contained, so a clean clone and docker are the only things it needs. for work that has to happen in order across different tiers, an orchestration runs its steps in sequence ("migrate the database, then rolling-restart the web tier"), gated on each other and batched, and a schedule fires one on a cron. every one of those events is published on nats for your own systems to read, so shipping results into elasticsearch or paging on a failed converge is a subscription rather than an in-tree returner plugin and an agent redeploy - [`examples/event-consumer/`](examples/event-consumer/) is a runnable one to fork.
 
 every fleet action leaves a record. `konfig jobs` lists every fan-out and what triggered it, whether that was a person, a schedule, a reactor, or an orchestration step, and one that is still rolling out can be cancelled before its next wave or re-run against only the hosts that failed it. `konfig audit` answers who did what to which hosts, keeping a refusal distinct from a failure, because a rejected attempt at a fleet-wide command is the more interesting entry. each agent enrols with a keypair it generates on first boot and is issued a credential of its own, so the organisation's enrolment token stops being a way to speak as any host in the fleet, and revoking one machine no longer means rotating every other.
 
@@ -98,6 +98,23 @@ konfig run --fact role=edge command 'systemctl reload traefik'
 
 everything the cli does is an http call, so that apply is also
 `curl -X POST "localhost:10720/agents/<agent-id>/apply" --data-binary @config.hcl`.
+
+### the self-heal demonstration
+
+one command, no configuration, no external config repo: it brings up nats,
+postgres, the controlplane, and one host running traefik, kills traefik, and
+waits for konfig to notice and put it back.
+
+```sh
+./demonstration/demonstration.sh          # the scripted self-heal, ~45s from cold
+./demonstration/demonstration.sh up       # the same stack, left running to drive by hand
+./demonstration/demonstration.sh down     # tear it down
+```
+
+the config it converges is real and in the tree at
+[`demonstration/konfig-state/`](demonstration/konfig-state/) - a `konfig.hcl`
+declaring the profile and the reactor, and a document declaring the traefik file,
+service and beacon. the stack clones it exactly as a deployment clones yours.
 
 ### on a real host
 
@@ -149,7 +166,7 @@ contributions are welcome. see [CONTRIBUTING.md](CONTRIBUTING.md) and our [code 
 
 ## license
 
-[MIT](LICENSE) © kontrolplane
+[MIT](LICENSE) © kontrolplane. the konfig and kontrolplane names and logos are not covered by it - see the note at the foot of the licence. third-party components and their obligations are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## contributors
 

@@ -38,6 +38,21 @@ contents:
   - src: ./LICENSE
     dst: /usr/share/doc/konfig/copyright
 
+  # Required, not courtesy. The konfig binary statically links HCL, which is
+  # MPL-2.0 and obliges whoever ships the executable to tell recipients where
+  # its source is, and levenshtein, which carries an Apache NOTICE that section
+  # 4(d) says must travel with any redistribution. Neither obligation is met by
+  # LICENSE, which describes konfig's own code - and on Debian /copyright is
+  # specified to enumerate everything in the package, so shipping only the MIT
+  # text made that file wrong rather than merely thin.
+  #
+  # Per-package directory, because installing konfig and konfig-agent on one
+  # host must not put two files at one path for dpkg to refuse.
+  - src: ./THIRD_PARTY_NOTICES.md
+    dst: /usr/share/doc/konfig/third-party-notices.md
+    file_info:
+      mode: 0644
+
 deb:
   fields:
     Bugs: https://github.com/kontrolplane/konfig/issues

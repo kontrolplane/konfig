@@ -89,6 +89,16 @@ contents:
     file_info:
       mode: 0644
 
+  # The agent links NATS, which is Apache-2.0. It does not link HCL - the
+  # controlplane renders documents and sends it resources - so the MPL section
+  # of the notices does not apply to this package, and the file says which
+  # component reaches which binary rather than attributing software the agent
+  # does not contain.
+  - src: ./THIRD_PARTY_NOTICES.md
+    dst: /usr/share/doc/konfig-agent/third-party-notices.md
+    file_info:
+      mode: 0644
+
 scripts:
   postinstall: ./packaging/postinstall.sh
   preremove: ./packaging/preremove.sh

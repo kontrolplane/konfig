@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2025 kontrolplane
+Copyright (c) 2025-2026 kontrolplane
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +19,16 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+The licence above covers the source code in this repository. It does not cover
+the kontrolplane and konfig names, logos, or marks, including everything under
+client/src/brand/, which are reserved.
+
+You may use them to refer to this project. You may not use them to identify a
+modified version, a fork, or your own product, or in any way that suggests
+endorsement. A fork should replace the contents of client/src/brand/.
+
+This note is separate from the MIT text above so that the grant itself stays
+verbatim and machine-detectable; it narrows nothing about the code.
