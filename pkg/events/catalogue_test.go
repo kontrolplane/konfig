@@ -324,3 +324,153 @@ func TestFunctionsAndBeaconTypesAreDistinct(t *testing.T) {
 		}
 	}
 }
+
+// FunctionArguments and Functions are two spellings of the same closed set, and
+// a function present in one and absent from the other is silent in the direction
+// that matters: validate would accept the function name and then check no
+// argument of it at all, which is the state the whole catalogue exists to end.
+func TestEveryFunctionDeclaresItsArguments(t *testing.T) {
+
+	for _, function := range Functions {
+		if _, declared := FunctionArguments[function]; !declared {
+			t.Errorf("function %q has no entry in FunctionArguments, so its arguments are unchecked", function)
+		}
+	}
+	for function := range FunctionArguments {
+		if !contains(Functions, function) {
+			t.Errorf("FunctionArguments describes %q, which is not a fleet function", function)
+		}
+	}
+}
+
+// The controlplane's resolveFunction is the runtime authority on what each
+// function reads, and this catalogue is what validate answers to. Two
+// descriptions of one switch drift, so the switch's source is read here: every
+// `args["x"]` it looks up must be an argument this file declares.
+func TestFunctionArgumentsMatchResolveFunction(t *testing.T) {
+
+	path := filepath.Join("..", "..", "internal", "controlplane", "main.go")
+	source, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading resolveFunction's source: %v", err)
+	}
+
+	body := string(source)
+	start := strings.Index(body, "func resolveFunction(")
+	if start < 0 {
+		t.Fatal("resolveFunction is no longer in " + path)
+	}
+	end := strings.Index(body[start:], "\n}\n")
+	if end < 0 {
+		t.Fatal("could not find the end of resolveFunction")
+	}
+	body = body[start : start+end]
+
+	declared := map[string]bool{}
+	for _, arguments := range FunctionArguments {
+		for _, argument := range arguments {
+			declared[argument.Name] = true
+		}
+	}
+
+	read := regexp.MustCompile(`args\["([a-z_]+)"\]|boolArg\(args, "([a-z_]+)"\)`)
+	for _, match := range read.FindAllStringSubmatch(body, -1) {
+		name := match[1]
+		if name == "" {
+			name = match[2]
+		}
+		if !declared[name] {
+			t.Errorf("resolveFunction reads args[%q], which no FunctionArguments entry declares: "+
+				"validate would accept a step that omits or misspells it", name)
+		}
+	}
+}
+
+// The two mistakes konfig's own documentation made, which is why these are the
+// named cases: `run` instead of `command` (the spelling the command *resource*
+// uses, so the author was not guessing) and a boolean written as a string, which
+// is the only way a manifest can write one at all.
+func TestCheckFunctionArgs(t *testing.T) {
+
+	cases := map[string]struct {
+		function string
+		args     map[string]interface{}
+		want     string
+	}{
+		"the documented command spelling": {
+			"command", map[string]interface{}{"run": "/opt/app/migrate.sh"},
+			"which does not read it",
+		},
+		"and it names the right one": {
+			"command", map[string]interface{}{"run": "/opt/app/migrate.sh"},
+			"the command function takes `command`",
+		},
+		"a command with no command at all": {
+			"command", nil,
+			"without \"command\"",
+		},
+		"an empty command is no command": {
+			"command", map[string]interface{}{"command": ""},
+			"without \"command\"",
+		},
+		"a package version pin is dropped": {
+			"package", map[string]interface{}{"name": "konfig-agent", "version": "1.3.0"},
+			"cannot pin a version",
+		},
+		"an ensure outside the set": {
+			"package", map[string]interface{}{"name": "nginx", "ensure": "1.3.0"},
+			"want one of: present, absent",
+		},
+		"a boolean spelled as a word": {
+			"reboot", map[string]interface{}{"required": "yes"},
+			`want "true" or "false"`,
+		},
+		"a query kind that does not exist": {
+			"query", map[string]interface{}{"query": "cpu"},
+			"want one of: disk, memory, load, uptime, interfaces, packages",
+		},
+		"converge reads nothing": {
+			"converge", map[string]interface{}{"batch": "25%"},
+			"it reads no arguments",
+		},
+	}
+
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			joined := strings.Join(CheckFunctionArgs(testCase.function, testCase.args), "\n")
+			if !strings.Contains(joined, testCase.want) {
+				t.Errorf("CheckFunctionArgs(%q, %v) = %q, want it to mention %q",
+					testCase.function, testCase.args, joined, testCase.want)
+			}
+		})
+	}
+}
+
+// The spellings that must draw nothing, so the check cannot become the reason a
+// sound repo stops validating: the documented forms, both booleans, and the
+// real bool the API path can put in an args map.
+func TestCheckFunctionArgsAcceptsTheValidForms(t *testing.T) {
+
+	valid := []struct {
+		function string
+		args     map[string]interface{}
+	}{
+		{"ping", nil},
+		{"converge", nil},
+		{"command", map[string]interface{}{"command": "uptime"}},
+		{"reboot", nil},
+		{"reboot", map[string]interface{}{"required": "true"}},
+		{"reboot", map[string]interface{}{"required": "false"}},
+		{"reboot", map[string]interface{}{"required": true}},
+		{"package", map[string]interface{}{"name": "nginx", "ensure": "absent"}},
+		{"service", map[string]interface{}{"name": "nginx", "ensure": "running"}},
+		{"file", map[string]interface{}{"path": "/etc/motd"}},
+		{"query", map[string]interface{}{"query": "disk", "path": "/var"}},
+	}
+
+	for _, testCase := range valid {
+		if problems := CheckFunctionArgs(testCase.function, testCase.args); len(problems) > 0 {
+			t.Errorf("CheckFunctionArgs(%q, %v) reported %v, want none", testCase.function, testCase.args, problems)
+		}
+	}
+}

@@ -721,7 +721,7 @@ GITHUB_APP_PRIVATE_KEY="$(cat acme-konfig.private-key.pem)"`}
   event    = "service_down"
   action   = "run"
   function = "service"
-  args     = { name = "nginx", action = "restart" }
+  args     = { name = "nginx", ensure = "running" }
 }`}
         />
         <h3>consuming the stream yourself</h3>
@@ -744,13 +744,24 @@ events.*.config.sync_failed     the one an on-call channel wants`}
         <p>
           a runnable consumer lives at <code>examples/event-consumer</code>, with the connection
           handling already correct (unlimited reconnects, jittered backoff, manual ack after the
-          work rather than before). <code>-durable</code> makes it a jetstream consumer that resumes
-          where it stopped:
+          work rather than before). <code>-org</code> scopes it to one organisation, which is what a
+          multi-tenant deployment wants rather than <code>events.&gt;</code>, and{' '}
+          <code>-durable</code> makes it a jetstream consumer that resumes where it stopped:
         </p>
         <CodeBlock
           language="bash"
-          code={`go run ./examples/event-consumer -subject 'events.*.state.result' -durable my-sink`}
+          code={`go run ./examples/event-consumer -org <org-uuid> -durable my-sink
+go run ./examples/event-consumer -subject 'events.*.state.result'`}
         />
+        <p>
+          it authenticates as the <strong>controlplane</strong> user (
+          <code>NATS_CONTROLPLANE_PASSWORD</code>, written into <code>.env</code> by{' '}
+          <code>make env</code>), because the agent credential is deliberately not allowed to read
+          the event stream at all — and nats refuses a subscription asynchronously, so the wrong
+          credential looks like a healthy consumer that receives nothing.{' '}
+          <code>examples/event-consumer/README.md</code> covers that, and the read-only bus user a
+          real consumer should get instead of the controlplane's.
+        </p>
         <Callout>
           the stream is <strong>bounded and in memory</strong>: 10,000 messages or 24 hours,
           whichever comes first, and a controlplane restart empties it. a durable consumer resumes
@@ -779,7 +790,7 @@ events.*.config.sync_failed     the one an on-call channel wants`}
           code={`orchestration "rolling-deploy" {
   step "migrate-db" {
     function = "command"
-    args     = { run = "/opt/app/migrate.sh" }
+    args     = { command = "/opt/app/migrate.sh" }
     requirement {
       fact     = "role"
       operator = "equals"
@@ -812,7 +823,7 @@ events.*.config.sync_failed     the one an on-call channel wants`}
           code={`orchestration "monthly-patch" {
   step "upgrade" {
     function = "command"
-    args     = { run = "apt-get update && apt-get -y upgrade" }
+    args     = { command = "apt-get update && apt-get -y upgrade" }
     batch    = "25%"
     wait {
       for     = "converged"

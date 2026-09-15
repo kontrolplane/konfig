@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/kontrolplane/konfig/pkg/config"
@@ -35,15 +36,6 @@ func sortedCategories() []string {
 	return names
 }
 
-func contains(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
-}
-
 // cmdValidate validates a config repo locally: the manifest (which itself
 // rejects duplicate names, bad reactor actions, bad cron expressions, and
 // dangling schedule/step references), every document (parsed with placeholder
@@ -65,8 +57,10 @@ func cmdValidate(args []string) error {
 		},
 		notes: []string{`checks the manifest and every document it references, include arguments
 against the module's parameters, konfig:// sources against files/, cron
-expressions, duplicate names, and reactor patterns against the events konfig
-can actually emit. exits 1 naming each problem, 0 when the repo is sound.`},
+expressions, duplicate names, reactor patterns against the events konfig can
+actually emit, and every orchestration step, schedule and reactor's function and
+arguments against what that function reads. exits 1 naming each problem, 0 when
+the repo is sound.`},
 	})
 	fs.Parse(args)
 
@@ -159,8 +153,10 @@ func validateRepo(dir string) (string, []string, error) {
 
 // validateRepoWithWarnings is validateRepo plus the advisory findings, which are
 // reported but never fail the run.
-// An orchestration step names a fleet function too, and a step that cannot
-// dispatch fails the run partway through rather than at author time.
+// An orchestration step, a schedule and a reactor each name a fleet function and
+// pass it arguments, and a call that cannot dispatch fails partway through a
+// maintenance window rather than at author time - so all three go through
+// checkFunctionCall.
 func validateRepoWithWarnings(dir string) (string, []string, []string, error) {
 
 	manifest, found, err := config.ParseManifest(dir)
@@ -246,6 +242,45 @@ func validateRepoWithWarnings(dir string) (string, []string, []string, error) {
 
 	}
 
+	// checkFunctionCall checks one declared fleet call - an orchestration step, a
+	// schedule's run target, a reactor's run action - against the function it
+	// names and the arguments that function actually reads.
+	//
+	// The function name was already checked for steps and reactors; the arguments
+	// never were, and they are where the two documented examples in konfig's own
+	// handbook went wrong. `function = "command"` with `args = { run = "..." }`
+	// passed validate, synced clean, and failed at dispatch with "command requires
+	// a command argument" - in the middle of the maintenance window the
+	// orchestration exists to run. `args = { name = "...", version = "..." }` on a
+	// package step was worse: it validated, dispatched, dropped the pin, found the
+	// package already installed and reported the rollout a success.
+	//
+	// Checked here rather than in ParseManifest, where the cron expression and the
+	// wait block are refused, and the difference is deliberate: a parse error stops
+	// the controlplane's git sync for the whole organisation, so turning arguments
+	// that every previous release accepted into a parse error would take a repo
+	// that runs today and stop its profiles updating on upgrade. A validate problem
+	// fails the pull request instead, which is where the author is.
+	//
+	// batch is checked in the same pass because it fails in the same place: an
+	// unparseable one is refused by prepareJob at dispatch, so `batch = "25 %"` is
+	// a step that dies mid-run having done nothing.
+	checkFunctionCall := func(who, function string, args map[string]interface{}, batch string) {
+
+		if !events.KnownFunction(function) {
+			problems = append(problems, fmt.Sprintf("%s runs function %q, which is not a fleet function (functions: %s)",
+				who, function, strings.Join(events.Functions, ", ")))
+		}
+		for _, problem := range events.CheckFunctionArgs(function, args) {
+			problems = append(problems, who+" "+problem)
+		}
+		if problem := checkBatch(batch); problem != "" {
+			problems = append(problems, fmt.Sprintf("%s %s", who, problem))
+		} else if batchIsEveryone(batch) {
+			warnings = append(warnings, fmt.Sprintf("%s declares batch %q, which is one wave of every matched host: the same rollout as no batch at all", who, batch))
+		}
+	}
+
 	// checkReactor refuses a pattern konfig can never publish. Nothing fails at
 	// sync or at runtime for one of these: the reactor is stored, matched against
 	// every event, and silently never fires, which is why the example config repo
@@ -273,9 +308,8 @@ func validateRepoWithWarnings(dir string) (string, []string, []string, error) {
 			problems = append(problems, problem)
 		}
 
-		if reactor.Action == types.ReactorActionRun && !contains(events.Functions, reactor.Function) {
-			problems = append(problems, fmt.Sprintf("reactor %q runs function %q, which is not a fleet function (functions: %s)",
-				reactor.Name, reactor.Function, strings.Join(events.Functions, ", ")))
+		if reactor.Action == types.ReactorActionRun {
+			checkFunctionCall(fmt.Sprintf("reactor %q", reactor.Name), reactor.Function, reactor.Args, "")
 		}
 	}
 
@@ -297,15 +331,75 @@ func validateRepoWithWarnings(dir string) (string, []string, []string, error) {
 
 	for _, orchestration := range manifest.Orchestrations {
 		for _, step := range orchestration.Steps {
-			if !contains(events.Functions, step.Function) {
-				problems = append(problems, fmt.Sprintf("orchestration %q step %q runs function %q, which is not a fleet function (functions: %s)",
-					orchestration.Name, step.Name, step.Function, strings.Join(events.Functions, ", ")))
-			}
+			checkFunctionCall(fmt.Sprintf("orchestration %q step %q", orchestration.Name, step.Name),
+				step.Function, step.Args, step.Batch)
 		}
+	}
+
+	// A schedule's run target was not checked at all: only orchestration steps and
+	// reactors named a function validate looked at. A schedule is the worst of the
+	// three to leave out, because nobody is watching when it fires - a nightly
+	// converge misspelled as `function = "converg"` validates, syncs, and then
+	// fails every night at three in the morning, publishing a schedule.failed event
+	// into a stream that is dropped when no consumer is attached.
+	for _, scheduled := range manifest.Schedules {
+		if scheduled.Schedule.Kind != types.ScheduleKindRun {
+			continue
+		}
+		target := scheduled.Schedule.Target
+		checkFunctionCall(fmt.Sprintf("schedule %q", scheduled.Schedule.Name), target.Function, target.Args, target.Batch)
 	}
 
 	summary := fmt.Sprintf("valid: %d profiles, %d values, %d modules, %d reactors, %d orchestrations, %d schedules, %d ssh hosts",
 		len(manifest.Profiles), len(manifest.Values), len(manifest.Modules),
 		len(manifest.Reactors), len(manifest.Orchestrations), len(manifest.Schedules), len(manifest.SSHHosts))
 	return summary, problems, warnings, nil
+}
+
+// checkBatch reports an unusable batch spec, or "" when it is fine (including
+// empty, which means no batching).
+//
+// It mirrors internal/controlplane.parseBatch, which is the authority at
+// dispatch, and mirrors it exactly: a spec validate refuses that dispatch would
+// have run is a repo blocked for nothing. Duplicated rather than shared because
+// the CLI would otherwise import the controlplane package - postgres driver, nats
+// client and all - to answer a question about two characters of string, and
+// TestCheckBatchMatchesDispatch pins the two together.
+//
+// A percentage above 100 is deliberately not a problem here: parseBatch takes it
+// and makes one wave of everything, so refusing it would be validate inventing a
+// rule. It is reported as a warning instead, since one wave of everything is
+// precisely what the author wrote `batch` to avoid.
+func checkBatch(spec string) string {
+
+	if spec == "" {
+		return ""
+	}
+
+	unusable := fmt.Sprintf("declares batch %q, which is not a count or a percentage and would fail the run at dispatch", spec)
+
+	if strings.HasSuffix(spec, "%") {
+		percent, err := strconv.Atoi(strings.TrimSuffix(spec, "%"))
+		if err != nil || percent <= 0 {
+			return unusable
+		}
+		return ""
+	}
+
+	size, err := strconv.Atoi(spec)
+	if err != nil || size <= 0 {
+		return unusable
+	}
+	return ""
+}
+
+// batchIsEveryone reports a percentage of 100 or more: legal, and a batch that
+// is not a batch.
+func batchIsEveryone(spec string) bool {
+
+	if !strings.HasSuffix(spec, "%") {
+		return false
+	}
+	percent, err := strconv.Atoi(strings.TrimSuffix(spec, "%"))
+	return err == nil && percent >= 100
 }

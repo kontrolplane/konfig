@@ -40,6 +40,54 @@ func TestResolveFunction(t *testing.T) {
 	}
 }
 
+// A manifest cannot write a bool: hclStep.Args and hclManifestSchedule.Args are
+// map[string]string, so every orchestration step and schedule that reaches
+// resolveFunction carries `required` as a string. The `.(bool)` assertion this
+// replaced failed on all of them and fell through to false - and on reboot,
+// false is not "do nothing", it is "reboot unconditionally". konfig's own
+// documented monthly-patch orchestration, `args = { required = "true" }`, took
+// down every host its selector matched instead of only the hosts that said they
+// needed a reboot.
+//
+// A value that is neither true nor false fails the step rather than defaulting,
+// for the same reason: the zero value here is the destructive branch.
+func TestResolveRebootRequired(t *testing.T) {
+
+	cases := map[string]struct {
+		args         map[string]interface{}
+		wantRequired bool
+		wantErr      bool
+	}{
+		"the documented manifest spelling":     {map[string]interface{}{"required": "true"}, true, false},
+		"the string false":                     {map[string]interface{}{"required": "false"}, false, false},
+		"a real bool from the api path":        {map[string]interface{}{"required": true}, true, false},
+		"absent means unconditional":           {nil, false, false},
+		"empty means unconditional":            {map[string]interface{}{"required": ""}, false, false},
+		"the numeric truth ParseBool takes":    {map[string]interface{}{"required": "1"}, true, false},
+		"a word is refused, not read as false": {map[string]interface{}{"required": "yes"}, false, true},
+		"a typo is refused, not read as false": {map[string]interface{}{"required": "ture"}, false, true},
+		"a number is refused":                  {map[string]interface{}{"required": 1}, false, true},
+	}
+
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			taskType, payload, err := resolveFunction("reboot", testCase.args)
+			if (err != nil) != testCase.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, testCase.wantErr)
+			}
+			if testCase.wantErr {
+				return
+			}
+			if taskType != "reboot" {
+				t.Errorf("taskType = %q, want reboot", taskType)
+			}
+			if payload["required"] != testCase.wantRequired {
+				t.Errorf("required = %v, want %v", payload["required"], testCase.wantRequired)
+			}
+		})
+	}
+}
+
 func TestParseBatch(t *testing.T) {
 
 	cases := []struct {

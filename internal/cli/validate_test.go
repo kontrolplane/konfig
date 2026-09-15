@@ -219,7 +219,7 @@ reactor "fine" {
   event    = "service_down"
   action   = "run"
   function = "service"
-  args     = { name = "nginx", action = "restart" }
+  args     = { name = "nginx", ensure = "running" }
 }
 
 reactor "whole-category" {
@@ -353,6 +353,155 @@ service "systemd-resolved" {
 	for _, unwanted := range []string{"ca-certificates", "systemd-resolved", "app_dir"} {
 		if strings.Contains(joined, unwanted) {
 			t.Errorf("%q must not be warned about: %v", unwanted, warnings)
+		}
+	}
+}
+
+// The two examples konfig's own documentation carried, and the schedule that was
+// never checked at all.
+//
+// Both documented steps validated clean, synced clean, and failed at dispatch -
+// in the middle of the maintenance window the orchestration exists to run.
+// `args = { run = "..." }` is the command *resource*'s spelling, so the author
+// was following a pattern the product taught them; the package step's `version`
+// is worse than a failure, because it dispatches, drops the pin, finds the
+// package already installed and reports the rollout a success.
+//
+// A schedule is the one nobody is watching: its function was checked nowhere, so
+// a nightly converge spelled `converg` fired at three every morning into a
+// dropped event and did nothing for as long as anyone left it.
+func TestValidateRepoChecksFunctionArguments(t *testing.T) {
+
+	dir := writeRepo(t, map[string]string{
+		"konfig.hcl": `
+orchestration "monthly-patch" {
+  step "migrate" {
+    function = "command"
+    args     = { run = "/opt/app/migrate.sh" }
+  }
+  step "pin" {
+    function = "package"
+    args     = { name = "konfig-agent", version = "1.3.0" }
+  }
+  step "reboot" {
+    function = "reboot"
+    args     = { required = "maybe" }
+  }
+  step "paced" {
+    function = "converge"
+    batch    = "25 %"
+  }
+}
+
+schedule "nightly" {
+  cron     = "0 3 * * *"
+  function = "converg"
+}
+
+schedule "weekly-command" {
+  cron     = "0 2 * * 0"
+  function = "command"
+}
+`,
+	})
+
+	_, problems, err := validateRepo(dir)
+	if err != nil {
+		t.Fatalf("validateRepo failed: %v", err)
+	}
+	joined := strings.Join(problems, "\n")
+
+	expect := map[string]string{
+		"the command function takes `command`":                                "the documented step spelling must be named, not merely rejected",
+		"cannot pin a version":                                                "a dropped version pin reports a rollout that upgraded nothing as a success",
+		`want "true" or "false"`:                                              "a reboot boolean that is neither would have rebooted every matched host",
+		"which is not a fleet function":                                       "a schedule's function was checked nowhere",
+		`schedule "weekly-command" runs function "command" without "command"`: "a schedule's arguments were checked nowhere",
+		"not a count or a percentage":                                         "an unusable batch fails the step at dispatch",
+	}
+	for fragment, why := range expect {
+		if !strings.Contains(joined, fragment) {
+			t.Errorf("expected a problem mentioning %q (%s), got %v", fragment, why, problems)
+		}
+	}
+}
+
+// The valid forms of everything above, so the new checks cannot become the
+// reason a sound repo stops validating.
+func TestValidateRepoAcceptsCorrectFunctionArguments(t *testing.T) {
+
+	dir := writeRepo(t, map[string]string{
+		"konfig.hcl": `
+orchestration "monthly-patch" {
+  step "upgrade" {
+    function = "command"
+    args     = { command = "apt-get update && apt-get -y upgrade" }
+    batch    = "25%"
+    wait {
+      for     = "converged"
+      timeout = "20m"
+    }
+  }
+  step "reboot" {
+    function = "reboot"
+    args     = { required = "true" }
+    require  = ["upgrade"]
+    batch    = "25%"
+  }
+}
+
+schedule "nightly-converge" {
+  cron     = "0 3 * * *"
+  function = "converge"
+}
+
+schedule "weekly-patch" {
+  cron          = "0 2 * * 0"
+  orchestration = orchestration.monthly-patch
+}
+`,
+	})
+
+	_, problems, err := validateRepo(dir)
+	if err != nil {
+		t.Fatalf("validateRepo failed: %v", err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("expected no problems, got %v", problems)
+	}
+}
+
+// checkBatch and the controlplane's parseBatch are two readings of the same two
+// characters, and validate is only worth running if it accepts exactly what
+// dispatch accepts: a spec validate refuses that would have run is a repo blocked
+// for nothing, and one it accepts that dispatch refuses is the failure this whole
+// pass exists to move earlier.
+func TestCheckBatchMatchesDispatch(t *testing.T) {
+
+	cases := map[string]bool{
+		"":     true,
+		"1":    true,
+		"5":    true,
+		"25%":  true,
+		"100%": true,
+		"0":    false,
+		"-3":   false,
+		"abc":  false,
+		"x%":   false,
+		"25 %": false,
+		"0%":   false,
+		"%":    false,
+		"25%%": false,
+		"1.5":  false,
+		" 5":   false,
+		"101%": true, // legal at dispatch: one wave of everything, reported as a warning instead
+		"1e3":  false,
+		"+5":   true,
+	}
+
+	for spec, want := range cases {
+		if got := checkBatch(spec) == ""; got != want {
+			t.Errorf("checkBatch(%q) accepted = %v, want %v", spec, got, want)
 		}
 	}
 }

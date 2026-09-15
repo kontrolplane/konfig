@@ -2580,7 +2580,15 @@ func (cp *Controlplane) getTask(w http.ResponseWriter, r *http.Request) {
 // needs to, asked of the host at that moment rather than read off the
 // `reboot_required` fact, which is on an hour-long cache and so the wrong
 // freshness for a decision taken seconds after an upgrade (see
-// internal/agent/reboot.go).
+// internal/agent/reboot.go). It is read through boolArg, because the args that
+// reach here from a manifest are strings and nothing else can be written there.
+//
+// What this switch reads is described once, for everybody, in
+// events.FunctionArguments: an argument it does not name is dropped in silence,
+// which is how a `package` step carrying a `version` reported a rollout that
+// upgraded nothing as a success. `konfig validate` refuses those against that
+// catalogue, and events.TestFunctionArgumentsMatchResolveFunction reads this
+// function's source so the two cannot drift.
 func resolveFunction(function string, args map[string]interface{}) (string, map[string]interface{}, error) {
 
 	switch function {
@@ -2635,11 +2643,56 @@ func resolveFunction(function string, args map[string]interface{}) (string, map[
 		return "file_read", map[string]interface{}{"path": path}, nil
 
 	case "reboot":
-		required, _ := args["required"].(bool)
+		required, err := boolArg(args, "required")
+		if err != nil {
+			return "", nil, fmt.Errorf("reboot: %w", err)
+		}
 		return "reboot", map[string]interface{}{"required": required}, nil
 
 	default:
 		return "", nil, fmt.Errorf("unknown function %q", function)
+	}
+}
+
+// boolArg reads an argument resolveFunction treats as a boolean, from either
+// shape it can arrive in, and refuses anything that is neither.
+//
+// It has to accept the string forms because a manifest cannot produce anything
+// else: `hclStep.Args` and `hclManifestSchedule.Args` are `map[string]string`,
+// so `args = { required = "true" }` - which is what konfig's own documented
+// monthly-patch orchestration writes - reached a `.(bool)` assertion, failed it,
+// and became false. On `reboot`, false does not mean "do nothing": it means
+// reboot unconditionally, so the most dangerous documented example in the
+// product rebooted every host the selector matched instead of only the hosts
+// that said they needed it.
+//
+// A value that is neither true nor false is an error rather than a fallback, for
+// the same reason. Falling back means choosing a default, and on the one
+// function that reads a boolean today the default is the destructive branch: a
+// step written `required = "yes"` would take the tier down. Failing the step
+// leaves the fleet as it was, which is the answer konfig can defend when it does
+// not understand the instruction.
+func boolArg(args map[string]interface{}, name string) (bool, error) {
+
+	value, present := args[name]
+	if !present || value == nil {
+		return false, nil
+	}
+
+	switch typed := value.(type) {
+	case bool:
+		return typed, nil
+	case string:
+		if typed == "" {
+			return false, nil
+		}
+		parsed, err := strconv.ParseBool(typed)
+		if err != nil {
+			return false, fmt.Errorf("%s must be true or false, got %q", name, typed)
+		}
+		return parsed, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false, got a %T", name, value)
 	}
 }
 

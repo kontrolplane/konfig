@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -25,6 +26,20 @@ const (
 
 // watchSchedules fires each schedule whose cron expression matches the current
 // minute. Cron matching uses the controlplane's local time.
+//
+// Which zone that is gets logged once, on the first sweep, because it is a fleet
+// decision nobody makes explicitly and nothing else reveals. A cron expression
+// has no timezone - konfig has no per-schedule field for one - so "0 3 * * *"
+// means three in the morning wherever this process thinks it is standing. In a
+// container that is UTC unless TZ is set *and* a zone database is present. The
+// image had neither, so `time.LoadLocation` failed and Go fell back to UTC in
+// silence - which is how an operator in Amsterdam gets a 04:00 patch window in
+// winter and 05:00 in summer with no line of output saying so. cmd/controlplane
+// now embeds the database so TZ resolves on any base image; this line is what
+// makes the answer visible either way, and the honest fix - a `timezone` on the
+// schedule itself - is still owed, because one process-wide clock cannot serve
+// two organisations in two countries.
+//
 // An unparseable cron is logged rather than published as a schedule.failed
 // event: it never matches, so it would repeat on every sweep for as long as the
 // manifest is broken, and validation is the place that catches it. The fire time
@@ -38,6 +53,12 @@ func (cp *Controlplane) watchSchedules(ctx context.Context) {
 
 	ticker := time.NewTicker(scheduleCheckInterval)
 	defer ticker.Stop()
+
+	zone, offset := time.Now().Zone()
+	slog.Info("schedule watcher starting",
+		slog.String("timezone", zone),
+		slog.String("utc_offset", fmt.Sprintf("%+03d:%02d", offset/3600, (offset%3600)/60)),
+		slog.String("note", "cron expressions are matched against this clock"))
 
 	for {
 		select {

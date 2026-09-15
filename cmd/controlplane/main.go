@@ -10,6 +10,15 @@ package main
 import (
 	"os"
 
+	// The embedded zone database. Schedules are matched against this process's
+	// local clock, and a scratch container has no /usr/share/zoneinfo: without
+	// this, setting TZ=Europe/Amsterdam fails to load and Go falls back to UTC
+	// with nothing logged, so a fleet's "0 3 * * *" patch window silently runs at
+	// 04:00 local in winter and 05:00 in summer. Embedding it costs about 450KB
+	// and makes TZ mean what it says on every base image, rather than only the
+	// ones somebody remembered to apk-add tzdata into.
+	_ "time/tzdata"
+
 	"github.com/kontrolplane/konfig/internal/controlplane"
 )
 
