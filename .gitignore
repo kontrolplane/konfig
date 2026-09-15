@@ -46,12 +46,22 @@ dist/
 build/
 packages/
 
-# Compiled binaries from `go build ./cmd/...` run at the repo root
-# (use `make build`, which outputs to bin/, instead)
+# Compiled binaries from a `go build` run at the repository root, which is what
+# `go build ./cmd/controlplane` or `go build ./examples/event-consumer` does by
+# default - the binary lands beside the source tree named after its package.
+# `make build` writes to bin/ instead, which is already ignored above.
+#
+# Named individually rather than by a pattern, because the repository root also
+# holds extensionless files that belong here: LICENSE, Makefile, SECURITY.md.
 /agent
 /benchmark
 /controlplane
 /konfig
+/console
+/event-consumer
+
+# Scratch directories a build or a debugging session leaves behind.
+.scratchverify/
 
 
 # React

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -92,17 +93,22 @@ func factsTTL() time.Duration {
 // offline threshold. See patchFactsCache.
 func collectFacts() map[string]string {
 
-	facts := map[string]string{}
+	operator := map[string]string{}
 
 	for key, value := range parseFacts(readFactsFile()) {
-		facts[key] = value
+		operator[key] = value
 	}
 	for key, value := range directoryFacts.get() {
-		facts[key] = value
+		operator[key] = value
 	}
 	for key, value := range parseFacts(os.Getenv("AGENT_FACTS")) {
-		facts[key] = value
+		operator[key] = value
 	}
+
+	// Filtered before the overlay rather than overwritten by it. The overlay
+	// only protects a built-in konfig could actually probe on this host; see
+	// reservedFactNames for why that is not the same thing.
+	facts := admissibleFacts(operator)
 
 	for key, value := range hostFacts.get() {
 		facts[key] = value
@@ -136,24 +142,72 @@ const operatorFactsTTL = 25 * time.Second
 // directoryFacts caches what the facts.d executables reported.
 var directoryFacts = &operatorFactsCache{}
 
+// The refresh runs off the caller's goroutine, for the reason patchFactsCache
+// documents at length and which applies here with more force: each script is
+// bounded by the 30-second probe deadline, they run one after another, and
+// collectFacts is called synchronously on the heartbeat path. So a single
+// facts.d script that hung delayed the next beat past the controlplane's
+// 30-second offline threshold - and because the TTL is shorter than the
+// threshold, the agent then cycled online, offline, online forever, with a live
+// process and a console that flickered. A directory of scripts did it at a
+// fraction of one script's cost.
+//
+// One refresh behind is the right trade for facts that were already a TTL cache:
+// nothing an operator would notice, against an availability failure that looked
+// like a network problem.
 type operatorFactsCache struct {
-	mutex     sync.Mutex
-	facts     map[string]string
-	collected time.Time
+	mutex      sync.Mutex
+	facts      map[string]string
+	collected  time.Time
+	refreshing bool
+	// collect is what walks the directory, a field so a test can stand in for
+	// one and pin the caching without forking anything.
+	collect func() map[string]string
 }
 
+// get returns the directory's facts, starting a refresh when they are stale. It
+// never blocks on a script and never runs two walks at once.
 func (c *operatorFactsCache) get() map[string]string {
+
+	c.mutex.Lock()
+
+	stale := c.facts == nil || time.Since(c.collected) >= operatorFactsTTL
+	start := stale && !c.refreshing
+	if start {
+		c.refreshing = true
+	}
+	facts := c.facts
+	collect := c.collect
+
+	c.mutex.Unlock()
+
+	if start {
+		go c.refresh(collect)
+	}
+
+	return facts
+}
+
+// refresh walks the directory and replaces what get returns.
+//
+// A walk that found nothing still counts as collected, so an empty or failing
+// directory waits out the TTL rather than re-forking on every heartbeat.
+func (c *operatorFactsCache) refresh(collect func() map[string]string) {
+
+	if collect == nil {
+		collect = factsFromDirectory
+	}
+	collected := collect()
 
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
-	if c.facts != nil && time.Since(c.collected) < operatorFactsTTL {
-		return c.facts
+	if collected == nil {
+		collected = map[string]string{}
 	}
-
-	c.facts = factsFromDirectory()
+	c.facts = collected
 	c.collected = time.Now()
-	return c.facts
+	c.refreshing = false
 }
 
 // invalidate drops the cache, so the next collection runs the scripts again.
@@ -299,24 +353,81 @@ func factsFromDirectory() map[string]string {
 	}
 	sort.Strings(names)
 
+	// The directory itself, before anything in it runs.
+	//
+	// Everything below executes as root, so whatever can write here chooses what
+	// root runs on this host every twenty-five seconds. The packaged installers
+	// set /etc/konfig to 0700, which is the only reason this was ever safe - but
+	// `chmod 0755 /etc/konfig/facts.d`, which is the obvious thing to do when a
+	// non-root process needs to drop a fact in, silently converted the feature
+	// into local privilege escalation with nothing said about it.
+	//
+	// Warn and skip rather than refuse to start: an agent that stopped
+	// converging because of a directory mode would be a worse outage than the
+	// one this prevents, and a fleet that has been targeting on these facts must
+	// not lose them without anybody being told why.
+	if info, err := os.Stat(factsDirPath); err == nil && !writableByOthers(info.Mode(), factsDirPath, "directory") {
+		return facts
+	}
+
 	for _, name := range names {
 		path := filepath.Join(factsDirPath, name)
 
 		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		if err != nil {
+			continue
+		}
+
+		// A symlink is not followed, a directory is not run, and a file nothing
+		// can execute is not a fact collector. None of the three is worth a
+		// warning: a README in facts.d is a normal thing to have.
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+
+		if !writableByOthers(info.Mode(), path, "script") {
 			continue
 		}
 
 		output, err := probeOutput(path)
 		if err != nil {
+			// The only place a broken collector is visible. Without this a
+			// script that failed every time - wrong interpreter, missing
+			// dependency, thirty-second timeout - was indistinguishable from a
+			// script the operator never wrote: no fact, no log, no event.
+			//
+			// Once per script rather than per run: this is on a twenty-five
+			// second cycle, forever.
+			warnOnceAboutFacts("script:"+path,
+				"a facts.d script failed, so the facts it reports are missing from this host",
+				slog.String("script", path),
+				slog.Any("error", err))
 			continue
 		}
+
 		for key, value := range parseFacts(string(output)) {
 			facts[key] = value
 		}
 	}
 
 	return facts
+}
+
+// writableByOthers reports whether a path is safe to trust, warning when it is
+// not. Named for the condition that matters: group- or world-write on anything
+// on this path means someone other than root picks what root executes.
+func writableByOthers(mode os.FileMode, path string, kind string) bool {
+
+	if mode.Perm()&0o022 == 0 {
+		return true
+	}
+
+	warnOnceAboutFacts("writable:"+path,
+		"a facts.d "+kind+" is writable by users other than its owner, so konfig will not run it; chmod go-w to restore it",
+		slog.String("path", path),
+		slog.String("mode", fmt.Sprintf("%04o", mode.Perm())))
+
+	return false
 }
 
 // hostFQDN resolves the host's fully qualified name. Empty when resolution says
