@@ -40,6 +40,9 @@ func applyGroupResource(group types.Group, test bool) (bool, string, error) {
 			if test {
 				return true, "would set the gid", nil
 			}
+			if err := requireTool("group", group.Name, "groupmod"); err != nil {
+				return false, "", err
+			}
 			if err := runCommand("groupmod", "-g", group.GID, group.Name); err != nil {
 				return false, "", err
 			}
@@ -53,6 +56,9 @@ func applyGroupResource(group types.Group, test bool) (bool, string, error) {
 			args = append(args, "-g", group.GID)
 		}
 		args = append(args, group.Name)
+		if err := requireTool("group", group.Name, "groupadd"); err != nil {
+			return false, "", err
+		}
 		return true, "created", runCommand("groupadd", args...)
 
 	case "absent":
@@ -61,6 +67,9 @@ func applyGroupResource(group types.Group, test bool) (bool, string, error) {
 		}
 		if test {
 			return true, "would remove", nil
+		}
+		if err := requireTool("group", group.Name, "groupdel"); err != nil {
+			return false, "", err
 		}
 		return true, "", runCommand("groupdel", group.Name)
 

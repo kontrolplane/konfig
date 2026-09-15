@@ -620,11 +620,14 @@ func TestGuardsApplyToEveryKind(t *testing.T) {
 	for _, result := range report.Results {
 		reasons[result.Id] = result.Reason
 	}
-	if reasons["file.skipped_by_creates"] != "creates exists" {
-		t.Errorf("a creates guard should say so: %q", reasons["file.skipped_by_creates"])
+	// The guard itself, not just its kind: this line is emitted for every
+	// guarded resource on every converge, and "unchanged (unless)" named
+	// neither the command that ran nor what it answered.
+	if got := reasons["file.skipped_by_creates"]; !strings.HasPrefix(got, "creates ") || !strings.HasSuffix(got, " already exists") {
+		t.Errorf("a creates guard should name the path it found: %q", got)
 	}
-	if reasons["file.skipped_by_unless"] != "unless" {
-		t.Errorf("an unless guard should say so: %q", reasons["file.skipped_by_unless"])
+	if got := reasons["file.skipped_by_unless"]; !strings.Contains(got, `unless "true"`) {
+		t.Errorf("an unless guard should name the command it ran: %q", got)
 	}
 }
 
@@ -883,4 +886,100 @@ func statePayload(payload map[string]interface{}) json.RawMessage {
 		panic(err)
 	}
 	return encoded
+}
+
+// The line an operator reads first, and often the only one they read.
+//
+// It lands in the task's error column, and "3 of 40 resource(s) failed" names
+// nothing: not a resource, not a kind, and not the skip cascade - so three
+// failures blocking twelve dependents read identically to three isolated ones,
+// and finding out which meant opening the report.
+func TestTheConvergeSummaryNamesWhatFailed(t *testing.T) {
+
+	result := func(id string, verdict types.Verdict) types.ResourceResult {
+		return types.ResourceResult{Id: id, Verdict: verdict}
+	}
+
+	cases := []struct {
+		name    string
+		report  types.StateReport
+		wants   []string
+		unwants []string
+	}{
+		{
+			name: "one failure names it",
+			report: types.StateReport{Failed: 1, Unchanged: 39, Results: []types.ResourceResult{
+				result("service.nginx", types.VerdictFailed),
+			}},
+			wants:   []string{"1 of 40 resources failed", "service.nginx"},
+			unwants: []string{"skipped", "and "},
+		},
+		{
+			name: "the cascade is stated, because it is the difference between three failures and fifteen",
+			report: types.StateReport{Failed: 1, Skipped: 2, Unchanged: 1, Results: []types.ResourceResult{
+				result("package.nginx", types.VerdictFailed),
+				result("file.nginx_conf", types.VerdictSkipped),
+				result("service.nginx", types.VerdictSkipped),
+			}},
+			wants: []string{"package.nginx", "2 more were skipped because a requisite failed"},
+		},
+		{
+			name: "a wholesale failure does not put forty ids in one line",
+			report: types.StateReport{Failed: 8, Results: []types.ResourceResult{
+				result("a.1", types.VerdictFailed), result("a.2", types.VerdictFailed),
+				result("a.3", types.VerdictFailed), result("a.4", types.VerdictFailed),
+				result("a.5", types.VerdictFailed), result("a.6", types.VerdictFailed),
+				result("a.7", types.VerdictFailed), result("a.8", types.VerdictFailed),
+			}},
+			wants:   []string{"a.5", "and 3 more"},
+			unwants: []string{"a.6", "a.7", "a.8"},
+		},
+		{
+			name: "one resource reads as one resource",
+			report: types.StateReport{Failed: 1, Results: []types.ResourceResult{
+				result("cmd.migrate", types.VerdictFailed),
+			}},
+			wants:   []string{"1 of 1 resource failed"},
+			unwants: []string{"resources failed"},
+		},
+	}
+
+	for _, one := range cases {
+		t.Run(one.name, func(t *testing.T) {
+
+			summary := convergeFailureSummary(one.report)
+
+			for _, want := range one.wants {
+				if !strings.Contains(summary, want) {
+					t.Errorf("summary does not say %q:\n  %s", want, summary)
+				}
+			}
+			for _, unwant := range one.unwants {
+				if strings.Contains(summary, unwant) {
+					t.Errorf("summary should not say %q:\n  %s", unwant, summary)
+				}
+			}
+		})
+	}
+}
+
+// A guard can be a heredoc, and every resource carrying one emits its line on
+// every converge, so an unbounded quote would make one resource's guard the
+// whole report.
+func TestAGuardIsElidedRatherThanFloodingTheReport(t *testing.T) {
+
+	long := shortGuard(strings.Repeat("test -f /very/long/path && ", 20))
+
+	if len(long) > maximumGuardInReport+8 {
+		t.Errorf("a long guard was not elided: %d characters\n  %s", len(long), long)
+	}
+	if !strings.HasSuffix(long, `..."`) {
+		t.Errorf("an elided guard does not say it was elided: %s", long)
+	}
+
+	// Newlines collapse, so a multi-line guard cannot break the report's line
+	// structure.
+	if got := shortGuard("test -f /a\n  && test -f /b"); strings.Contains(got, "\n") {
+		t.Errorf("a multi-line guard reached the report intact: %q", got)
+	}
 }

@@ -26,6 +26,9 @@ func applyKernelModuleResource(module types.KernelModule, test bool) (bool, stri
 		if test {
 			return true, "would load", nil
 		}
+		if err := requireTool("kernel_module", module.Name, "modprobe"); err != nil {
+			return false, "", err
+		}
 		return true, "", runCommand("modprobe", module.Name)
 
 	case "absent":
@@ -34,6 +37,9 @@ func applyKernelModuleResource(module types.KernelModule, test bool) (bool, stri
 		}
 		if test {
 			return true, "would unload", nil
+		}
+		if err := requireTool("kernel_module", module.Name, "modprobe"); err != nil {
+			return false, "", err
 		}
 		return true, "", runCommand("modprobe", "-r", module.Name)
 

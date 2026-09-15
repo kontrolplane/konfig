@@ -31,6 +31,9 @@ func applyUserResource(account types.UserAccount, test bool) (bool, string, erro
 		if test {
 			return true, "would remove", nil
 		}
+		if err := requireTool("user", account.Name, "userdel"); err != nil {
+			return false, "", err
+		}
 		return true, "", runCommand("userdel", "-r", account.Name)
 
 	case "present", "":
@@ -50,6 +53,9 @@ func applyUserPresent(account types.UserAccount, existing *user.User, exists, te
 	if !exists {
 		if test {
 			return true, "would create", nil
+		}
+		if err := requireTool("user", account.Name, "useradd"); err != nil {
+			return false, "", err
 		}
 		_, sameNameGroupErr := user.LookupGroup(account.Name)
 		args := useraddArgs(account, sameNameGroupErr == nil)
@@ -97,6 +103,9 @@ func applyUserPresent(account types.UserAccount, existing *user.User, exists, te
 	if len(modArgs) > 0 {
 		if test {
 			return true, "would update", nil
+		}
+		if err := requireTool("user", account.Name, "usermod"); err != nil {
+			return false, "", err
 		}
 		if err := runCommand("usermod", append(modArgs, account.Name)...); err != nil {
 			return false, "", err

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -541,7 +542,7 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 	report.Text = renderReport(report)
 
 	if report.AnyFailed() {
-		return report, fmt.Errorf("%d of %d resource(s) failed", report.Failed, report.Total())
+		return report, errors.New(convergeFailureSummary(report))
 	}
 
 	return report, nil
@@ -550,20 +551,102 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 // guardSkips reports why a resource's guards say it need not run, or "" when
 // nothing stands in its way. The reasons read the way `command`'s always have,
 // so a report does not gain a second vocabulary for the same idea.
+//
+// The guard itself is named, not just its kind. This is the single most
+// frequently produced line in the product - every guarded resource emits one on
+// every converge, which is 288 a day per resource at the drift cadence - and
+// "unchanged (unless)" told an operator nothing: not which command ran, not
+// what it answered, and nothing to check by hand. Naming it is what makes the
+// line worth reading, and the elision keeps a heredoc guard from flooding the
+// report it appears in.
 func guardSkips(guards types.Requisites) string {
 
 	if guards.Creates != "" {
 		if _, err := os.Stat(guards.Creates); err == nil {
-			return "creates exists"
+			return "creates " + guards.Creates + " already exists"
 		}
 	}
 	if guards.Unless != "" && runGuard(guards.Unless) {
-		return "unless"
+		return "unless " + shortGuard(guards.Unless) + " succeeded"
 	}
 	if guards.OnlyIf != "" && !runGuard(guards.OnlyIf) {
-		return "only_if"
+		return "only_if " + shortGuard(guards.OnlyIf) + " did not succeed"
 	}
 	return ""
+}
+
+// maximumGuardInReport bounds how much of a guard command a report line quotes.
+// A guard is often one short test; it can also be a heredoc, and every resource
+// carrying one emits this line on every converge.
+const maximumGuardInReport = 60
+
+// shortGuard renders a guard for a report line: quoted, on one line, and
+// elided past the bound so the report stays readable.
+func shortGuard(guard string) string {
+
+	collapsed := strings.Join(strings.Fields(guard), " ")
+
+	if len(collapsed) > maximumGuardInReport {
+		collapsed = collapsed[:maximumGuardInReport] + "..."
+	}
+
+	return strconv.Quote(collapsed)
+}
+
+// convergeFailureSummary is what lands in the task's error column, and is often
+// the only thing an operator reads.
+//
+// It used to be "%d of %d resource(s) failed", which names nothing: not a
+// resource, not a kind, and not the skip cascade - so three failures blocking
+// twelve dependents read identically to three isolated ones, and finding out
+// which meant opening the report. The ids are capped because a converge that
+// failed wholesale would otherwise put forty of them in one line.
+func convergeFailureSummary(report types.StateReport) string {
+
+	failed := make([]string, 0, len(report.Results))
+	skipped := 0
+	for _, result := range report.Results {
+		switch result.Verdict {
+		case types.VerdictFailed:
+			failed = append(failed, result.Id)
+		case types.VerdictSkipped:
+			skipped++
+		}
+	}
+
+	summary := fmt.Sprintf("%d of %d %s failed", report.Failed, report.Total(), plural(report.Total(), "resource"))
+
+	if named := failed; len(named) > 0 {
+		if len(named) > maximumNamedFailures {
+			summary += ": " + strings.Join(named[:maximumNamedFailures], ", ") +
+				fmt.Sprintf(" and %d more", len(named)-maximumNamedFailures)
+		} else {
+			summary += ": " + strings.Join(named, ", ")
+		}
+	}
+
+	if skipped > 0 {
+		summary += fmt.Sprintf("; %d more %s skipped because a requisite failed",
+			skipped, plural(skipped, "was", "were"))
+	}
+
+	return summary
+}
+
+// maximumNamedFailures caps the ids in the summary line. Five is enough to see
+// the shape - one subsystem, or everything - without the line becoming the
+// report.
+const maximumNamedFailures = 5
+
+// plural picks the form matching n. The two-word form is for irregulars.
+func plural(n int, singular string, pluralForm ...string) string {
+	if n == 1 {
+		return singular
+	}
+	if len(pluralForm) > 0 {
+		return pluralForm[0]
+	}
+	return singular + "s"
 }
 
 // splitDiff separates an applier's message from a unified diff appended to it.
