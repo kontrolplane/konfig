@@ -103,13 +103,22 @@ check: ## run the checks ci runs that need no containers
 # Throwaway containers on non-default ports, so a running `make stack.up` and any
 # local postgres are both left alone. Nothing is seeded: the tests apply the
 # migrations themselves, so a fresh container is the correct starting state.
+# The database and broker konfig is developed, tested and benchmarked against.
+#
+# One declaration, because the three used to disagree: compose deployed
+# postgres:17.6 while `make bench` measured postgres:16-alpine, so the published
+# fan-out numbers described a database a major version behind the one they were
+# quoted about. Keep these in step with compose.yaml.
+PG_IMAGE ?= postgres:17.6
+NATS_IMAGE ?= nats:2.14.6
+
 PG_TEST_PORT   ?= 45433
 NATS_TEST_PORT ?= 44222
 
 test.db: ## go test -race against a throwaway postgres and nats, as ci runs it
 	@command -v docker >/dev/null || { echo 'test.db needs docker: it starts a throwaway postgres and nats'; exit 1; }
 	@docker rm -f konfig-test-pg konfig-test-nats >/dev/null 2>&1 || true
-	@bash -ec ' 	docker run -d --rm --name konfig-test-pg 	  -e POSTGRES_USER=konfig -e POSTGRES_PASSWORD=konfig -e POSTGRES_DB=konfig 	  -p $(PG_TEST_PORT):5432 postgres:17.6 >/dev/null; 	docker run -d --rm --name konfig-test-nats -p $(NATS_TEST_PORT):4222 nats:2.14.6 -js >/dev/null; 	trap "docker rm -f konfig-test-pg konfig-test-nats >/dev/null 2>&1 || true" EXIT; 	for i in $$(seq 1 60); do docker exec konfig-test-pg pg_isready -q -U konfig 2>/dev/null && break; sleep 0.5; done; 	docker exec konfig-test-pg pg_isready -q -U konfig || { echo "the test postgres never became ready"; exit 1; }; 	KONFIG_TEST_DATABASE_URL="postgres://konfig:konfig@localhost:$(PG_TEST_PORT)/konfig?sslmode=disable" 	KONFIG_TEST_NATS_URL="nats://localhost:$(NATS_TEST_PORT)" 	  go test -race ./...'
+	@bash -ec ' 	docker run -d --rm --name konfig-test-pg 	  -e POSTGRES_USER=konfig -e POSTGRES_PASSWORD=konfig -e POSTGRES_DB=konfig 	  -p $(PG_TEST_PORT):5432 $(PG_IMAGE) >/dev/null; 	docker run -d --rm --name konfig-test-nats -p $(NATS_TEST_PORT):4222 $(NATS_IMAGE) -js >/dev/null; 	trap "docker rm -f konfig-test-pg konfig-test-nats >/dev/null 2>&1 || true" EXIT; 	for i in $$(seq 1 60); do docker exec konfig-test-pg pg_isready -q -U konfig 2>/dev/null && break; sleep 0.5; done; 	docker exec konfig-test-pg pg_isready -q -U konfig || { echo "the test postgres never became ready"; exit 1; }; 	KONFIG_TEST_DATABASE_URL="postgres://konfig:konfig@localhost:$(PG_TEST_PORT)/konfig?sslmode=disable" 	KONFIG_TEST_NATS_URL="nats://localhost:$(NATS_TEST_PORT)" 	  go test -race ./...'
 
 audit: ## govulncheck and npm audit, as the security workflow runs them
 	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
@@ -264,7 +273,10 @@ dev.agent: ## run the agent from source
 # Fan-out benchmark (roadmap "quick" pillar): an ephemeral NATS + postgres +
 # controlplane on non-default ports (so a running compose stack is untouched),
 # then cmd/benchmark drives simulated agents against it. Pass thresholds via
-# BENCH_FLAGS="-max-first 4s -max-complete 20s" to make it fail on regression.
+# BENCH_FLAGS="-max-first 500ms -max-complete 3s" to make it fail on regression,
+# which is what CI passes. Both ping and converge are gated: converge renders
+# per-agent state and reads config through the database on the way, so it is
+# both the slower measurement and the likelier place for a regression to show.
 #
 # There used to be a second, faster variant against the in-memory store: the
 # fan-out with nothing else in the way. It measured a configuration nobody
@@ -281,25 +293,48 @@ dev.agent: ## run the agent from source
 #
 # BENCH_DATABASE_URL points at a throwaway database; the target starts its own
 # postgres when it is unset.
+#
+# PG_IMAGE and NATS_IMAGE are the same pins compose deploys and `test.db` runs
+# against, declared once at the top of this file. They used to differ - bench ran
+# postgres:16-alpine and nats:2.11-alpine against a stack on postgres:17.6 and
+# nats:2.14.6 - which meant the numbers described a database a major version
+# behind the one the numbers are quoted about, and a planner change between the
+# two would have shown up as a konfig regression or hidden a real one.
 bench: ## fan-out benchmark against postgres (what people deploy)
+	@command -v docker >/dev/null || { echo 'bench needs docker: it starts a throwaway postgres and nats'; exit 1; }
+	@docker rm -f konfig-bench-pg konfig-bench-nats >/dev/null 2>&1 || true
 	@bash -ec ' \
 	own_pg=""; \
 	url="$(BENCH_DATABASE_URL)"; \
 	if [ -z "$$url" ]; then \
-	  docker run -d --rm --name konfig-bench-pg -e POSTGRES_PASSWORD=konfig -e POSTGRES_DB=konfig -e POSTGRES_USER=konfig -p 45432:5432 postgres:16-alpine >/dev/null; \
+	  docker run -d --rm --name konfig-bench-pg -e POSTGRES_PASSWORD=konfig -e POSTGRES_DB=konfig -e POSTGRES_USER=konfig -p 45432:5432 $(PG_IMAGE) >/dev/null; \
 	  own_pg=konfig-bench-pg; \
 	  url="postgres://konfig:konfig@localhost:45432/konfig?sslmode=disable"; \
 	fi; \
-	docker run -d --rm --name konfig-bench-nats -p 42422:4222 nats:2.11-alpine >/dev/null; \
-	trap "kill %1 2>/dev/null; docker stop konfig-bench-nats >/dev/null 2>&1; [ -n \"$$own_pg\" ] && docker stop $$own_pg >/dev/null 2>&1 || true" EXIT; \
-	for i in $$(seq 1 60); do docker exec konfig-bench-pg pg_isready -q 2>/dev/null && break; sleep 0.5; done; \
-	go build -o bin/controlplane ./cmd/controlplane; \
+	docker run -d --rm --name konfig-bench-nats -p 42422:4222 $(NATS_IMAGE) -js >/dev/null; \
+	cleanup() { kill %1 2>/dev/null; docker rm -f konfig-bench-nats >/dev/null 2>&1; [ -n "$$own_pg" ] && docker rm -f "$$own_pg" >/dev/null 2>&1; return 0; }; \
+	trap cleanup EXIT; \
+	trap "cleanup; exit 130" INT; \
+	trap "cleanup; exit 143" TERM; \
+	if [ -n "$$own_pg" ]; then \
+	  ready=""; \
+	  for i in $$(seq 1 60); do docker exec "$$own_pg" pg_isready -q -U konfig 2>/dev/null && { ready=yes; break; }; sleep 0.5; done; \
+	  test -n "$$ready" || { echo "the benchmark postgres never became ready"; docker logs --tail 40 "$$own_pg"; exit 1; }; \
+	fi; \
+	bench_bin=$$(mktemp -d)/controlplane; \
+	go build -o "$$bench_bin" ./cmd/controlplane; \
+	log=$$(mktemp); \
 	NATS_URL=nats://localhost:42422 PORT=17021 DATABASE_URL="$$url" \
 	  JWT_SIGNING_TOKEN=benchmark-signing-token-not-a-secret \
 	  BASIC_AUTH_USER=bench BASIC_AUTH_PASSWORD=bench \
-	  ./bin/controlplane >/dev/null 2>&1 & \
-	for i in $$(seq 1 60); do curl -sf -o /dev/null http://localhost:17021/health && break; sleep 0.5; done; \
-	token=$$(curl -sf -u bench:bench -X POST http://localhost:17021/authentication/login | tr -d "\n\t " | sed -E "s/.*\"token\":\"([^\"]+)\".*/\1/"); \
+	  "$$bench_bin" >"$$log" 2>&1 & \
+	up=""; \
+	for i in $$(seq 1 60); do curl -sf -o /dev/null http://localhost:17021/health && { up=yes; break; }; sleep 0.5; done; \
+	test -n "$$up" || { echo "the benchmark controlplane never became healthy on :17021"; tail -40 "$$log"; exit 1; }; \
+	login=$$(curl -sf -u bench:bench -X POST http://localhost:17021/authentication/login) \
+	  || { echo "logging in to the benchmark controlplane failed"; tail -40 "$$log"; exit 1; }; \
+	token=$$(printf %s "$$login" | tr -d "\n\t " | sed -nE "s/.*\"token\":\"([^\"]+)\".*/\1/p"); \
+	test -n "$$token" || { echo "the login response carried no token: $$login"; exit 1; }; \
 	go run ./cmd/benchmark -nats nats://localhost:42422 -controlplane http://localhost:17021 -token "$$token" $(BENCH_FLAGS)'
 
 # Generates KONFIG_MASTER_KEY into .env when it is not already set. The leading

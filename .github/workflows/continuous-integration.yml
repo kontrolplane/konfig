@@ -308,8 +308,21 @@ jobs:
         if: always()
         run: docker compose down -v
 
+      # The thresholds are a regression gate, not a performance target, and they
+      # have to sit close enough to the real number to catch one. The old
+      # 4s/20s sat roughly 25x and 70x above what this benchmark actually
+      # measures at 100 agents, so konfig becoming ten times slower passed
+      # green - a gate that cannot fail is a job that costs runner minutes and
+      # buys nothing.
+      #
+      # Calibrated from `make bench BENCH_AGENTS=100` on an m-series laptop:
+      # ping 8ms / 167ms and converge 7ms / 278ms, medians of three. These are
+      # roughly 10x that, which is the slack a shared runner needs. If this step
+      # turns flaky, re-measure on the runner and widen it deliberately rather
+      # than doubling it until it stops - the harness prints every sample, so
+      # the calibration is recoverable from the log.
       - name: fan-out benchmark
-        run: make bench BENCH_FLAGS="-max-first 4s -max-complete 20s"
+        run: make bench BENCH_FLAGS="-runs 5 -max-first 500ms -max-complete 3s"
 
   build:
     needs: [lint, test]

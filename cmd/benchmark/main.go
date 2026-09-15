@@ -44,6 +44,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kontrolplane/konfig/pkg/messagebus"
@@ -131,18 +132,35 @@ func main() {
 	convergeFirst, convergeComplete := sampleJobs(*controlplane, "converge", *runs)
 	report("converge fan-out", *agents, *connections, convergeFirst, convergeComplete)
 
-	failed := false
-	if *maxFirst > 0 && median(pingFirst) > *maxFirst {
-		fmt.Printf("FAIL: median time to first result %v exceeds %v\n", median(pingFirst), *maxFirst)
-		failed = true
-	}
-	if *maxComplete > 0 && median(pingComplete) > *maxComplete {
-		fmt.Printf("FAIL: median time to completion %v exceeds %v\n", median(pingComplete), *maxComplete)
-		failed = true
-	}
+	// Both functions are gated. Only ping used to be, and converge is the half
+	// worth watching: it renders per-agent state and reads config through the
+	// database on the way, which makes it both the slower measurement and the
+	// likelier place for a regression to appear. Its numbers were computed,
+	// printed, and dropped.
+	failed := gate("ping", pingFirst, pingComplete, *maxFirst, *maxComplete)
+	failed = gate("converge", convergeFirst, convergeComplete, *maxFirst, *maxComplete) || failed
+
 	if failed {
 		os.Exit(1)
 	}
+}
+
+// gate reports whether one function's medians exceed the thresholds, naming
+// which function and by how much.
+func gate(function string, first, complete []time.Duration, maxFirst, maxComplete time.Duration) bool {
+
+	failed := false
+
+	if maxFirst > 0 && median(first) > maxFirst {
+		fmt.Printf("FAIL: %s median time to first result %v exceeds %v\n", function, median(first), maxFirst)
+		failed = true
+	}
+	if maxComplete > 0 && median(complete) > maxComplete {
+		fmt.Printf("FAIL: %s median time to completion %v exceeds %v\n", function, median(complete), maxComplete)
+		failed = true
+	}
+
+	return failed
 }
 
 // simulatedAgent is one bench agent and the connection it lives on. A real
@@ -187,6 +205,7 @@ func startAgents(buses []*messagebus.MessageBus, count int) []simulatedAgent {
 			if message.Type != types.MessageTypeTask {
 				return
 			}
+			noteArrival()
 			bus.PublishToControlplane(&types.Message{
 				Type: types.MessageTypeTaskAck, AgentId: agentId, TaskId: message.TaskId, Timestamp: time.Now(),
 			})
@@ -289,11 +308,14 @@ func measureJob(controlplane, function string) (first, complete time.Duration, e
 	}
 	body, _ := json.Marshal(request)
 
+	arrivals.reset()
+
 	start := time.Now()
 	data, err := do("POST", controlplane+"/run", body)
 	if err != nil {
 		return 0, 0, err
 	}
+	dispatch := time.Since(start)
 
 	var response struct {
 		Job types.Job `json:"job"`
@@ -322,10 +344,73 @@ func measureJob(controlplane, function string) (first, complete time.Duration, e
 			first = time.Since(start)
 		}
 		if line == "event: done" {
-			return first, time.Since(start), nil
+			observed := time.Since(start)
+			firstArrival, lastArrival, arrived := arrivals.read(start)
+			reportSample(dispatch, firstArrival, lastArrival, arrived, first, observed)
+			return firstArrival, lastArrival, nil
 		}
 	}
 	return 0, 0, fmt.Errorf("job stream ended before the job completed")
+}
+
+// arrivalClock records when the simulated fleet actually received its tasks,
+// which is the only clock here that can see the fan-out.
+//
+// The stream cannot be opened until POST /run has returned, and POST /run does
+// not return until the controlplane has dispatched to every agent - so any
+// figure taken from the stream has the entire dispatch loop as its floor. The
+// stream then reports completion on a 100ms poll (jobStreamPollInterval), so
+// "complete minus first" was measuring the poll interval rather than anything
+// konfig does: it came out at 100-105ms in every sample at every fleet size,
+// which is what a quantizer looks like.
+//
+// Both clocks are still printed, labelled as what they are. The observation
+// cost is real and a `konfig run` user pays it; it is just not the fan-out.
+type arrivalClock struct {
+	mutex       sync.Mutex
+	count       int
+	first, last time.Time
+}
+
+var arrivals arrivalClock
+
+func noteArrival() {
+	arrivals.mutex.Lock()
+	defer arrivals.mutex.Unlock()
+
+	now := time.Now()
+	arrivals.count++
+	if arrivals.count == 1 {
+		arrivals.first = now
+	}
+	arrivals.last = now
+}
+
+func (a *arrivalClock) reset() {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	a.count, a.first, a.last = 0, time.Time{}, time.Time{}
+}
+
+// read returns the first and last arrival relative to start, and how many
+// arrived. Zero durations when nothing did, which report names rather than
+// printing as a suspiciously good number.
+func (a *arrivalClock) read(start time.Time) (time.Duration, time.Duration, int) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+
+	if a.count == 0 {
+		return 0, 0, 0
+	}
+	return a.first.Sub(start), a.last.Sub(start), a.count
+}
+
+// reportSample prints one sample's five clocks, so a published figure can be
+// re-derived from a log rather than taken on trust.
+func reportSample(dispatch, firstArrival, lastArrival time.Duration, arrived int, streamFirst, streamComplete time.Duration) {
+	fmt.Printf("  dispatch %v | fan-out first %v last %v (%d arrived) | stream first %v complete %v\n",
+		dispatch.Round(time.Millisecond), firstArrival.Round(time.Microsecond), lastArrival.Round(time.Millisecond),
+		arrived, streamFirst.Round(time.Millisecond), streamComplete.Round(time.Millisecond))
 }
 
 func cleanupAgents(controlplane string, ids []string) {
