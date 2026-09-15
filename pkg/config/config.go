@@ -591,13 +591,16 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 	}
 
 	for _, block := range root.Commands {
+		// The guards go into Requisites like every other kind's, rather than into
+		// fields of their own. types.Command used to declare a second copy at
+		// depth zero that shadowed these, and this literal filled *those* while
+		// passing empty strings here - so the guard set the runner reads was
+		// always empty for a command, and only applyCommandResource's own
+		// duplicate of the logic kept the verdict right.
 		command := types.Command{
 			Name:       block.Name,
 			Run:        block.Run,
-			Creates:    block.Creates,
-			Unless:     block.Unless,
-			OnlyIf:     block.OnlyIf,
-			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, "", "", ""),
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		}
 		state.Commands = append(state.Commands, command)
 	}

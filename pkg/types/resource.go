@@ -114,12 +114,16 @@ func (s Service) Id() string { return "service." + s.Name }
 // Command is a declarative command resource: the escape hatch for actions no
 // other resource covers. Run is the command and the guards make it idempotent;
 // without a guard it runs on every converge.
+// The guards live on the embedded Requisites like every other kind's. Command
+// used to re-declare Creates, Unless and OnlyIf at depth zero with the same JSON
+// tags, which shadowed them - and since Reqs() returns the embedded struct, the
+// runner's guard set was empty for the one kind guards were invented for. The
+// verdict stayed correct only because applyCommandResource carried a duplicate
+// copy of the logic, so deleting that "redundant" block would have silently
+// un-guarded every command in the fleet with the tests still green.
 type Command struct {
-	Name    string `json:"name"`
-	Run     string `json:"run"`
-	Creates string `json:"creates,omitempty"`
-	Unless  string `json:"unless,omitempty"`
-	OnlyIf  string `json:"only_if,omitempty"`
+	Name string `json:"name"`
+	Run  string `json:"run"`
 	Requisites
 }
 

@@ -2,34 +2,32 @@ package agent
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/kontrolplane/konfig/pkg/types"
 )
 
-// applyCommandResource runs a command resource, honouring its guards for
-// idempotency. It reports changed=true only when the command actually ran. In
-// test mode it reports what would happen without running anything.
+// applyCommandResource runs a command resource. It reports changed=true only
+// when the command actually ran. In test mode it reports what would happen
+// without running anything.
 //
-// Guards decide whether the command needs to run at all. A satisfied guard
-// means the desired state already holds, so this is an unchanged no-op (not
-// a skip, which is reserved for a resource blocked by a failed requisite).
+// The guards are not evaluated here. They are hoisted onto every kind and
+// evaluated once by runState, which is what makes "a satisfied guard is an
+// unchanged no-op, never a skip" one rule rather than sixteen.
+//
+// This function used to carry its own copy, because types.Command shadowed the
+// embedded Requisites' guard fields and the runner therefore saw none for a
+// command. That produced a visibly doubled verdict - the runner wrapped an
+// already-shaped message into "unchanged (unchanged (creates exists))" - and
+// meant the duplicate was load-bearing: removing it would have un-guarded every
+// command in the fleet without failing a test. The shadowing is gone, so this
+// is too.
+//
+// A command with no guard at all still runs on every converge, by design. That
+// is the escape hatch's contract, and `konfig validate` warns about it.
 func applyCommandResource(command types.Command, test bool) (bool, string, error) {
 
 	if command.Run == "" {
 		return false, "", fmt.Errorf("cmd resource %q is missing a run command", command.Name)
-	}
-
-	if command.Creates != "" {
-		if _, err := os.Stat(command.Creates); err == nil {
-			return false, "unchanged (creates exists)", nil
-		}
-	}
-	if command.Unless != "" && runGuard(command.Unless) {
-		return false, "unchanged (unless)", nil
-	}
-	if command.OnlyIf != "" && !runGuard(command.OnlyIf) {
-		return false, "unchanged (only_if)", nil
 	}
 
 	if test {

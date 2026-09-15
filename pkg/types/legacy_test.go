@@ -167,7 +167,7 @@ func TestRewriteLegacyKeysShapes(t *testing.T) {
 func TestMarshalRoundTrip(t *testing.T) {
 
 	original := DesiredState{
-		Commands: []Command{{Name: "bootstrap", Run: "/x", OnlyIf: "test -f /ready", Requisites: Requisites{OnChanges: []string{"file.motd"}}}},
+		Commands: []Command{{Name: "bootstrap", Run: "/x", Requisites: Requisites{OnChanges: []string{"file.motd"}, OnlyIf: "test -f /ready"}}},
 		Gits:     []Git{{Name: "ops", Repository: "https://example.com/ops.git", Path: "/opt/ops", Revision: "v1"}},
 		Mounts:   []Mount{{Name: "/srv", Device: "/dev/sdb1", FsType: "ext4", Ensure: "mounted"}},
 	}

@@ -184,6 +184,31 @@ func applyPlainFile(file types.File, test bool, record changeRecorder) (bool, st
 		return true, "would change", nil
 	}
 
+	// Metadata-only drift is corrected in place rather than by rewriting the file.
+	//
+	// contentMatches folds the mode test into the content test, so a file whose
+	// bytes were already right but whose mode or owner had moved fell through to
+	// writeFileAtomically - which creates a temp file, writes every byte, and
+	// renames. Flipping one permission bit on a 50MB file wrote 50MB, and the
+	// rename gave the destination a *new inode*: the xattrs, ACLs and SELinux
+	// label that writeFileAtomically's own comment warns about are lost on a
+	// converge that was never meant to touch the content, the mtime moves, and
+	// every inotify watcher, backup agent and file-integrity monitor on the host
+	// wakes up for a change that did not happen.
+	if existed && body == "" {
+		if info.Mode().Perm() != fileMode {
+			if err := os.Chmod(file.Path, fileMode); err != nil {
+				return false, "", err
+			}
+		}
+		if !ownershipMatches {
+			if err := applyFileOwnership(file.Path, file.Owner, file.Group); err != nil {
+				return false, "", err
+			}
+		}
+		return true, "", nil
+	}
+
 	err = os.MkdirAll(filepath.Dir(file.Path), 0o755)
 	if err != nil {
 		return false, "", err
@@ -361,6 +386,30 @@ func applyDirectory(file types.File, test bool, record changeRecorder) (bool, st
 		return false, "", err
 	}
 
+	// A directory the owner cannot enter is refused rather than applied.
+	//
+	// Without the owner's search bit a directory cannot be walked, and on a
+	// recursed tree that is unrecoverable: konfig chmods the subdirectory, the
+	// next walk cannot descend into it, and the resource fails on every converge
+	// from then on with no path back that does not involve somebody running
+	// chmod by hand. The natural spelling for a tree of config files - `0644`,
+	// which is a *file* mode - lands exactly here, so it has to be caught rather
+	// than obeyed.
+	//
+	// Stated as a failure, not silently corrected: konfig converges what a
+	// document declares, and quietly turning 0644 into 0755 would be konfig
+	// deciding the permissions of a directory on its own. The message names the
+	// mode that does work, since that is the next thing the operator wants.
+	if dirMode&0o100 == 0 {
+		// The suggestion is `chmod a+X` of the declared mode: search granted
+		// wherever read is, which is the directory that matches the file mode the
+		// operator was thinking of. 0644 suggests 0755, 0640 suggests 0750.
+		searchable := dirMode.Perm() | ((dirMode.Perm() & 0o444) >> 2)
+		return false, "", fmt.Errorf(
+			"file resource %q is a directory with mode %04o, which the owner cannot enter: a directory needs its search bit (did you mean %04o?)",
+			file.Name, dirMode.Perm(), searchable)
+	}
+
 	info, statErr := os.Stat(file.Path)
 	exists := statErr == nil && info.IsDir()
 
@@ -469,6 +518,11 @@ func relativeToTree(root, path string) string {
 // mode or ownership differs from what is declared and, unless this is a dry run,
 // correcting each one as it is found.
 //
+// The declared mode is the directory mode. Files under the tree get it with the
+// execute bits cleared, because a mode that makes a directory traversable makes
+// a file executable, and a tree is almost never meant to be both. See the
+// derivation in the walk for what applying it verbatim did.
+//
 // Checking and correcting in the same pass is deliberate, and not only because it
 // halves the walk. Collecting paths first and chmod'ing them afterwards would
 // reintroduce the privilege escalation this walk was written to close: os.Chmod
@@ -520,7 +574,29 @@ func recurseTree(file types.File, dirMode os.FileMode, test bool) ([]string, err
 			return infoErr
 		}
 
-		modeWrong := info.Mode().Perm() != dirMode
+		// The declared mode is a *directory* mode, and a regular file under the
+		// tree gets it with the execute bits removed.
+		//
+		// Applying it verbatim to everything was wrong in both directions and one
+		// of them was unrecoverable. `mode = "0755"` on a tree of config files
+		// made every file world-executable, silently, because it converged.
+		// `mode = "0644"` - the natural spelling for a tree of config files -
+		// stripped +x from every subdirectory, after which WalkDir could not
+		// descend: the resource failed on the first pass and every pass after it,
+		// and no amount of converging fixed it, because the walk that would
+		// correct the directory could no longer reach it. A host needed a manual
+		// chmod, and everything with a require on the resource was blocked
+		// meanwhile.
+		//
+		// Derived rather than declared separately, because the two are not
+		// independent: a tree an operator can traverse is one whose directories
+		// carry the search bit wherever the files carry read.
+		wantMode := dirMode
+		if !entry.IsDir() {
+			wantMode = dirMode &^ 0o111
+		}
+
+		modeWrong := info.Mode().Perm() != wantMode
 		ownershipWrong, ownershipErr := entryOwnershipWrong(info, desiredUid, desiredGid)
 		if ownershipErr != nil {
 			return ownershipErr
@@ -535,7 +611,7 @@ func recurseTree(file types.File, dirMode os.FileMode, test bool) ([]string, err
 		}
 
 		if modeWrong {
-			if chmodErr := os.Chmod(path, dirMode); chmodErr != nil {
+			if chmodErr := os.Chmod(path, wantMode); chmodErr != nil {
 				return chmodErr
 			}
 		}

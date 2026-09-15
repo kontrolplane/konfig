@@ -357,8 +357,10 @@ func TestRecurseDoesNotFollowSymlinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if real.Mode().Perm() != 0o755 {
-		t.Errorf("a real file in the tree is %o, want 755: the walk skipped too much", real.Mode().Perm())
+	// The declared 0755 is a directory mode, so a regular file in the tree
+	// converges to it without the execute bits.
+	if real.Mode().Perm() != 0o644 {
+		t.Errorf("a real file in the tree is %o, want 644: the walk skipped too much", real.Mode().Perm())
 	}
 }
 
@@ -418,8 +420,14 @@ func noChanges(string, string, string) {}
 // The first made the report cry wolf; the second made a `watch` on the tree miss
 // the drift it exists to react to.
 
-// tree builds a directory whose entries all already hold mode, so the resource
-// has nothing to do unless the test dirties something.
+// tree builds a directory already converged for the declared mode, so the
+// resource has nothing to do unless the test dirties something.
+//
+// Directories hold mode and files hold it with the execute bits cleared, which
+// is what the resource converges to: the declared mode is a directory mode, and
+// handing it to a regular file verbatim either makes every config file
+// executable or - for the natural `0644` - strips the search bit off every
+// subdirectory and wedges the walk permanently.
 //
 // WriteFile and MkdirAll are both masked by the umask, so the modes are set
 // explicitly rather than requested.
@@ -436,12 +444,105 @@ func tree(t *testing.T, mode os.FileMode) string {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{".", "sub", "one.conf", "sub/two.conf"} {
+	for _, name := range []string{".", "sub"} {
 		if err := os.Chmod(filepath.Join(root, name), mode); err != nil {
 			t.Fatal(err)
 		}
 	}
+	for _, name := range []string{"one.conf", "sub/two.conf"} {
+		if err := os.Chmod(filepath.Join(root, name), mode&^0o111); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return root
+}
+
+// A directory mode with no search bit is refused, not applied.
+//
+// `mode = "0644"` is the natural spelling for a tree of config files, and it is
+// a file mode. Applied to a directory it removed the bit that makes the
+// directory walkable, and on a recursed tree that was unrecoverable: konfig
+// chmod'd the subdirectory, the next walk could not descend into it, and the
+// resource failed on every converge from then on - the only permanently
+// non-converging path in the agent, needing a manual chmod to escape, and
+// blocking everything with a require on it meanwhile.
+func TestADirectoryModeWithNoSearchBitIsRefused(t *testing.T) {
+
+	root := tree(t, 0o755)
+
+	resource := types.File{Name: "tree", Path: root, Ensure: "directory", Mode: "0644", Recurse: true}
+
+	_, _, err := applyFileResource(resource, false, noChanges)
+	if err == nil {
+		t.Fatal("a directory mode of 0644 was accepted; it makes the tree unwalkable and the resource unrecoverable")
+	}
+	if !strings.Contains(err.Error(), "0755") {
+		t.Errorf("error %q does not name the mode that would work", err)
+	}
+
+	// Refused means refused: nothing on the host moved, so a document fixed by
+	// its author converges normally rather than onto a tree konfig has already
+	// damaged.
+	info, statErr := os.Stat(filepath.Join(root, "sub"))
+	if statErr != nil {
+		t.Fatal(statErr)
+	}
+	if got := info.Mode().Perm(); got != 0o755 {
+		t.Errorf("sub mode = %04o, want 0755 untouched", got)
+	}
+}
+
+// A workable directory mode converges the tree and settles, with directories
+// keeping the search bit and files not getting it.
+func TestARecursedTreeSeparatesDirectoryAndFileModes(t *testing.T) {
+
+	root := tree(t, 0o700)
+
+	resource := types.File{Name: "tree", Path: root, Ensure: "directory", Mode: "0755", Recurse: true}
+
+	for pass := 1; pass <= 3; pass++ {
+		changed, message, err := applyFileResource(resource, false, noChanges)
+		if err != nil {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+		if pass > 1 && changed {
+			t.Errorf("pass %d: %q, want a converged tree to settle", pass, message)
+		}
+	}
+
+	for name, want := range map[string]os.FileMode{
+		"sub":          0o755,
+		"one.conf":     0o644,
+		"sub/two.conf": 0o644,
+	} {
+		info, err := os.Stat(filepath.Join(root, name))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s mode = %04o, want %04o", name, got, want)
+		}
+	}
+}
+
+// And the other direction: a traversable tree must not make its files
+// executable, which converged silently and so was never noticed.
+func TestARecursedTreeDoesNotMakeItsFilesExecutable(t *testing.T) {
+
+	root := tree(t, 0o700)
+
+	resource := types.File{Name: "tree", Path: root, Ensure: "directory", Mode: "0750", Recurse: true}
+	if _, _, err := applyFileResource(resource, false, noChanges); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(filepath.Join(root, "one.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o111 != 0 {
+		t.Errorf("one.conf mode = %04o, want no execute bits: a directory mode is not a file mode", info.Mode().Perm())
+	}
 }
 
 func recursedDirectory(path string) types.File {
@@ -496,8 +597,10 @@ func TestADirtyEntryIsReportedAndNamed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o750 {
-		t.Errorf("entry mode = %04o, want 0750", info.Mode().Perm())
+	// A regular file under a 0750 tree converges to 0640: the declared mode is
+	// the directory mode, and files get it without the execute bits.
+	if info.Mode().Perm() != 0o640 {
+		t.Errorf("entry mode = %04o, want 0640", info.Mode().Perm())
 	}
 
 	changed, _, err = applyFileResource(recursedDirectory(root), false, noChanges)
@@ -711,5 +814,52 @@ func BenchmarkNoOpRecurseConverge(b *testing.B) {
 	b.ResetTimer()
 	for index := 0; index < b.N; index++ {
 		applyFileResource(file, false, noChanges)
+	}
+}
+
+// Correcting a mode must not rewrite the file.
+//
+// contentMatches folds the permission test into the content test, so a file
+// whose bytes were already right but whose mode had drifted fell through to
+// writeFileAtomically: a full rewrite through a temp file and a rename, which
+// gives the destination a new inode. On a large file that is the whole file
+// written to flip one bit; on any file it loses the xattrs, ACLs and SELinux
+// label the atomic writer's own comment warns about, moves the mtime, and wakes
+// every inotify watcher on the host for a change that did not happen.
+//
+// The inode is the assertion, because it is what the losses all follow from.
+func TestAModeOnlyChangeDoesNotRewriteTheFile(t *testing.T) {
+
+	path := filepath.Join(t.TempDir(), "large.conf")
+	if err := os.WriteFile(path, []byte("same\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	changed, _, err := applyFileResource(
+		types.File{Name: "large", Path: path, Content: "same\n", Mode: "0640"}, false, noChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("changed = false, want the mode drift corrected")
+	}
+
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Mode().Perm() != 0o640 {
+		t.Errorf("mode = %04o, want 0640", after.Mode().Perm())
+	}
+	if !os.SameFile(before, after) {
+		t.Error("the file was replaced by a new inode to change its mode; xattrs, ACLs and hardlinks do not survive that")
+	}
+	if !after.ModTime().Equal(before.ModTime()) {
+		t.Error("mtime moved on a converge that did not touch the content")
 	}
 }
