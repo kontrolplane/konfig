@@ -159,13 +159,6 @@ if [ -z "${KONFIG_AGENT_TOKEN:-}" ] || [ -z "${KONFIG_NATS_URL:-}" ]; then
   exit 0
 fi
 
-# note: systemd only. Other init systems fall back to a manual run line.
-if ! command -v systemctl >/dev/null 2>&1; then
-  echo "systemd not found; run the agent manually:"
-  echo "  NATS_URL='$KONFIG_NATS_URL' AGENT_TOKEN='***' konfig-agent"
-  exit 0
-fi
-
 # 0700, matching what the package ships and what the agent's own MkdirAll asks
 # for - and MkdirAll cannot tighten a directory that already exists, so whoever
 # creates it decides.
@@ -196,6 +189,22 @@ else
     [ -n "${KONFIG_AGENT_NAME:-}" ] && echo "AGENT_NAME=$KONFIG_AGENT_NAME"
     [ -n "${KONFIG_AGENT_FACTS:-}" ] && echo "AGENT_FACTS=$KONFIG_AGENT_FACTS"
   } | $sudo tee /etc/konfig/agent.env >/dev/null
+fi
+
+# Everything past here is systemd, and the credentials are already on disk.
+#
+# This check used to sit *above* the write, so on any host without systemd - a
+# mac, an alpine box on OpenRC, a container - the installer took the operator's
+# NATS URL and enrolment token, printed the token back as `***`, and exited
+# without saving either. The one thing they had supplied was the one thing
+# thrown away, and redacted on the way out so it could not even be copied from
+# the message. Writing agent.env first costs a non-systemd host nothing and
+# leaves it configured.
+if ! command -v systemctl >/dev/null 2>&1; then
+  echo "systemd not found, so nothing was scheduled to start the agent."
+  echo "its configuration is at /etc/konfig/agent.env; run it with:"
+  echo "  set -a; . /etc/konfig/agent.env; set +a; $BIN_DIR/konfig-agent"
+  exit 0
 fi
 
 # The packaged unit, with only ExecStart rewritten for this install prefix.
