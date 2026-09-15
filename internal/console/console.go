@@ -11,6 +11,7 @@
 package console
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -44,7 +45,11 @@ const (
 
 // readHeaderTimeout bounds how long a connection may take to send its headers,
 // so an idle or slow client cannot hold a goroutine open indefinitely.
-const readHeaderTimeout = 10 * time.Second
+const (
+	readHeaderTimeout = 10 * time.Second
+	writeTimeout      = 1 * time.Minute
+	idleTimeout       = 2 * time.Minute
+)
 
 // Run is the console binary's entry point, returning the process exit code.
 //
@@ -75,12 +80,37 @@ func Run() int {
 		return 1
 	}
 
-	slog.Info("serving the console", slog.String("root", root), slog.String("port", port))
+	// The one setting a deployment must change was the only one it could not
+	// change from the environment.
+	//
+	// config.js ships as an empty object, so the console falls back to
+	// http://localhost:10720 - which means `docker run` on the published image
+	// points every browser at the viewer's own machine. The only override was
+	// bind-mounting a file into an image whose bundle is otherwise read-only.
+	// PORT and CONSOLE_ROOT were already read from here; this is the one that
+	// actually decides whether the console works.
+	apiURL := strings.TrimRight(strings.TrimSpace(os.Getenv("CONSOLE_API_URL")), "/")
+	if apiURL == "" {
+		slog.Warn("CONSOLE_API_URL is unset, so the console will use whatever config.js is in the bundle "+
+			"- which points at localhost unless something replaced it",
+			slog.String("root", root))
+	}
+
+	slog.Info("serving the console",
+		slog.String("root", root),
+		slog.String("port", port),
+		slog.String("api_url", apiURL))
 
 	server := &http.Server{
 		Addr:              ":" + port,
-		Handler:           Handler(os.DirFS(root)),
+		Handler:           secure(apiURL, Handler(os.DirFS(root), apiURL)),
 		ReadHeaderTimeout: readHeaderTimeout,
+		// The largest thing served is a few hundred kilobytes, so a minute is
+		// generous even on a slow link. IdleTimeout matters more: it otherwise
+		// inherits ReadTimeout, which is zero, so a keep-alive connection was
+		// held open indefinitely for free.
+		WriteTimeout: writeTimeout,
+		IdleTimeout:  idleTimeout,
 	}
 
 	slog.Error("console stopped", slog.Any("error", server.ListenAndServe()))
@@ -89,9 +119,24 @@ func Run() int {
 
 // Handler serves the console out of files. Taking an fs.FS rather than a path
 // is what lets the tests describe a bundle instead of writing one to disk.
-func Handler(files fs.FS) http.Handler {
+// apiURL, when non-empty, is served as config.js in place of the bundle's copy,
+// so the deployment's controlplane URL is an environment variable like every
+// other choice this binary makes. Empty keeps the file, which is what a mounted
+// config.js and the vite dev server both still want.
+func Handler(files fs.FS, apiURL string) http.Handler {
 
 	mux := http.NewServeMux()
+
+	// More specific than "GET /", so this wins the match when it is registered
+	// and the file answers when it is not.
+	if apiURL != "" {
+		script := configScript(apiURL)
+		mux.HandleFunc("GET /"+configFile, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = w.Write(script)
+		})
+	}
 
 	// Answered here rather than by a file, so a probe cannot be satisfied by a
 	// bundle that happens to contain the right path.
@@ -112,6 +157,82 @@ func Handler(files fs.FS) http.Handler {
 	})
 
 	return mux
+}
+
+// configScript renders the global the console reads its controlplane URL from.
+//
+// json.Marshal rather than concatenation: the value comes from a compose file
+// or a helm chart, and a quote in it would otherwise close the string and make
+// the rest of the URL executable in every visitor's browser.
+func configScript(apiURL string) []byte {
+
+	document, err := json.Marshal(struct {
+		ApiUrl string `json:"apiUrl"`
+	}{apiURL})
+	if err != nil {
+		// Unreachable for a string field, and panicking here would take a
+		// console down over a config value, so fall back to the bundle's no-op.
+		slog.Error("could not render config.js", slog.Any("error", err))
+		return []byte("window.__KONFIG_CONFIG__ = {}\n")
+	}
+
+	return []byte("window.__KONFIG_CONFIG__ = " + string(document) + "\n")
+}
+
+// secure adds the headers a console holding a session cookie and rendering
+// fleet data should carry.
+//
+// The first three are unconditional. The policy is not, because its connect-src
+// is the controlplane's origin and this binary only knows that when the
+// deployment said so - which is why this had to wait for CONSOLE_API_URL.
+func secure(apiURL string, next http.Handler) http.Handler {
+
+	policy := contentSecurityPolicy(apiURL)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := w.Header()
+		header.Set("X-Content-Type-Options", "nosniff")
+		// Console URLs carry agent, profile and orchestration ids.
+		header.Set("Referrer-Policy", "no-referrer")
+		header.Set("X-Frame-Options", "DENY")
+		if policy != "" {
+			header.Set("Content-Security-Policy", policy)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// contentSecurityPolicy returns a policy, or empty when there is no honest one
+// to send.
+//
+// A policy with no connect-src falls through to default-src 'self', which
+// blocks every request to a controlplane on another origin - so a console that
+// was not told its API URL gets the other three headers and no policy, rather
+// than a policy that white-screens it.
+//
+// The two 'unsafe-inline's are not laziness, and each was checked against the
+// app: index.html applies the saved theme from a parse-time inline script, so
+// 'self' alone would flash every light-theme user dark and then blank; and
+// React writes style="" attributes throughout. data: in font-src is for the one
+// face the built CSS inlines.
+func contentSecurityPolicy(apiURL string) string {
+
+	if apiURL == "" {
+		return ""
+	}
+
+	return strings.Join([]string{
+		"default-src 'self'",
+		"script-src 'self' 'unsafe-inline'",
+		"style-src 'self' 'unsafe-inline'",
+		"img-src 'self' data:",
+		"font-src 'self' data:",
+		"connect-src 'self' " + apiURL,
+		"frame-ancestors 'none'",
+		"base-uri 'self'",
+		"form-action 'self'",
+		"object-src 'none'",
+	}, "; ")
 }
 
 // resolve maps a request path to the file that answers it, reporting false when

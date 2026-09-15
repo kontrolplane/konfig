@@ -52,11 +52,17 @@ COPY --from=builder /app/client/dist ./public
 
 # Unprivileged, and the same uid as the controlplane so a cluster policy can
 # hold both to one rule. Nothing here is written at runtime: the bundle is
-# read-only and the config file is replaced by whatever runs the image.
+# read-only, and the controlplane URL comes from CONSOLE_API_URL rather than
+# from a file somebody has to mount in.
 RUN addgroup -g 65532 -S konfig && adduser -u 65532 -S -G konfig konfig \
   && chown -R konfig:konfig /workspace/console
 USER 65532:65532
 
 EXPOSE 8080
+
+# Shell form, so ${PORT} expands to whatever the binary was told to listen on.
+# wget rather than curl: alpine ships busybox wget and no curl, --spider is a
+# HEAD, and the mux answers HEAD because a Go 1.22 "GET" pattern matches it.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3   CMD wget -q --spider "http://127.0.0.1:${PORT:-8080}/healthz" || exit 1
 
 CMD ["./console"]
