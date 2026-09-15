@@ -40,3 +40,9 @@ packages:
       # decoding older payloads rather than a type the API emits.
       - "registry.go"
       - "legacy.go"
+      # cadence.go coordinates the agent's heartbeat with the controlplane's
+      # offline window. It lives in pkg/types because both binaries import that
+      # and neither imports the other, not because the console reads it - and a
+      # constant nothing consumes still churns the generated file, and this
+      # file's diff, every time the cadence is retuned.
+      - "cadence.go"

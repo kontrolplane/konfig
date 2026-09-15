@@ -79,7 +79,21 @@ curl localhost:10720/health
 open http://localhost:5173
 ```
 
-the cli talks to the same api. it defaults to `:8080`, so point it at the port
+the cli is a separate binary, and the stack does not install it. from a clone,
+`make build` puts it in `bin/`; otherwise take it from a release, or install the
+package:
+
+```sh
+make build && sudo install bin/konfig /usr/local/bin/   # from a clone
+go install github.com/kontrolplane/konfig/cmd/konfig@latest
+
+# or a released binary (a deb and an rpm are published too)
+os=$(uname -s | tr A-Z a-z); arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+curl -fsSL -o konfig "https://github.com/kontrolplane/konfig/releases/latest/download/konfig-$os-$arch"
+chmod +x konfig && sudo mv konfig /usr/local/bin/
+```
+
+it talks to the same api. it defaults to `:8080`, so point it at the port
 compose publishes and sign in once - the token is saved for you.
 
 ```sh
