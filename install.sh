@@ -166,32 +166,64 @@ if ! command -v systemctl >/dev/null 2>&1; then
   exit 0
 fi
 
-$sudo mkdir -p /etc/konfig
-{
-  echo "NATS_URL=$KONFIG_NATS_URL"
-  echo "AGENT_TOKEN=$KONFIG_AGENT_TOKEN"
-  [ -n "${KONFIG_AGENT_ID:-}" ] && echo "AGENT_ID=$KONFIG_AGENT_ID"
-  [ -n "${KONFIG_AGENT_NAME:-}" ] && echo "AGENT_NAME=$KONFIG_AGENT_NAME"
-  [ -n "${KONFIG_AGENT_FACTS:-}" ] && echo "AGENT_FACTS=$KONFIG_AGENT_FACTS"
-} | $sudo tee /etc/konfig/agent.env >/dev/null
+# 0700, matching what the package ships and what the agent's own MkdirAll asks
+# for - and MkdirAll cannot tighten a directory that already exists, so whoever
+# creates it decides.
+$sudo install -d -m 0700 /etc/konfig
 
-# This file holds the organisation's enrolment token, and `tee` created it at the
-# caller's umask - so on a default system every local user on every host
-# installed this way could read the credential that joins the fleet. The agent
-# writes its own keypair and credential at 0600 (see internal/agent/identity.go);
-# the installer had been less careful than the thing it installs.
-$sudo chmod 0600 /etc/konfig/agent.env
+# An existing file is left alone.
+#
+# This used to overwrite unconditionally, so re-running the installer - which is
+# how an upgrade is done - discarded any KONFIG_PATCH_FACTS_ENABLED, AGENT_FACTS
+# or proxy setting the operator had added by hand. The package marks this exact
+# file `config|noreplace` for the same reason.
+if [ -e /etc/konfig/agent.env ] && [ "${KONFIG_FORCE:-}" != 1 ]; then
+  echo "/etc/konfig/agent.env already exists; leaving it as it is"
+  echo "  set KONFIG_FORCE=1 to overwrite it with the values passed to this script"
+else
+  # Created at 0600 *before* anything is written into it.
+  #
+  # The mode used to be applied on the line after the write, and `tee` creates at
+  # the caller's umask - so on a default system there was a window in which every
+  # local user could read the credential that joins the fleet. The agent writes
+  # its own keypair and credential at 0600; the installer had been less careful
+  # than the thing it installs.
+  $sudo install -m 0600 /dev/null /etc/konfig/agent.env
+  {
+    echo "NATS_URL=$KONFIG_NATS_URL"
+    echo "AGENT_TOKEN=$KONFIG_AGENT_TOKEN"
+    [ -n "${KONFIG_AGENT_ID:-}" ] && echo "AGENT_ID=$KONFIG_AGENT_ID"
+    [ -n "${KONFIG_AGENT_NAME:-}" ] && echo "AGENT_NAME=$KONFIG_AGENT_NAME"
+    [ -n "${KONFIG_AGENT_FACTS:-}" ] && echo "AGENT_FACTS=$KONFIG_AGENT_FACTS"
+  } | $sudo tee /etc/konfig/agent.env >/dev/null
+fi
 
+# The packaged unit, with only ExecStart rewritten for this install prefix.
+#
+# This used to be a second, hand-written copy that had drifted from
+# packaging/konfig-agent.service - and the line it was missing was the one that
+# file carries six lines of comment about: without StartLimitIntervalSec=0,
+# systemd's default of five starts in ten seconds turns a NATS blip at boot into
+# a permanently failed agent that nobody notices until a converge does not land.
+# Two sources of truth for one unit means every fix has to be made twice, and
+# this one already was not.
 $sudo tee /etc/systemd/system/konfig-agent.service >/dev/null <<EOF
 [Unit]
 Description=konfig agent
+Documentation=https://github.com/kontrolplane/konfig
 After=network-online.target
 Wants=network-online.target
+# Never give up on the unit. With systemd's default limit (5 starts in 10s) a
+# NATS blip at boot turns into a permanently failed agent that nobody notices
+# until a converge does not land. Lives in [Unit], not [Service].
+StartLimitIntervalSec=0
 
 [Service]
+Type=simple
 EnvironmentFile=/etc/konfig/agent.env
 ExecStart=$BIN_DIR/konfig-agent
 Restart=always
+# Back off between restarts rather than systemd's default 100ms.
 RestartSec=5
 
 [Install]

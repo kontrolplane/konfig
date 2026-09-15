@@ -1,20 +1,39 @@
-# The three alerts that answer "is konfig healthy" when nobody is looking at the
+# The alerts that answer "is konfig healthy" when nobody is looking at the
 # dashboard.
 #
 # Prometheus rule format, so this loads into Prometheus, Mimir, or Grafana's own
 # alerting through a Mimir/Loki-managed rule group - none of which requires the
 # dashboard beside it.
 #
-# Three, deliberately. Every other series konfig exposes is worth a graph and
-# not a page: they explain an outage once you are looking, but they do not tell
-# you to look. These three do, because each one means work is not reaching the
-# fleet and nothing else on the dashboard would say so - a controlplane with a
-# dead NATS connection serves a perfectly healthy /health, and a git source that
-# stopped syncing looks exactly like a fleet with nothing to do.
+# Deliberately short. Every other series konfig exposes is worth a graph and not
+# a page: they explain an outage once you are looking, but they do not tell you
+# to look. These do, because each one means work is not reaching the fleet, or
+# the fleet has stopped acting, and nothing else on the dashboard would say so -
+# a controlplane with a dead NATS connection serves a perfectly healthy /health,
+# and a git source that stopped syncing looks exactly like a fleet with nothing
+# to do.
+#
+# Three groups, because they fail at different layers and route to different
+# people: the controlplane being broken, the fleet no longer converging, and the
+# autonomous loop no longer acting on itself.
+#
+# Every threshold below is a starting point rather than a recommendation, and
+# each one says what it was derived from so it can be re-derived against a fleet
+# that is not the reference one. The two that depend on deployment settings are
+# called out: KonfigGitSyncStale against the git sync interval, and
+# KonfigFleetNotConverging against DRIFT_INTERVAL (default 5m, see
+# internal/controlplane/main.go).
 #
 # Load with:
 #   rule_files:
 #     - alerts.yml
+#
+# Two rules read `probe_success` from a blackbox_exporter probe of /readyz
+# rather than a konfig series, because readiness is an endpoint and not a
+# metric: /readyz answers 503 when NATS or the database is unreachable, and
+# nothing on /metrics reports the database half of that. The README has the
+# blackbox scrape config. If you do not run blackbox, drop those two and keep
+# KonfigNatsFlapping, which covers the bus half from /metrics alone.
 
 groups:
   - name: konfig
@@ -71,3 +90,201 @@ groups:
             Work is not reaching hosts. Usually this follows NATS trouble, so
             check KonfigNatsDisconnected first; if that is clear, the bus is up
             and individual publishes are being rejected.
+
+      # Readiness, probed rather than scraped.
+      #
+      # /health is liveness and deliberately checks nothing: a controlplane
+      # whose database is briefly away should be waited for rather than killed
+      # and restarted into the same outage. /readyz is the other question - can
+      # this instance actually do its job - and answers 503 when the bus or the
+      # database is unreachable (internal/controlplane/healthgate.go).
+      #
+      # Three minutes, because the probe itself bounds the database check at two
+      # seconds and blackbox scrapes on the usual 15-30s interval: 3m is six to
+      # twelve consecutive failures, which is past a NATS client reconnect and
+      # past a database failover, and well short of a rolling restart being
+      # mistaken for an outage.
+      - alert: KonfigControlplaneNotReady
+        expr: probe_success{job="konfig-readyz"} == 0
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: konfig controlplane instance {{ $labels.instance }} is not ready
+          description: >-
+            /readyz is answering 503: the message bus or the database is
+            unreachable from this instance, so it cannot dispatch work or store
+            a result. It will keep answering /health and, without a readiness
+            probe wired into the orchestrator, keep taking requests it cannot
+            serve. curl the endpoint - the body names which dependency is down.
+
+      # Flapping, which is worse than being down: each transition takes the
+      # instance out of rotation and back, and every converge dispatched in
+      # between is lost rather than retried.
+      #
+      # Six changes in thirty minutes is three full unready/ready cycles. A
+      # rolling restart produces one transition per instance and stays under it;
+      # a database failing its health check every few minutes does not.
+      - alert: KonfigReadinessFlapping
+        expr: changes(probe_success{job="konfig-readyz"}[30m]) > 6
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: konfig controlplane readiness is flapping on {{ $labels.instance }}
+          description: >-
+            This instance has gone unready and back three or more times in half
+            an hour. Work dispatched during each gap is lost rather than
+            retried, and the instance never stays out of rotation long enough
+            for anyone to notice it is the broken one. Usually a database whose
+            connection limit is exhausted, or a NATS server being restarted
+            under it.
+
+      # The same flap, from /metrics alone, for a deployment without blackbox.
+      #
+      # A reconnect is not an error - the client is meant to reconnect - but the
+      # controlplane resubscribes on each one, and results published by an agent
+      # during the gap reach nobody. More than three in fifteen minutes is a bus
+      # that is not staying up rather than one that hiccuped.
+      - alert: KonfigNatsFlapping
+        expr: increase(konfig_nats_reconnects_total[15m]) > 3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: konfig is repeatedly reconnecting to NATS
+          description: >-
+            The bus is up often enough that KonfigNatsDisconnected never holds
+            for its five minutes, and down often enough to keep dropping
+            subscriptions. Converge results published by an agent during a gap
+            are not redelivered, so this shows up as converges that time out
+            with healthy agents on the other end.
+
+  # --------------------------------------------------------------------------
+  # The fleet, as distinct from the controlplane serving it. Every alert in the
+  # group above is a controlplane fault; none of them fires when the
+  # controlplane is perfectly healthy and simply no longer converging anything.
+  - name: konfig-fleet
+    rules:
+      # The gap the controlplane alerts leave: konfig is up, NATS is connected,
+      # git is fresh, dispatch is not failing - and no host has converged in
+      # twenty minutes.
+      #
+      # The arithmetic: the drift loop converges every online agent once per
+      # DRIFT_INTERVAL, which defaults to five minutes
+      # (internal/controlplane/main.go, driftCheckInterval). So a ten-minute
+      # window should contain roughly two converges per online agent, and
+      # containing exactly zero means two consecutive sweeps produced nothing at
+      # all. The `for` adds a third before paging, which is what keeps a
+      # controlplane restart - counters reset to zero and stay there until the
+      # first sweep lands - from paging during a deploy. Worst case to page is
+      # about twenty minutes, deliberately: this is "the fleet has stopped",
+      # not "a converge was slow".
+      #
+      # The online-agent guard is what makes it safe to run on a fresh install.
+      # A deployment with no agents enrolled converges nothing, correctly, and
+      # without the guard this would fire forever on an empty fleet.
+      #
+      # Raise the window if DRIFT_INTERVAL is raised: it must stay above two
+      # intervals or a healthy fleet will trip it between sweeps.
+      - alert: KonfigFleetNotConverging
+        expr: |-
+          sum(rate(konfig_converges_total[10m])) == 0
+            and on() sum(konfig_agents{status="online"}) > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: konfig has agents online but nothing is converging
+          description: >-
+            No converge has completed or failed in the last ten minutes while
+            agents are still reporting online. The drift loop converges every
+            online agent once per DRIFT_INTERVAL, so this means at least two
+            sweeps in a row reached nobody. Check the drift sweep panel first -
+            if sweeps are still running, work is leaving the controlplane and
+            no result is coming back, which is the bus. If sweeps have stopped,
+            it is the controlplane's drift loop.
+
+      # The other half of "not converging": converges that do happen and fail.
+      #
+      # A ratio rather than a rate, because the fleet's absolute converge volume
+      # is set by its size and its drift interval, so any absolute threshold is
+      # wrong on a fleet of a different size. Half of all converges failing is
+      # well past the handful of genuinely broken hosts every fleet has - that
+      # is a bad commit, a profile that does not render, or a package repository
+      # that is unreachable from everywhere.
+      #
+      # Fifteen minutes on both the window and the `for` because a deploy of a
+      # bad configuration will spike this and then be rolled back, and paging on
+      # the rollback is not useful.
+      - alert: KonfigConvergesFailing
+        expr: |-
+          sum(rate(konfig_converges_total{result="failed"}[15m]))
+            / sum(rate(konfig_converges_total[15m])) > 0.5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: more than half of konfig converges are failing
+          description: >-
+            Work is reaching the fleet and coming back failed, which
+            KonfigFleetNotConverging cannot see - it only asks whether converges
+            are happening at all. A fleet-wide failure ratio is almost never a
+            fleet-wide host problem: look at what changed in the git source, and
+            at the resources converged panel for the failing outcome.
+
+  # --------------------------------------------------------------------------
+  # The autonomous loop: konfig reacting to its own fleet without an operator.
+  # It fails silently by construction - nothing errors when a reactor does not
+  # fire, because nothing asked it to.
+  - name: konfig-autonomy
+    rules:
+      # A dropped event is a reactor that never fires.
+      #
+      # The publish queue is 4096 deep and drained by a dedicated worker
+      # (eventQueueSize, internal/controlplane/main.go), sized to absorb a
+      # fleet-wide converge's results. It does not overflow under normal load,
+      # so any drop at all is already the abnormal case and the threshold is
+      # zero rather than a rate.
+      #
+      # No `for`: the fifteen-minute window is itself the debounce - a single
+      # drop keeps this true for fifteen minutes - and adding a wait would only
+      # delay a signal that is already about something that has finished
+      # happening. The cost of being wrong is one warning, not a page.
+      - alert: KonfigEventsDropped
+        expr: increase(konfig_events_dropped_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: konfig is dropping fleet events
+          description: >-
+            The event publish queue overflowed, so at least one event never
+            reached the bus - and any reactor that would have matched it did not
+            fire. Nothing fails and nothing is retried: the fleet quietly stops
+            acting on itself, under exactly the load that makes acting most
+            useful. Check what is consuming /events, and whether a subscriber is
+            reading slowly enough to back the queue up.
+
+      # A reactor that fires and fails is a decision the fleet made and did not
+      # carry out.
+      #
+      # The outcome labels are seeded at zero, so this has a series to evaluate
+      # from the first scrape rather than from the first failure. A single
+      # failure is a transient dispatch error and is not worth waking anyone;
+      # fifteen minutes of continuous failures is a reactor that is structurally
+      # broken - a function name that does not resolve, or a target that is no
+      # longer enrolled - and it will keep failing every time it matches.
+      - alert: KonfigReactorsFailing
+        expr: sum(rate(konfig_reactor_fires_total{outcome="failed"}[10m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: konfig reactors are failing to carry out their actions
+          description: >-
+            A reactor matched an event, decided the fleet needed something, and
+            could not do it - continuously, for fifteen minutes. The job exists
+            in /jobs with no result behind it. Distinguish this from the
+            "cooldown" outcome on the same metric, which is a reactor correctly
+            declining to fire again too soon rather than a failure.

@@ -7,6 +7,12 @@ x-agent: &agent
     context: .
     dockerfile: ./demonstration/distros/agent.debian.Dockerfile
   privileged: true
+  # systemd is PID 1 in these containers, and with no TTY it repoints its own
+  # stdio at /dev/null once boot finishes - so the unit's journal+console output
+  # has nowhere to go and `docker logs` stays empty however the unit is
+  # configured. With a TTY the agent's lines reach the container log, which is
+  # where anybody debugging the demo stack looks first.
+  tty: true
   tmpfs:
     - /run
     - /run/lock

@@ -1,7 +1,13 @@
 # Self-contained stack for the self-heal demonstration: NATS, postgres, the
-# controlplane, and one agent running a SysV-managed "traefik" service. No
-# GitHub OAuth and no .env are needed: the org, reactor, desired state, and a
-# basic-auth user are seeded via SQL.
+# controlplane, and one agent running a SysV-managed "traefik" service.
+#
+# Self-contained means self-contained: no GitHub OAuth, no .env, and no external
+# config repository. The organisation and a basic-auth user are seeded via SQL
+# (seed.sql), and everything the agent converges to - the traefik file, the
+# service, the beacon that watches it and the reactor that heals it - is the
+# in-tree config at ./konfig-state, which config-source turns into a git
+# repository the controlplane clones. Configuration reaches konfig through git
+# and nothing else, including here.
 #
 # Auth is on (postgres mode), but username/password login is enabled so the CLI
 # can authenticate without GitHub, which makes this stack a general-purpose
@@ -36,17 +42,63 @@ services:
       - NATS_URL=nats://messagebus:4222
       - DATABASE_URL=postgres://konfig:konfig@database:5432/konfig?sslmode=disable
       - JWT_SIGNING_TOKEN=demonstration-signing-token
+      # The in-tree config repo, mounted below. gitsync points every org at this
+      # on startup (BootstrapSource) and re-syncs it every two minutes, so
+      # editing ./konfig-state and re-running config-source is how you change
+      # what the fleet converges to.
+      - GIT_SOURCE_URL=/srv/konfig-state
+      - GIT_SOURCE_BRANCH=main
       # Username/password login for the CLI/API (seed provisions this user).
       - BASIC_AUTH_USER=admin
       - BASIC_AUTH_PASSWORD=admin
     ports:
       - "8080:8080"
+    volumes:
+      - config-source:/srv:ro
     depends_on:
       messagebus:
         condition: service_started
       database:
         condition: service_healthy
+      config-source:
+        condition: service_completed_successfully
     networks: [demonstration]
+
+  # One-shot: turn ./konfig-state into a real git repository on a shared volume.
+  #
+  # The controlplane has exactly one way to load configuration - clone the org's
+  # git source and reconcile against it - so a demonstration that ships its own
+  # config has to ship a repository. Its image already marks every repository
+  # safe (cmd/controlplane/Dockerfile:41-42) so a mounted source like this one
+  # clones cleanly under its unprivileged uid.
+  #
+  # It copies into a volume rather than initialising in place because ./konfig-state
+  # is a directory in your clone of konfig, and a demonstration has no business
+  # writing a .git into it. Runs to completion before the controlplane starts, so
+  # the first sync finds a repository rather than failing and retrying two
+  # minutes later.
+  config-source:
+    image: alpine:3.22
+    volumes:
+      - ./konfig-state:/src:ro
+      - config-source:/srv
+    command:
+      - sh
+      - -euc
+      - |
+        apk add --no-cache git >/dev/null
+        rm -rf /srv/konfig-state
+        mkdir -p /srv/konfig-state
+        cp -R /src/. /srv/konfig-state/
+        cd /srv/konfig-state
+        git init -q -b main .
+        git add -A
+        git -c user.email=demonstration@konfig.invalid \
+            -c user.name=demonstration \
+            -c commit.gpgsign=false \
+            commit -q -m 'demonstration config'
+        chmod -R a+rX /srv
+        echo "config source ready: $$(git rev-parse --short HEAD) on $$(git branch --show-current)"
 
   demonstration-agent:
     build:
@@ -61,7 +113,16 @@ services:
     depends_on:
       messagebus:
         condition: service_started
+      # Not just the bus. An agent that registers before the controlplane is
+      # listening waits for the drift sweep (5 minutes) to be converged, and a
+      # demonstration that hangs for five minutes reads as a broken one.
+      controlplane:
+        condition: service_started
     networks: [demonstration]
 
 networks:
   demonstration: {}
+
+volumes:
+  # The git repository config-source builds and the controlplane clones.
+  config-source: {}

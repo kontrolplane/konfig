@@ -31,7 +31,7 @@ func TestConfigFormatIsAdditiveOnly(t *testing.T) {
 	blob, err := os.ReadFile(filepath.Join("testdata", schemaSnapshot))
 	if err != nil {
 		t.Fatalf("reading the committed format snapshot: %v\n"+
-			"  regenerate it with: go test ./pkg/config -run TestConfigFormatIsAdditiveOnly -update", err)
+			"  regenerate it with: KONFIG_UPDATE_SCHEMA=1 go test ./pkg/config -run TestUpdateSchemaSnapshot", err)
 	}
 
 	var committed Schema
@@ -75,7 +75,7 @@ func TestConfigFormatIsAdditiveOnly(t *testing.T) {
 	if len(added) > 0 && !t.Failed() {
 		t.Errorf("the configuration format gained %d thing(s), which is allowed - the snapshot just has to\n"+
 			"move with it, or it stops being a baseline and the next *removal* goes unnoticed against it:\n  %s\n\n"+
-			"  regenerate: go test ./pkg/config -run TestConfigFormatIsAdditiveOnly -update",
+			"  regenerate: KONFIG_UPDATE_SCHEMA=1 go test ./pkg/config -run TestUpdateSchemaSnapshot",
 			len(added), strings.Join(added, "\n  "))
 	}
 }
@@ -120,7 +120,7 @@ func diffFields(path string, was, now []Field, removed, added *[]string) {
 	}
 }
 
-// TestMain handles -update so regenerating the snapshot is one documented
+// TestUpdateSchemaSnapshot rewrites the snapshot, so regenerating it is one documented
 // command rather than a script somebody has to find.
 func TestUpdateSchemaSnapshot(t *testing.T) {
 

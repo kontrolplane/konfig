@@ -505,6 +505,10 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
+            # Every Dockerfile stamps buildDate and none of them were being given
+            # one, so a released image reported its version and commit correctly
+            # and "unknown" for when it was built.
+            DATE=${{ github.event.repository.pushed_at }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
