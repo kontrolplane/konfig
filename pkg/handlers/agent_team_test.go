@@ -24,7 +24,10 @@ func TestSetAgentTeamsValidatesTheBody(t *testing.T) {
 	organisationId := newOrganisation(t, db, "acme")
 	ownerId := newUser(t, db, organisationId, "owner@acme.example", types.RoleOwner)
 
-	if _, err := db.Exec(`INSERT INTO agents (id, status, last_seen) VALUES ('agent-1', 'online', now())`); err != nil {
+	// organisation_id matters: the insert in SetAgentTeams now requires the
+	// agent to belong to the caller's organisation, so an org-less fixture
+	// would make every attach here a silent no-op.
+	if _, err := db.Exec(`INSERT INTO agents (id, status, last_seen, organisation_id) VALUES ('agent-1', 'online', now(), $1)`, organisationId); err != nil {
 		t.Fatal(err)
 	}
 	teamId, err := queries.CreateTeam(t.Context(), db, organisationId, "platform")
@@ -80,7 +83,10 @@ func TestSetAgentTeamsReplacesTheAttachments(t *testing.T) {
 	organisationId := newOrganisation(t, db, "acme")
 	ownerId := newUser(t, db, organisationId, "owner@acme.example", types.RoleOwner)
 
-	if _, err := db.Exec(`INSERT INTO agents (id, status, last_seen) VALUES ('agent-1', 'online', now())`); err != nil {
+	// organisation_id matters: the insert in SetAgentTeams now requires the
+	// agent to belong to the caller's organisation, so an org-less fixture
+	// would make every attach here a silent no-op.
+	if _, err := db.Exec(`INSERT INTO agents (id, status, last_seen, organisation_id) VALUES ('agent-1', 'online', now(), $1)`, organisationId); err != nil {
 		t.Fatal(err)
 	}
 
@@ -158,8 +164,14 @@ func TestSetAgentTeamsCannotReachAnotherTenant(t *testing.T) {
 	globex := newOrganisation(t, db, "globex")
 	globexOwner := newUser(t, db, globex, "owner@globex.example", types.RoleOwner)
 
-	for _, agentId := range []string{"acme-agent", "globex-agent"} {
-		if _, err := db.Exec(`INSERT INTO agents (id, status, last_seen) VALUES ($1, 'online', now())`, agentId); err != nil {
+	// Each agent belongs to its own organisation, which is what makes this
+	// test test its own name. The fixtures used to insert both with no
+	// organisation at all, so every "cannot reach another tenant" assertion
+	// below held because the *team* was foreign and never because the *agent*
+	// was - and the missing agent-side predicate in insertAgentTeamQuery
+	// survived a test written to catch it.
+	for agentId, owner := range map[string]uuid.UUID{"acme-agent": acme, "globex-agent": globex} {
+		if _, err := db.Exec(`INSERT INTO agents (id, status, last_seen, organisation_id) VALUES ($1, 'online', now(), $2)`, agentId, owner); err != nil {
 			t.Fatal(err)
 		}
 	}

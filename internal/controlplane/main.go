@@ -1647,6 +1647,36 @@ func (cp *Controlplane) createTask(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	agentId := vars["id"]
 
+	// Manager-only, and recorded - which it was neither of.
+	//
+	// This route takes task_type and payload verbatim and hands them to
+	// dispatchTask, so `{"task_type":"shell","payload":{"command":"..."}}` is
+	// an arbitrary root command on the named host, and `"state"` with a
+	// hand-written payload reaches applyState directly, bypassing the
+	// parse-and-render path applyConfig goes through. It had only
+	// agentInCallerOrg, which checks organisation membership and not role, and
+	// it wrote no audit entry at all - so a `member` could run root commands
+	// across the organisation and neither the attempt nor the success appeared
+	// anywhere. That is the escalation audit.RequireManager's own doc comment
+	// says was closed; it was closed on four routes and this fifth one, a
+	// thousand lines away, was missed. Three separate audit passes found it
+	// independently.
+	//
+	// The gate goes before the decode, matching /run: whether the caller may
+	// ask is not a question about the body. AuditRunFunction rather than a
+	// task-type-specific action because the type is not known yet and is not
+	// one of the fleet functions ActionFor maps; the type is recorded in the
+	// entry's detail below.
+	//
+	// Gated rather than deleted. The route has no caller in this repository -
+	// the CLI and the console only ever GET /agents/{id}/tasks - so removing
+	// it would break nothing in tree and is the cleaner end state if no
+	// out-of-tree client depends on it. That is the maintainer's call to make;
+	// this change closes the hole either way.
+	if !cp.auditor().RequireManager(w, r, types.AuditRunFunction, agentId) {
+		return
+	}
+
 	if _, ok := cp.agentInCallerOrg(w, r, agentId); !ok {
 		return
 	}
@@ -1667,6 +1697,12 @@ func (cp *Controlplane) createTask(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to dispatch task", http.StatusInternalServerError)
 		return
 	}
+
+	// The type, never the payload: pkg/types/audit.go states that the detail
+	// column deliberately does not carry arguments, and a shell command is the
+	// argument this route exists to pass.
+	cp.auditor().Request(r, types.AuditRunFunction, agentId, types.AuditSuccess,
+		map[string]interface{}{"task_type": request.TaskType, "task_id": task.Id})
 
 	handlers.JSON(w, http.StatusOK, task)
 }
@@ -2235,10 +2271,18 @@ func (cp *Controlplane) listTeamAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Filtered by organisation, because GetAgent is not scoped.
+	//
+	// ListTeamAgentIds is org-scoped, but it scopes on the *team* - so a row
+	// pairing a foreign agent id with one of this organisation's teams comes
+	// back, and GetAgent then loads that agent's whole record, facts included.
+	// The insert that could write such a row is fixed in
+	// pkg/queries/agent_team.go; this is the second half, so a row already
+	// written by the unfixed version cannot still be read back.
 	agents := []*types.Agent{}
 	for _, id := range ids {
 		agent, err := cp.storage.GetAgent(r.Context(), id)
-		if err == nil {
+		if err == nil && agent.OrganisationId == organisationId {
 			agents = append(agents, agent)
 		}
 	}

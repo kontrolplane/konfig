@@ -97,6 +97,7 @@ INSERT INTO agent_teams (
 )
 SELECT $1, $2
 WHERE EXISTS (SELECT 1 FROM teams WHERE id = $2 AND organisation_id = $3)
+  AND EXISTS (SELECT 1 FROM agents WHERE id = $1 AND organisation_id = $3)
 ON CONFLICT DO NOTHING;
 `
 

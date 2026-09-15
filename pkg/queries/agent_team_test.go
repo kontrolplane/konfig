@@ -112,6 +112,23 @@ func TestSetAgentTeamsRefusesAnotherOrganisation(t *testing.T) {
 	if len(teams) != 1 || teams[0].Id != ourTeam {
 		t.Errorf("another organisation detached the agent from its teams: %+v", teams)
 	}
+
+	// And the half this test was missing: that the attach above wrote nothing.
+	//
+	// The call on the previous lines is the foreign organisation attaching
+	// *our* agent to *its own* team, which is the cross-tenant write - and the
+	// only assertion after it looked at our view, which is unchanged either
+	// way. So the test passed while the attachment was live, and
+	// GET /teams/{id}/agents then returned our agent's whole record, facts
+	// included, to that organisation. Asserting on theirs is what makes the
+	// test's name true.
+	foreign, err := GetAgentTeams(t.Context(), db, "web-01", theirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(foreign) != 0 {
+		t.Errorf("another organisation attached our agent to its team: %+v", foreign)
+	}
 }
 
 // Both reads are scoped, so an agent id from another tenant yields nothing rather
