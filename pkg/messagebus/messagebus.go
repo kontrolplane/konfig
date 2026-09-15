@@ -94,8 +94,18 @@ func connectOptions(name string, closing *atomic.Bool) []nats.Option {
 		// into nothing, and green in the console, which is exactly the state the
 		// comment above says this option set exists to make impossible.
 		//
-		// Twenty seconds with three outstanding puts detection at about a minute,
-		// comfortably inside the offline threshold the controlplane applies.
+		// Twenty seconds with three outstanding puts detection at about a minute.
+		//
+		// That is longer than the controlplane's offline window
+		// (types.AgentOfflineAfter, around forty seconds), not shorter - an
+		// earlier version of this comment had it the other way round. It is
+		// still safe, because the two failures point the same way: the
+		// controlplane stops hearing beats immediately and marks the agent
+		// offline on its own clock, so a dead flow never reads as green. What
+		// the gap costs is the return trip - the agent takes up to a minute to
+		// notice and reconnect - so the observable symptom is a host that goes
+		// offline promptly and comes back a little later, rather than one that
+		// looks alive while publishing into nothing.
 		nats.PingInterval(20 * time.Second),
 		nats.MaxPingsOutstanding(3),
 		// The initial dial. Unset, nats.go waits two seconds per server; naming

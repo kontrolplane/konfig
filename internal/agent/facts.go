@@ -147,7 +147,7 @@ var directoryFacts = &operatorFactsCache{}
 // bounded by the 30-second probe deadline, they run one after another, and
 // collectFacts is called synchronously on the heartbeat path. So a single
 // facts.d script that hung delayed the next beat past the controlplane's
-// 30-second offline threshold - and because the TTL is shorter than the
+// offline threshold (types.AgentOfflineAfter) - and because the TTL is shorter than the
 // threshold, the agent then cycled online, offline, online forever, with a live
 // process and a console that flickered. A directory of scripts did it at a
 // fraction of one script's cost.

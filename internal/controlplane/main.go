@@ -55,7 +55,14 @@ const (
 	defaultNatsURL = "nats://localhost:4222"
 
 	livenessCheckInterval = 10 * time.Second
-	agentOfflineAfter     = 30 * time.Second
+
+	// Derived from the agent's beat rather than chosen here: the two used to be
+	// unexported constants in different packages with a 2.31-beat margin between
+	// them and nothing able to see both, so raising the heartbeat interval to cut
+	// ingest load silently marked the whole fleet offline - and an offline agent
+	// is excluded from the drift sweep, which turned a load fix into a converge
+	// outage. See pkg/types/cadence.go.
+	agentOfflineAfter = types.AgentOfflineAfter
 
 	driftCheckInterval = 5 * time.Minute
 

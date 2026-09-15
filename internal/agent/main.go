@@ -23,15 +23,19 @@ import (
 )
 
 const (
-	defaultNatsURL    = "nats://localhost:4222"
-	heartbeatInterval = 10 * time.Second
-	// heartbeatJitter spreads heartbeats across the fleet so agents that started
-	// or reconnected together do not all beat on the same tick: a thundering herd
-	// of writes on the controlplane and its database. Each interval is the base
-	// plus a random fraction of this, and a one-time startup offset desyncs the
-	// initial phase. note: jitter, not a controlplane-assigned schedule; add
-	// central pacing only if a measured fleet still spikes.
-	heartbeatJitter = 3 * time.Second
+	defaultNatsURL = "nats://localhost:4222"
+
+	// The beat, and the spread that keeps agents which started or reconnected
+	// together off the same tick - a thundering herd of writes on the
+	// controlplane and its database. Each interval is the base plus a random
+	// fraction of the jitter, and a one-time startup offset desyncs the initial
+	// phase. Jitter, not a controlplane-assigned schedule; add central pacing
+	// only if a measured fleet still spikes.
+	//
+	// Both come from pkg/types, with the controlplane's offline window derived
+	// from them, so raising the beat cannot silently take the fleet offline.
+	heartbeatInterval = types.HeartbeatInterval
+	heartbeatJitter   = types.HeartbeatJitter
 	// factsResendInterval is how often a heartbeat carries the whole fact map
 	// even though nothing changed, so a controlplane whose stored facts have
 	// drifted from the host's - a restore, a hand-deleted row - is corrected

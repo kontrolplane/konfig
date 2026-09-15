@@ -119,7 +119,7 @@ func itoa(i int) string {
 //
 // collectFacts is called synchronously on the heartbeat goroutine, each script
 // is bounded by the 30-second probe deadline, and the controlplane marks an
-// agent offline after 30 seconds without a beat. So one slow script delayed the
+// agent offline after types.AgentOfflineAfter without a beat. So one slow script delayed the
 // beat past the threshold, and because the TTL is shorter than the threshold the
 // agent then cycled online, offline, online forever - a live process reported
 // dead. get must return without waiting for the walk.
