@@ -39,6 +39,7 @@ func clearDispatchedState(t *testing.T, tracker *dispatchTracker) {
 func TestTheBaselineSurvivesARestart(t *testing.T) {
 
 	db := testdb.Open(t)
+	testdb.Agents(t, db, "web-01")
 
 	before := newDispatchTracker()
 	before.restore(t.Context(), db)
@@ -76,6 +77,7 @@ func TestTheBaselineSurvivesARestart(t *testing.T) {
 func TestForgettingAnAgentSurvivesARestart(t *testing.T) {
 
 	db := testdb.Open(t)
+	testdb.Agents(t, db, "web-01")
 
 	before := newDispatchTracker()
 	before.restore(t.Context(), db)
@@ -104,6 +106,7 @@ func TestForgettingAnAgentSurvivesARestart(t *testing.T) {
 func TestABaselineWrittenBeforeTheRenameStillReadsBack(t *testing.T) {
 
 	db := testdb.Open(t)
+	testdb.Agents(t, db, "web-01")
 
 	tracker := newDispatchTracker()
 	tracker.restore(t.Context(), db)

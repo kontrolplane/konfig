@@ -38,7 +38,8 @@ func inventoryFixture(t *testing.T, advisory http.Handler) (*Controlplane, uuid.
 
 	db := testdb.Open(t)
 
-	// The organisation has to exist in the database, not only in the fake.
+	// The organisation and the agent both have to exist in the database, not only
+	// in the fake.
 	//
 	// Agents live in fake storage here, but the inventory this fixture is about
 	// is written through pkg/queries to the real one - and since 0019
@@ -46,11 +47,22 @@ func inventoryFixture(t *testing.T, advisory http.Handler) (*Controlplane, uuid.
 	// invented uuid means every ReplaceInventory in these tests is rejected, the
 	// inventory silently never lands, and the assertions fail on an empty report
 	// rather than on the thing they are testing.
+	//
+	// The same was true of the agent itself, which this fixture created only in
+	// the fake: the organisation half of that constraint was handled and the
+	// agent half was not, so the inventory was still rejected and the tests still
+	// read an empty list. Both keys, or neither works.
 	var org uuid.UUID
 	if err := db.QueryRow(`INSERT INTO organisations (name) VALUES ('inventory-fixture') RETURNING id`).Scan(&org); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Exec(`DELETE FROM organisations WHERE id = $1`, org) })
+
+	if _, err := db.Exec(
+		`INSERT INTO agents (id, name, status, last_seen, organisation_id)
+		 VALUES ('web-01', 'web-01', 'online', now(), $1)`, org); err != nil {
+		t.Fatalf("seeding the agent: %v", err)
+	}
 
 	server := httptest.NewServer(advisory)
 	t.Cleanup(server.Close)
@@ -68,7 +80,8 @@ func inventoryFixture(t *testing.T, advisory http.Handler) (*Controlplane, uuid.
 	if err := cp.storage.CreateAgent(t.Context(), agent); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { queries.DeleteInventory(context.Background(), db, "web-01") })
+	// No inventory cleanup needed: removing the organisation cascades to the
+	// agent, and the agent to everything recorded about it.
 
 	return cp, org, server
 }

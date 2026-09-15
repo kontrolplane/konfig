@@ -1,7 +1,6 @@
 package controlplane
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -28,11 +27,18 @@ func ledger(t *testing.T, cp *Controlplane) map[string]types.OrphanedResource {
 func ledgerController(t *testing.T) *Controlplane {
 	t.Helper()
 	db := testdb.Open(t)
+
+	// orphaned_state references agents(id), so the host has to exist before the
+	// ledger can record anything about it. Without this every RecordOrphans in
+	// these tests was rejected by the constraint and the assertions read an empty
+	// ledger - which is indistinguishable, from the test's side, from a ledger
+	// that is not being written.
+	testdb.Agents(t, db, orphanTestAgent)
+
 	cp := &Controlplane{authDB: db}
 	if err := queries.DeleteOrphans(t.Context(), db, orphanTestAgent); err != nil {
 		t.Fatalf("clearing the ledger: %v", err)
 	}
-	t.Cleanup(func() { _ = queries.DeleteOrphans(context.Background(), db, orphanTestAgent) })
 	return cp
 }
 

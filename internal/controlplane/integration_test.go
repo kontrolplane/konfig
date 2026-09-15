@@ -75,8 +75,11 @@ func TestDispatchedStatePersistence(t *testing.T) {
 
 	db := openTestDB(t)
 
+	// dispatched_state references agents(id), so the host has to exist before
+	// anything can be recorded about it. Seeding it also removes the row on the
+	// way out, since the delete cascades.
 	agentId := "dispatch-persist"
-	t.Cleanup(func() { db.Exec(`DELETE FROM dispatched_state WHERE agent_id = $1`, agentId) })
+	testdb.Agents(t, db, agentId)
 
 	state := types.DesiredState{Files: []types.File{{Path: "/tmp/x", Content: "y"}}}
 	if err := queries.SaveDispatchedState(t.Context(), db, agentId, state); err != nil {
@@ -108,10 +111,26 @@ func TestPruneOldRecords(t *testing.T) {
 
 	old := "prune-old"
 	recent := "prune-recent"
+
+	// The agent the tasks belong to, and the errors these inserts used to throw
+	// away. Discarding them is why this failed as "expected at least the old task
+	// pruned, got 0" rather than saying the row was never written: tasks
+	// references agents(id), so both inserts violated the constraint in silence
+	// and the sweep then correctly found nothing to prune.
+	const host = "prune-host"
+	testdb.Agents(t, db, host)
 	t.Cleanup(func() { db.Exec(`DELETE FROM tasks WHERE id IN ($1, $2)`, old, recent) })
 
-	db.Exec(`INSERT INTO tasks (id, agent_id, task_type, status, created_at) VALUES ($1, 'a', 'ping', 'completed', now() - interval '40 days')`, old)
-	db.Exec(`INSERT INTO tasks (id, agent_id, task_type, status, created_at) VALUES ($1, 'a', 'ping', 'completed', now())`, recent)
+	insertTask := func(id string, age string) {
+		t.Helper()
+		if _, err := db.Exec(
+			`INSERT INTO tasks (id, agent_id, task_type, status, created_at)
+			 VALUES ($1, $2, 'ping', 'completed', now() - $3::interval)`, id, host, age); err != nil {
+			t.Fatalf("seeding task %s: %v", id, err)
+		}
+	}
+	insertTask(old, "40 days")
+	insertTask(recent, "0 days")
 
 	pruned, err := queries.PruneOldRecords(t.Context(), db, time.Now().AddDate(0, 0, -30))
 	if err != nil {
