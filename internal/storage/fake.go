@@ -55,12 +55,59 @@ func NewFake() *Fake {
 	}
 }
 
-// CreateAgent stores the given agent, overwriting any agent with the same ID.
+// CreateAgent stores the given agent, mirroring the upsert Postgres performs.
+//
+// An update must not blank what the caller did not send. The SQL says so at
+// length (upsertAgentQuery): a heartbeat carries no name and no organisation,
+// so writing EXCLUDED over both took every agent out of the organisation whose
+// configuration it had just converged to. That was fixed in SQL and pinned by a
+// postgres-only test - while every heartbeat test in the repository runs on this
+// type, where the bug was still live. A fake that answers differently from the
+// thing it stands in for is not a test double, it is a second implementation
+// with no tests.
 func (m *Fake) CreateAgent(_ context.Context, agent *types.Agent) error {
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.agents[agent.Id] = agent
+
+	stored := cloneAgent(agent)
+
+	if existing, present := m.agents[agent.Id]; present {
+		if stored.Name == "" {
+			stored.Name = existing.Name
+		}
+		if stored.OrganisationId == uuid.Nil {
+			stored.OrganisationId = existing.OrganisationId
+		}
+		// Not in the upsert's column list, so the row keeps it.
+		stored.ConvergedSha = existing.ConvergedSha
+	}
+
+	m.agents[agent.Id] = stored
 	return nil
+}
+
+// cloneAgent copies an agent on the way in and on the way out.
+//
+// Postgres round-trips through SQL, so a caller cannot reach a stored row by
+// holding the struct it wrote and a second read cannot alias the first. This
+// type handed out the same pointer every time, which let a test pass by mutating
+// its own fixture - and made a whole class of "did the store actually write
+// that?" question unanswerable here.
+func cloneAgent(agent *types.Agent) *types.Agent {
+
+	if agent == nil {
+		return nil
+	}
+
+	copied := *agent
+	if agent.Facts != nil {
+		copied.Facts = make(map[string]string, len(agent.Facts))
+		for key, value := range agent.Facts {
+			copied.Facts[key] = value
+		}
+	}
+	return &copied
 }
 
 // GetAgent returns the agent with the given ID.
@@ -71,7 +118,7 @@ func (m *Fake) GetAgent(_ context.Context, id string) (*types.Agent, error) {
 	if !exists {
 		return nil, fmt.Errorf("agent not found")
 	}
-	return agent, nil
+	return cloneAgent(agent), nil
 }
 
 // DeleteAgent removes the agent along with its desired state and task history.
@@ -131,7 +178,7 @@ func (m *Fake) ListAgents(_ context.Context) ([]*types.Agent, error) {
 	defer m.mu.RUnlock()
 	agents := make([]*types.Agent, 0, len(m.agents))
 	for _, agent := range m.agents {
-		agents = append(agents, agent)
+		agents = append(agents, cloneAgent(agent))
 	}
 	return agents, nil
 }
@@ -141,10 +188,18 @@ func (m *Fake) ListAgentsByOrganisation(_ context.Context, organisationId uuid.U
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	// The nil organisation matches nothing, as `WHERE organisation_id = $1`
+	// does against a NULL column. Matching on equality instead returned every
+	// unassigned agent in the store - so a scoping test could pass here while
+	// the same call leaked nothing in Postgres, and the reverse.
+	if organisationId == uuid.Nil {
+		return []*types.Agent{}, nil
+	}
+
 	agents := make([]*types.Agent, 0, len(m.agents))
 	for _, agent := range m.agents {
 		if agent.OrganisationId == organisationId {
-			agents = append(agents, agent)
+			agents = append(agents, cloneAgent(agent))
 		}
 	}
 	return agents, nil
