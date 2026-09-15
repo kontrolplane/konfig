@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	conn, err := nats.Connect("nats://controlplane:cp-secret@localhost:44223")
+	conn, err := nats.Connect("nats://controlplane:cp-secret@localhost:44224")
 	if err != nil {
 		panic(err)
 	}

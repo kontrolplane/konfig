@@ -120,7 +120,10 @@ systemctl enable --now konfig-agent
 ```
 
 upgrading is `package "konfig-agent" { version = "..." }` - the one binary
-konfig could not previously manage was its own.
+konfig could not previously manage was its own. how to roll that across a fleet
+without taking it down, and everything else a deployment needs after day one -
+upgrade ordering, backups, secret rotation, rollback, capacity - is in
+[docs/operations.md](docs/operations.md).
 
 ## architecture
 

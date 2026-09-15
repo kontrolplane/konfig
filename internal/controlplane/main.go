@@ -643,6 +643,17 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected := router.NewRoute().Subrouter()
 	protected.Use(middlewares.AuthenticationMiddleware(cfg))
 
+	// Before registerAgentRoutes, and that is load-bearing.
+	//
+	// gorilla/mux matches in registration order and /agents/{id} has no pattern
+	// on it, so a literal registered after it is shadowed: GET /agents/enrolments
+	// landed in getAgent and answered "agent not found". The route was dead and
+	// `konfig enrolments` was broken end to end, with nothing covering it. The
+	// two literals inside registerAgentRoutes (/agents/tasks/latest and
+	// /agents/converge-summary) sit above /agents/{id} for the same reason; this
+	// one was registered twenty lines further down and missed it.
+	protected.HandleFunc("/agents/enrolments", cp.listEnrolments).Methods("GET")
+
 	cp.registerAgentRoutes(protected)
 
 	protected.HandleFunc("/user", handlers.GetUser(db)).Methods("GET")
@@ -667,7 +678,6 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 	protected.HandleFunc("/invitations", handlers.CreateInvitation(db)).Methods("POST")
 	protected.HandleFunc("/invitations/{invitation_id}", handlers.RevokeInvitation(db)).Methods("DELETE")
 
-	protected.HandleFunc("/agents/enrolments", cp.listEnrolments).Methods("GET")
 	protected.HandleFunc("/agents/{id}/enrolment", cp.acceptEnrolment).Methods("POST")
 	protected.HandleFunc("/agents/{id}/enrolment", cp.revokeEnrolment).Methods("DELETE")
 

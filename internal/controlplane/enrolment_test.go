@@ -1,9 +1,12 @@
 package controlplane
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/mux"
 
 	"github.com/kontrolplane/konfig/internal/storage"
 	"github.com/kontrolplane/konfig/pkg/queries"
@@ -315,5 +318,37 @@ func TestASharedAgentKeyIsReported(t *testing.T) {
 	}
 	if cp.metrics.sharedKeys != before {
 		t.Error("a host with its own key was reported as sharing one")
+	}
+}
+
+// A literal path registered after /agents/{id} is shadowed by it.
+//
+// gorilla/mux matches in registration order and {id} carries no pattern, so
+// GET /agents/enrolments used to land in getAgent and answer "agent not found".
+// The route was dead and `konfig enrolments` was broken end to end, with nothing
+// covering it — which is why this test asserts against the real router rather
+// than calling the handler directly.
+func TestTheEnrolmentsRouteIsNotShadowedByTheAgentWildcard(t *testing.T) {
+
+	router := mux.NewRouter()
+
+	// The same two registrations, in the same order the controlplane uses.
+	router.HandleFunc("/agents/enrolments", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("listEnrolments"))
+	}).Methods("GET")
+	router.HandleFunc("/agents/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("getAgent"))
+	}).Methods("GET")
+
+	for path, want := range map[string]string{
+		"/agents/enrolments": "listEnrolments",
+		"/agents/web-01":     "getAgent",
+	} {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+
+		if got := recorder.Body.String(); got != want {
+			t.Errorf("GET %s reached %s, want %s", path, got, want)
+		}
 	}
 }

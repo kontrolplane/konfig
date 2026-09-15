@@ -177,6 +177,18 @@ package "konfig-agent" {
 pin the version. an unpinned `package` is satisfied by being installed at all,
 so it will never upgrade anything.
 
+**spell the version the way the packager does: no leading `v`.** the release
+stamps the tag without it (`${GITHUB_REF_NAME#v}`) into the binary, the deb and
+the rpm, while the git tag and the GitHub release keep it. so the config repo
+wants `version = "1.3.0"` and `install.sh` wants `KONFIG_VERSION=v1.3.0`. get it
+the wrong way round and the converge installs the package and then fails its own
+version check on every run from then on:
+
+```
+package "konfig-agent" installed as "1.3.0", which does not satisfy the
+declared version "v1.3.0"
+```
+
 **merging that is the rollout.** `CONVERGE_ON_SYNC` defaults to true, and a git
 sync that changed anything calls `ConvergeOrganisation`, which walks every agent
 in the organisation and converges it - serially, on the git sync goroutine, with
@@ -352,6 +364,9 @@ three steps, and the first one is a deployment setting.
 ```
 CONVERGE_ON_SYNC=false
 ```
+
+(`1/true/yes/on` and `0/false/no/off`, case-insensitive; anything else is
+ignored with a warning naming the variable and falls back to the default.)
 
 the drift check then applies merged changes instead, spread deterministically
 across `DRIFT_INTERVAL` (five minutes by default, sixteen converges in flight at
@@ -571,11 +586,13 @@ the condition: **agents that never successfully enrolled fall back to the org
 token**, and rotation cuts them off. check first:
 
 ```sh
-konfig enrolments          # every agent that holds a credential
-konfig agents              # every agent that is beating
+konfig enrolments            # recorded identities
+konfig enrolments pending    # recorded but awaiting approval: no credential yet
+konfig agents                # every agent that is beating
 ```
 
-anything in the second list and not the first will stop being authorised. an
+an agent that is beating but is absent from the first list, or sitting in the
+second, is still on the org token and will stop being authorised. an
 agent in that state logs it loudly at startup:
 
 ```
@@ -855,8 +872,15 @@ somewhere you control, or read `konfig audit`.
    history does not come back.
 4. the controlplane. migrations run on boot; the dispatch baseline reloads.
 5. agents reconcile themselves. an agent that kept `/etc/konfig` presents its
-   existing credential and is recognised. one that did not re-enrols with the
-   org token - which must therefore still be the one in its `agent.env`.
+   existing credential and is recognised.
+
+if the **database** was restored from a dump taken before some hosts enrolled,
+those hosts hold a credential the `agent_identities` table no longer knows
+about. the controlplane does not recognise the credential, falls through to the
+org token - which the agent is no longer sending, because it is enrolled - and
+refuses the heartbeat. the fix is per host: delete `/etc/konfig/agent.credential`
+(leaving `agent.key`) and restart the agent, which re-enrols on the same key.
+`konfig agents` against `konfig enrolments` is how you find them.
 
 a fleet whose hosts kept `/etc/konfig` and whose config repo is intact needs
 nothing done to it during any of this. the agents will have been logging failed
