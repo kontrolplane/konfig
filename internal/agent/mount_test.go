@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -321,5 +322,41 @@ func TestAMountWithNoMountPointIsRefused(t *testing.T) {
 
 	if _, _, err := applyMountResource(types.Mount{Device: "/dev/sdb1"}, true, func(string, string, string) {}); err == nil {
 		t.Error("a mount with no mount point was accepted")
+	}
+}
+
+// The half that landed must not be thrown away with the half that did not.
+//
+// runState discards a resource's changed flag and its message whenever the
+// error is non-nil, which is right for a resource that did nothing and wrong
+// for one that did half. So `failed (mount -t ext4 /dev/sdb /data: exit status
+// 32)` was the whole story, with nothing saying the fstab entry had already
+// been written and the host would try to mount it at next boot - the dangerous
+// half was the invisible one.
+func TestAPartiallyAppliedMountSaysWhatSurvives(t *testing.T) {
+
+	underlying := errors.New("exit status 32")
+
+	partial := withFstabWarning("/data", true, underlying, "this host will try to mount it at next boot")
+	for _, want := range []string{
+		`mount resource "/data"`,
+		"exit status 32",
+		"fstab entry was already written",
+		"try to mount it at next boot",
+	} {
+		if !strings.Contains(partial.Error(), want) {
+			t.Errorf("the message does not say %q:\n  %v", want, partial)
+		}
+	}
+
+	// A resource that wrote nothing must not claim it did - a warning about a
+	// reboot that will not happen sends an operator looking for a file that is
+	// not there.
+	clean := withFstabWarning("/data", false, underlying, "this host will try to mount it at next boot")
+	if strings.Contains(clean.Error(), "fstab") {
+		t.Errorf("a mount that wrote no fstab entry warned about one:\n  %v", clean)
+	}
+	if !errors.Is(clean, underlying) {
+		t.Errorf("the underlying error was not wrapped: %v", clean)
 	}
 }

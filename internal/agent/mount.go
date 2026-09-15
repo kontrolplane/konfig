@@ -46,6 +46,13 @@ const defaultFstabOptions = "defaults"
 // from" stopped being true once the entry had to be written. The fstab
 // entry may already be written, so the change is reported rather than
 // disowned: the report says what moved, the error says what did not.
+//
+// When the runtime half fails the fstab half is folded into the error text
+// rather than left in the discarded report. runState throws away the changed
+// flag and the message whenever err is non-nil, so `failed (mount -t ext4
+// /dev/sdb /data: exit status 32)` was the whole story - with no hint that the
+// host would now try to mount it at next boot. The dangerous half was the
+// invisible one. systemd_unit already reports a partial this way.
 func applyMountResource(mount types.Mount, test bool, record changeRecorder) (bool, string, error) {
 
 	if strings.TrimSpace(mount.Name) == "" {
@@ -95,7 +102,8 @@ func applyMountResource(mount types.Mount, test bool, record changeRecorder) (bo
 			}
 			args = append(args, mount.Device, mount.Name)
 			if err := runCommand("mount", args...); err != nil {
-				return persisted, "", err
+				return persisted, "", withFstabWarning(mount.Name, persisted, err,
+					"this host will try to mount it at next boot")
 			}
 		}
 		record("mounted", "", mount.Device)
@@ -119,7 +127,8 @@ func applyMountResource(mount types.Mount, test bool, record changeRecorder) (bo
 			runtimeChanged = true
 			if !test {
 				if err := runCommand("mount", "-o", "remount,"+mount.Options, mount.Name); err != nil {
-					return persisted, "", err
+					return persisted, "", withFstabWarning(mount.Name, persisted, err,
+						"the new options take effect at next boot")
 				}
 			}
 			record("options", "", strings.Join(missing, ","))
@@ -129,7 +138,8 @@ func applyMountResource(mount types.Mount, test bool, record changeRecorder) (bo
 		runtimeChanged = true
 		if !test {
 			if err := runCommand("umount", mount.Name); err != nil {
-				return persisted, "", err
+				return persisted, "", withFstabWarning(mount.Name, persisted, err,
+					"this host will not mount it at next boot")
 			}
 		}
 		record("unmounted", mount.Name, "")
@@ -430,4 +440,22 @@ func mountsContain(mounts, path string) bool {
 		}
 	}
 	return false
+}
+
+// withFstabWarning appends what already landed on disk to an error about what
+// did not.
+//
+// The runner discards a resource's changed flag and message whenever the error
+// is non-nil, which is right for a resource that did nothing and wrong for one
+// that did half. Folding the surviving half into the error is how systemd_unit
+// handles the same problem, and it puts the part with a reboot behind it where
+// an operator will actually read it.
+func withFstabWarning(name string, persisted bool, err error, consequence string) error {
+
+	if !persisted {
+		return fmt.Errorf("mount resource %q: %w", name, err)
+	}
+
+	return fmt.Errorf("mount resource %q: %w (the fstab entry was already written, so %s)",
+		name, err, consequence)
 }

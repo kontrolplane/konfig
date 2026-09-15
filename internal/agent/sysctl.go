@@ -76,7 +76,18 @@ func applySysctlResource(sysctl types.Sysctl, test bool, record changeRecorder) 
 		record("value", current, sysctl.Value)
 		if !test {
 			if err := runCommand("sysctl", "-w", sysctl.Name+"="+sysctl.Value); err != nil {
-				return persisted, "", err
+				// The drop-in half folded into the error rather than left in
+				// the report, because runState discards the changed flag and
+				// the message whenever the error is non-nil - so a sysctl whose
+				// file was written and whose running value was refused reported
+				// only the refusal, with nothing saying the value would apply
+				// at next boot. The half with a reboot behind it was the
+				// invisible one.
+				if persisted {
+					return persisted, "", fmt.Errorf("sysctl resource %q: %w (the drop-in in %s was already "+
+						"written, so this value applies at next boot)", sysctl.Name, err, sysctlDropInDir)
+				}
+				return persisted, "", fmt.Errorf("sysctl resource %q: %w", sysctl.Name, err)
 			}
 		}
 	}

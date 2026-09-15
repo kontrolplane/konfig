@@ -863,3 +863,132 @@ func TestAModeOnlyChangeDoesNotRewriteTheFile(t *testing.T) {
 		t.Error("mtime moved on a converge that did not touch the content")
 	}
 }
+
+// One oversized file used to take away every other resource's diagnostic.
+//
+// diff.Unified is unbounded in its output - maxCells bounds the LCS table, and
+// above it the renderer emits every line of both sides - and that string travels
+// twice in a report, against a bus whose default payload ceiling is a megabyte.
+// Past it the agent substitutes an error payload, so forty resources' verdicts
+// and failure reasons were replaced by one line about the bus because of one
+// file.
+func TestAReportedDiffIsBounded(t *testing.T) {
+
+	current := strings.Repeat("old line\n", 5000)
+	wanted := strings.Repeat("new line\n", 5000)
+
+	body := reportableDiff(current, wanted)
+
+	lines := strings.Count(body, "\n") + 1
+	if lines > maximumDiffLines+2 {
+		t.Errorf("the diff was not bounded: %d lines", lines)
+	}
+	if !strings.Contains(body, "diff truncated") {
+		t.Errorf("a truncated diff does not say it was truncated:\n%s", body)
+	}
+	// The count has to be there: "truncated" without a number says nothing
+	// about whether one line was dropped or ten thousand.
+	if !strings.Contains(body, "more differ") {
+		t.Errorf("the truncation notice does not say how much was dropped:\n%s", body)
+	}
+}
+
+// A small diff is not touched, so the bound is a ceiling rather than a policy.
+func TestASmallDiffIsRenderedWhole(t *testing.T) {
+
+	body := reportableDiff("alpha\nbeta\n", "alpha\ngamma\n")
+
+	if !strings.Contains(body, "-beta") || !strings.Contains(body, "+gamma") {
+		t.Errorf("a small diff was not rendered:\n%s", body)
+	}
+	if strings.Contains(body, "truncated") {
+		t.Errorf("a two-line diff was truncated:\n%s", body)
+	}
+}
+
+// Binary content rendered NULs and stray bytes straight into the report, which
+// a terminal and a console both handle badly and neither makes readable.
+func TestBinaryContentIsDescribedRatherThanDiffed(t *testing.T) {
+
+	body := reportableDiff("\x00\x01\x02\xff", "\x00\x01\x02\xfe\xfd")
+
+	if strings.ContainsRune(body, 0) {
+		t.Errorf("raw binary reached the report: %q", body)
+	}
+	if !strings.Contains(body, "binary content differs") {
+		t.Errorf("the message does not say why there is no diff: %q", body)
+	}
+	// The sizes are the only useful thing left to say.
+	if !strings.Contains(body, "4 bytes") || !strings.Contains(body, "5 declared") {
+		t.Errorf("the message does not carry the sizes: %q", body)
+	}
+
+	// Identical binary content is still no change, not "differs".
+	if got := reportableDiff("\x00\x01", "\x00\x01"); got != "" {
+		t.Errorf("identical binary content reported a change: %q", got)
+	}
+}
+
+// The ordering trap, which the document's natural shape walks straight into.
+//
+// buildNodes places files before groups and users, so "a user, and a file they
+// own" fails on its first converge unless the author knew to write a requisite.
+// `resolving owner "deploy": user: unknown user deploy` is accurate and says
+// nothing about that.
+func TestAMissingOwnerNamesTheRequisiteThatFixesIt(t *testing.T) {
+
+	_, _, err := resolveOwnership("konfig-no-such-user", "")
+	if err == nil {
+		t.Skip("this host has a user by that name, which would be a surprise")
+	}
+
+	for _, want := range []string{
+		`owner "konfig-no-such-user" does not exist`,
+		"declare it as a user resource",
+		`require = [user.konfig-no-such-user]`,
+		"konfig converges files before users",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the message does not say %q:\n  %v", want, err)
+		}
+	}
+}
+
+func TestAMissingGroupNamesTheRequisiteThatFixesIt(t *testing.T) {
+
+	_, _, err := resolveOwnership("", "konfig-no-such-group")
+	if err == nil {
+		t.Skip("this host has a group by that name, which would be a surprise")
+	}
+
+	if !strings.Contains(err.Error(), `require = [group.konfig-no-such-group]`) {
+		t.Errorf("the message does not name the requisite:\n  %v", err)
+	}
+}
+
+// A path under /etc on a host where the agent is not root is the most common
+// first-deployment failure, and it surfaced as a permission error on a dotted
+// temporary path the operator never declared - which reads as a konfig bug
+// rather than as the permissions problem it is.
+func TestAFailedWriteExplainsTheTemporaryFile(t *testing.T) {
+
+	err := writeError("/etc/nginx/nginx.conf", "/etc/nginx", os.ErrPermission)
+
+	for _, want := range []string{
+		"cannot write /etc/nginx/nginx.conf",
+		"permission denied",
+		"temporary file in /etc/nginx",
+		"needs root",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the message does not say %q:\n  %v", want, err)
+		}
+	}
+
+	// A missing parent is a different mistake and gets a different sentence:
+	// konfig does not create one, and saying so is the fix.
+	missing := writeError("/opt/app/config.yaml", "/opt/app", os.ErrNotExist)
+	if !strings.Contains(missing.Error(), `ensure = "directory"`) {
+		t.Errorf("a missing parent directory does not name the fix:\n  %v", missing)
+	}
+}

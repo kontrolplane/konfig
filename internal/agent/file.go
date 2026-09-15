@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -171,7 +172,7 @@ func applyPlainFile(file types.File, test bool, record changeRecorder) (bool, st
 		}
 	}
 
-	body := diff.Unified(string(current), file.Content)
+	body := reportableDiff(string(current), file.Content)
 	switch {
 	case !existed:
 		record("content", "", "created")
@@ -286,7 +287,14 @@ func writeFileAtomically(file types.File, mode os.FileMode) error {
 
 	temporary, err := os.CreateTemp(directory, ".konfig-"+filepath.Base(file.Path)+"-*")
 	if err != nil {
-		return err
+		// The single most common first-deployment failure, and it used to
+		// surface as `open /etc/nginx/.konfig-nginx.conf-2481234: permission
+		// denied` - a temporary path the operator never declared, no resource
+		// kind, and nothing about privilege. Write goes through a temp file and
+		// a rename so a half-written config never exists on disk, which is
+		// right and is also why the raw error names a path that looks like a
+		// konfig bug rather than a permissions problem.
+		return writeError(file.Path, directory, err)
 	}
 	name := temporary.Name()
 
@@ -299,13 +307,13 @@ func writeFileAtomically(file types.File, mode os.FileMode) error {
 	}()
 
 	if _, err := temporary.WriteString(file.Content); err != nil {
-		return err
+		return writeError(file.Path, directory, err)
 	}
 	if err := temporary.Sync(); err != nil {
-		return err
+		return writeError(file.Path, directory, err)
 	}
 	if err := temporary.Close(); err != nil {
-		return err
+		return writeError(file.Path, directory, err)
 	}
 
 	if err := os.Chmod(name, mode); err != nil {
@@ -803,7 +811,7 @@ func resolveOwnership(owner, group string) (int, int, error) {
 	if owner != "" {
 		lookedUp, err := user.Lookup(owner)
 		if err != nil {
-			return 0, 0, fmt.Errorf("resolving owner %q: %w", owner, err)
+			return 0, 0, missingPrincipal("owner", "user", owner, err)
 		}
 		uid, err = strconv.Atoi(lookedUp.Uid)
 		if err != nil {
@@ -815,7 +823,7 @@ func resolveOwnership(owner, group string) (int, int, error) {
 	if group != "" {
 		lookedUp, err := user.LookupGroup(group)
 		if err != nil {
-			return 0, 0, fmt.Errorf("resolving group %q: %w", group, err)
+			return 0, 0, missingPrincipal("group", "group", group, err)
 		}
 		gid, err = strconv.Atoi(lookedUp.Gid)
 		if err != nil {
@@ -861,4 +869,108 @@ func writeEditedFile(path, content string) error {
 	}
 
 	return writeFileAtomically(types.File{Path: path, Content: content}, mode)
+}
+
+// maximumDiffLines bounds the diff a report carries.
+//
+// diff.Unified is unbounded in its output: maxCells bounds the LCS table, and
+// above it the renderer emits every line of both sides, so a multi-megabyte file
+// that changed wholesale produced a diff larger than the file. That string goes
+// into the resource message, is inlined into the report text, and travels a
+// second time in the per-resource result - against a message bus whose default
+// payload ceiling is a megabyte. Past it the agent substitutes an error payload
+// and the *entire* converge report is lost: forty resources' verdicts and
+// failure reasons replaced by one line about the bus, because of one file.
+//
+// A hundred lines is enough to see what changed in a config file, which is what
+// this is for. Anything bigger is a question for `konfig files get`, not a
+// report line.
+const maximumDiffLines = 100
+
+// reportableDiff renders a file change for an operator to read, rather than for
+// a patch tool to apply.
+func reportableDiff(current, wanted string) string {
+
+	// Binary content is not diffable, and rendering it put NULs and stray bytes
+	// straight into the report. Checked before the diff rather than after,
+	// because the expensive part is the diff.
+	if isBinary(current) || isBinary(wanted) {
+		if current == wanted {
+			return ""
+		}
+		return fmt.Sprintf("binary content differs (%d bytes on the host, %d declared); konfig does not diff binary files",
+			len(current), len(wanted))
+	}
+
+	body := diff.Unified(current, wanted)
+	if body == "" {
+		return ""
+	}
+
+	lines := strings.Split(body, "\n")
+	if len(lines) <= maximumDiffLines {
+		return body
+	}
+
+	return strings.Join(lines[:maximumDiffLines], "\n") +
+		fmt.Sprintf("\n[konfig: diff truncated to the first %d lines; %d more differ]",
+			maximumDiffLines, len(lines)-maximumDiffLines)
+}
+
+// isBinary reports whether content should be treated as bytes rather than text.
+//
+// A NUL in the first few kilobytes, which is the same heuristic git uses and is
+// right for the thing being asked here: whether a human can read the diff.
+func isBinary(content string) bool {
+
+	window := content
+	if len(window) > 8000 {
+		window = window[:8000]
+	}
+	return strings.ContainsRune(window, 0)
+}
+
+// writeError explains a failed write in terms of the resource, not the
+// temporary file konfig happened to be using.
+//
+// konfig writes through a temporary file in the destination's directory and
+// renames it over the target, so a half-written configuration never exists on
+// disk. That is the right design and it is also why the raw error is confusing:
+// it names a dotted path the operator never wrote, which reads as a konfig bug
+// rather than as the permissions problem it usually is.
+func writeError(path string, directory string, err error) error {
+
+	if errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("cannot write %s: permission denied. konfig writes through a temporary file in %s "+
+			"and renames it over the destination, so that directory must be writable by the user the agent "+
+			"runs as (uid %d); a path under /etc needs root", path, directory, os.Geteuid())
+	}
+
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("cannot write %s: %s does not exist. konfig does not create a file's parent "+
+			"directories - declare one as a file resource with ensure = \"directory\" and require it",
+			path, directory)
+	}
+
+	return fmt.Errorf("cannot write %s: %w (konfig writes through a temporary file in %s and renames it "+
+		"over the destination)", path, err, directory)
+}
+
+// missingPrincipal explains an owner or group that does not exist on the host.
+//
+// `resolving owner "deploy": user: unknown user deploy` is accurate and
+// unhelpful, and the mistake behind it is one the ordering makes easy to
+// stumble into: buildNodes places files before groups and users, so the natural
+// document - a user, and a file they own - fails on its first converge unless
+// the author happened to know to write a requisite. Naming the requisite is the
+// whole value of the message; the reason it is needed is the rest.
+func missingPrincipal(field string, kind string, name string, err error) error {
+
+	if errors.Is(err, user.UnknownUserError(name)) || errors.Is(err, user.UnknownGroupError(name)) {
+		return fmt.Errorf("%s %q does not exist on this host: declare it as a %s resource and add "+
+			"require = [%s.%s], since konfig converges files before users and groups unless a requisite says otherwise",
+			field, name, kind, kind, name)
+	}
+
+	return fmt.Errorf("resolving %s %q: %w", field, name, err)
 }

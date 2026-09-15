@@ -253,7 +253,12 @@ func (a *Agent) publish(kind string, message *types.Message) {
 			TaskId:    message.TaskId,
 			Timestamp: message.Timestamp,
 			Payload: types.MustPayload(map[string]interface{}{
-				"error": "the agent's output was too large for the message bus: " + err.Error(),
+				// Naming the change, not just the limit. This replaces the
+				// whole report - every resource's verdict and every failure
+				// reason - so without it an operator learns that something was
+				// too big and nothing about what the host actually did.
+				"error": "the agent's report was too large for the message bus, so the detail could not be sent " +
+					"(the changes themselves were applied): " + err.Error(),
 			}),
 		}
 		if retryErr := a.messageBus.PublishToControlplane(truncated); retryErr != nil {
