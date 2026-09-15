@@ -23,6 +23,15 @@ func cmdVersion(args []string) error {
 		return err
 	}
 
+	// Checked here explicitly: version is the one command that never reaches
+	// the controlplane, so it does not pass through do() where every other
+	// command's format is validated.
+	switch *output {
+	case "", "json":
+	default:
+		return usageErrorf("unknown output format %q (json, or omit for the human rendering)", *output)
+	}
+
 	info := version.Current()
 
 	if *output == "json" {

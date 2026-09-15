@@ -217,6 +217,26 @@ func (o *opts) resolve() {
 	cfg := loadConfigFile()
 	o.endpoint = firstNonEmpty(o.endpoint, os.Getenv("KONFIG_ENDPOINT"), cfg.Endpoint, "http://localhost:8080")
 	o.token = firstNonEmpty(o.token, os.Getenv("KONFIG_TOKEN"), cfg.Token)
+
+	// KONFIG_OUTPUT so a pipeline can set the format once, the way it already
+	// sets the endpoint and the token, instead of retyping -o on every line.
+	o.output = firstNonEmpty(o.output, os.Getenv("KONFIG_OUTPUT"))
+}
+
+// validateOutput refuses a format konfig does not have.
+//
+// Every site tests `o.output == "json"` and falls through to the human
+// rendering otherwise, with nothing checking the value - so `-o yaml`, `-o
+// JSON` and a typo'd `-o jsonl` printed tab-aligned prose and exited 0. That is
+// the failure the exit codes exist to prevent: the output says one thing and
+// the status says another, and the jq downstream is what finds out.
+func (o *opts) validateOutput() error {
+
+	switch o.output {
+	case "", "json":
+		return nil
+	}
+	return usageErrorf("unknown output format %q (json, or omit for the human rendering)", o.output)
 }
 
 type configFile struct {
@@ -277,7 +297,7 @@ func cmdLogin(args []string) error {
 	}
 
 	if *user == "" || *password == "" {
-		return fmt.Errorf("--user and --password are required")
+		return usageErrorf("--user and --password are required")
 	}
 
 	o.resolve()
@@ -290,7 +310,7 @@ func cmdLogin(args []string) error {
 
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return err
+		return unreachable(err, o.endpoint)
 	}
 	defer response.Body.Close()
 
@@ -331,6 +351,12 @@ func firstNonEmpty(values ...string) string {
 func (o *opts) do(method, path string, body []byte) ([]byte, error) {
 
 	o.resolve()
+
+	// Here rather than per command, so every controlplane command inherits it
+	// and none can forget - the same reason resolve() is called from here.
+	if err := o.validateOutput(); err != nil {
+		return nil, err
+	}
 
 	var reader io.Reader
 	if body != nil {
@@ -515,6 +541,7 @@ func cmdRun(args []string) error {
 	fs.Var(&agentIds, "agent", "target one agent by id (repeatable); combines with --fact")
 	batch := fs.String("batch", "", "rolling batch size, e.g. 5 or 10%")
 	targets := fs.Bool("targets", false, "print the agents this would reach and exit, dispatching nothing")
+	yes := fs.Bool("yes", false, "proceed with a fleet-wide run: no --fact and no --agent means every agent in the organisation")
 	describe(fs, synopsis{
 		use:     "run [--fact k=v] [--agent id] <function> [args]",
 		summary: "run a function on every agent the targeting matches, streaming results as they return.",
@@ -558,7 +585,7 @@ per agent.`},
 	function := fs.Arg(0)
 
 	if misplaced := misplacedFlag(fs.Args()[1:]); misplaced != "" {
-		return fmt.Errorf("%s must come before the function: konfig run %s ... %s [args]",
+		return usageErrorf("%s must come before the function: konfig run %s ... %s [args]",
 			misplaced, misplaced, function)
 	}
 
@@ -567,8 +594,19 @@ per agent.`},
 		return err
 	}
 
-	if len(selector.Requirements) == 0 && len(agentIds) == 0 {
-		fmt.Fprintf(os.Stderr, "warning: no --fact given, targeting every agent in the organisation\n")
+	// Between a typo and the whole fleet there used to be one line on stderr
+	// that nothing blocked on.
+	//
+	// `konfig run` reaches every host as root, and --targets is a preview in a
+	// *separate invocation* - you type the command to look, then retype it to
+	// fire, which is exactly the edit where the typo lives. A dropped --fact is
+	// silent: the selector is empty, an empty selector matches everything, and
+	// the warning scrolls past above the output. Failing closed costs one flag
+	// in the legitimate case, which is the fleet-wide run somebody meant.
+	if len(selector.Requirements) == 0 && len(agentIds) == 0 && !*yes {
+		return usageErrorf("no --fact and no --agent: this would reach every agent in the organisation.\n" +
+			"  see who first:  konfig run --targets ...\n" +
+			"  or say so:      konfig run --yes ...")
 	}
 
 	request := map[string]interface{}{
@@ -584,11 +622,6 @@ per agent.`},
 	if err != nil {
 		return err
 	}
-	if o.output == "json" {
-		printJSON(data)
-		return nil
-	}
-
 	var dispatch struct {
 		Job     struct{ Id string } `json:"job"`
 		Agents  []string            `json:"agents"`
@@ -598,11 +631,25 @@ per agent.`},
 		return err
 	}
 
-	fmt.Printf("job %s dispatched to %d agent(s)", dispatch.Job.Id, len(dispatch.Agents))
-	if dispatch.Offline > 0 {
-		fmt.Printf(", %d offline", dispatch.Offline)
+	// -o json used to return here, with the dispatch envelope and exit 0.
+	//
+	// That envelope carries the job id, the agents the job was *sent to*, and an
+	// offline count - and nothing a script could branch on to learn the run
+	// failed. So `konfig run -o json ... | jq` reported success for a run in
+	// which every agent failed, because the code that collects results and sets
+	// the exit status is in the stream below, which was never reached. A
+	// scripting mode that cannot see a failure is worse than no scripting mode.
+	//
+	// The line about dispatch is narration, so it goes only to a human; the
+	// stream now emits the terminal report as the document, which is the object
+	// worth having anyway.
+	if o.output != "json" {
+		fmt.Printf("job %s dispatched to %d agent(s)", dispatch.Job.Id, len(dispatch.Agents))
+		if dispatch.Offline > 0 {
+			fmt.Printf(", %d offline", dispatch.Offline)
+		}
+		fmt.Println()
 	}
-	fmt.Println()
 
 	return o.streamJobGrouped(dispatch.Job.Id, function == "query")
 }
@@ -703,7 +750,7 @@ func parseFact(fact string) (types.Requirement, error) {
 	if key, value, found := strings.Cut(trimmed, "!="); found {
 		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
 		if key == "" {
-			return types.Requirement{}, fmt.Errorf("invalid fact %q (want key!=value)", fact)
+			return types.Requirement{}, usageErrorf("invalid fact %q (want key!=value)", fact)
 		}
 		return types.Requirement{Fact: key, Operator: types.OperatorNotEquals, Value: value}, nil
 	}
@@ -711,7 +758,7 @@ func parseFact(fact string) (types.Requirement, error) {
 	if key, value, found := strings.Cut(trimmed, "="); found {
 		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
 		if key == "" {
-			return types.Requirement{}, fmt.Errorf("invalid fact %q (want key=value)", fact)
+			return types.Requirement{}, usageErrorf("invalid fact %q (want key=value)", fact)
 		}
 		operator := types.OperatorEquals
 		if strings.ContainsAny(value, "*?[") {
@@ -729,13 +776,13 @@ func parseFact(fact string) (types.Requirement, error) {
 			}
 		}
 		if key == "" || len(values) == 0 {
-			return types.Requirement{}, fmt.Errorf("invalid fact %q (want 'key in a,b,c')", fact)
+			return types.Requirement{}, usageErrorf("invalid fact %q (want 'key in a,b,c')", fact)
 		}
 		return types.Requirement{Fact: key, Operator: types.OperatorIn, Values: values}, nil
 	}
 
 	if trimmed == "" || strings.ContainsAny(trimmed, " \t") {
-		return types.Requirement{}, fmt.Errorf("invalid fact %q (want key=value, key!=value, 'key in a,b,c', or a bare key)", fact)
+		return types.Requirement{}, usageErrorf("invalid fact %q (want key=value, key!=value, 'key in a,b,c', or a bare key)", fact)
 	}
 	return types.Requirement{Fact: trimmed, Operator: types.OperatorExists}, nil
 }
@@ -768,7 +815,11 @@ func (o *opts) streamJobGrouped(jobId string, grouped bool) error {
 
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return err
+		// unreachable, not a bare error: these three sites build their own
+		// request rather than going through do(), so a refused connection was
+		// exiting 1 like an ordinary failure instead of 3, and losing the
+		// port hint that tells a new user they typed the console's port.
+		return unreachable(err, o.endpoint)
 	}
 	defer response.Body.Close()
 
@@ -790,19 +841,29 @@ func (o *opts) streamJobGrouped(jobId string, grouped bool) error {
 			if event == "result" {
 				var result agentResult
 				json.Unmarshal([]byte(payload), &result)
-				if grouped {
+				switch {
+				case o.output == "json":
+					// Held back: the terminal report carries every agent, so
+					// emitting each result too would put two documents on
+					// stdout and break the `| jq` this mode exists for.
+				case grouped:
 					collected = append(collected, result)
-				} else {
+				default:
 					printAgentResult(result)
 				}
 			}
 			if event == "done" {
 				var report jobReport
 				json.Unmarshal([]byte(payload), &report)
-				if grouped {
-					groupQueryResults(collected)
+
+				if o.output == "json" {
+					printJSON([]byte(payload))
+				} else {
+					if grouped {
+						groupQueryResults(collected)
+					}
+					fmt.Printf("done: %d/%d returned\n", report.Returned, report.Total)
 				}
-				fmt.Printf("done: %d/%d returned\n", report.Returned, report.Total)
 
 				failed := 0
 				for _, agent := range report.Agents {
@@ -924,12 +985,21 @@ func cmdJobs(args []string) error {
 	o := bindCommon(fs)
 	fs.Parse(args)
 
-	if fs.NArg() >= 2 && fs.Arg(0) == "cancel" {
-		return o.cancelJob(fs.Arg(1))
-	}
-	if fs.NArg() >= 2 && fs.Arg(0) == "rerun" {
+	// The subcommand is matched before the id is checked, because `konfig jobs
+	// cancel` with the id left off used to fall past both guards into showJob
+	// and issue GET /jobs/cancel - so the operator believed they had cancelled a
+	// job, and what happened was a 404 lookup of a job named "cancel".
+	switch fs.Arg(0) {
+	case "cancel", "rerun":
+		if fs.NArg() < 2 {
+			return usageErrorf("usage: konfig jobs %s <id>", fs.Arg(0))
+		}
+		if fs.Arg(0) == "cancel" {
+			return o.cancelJob(fs.Arg(1))
+		}
 		return o.rerunJob(fs.Arg(1))
 	}
+
 	if fs.NArg() >= 1 {
 		return o.showJob(fs.Arg(0))
 	}
@@ -1073,7 +1143,7 @@ func cmdEvents(args []string) error {
 
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return err
+		return unreachable(err, o.endpoint)
 	}
 	defer response.Body.Close()
 

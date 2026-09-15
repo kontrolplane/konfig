@@ -36,7 +36,7 @@ func cmdInventory(args []string) error {
 	fs.Parse(args)
 
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: konfig inventory <agent>")
+		return usageErrorf("usage: konfig inventory <agent>")
 	}
 	agentId := fs.Arg(0)
 

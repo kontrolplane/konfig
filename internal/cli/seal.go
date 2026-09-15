@@ -33,7 +33,7 @@ func cmdSeal(args []string) error {
 		plaintext = strings.TrimRight(string(data), "\n")
 	}
 	if plaintext == "" {
-		return fmt.Errorf("nothing to seal: pass --value or pipe the secret on stdin")
+		return usageErrorf("nothing to seal: pass --value or pipe the secret on stdin")
 	}
 
 	body, err := o.do("GET", "/organisation/sealing-key", nil)
