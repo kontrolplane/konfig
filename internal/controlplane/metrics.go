@@ -274,7 +274,7 @@ func (m *metrics) observeTimeout(n int) {
 func (m *metrics) observeRequest(method, route string, status int, duration time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.requests.inc(fmt.Sprintf("method=%q,route=%q,status=%q", method, route, strconv.Itoa(status)))
+	m.requests.inc(fmt.Sprintf("method=%q,route=%q,status=%q", knownMethod(method), route, strconv.Itoa(status)))
 	m.requestDuration.observe(duration.Seconds())
 }
 
@@ -326,7 +326,7 @@ func (m *metrics) observeDispatch(taskType string, err error) {
 		m.dispatchFailed++
 		return
 	}
-	m.tasksDispatched.inc(fmt.Sprintf("type=%q", taskType))
+	m.tasksDispatched.inc(fmt.Sprintf("type=%q", knownTaskType(taskType)))
 }
 
 // observeJob records one fan-out and how many agents it targeted. Both, because
@@ -508,6 +508,56 @@ func (cp *Controlplane) instrument(router *mux.Router, next http.Handler) http.H
 		}
 		cp.metrics.observeRequest(r.Method, routeTemplate(router, r), status, time.Since(started))
 	})
+}
+
+// knownMethod collapses a request method to the set this API serves, because a
+// label's cardinality has to be bounded by something the process controls and
+// r.Method is not.
+//
+// HTTP allows any RFC 7230 token as a method, and instrument wraps the whole
+// chain - it records after next.ServeHTTP regardless of a 401, 404 or 405 - so
+// `PROBE1 / HTTP/1.1` from an unauthenticated caller added a permanent entry
+// to the counter's map. The map never shrinks, so that is unbounded process
+// memory and an unbounded scrape body; worse, counters.write sorts every key
+// while holding the same mutex requestStarted and requestFinished take, so
+// past a few hundred thousand series each scrape stalls every in-flight
+// request. Go's request-line limit is MaxHeaderBytes+4096, so one request
+// could add a ~1 MiB key. routeTemplate already does exactly this collapse for
+// the path; the method was the half that was left raw.
+func knownMethod(method string) string {
+
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions:
+		return method
+	default:
+		return "other"
+	}
+}
+
+// knownTaskType collapses a task type to the set an agent can actually run.
+//
+// The type reaches observeDispatch from the POST /agents/{id}/tasks request
+// body, and PublishToAgent returns nil whether or not anything is subscribed,
+// so any string at all was minted as a label. Three problems in one: unbounded
+// cardinality from a tenant-supplied value; tenant data on an endpoint served
+// without authentication, which this file's own header promises carries "never
+// an organisation id, a repo url, an agent id or a resource name"; and a
+// broken exposition, because %q is Go quoting rather than Prometheus escaping
+// - a tab or a control character in the type renders an escape the text format
+// does not define, and a rejected sample fails the whole scrape, so every
+// konfig_* series disappears until the process restarts.
+//
+// The set is the arms of executeTaskType in internal/agent/main.go plus the
+// "state" dispatch, which is the one the converge path uses.
+func knownTaskType(taskType string) string {
+
+	switch taskType {
+	case "state", "ping", "shell", "file", "file_read", "package", "service", "reboot", "query":
+		return taskType
+	default:
+		return "other"
+	}
 }
 
 // routeTemplate is the registered path pattern for a request, which is what

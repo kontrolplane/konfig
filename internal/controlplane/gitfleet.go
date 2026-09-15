@@ -53,11 +53,22 @@ func (cp *Controlplane) ConvergeOrganisation(ctx context.Context, organisationId
 		return
 	}
 
+	// Guarded per agent, the way driftSweep guards the identical call and for
+	// the reason its comment gives: "a panic on one host's converge must not
+	// take the worker with it". Here the worker is worse than a worker - this
+	// runs on the git sync goroutine, which serves every organisation in the
+	// deployment, and Watch's only protection is a panics.Go around the whole
+	// loop. So one recovered panic under one tenant's render ended git sync
+	// for every tenant, permanently: the controlplane stays up, serves the
+	// API and heartbeats agents, and never syncs another merged commit.
 	for _, agent := range agents {
 		if agent.Status != types.AgentStatusOnline {
 			continue
 		}
-		cp.converge(ctx, agent.Id, dispatchPartial)
+		func() {
+			defer panics.Guard("converge on sync for " + agent.Id)
+			cp.converge(ctx, agent.Id, dispatchPartial)
+		}()
 	}
 
 	// The controlplane's context, not the sync's: a sync started by the /git-source

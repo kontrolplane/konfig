@@ -1423,7 +1423,18 @@ func (cp *Controlplane) resolveFileSources(ctx context.Context, agentId string, 
 			}
 			rendered, err := render.FileTemplate(artifact.Content, vars)
 			if err != nil {
-				slog.Error("rendering file template failed, dropping", slog.String("file", file.Name), slog.String("source", file.Source), slog.Any("error", err))
+				// Scrubbed, because this error can carry a secret's
+				// plaintext. The render three lines up runs with reveal=true,
+				// and text/template interpolates the offending value into
+				// several of its messages - `range can't iterate over %v`
+				// among them - so a files/ artifact containing
+				// `{{range .value.db_password}}` wrote the opened secret to
+				// this line, once per converge of every matching agent. The
+				// Reveal that produced those plaintexts has already primed the
+				// redactor for this agent, so Scrub catches them; it was
+				// simply never called. orgsecrets' own docstring names this:
+				// "splitting them is how a secret ends up in a log".
+				slog.Error("rendering file template failed, dropping", slog.String("file", file.Name), slog.String("source", file.Source), slog.String("error", cp.resolver().Scrub(agentId, err.Error())))
 				continue
 			}
 			file.Content = rendered
@@ -3422,7 +3433,27 @@ func (cp *Controlplane) listJobs(w http.ResponseWriter, r *http.Request) {
 
 	paging := handlers.ParsePagination(r, storage.MaxJobs, storage.MaxJobs)
 
-	organisationId, _ := cp.scoped(r)
+	// The enforce flag is honoured rather than discarded, because jobFilter
+	// fails *open* on the zero uuid: its predicate is
+	// `($1::uuid IS NULL OR organisation_id = $1)` and nullableUUID maps
+	// uuid.Nil to SQL NULL, so a nil organisation removes the filter and the
+	// page - plus its total - covers the whole deployment. Each row carries
+	// Function and Args, and for `function == "command"` Args is the command
+	// line, which this file notes elsewhere can carry a secret.
+	//
+	// Every other listing and by-id route refuses uuid.Nil explicitly
+	// (scoping.go's visibleAgents and jobInCallerOrg both say so in as many
+	// words); this was the one that forgot, and it forgot in the direction
+	// that answers rather than refuses. A nil-organisation session is also
+	// reachable: an unlocked count in AcceptInvitation plus migration 0024's
+	// ON DELETE SET NULL can leave a user with a NULL organisation whose next
+	// login mints a token carrying the zero uuid.
+	organisationId, enforce := cp.scoped(r)
+	if enforce && organisationId == uuid.Nil {
+		handlers.JSON(w, http.StatusOK, handlers.Paged([]jobReport{}, 0, paging))
+		return
+	}
+
 	jobs, total, err := cp.storage.ListJobs(r.Context(), storage.ListJobsParams{
 		OrganisationId: organisationId,
 		Trigger:        r.URL.Query().Get("trigger"),
