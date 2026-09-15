@@ -10,9 +10,19 @@ COPY . .
 # 7,471,266 bytes, a 30% cut with no runtime cost. cmd/agent/Dockerfile has
 # carried these flags from the start; the demonstration and per-distro images
 # did not, so every agent anyone actually ran was the unstripped build.
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o agent ./cmd/agent
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o konfig-agent ./cmd/agent
 
-FROM fedora:40
-RUN dnf install -y ca-certificates git && dnf clean all
-COPY --from=builder /app/agent /usr/local/bin/agent
-CMD ["agent"]
+# fedora:40 has been end-of-life since May 2025. The repositories still resolve,
+# so the build kept passing, but nothing in this image has had an update -
+# security ones included - for over a year, and a harness whose whole purpose is
+# to say "this is what konfig does on Fedora" should be a Fedora anyone still
+# runs. 44 is current; Fedora ships every six months and supports a release for
+# about thirteen, so this wants a bump roughly once a year.
+FROM fedora:44
+# install_weak_deps=False: dnf pulls recommends by default, which is how a
+# two-package install became a 470MB image (380MB with this). It is the dnf
+# equivalent of the --no-install-recommends the debian images already use.
+RUN dnf install -y --setopt=install_weak_deps=False ca-certificates git \
+  && dnf clean all
+COPY --from=builder /app/konfig-agent /usr/local/bin/konfig-agent
+CMD ["konfig-agent"]

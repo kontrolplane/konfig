@@ -3,7 +3,7 @@
 # KONFIG_TOKEN, so this is a binary and its licence.
 #
 # ARCH and VERSION come from the environment; see the build job in
-# .github/workflows/ci.yml.
+# .github/workflows/continuous-integration.yml.
 name: konfig
 arch: ${ARCH}
 platform: linux
@@ -14,6 +14,11 @@ maintainer: kontrolplane <https://github.com/kontrolplane>
 vendor: kontrolplane
 homepage: https://github.com/kontrolplane/konfig
 license: MIT
+
+# The CLI talks HTTPS to a controlplane and to a git forge; a minimal base has
+# no trust store.
+depends:
+  - ca-certificates
 description: |
   konfig CLI: the controlplane from a terminal.
   Targeted remote execution, converges, plans, and the audit trail, over the

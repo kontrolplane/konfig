@@ -8,7 +8,7 @@
 # konfig's own agent.
 #
 # ARCH and VERSION come from the environment; see the build job in
-# .github/workflows/ci.yml.
+# .github/workflows/continuous-integration.yml.
 name: konfig-agent
 arch: ${ARCH}
 platform: linux
@@ -19,6 +19,22 @@ maintainer: kontrolplane <https://github.com/kontrolplane>
 vendor: kontrolplane
 homepage: https://github.com/kontrolplane/konfig
 license: MIT
+
+# The agent verifies TLS to NATS and to every archive and file source it
+# fetches; a minimal cloud or container base has no trust store and every dial
+# fails - at converge time, long after the install that should have said so.
+depends:
+  - ca-certificates
+
+recommends:
+  # The unit needs systemd, but the binary does not, and postinstall.sh is
+  # deliberately written to survive a host without it - so this stays a
+  # recommend rather than a hard dependency.
+  - systemd
+  # The `git` resource shells out to git(1). Absent it, the failure surfaces
+  # mid-converge as "exec: git: executable file not found" rather than as the
+  # packaging gap it is.
+  - git
 description: |
   konfig agent: converges a host to its declared state.
   Connects outbound to NATS, reports facts, and applies the desired state the
@@ -31,9 +47,31 @@ contents:
   # this fixed name first.
   - src: ./build/konfig-agent
     dst: /usr/bin/konfig-agent
+    # Declared rather than inherited from whatever mode the staged file happens
+    # to carry. It works today only because the release workflow happens to
+    # `install -m 0755`; a local build at a different umask ships a binary the
+    # unit cannot execute, and the install still succeeds.
+    file_info:
+      mode: 0755
 
+  # 0700, not nfpm's implicit 0755 for a synthesised parent directory. The
+  # agent's keypair, its issued credential and the converged-state marker live
+  # here, and os.MkdirAll(0700) is a no-op on a directory that already exists -
+  # so without this entry the package wins and the directory stays
+  # world-listable for the life of the host. Owning it also lets a purge remove
+  # it.
+  - dst: /etc/konfig
+    type: dir
+    file_info:
+      mode: 0700
+
+  # /usr/lib, not /lib: on an RPM distro /lib is a symlink owned by the
+  # filesystem package, and an rpm must not own paths beneath one. Merged-/usr
+  # makes the two the same path on every supported Debian release.
   - src: ./packaging/konfig-agent.service
-    dst: /lib/systemd/system/konfig-agent.service
+    dst: /usr/lib/systemd/system/konfig-agent.service
+    file_info:
+      mode: 0644
 
   # Config, not content: an upgrade must never overwrite the file holding the
   # enrolment details, which is the whole reason the host is in the fleet.
@@ -48,10 +86,16 @@ contents:
   # with one format and not the other.
   - src: ./LICENSE
     dst: /usr/share/doc/konfig-agent/copyright
+    file_info:
+      mode: 0644
 
 scripts:
   postinstall: ./packaging/postinstall.sh
   preremove: ./packaging/preremove.sh
+  # rpm has no purge, so `rpm -e` keeps the identity by design; on deb this is
+  # what makes `apt purge` mean what it says. It also reloads systemd once the
+  # unit file is actually gone.
+  postremove: ./packaging/postremove.sh
 
 deb:
   fields:

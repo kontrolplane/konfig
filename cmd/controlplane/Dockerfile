@@ -5,6 +5,7 @@ FROM golang:1.26-alpine AS builder
 # the thing a bug report needs and a rollout needs to compare against.
 ARG VERSION=dev
 ARG COMMIT=unknown
+ARG DATE=unknown
 
 WORKDIR /app
 
@@ -14,12 +15,20 @@ RUN go mod download
 COPY . .
 
 RUN CGO_ENABLED=0 GOOS=linux go build \
-      -ldflags="-s -w -X main.buildVersion=${VERSION} -X main.buildCommit=${COMMIT}" \
+      -ldflags="-s -w \
+        -X github.com/kontrolplane/konfig/internal/version.buildVersion=${VERSION} \
+        -X github.com/kontrolplane/konfig/internal/version.buildCommit=${COMMIT} \
+        -X github.com/kontrolplane/konfig/internal/version.buildDate=${DATE}" \
       -o controlplane ./cmd/controlplane
 # The agent binary doubles as the agentless applier the controlplane copies to
 # ssh_hosts to converge them; ship it in the image (stripped, matching the
 # controlplane's architecture).
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o konfig-agent ./cmd/agent
+RUN CGO_ENABLED=0 GOOS=linux go build \
+      -ldflags="-s -w \
+        -X github.com/kontrolplane/konfig/internal/version.buildVersion=${VERSION} \
+        -X github.com/kontrolplane/konfig/internal/version.buildCommit=${COMMIT} \
+        -X github.com/kontrolplane/konfig/internal/version.buildDate=${DATE}" \
+      -o konfig-agent ./cmd/agent
 
 # Pinned rather than :latest. A base that moves under a released tag means the
 # image behind v1.2.3 is not the same thing next month, which defeats the point

@@ -5,3 +5,33 @@
 node_modules
 client/node_modules
 client/dist
+
+# Never in any image, and the .env line is the one that matters.
+#
+# Every Dockerfile here builds from the repository root and the builder stages
+# do `COPY . .`, so a developer's live .env - which holds KONFIG_MASTER_KEY, the
+# JWT signing token, both NATS passwords and the database password - was being
+# baked into a builder layer. The final stages are a fresh FROM, so the shipped
+# images stay clean; the builder layer does not, and CI exports every
+# intermediate stage with `cache-to: type=gha,mode=max`, which puts it in a
+# cache anyone with repo access can read back.
+.env
+.env.*
+!.env.example
+compose.override.yaml
+compose.override.yml
+
+# Local build output. Nothing copies these in, and they are the largest thing in
+# the context after node_modules.
+bin/
+dist/
+build/
+packages/
+
+# Git history is tens of megabytes of context that no build reads. Note this
+# also removes the VCS fallback in internal/version, which is fine now that
+# every Dockerfile stamps the version explicitly - and honest, since a stamp
+# that only worked by accident is worse than one that is declared.
+.git
+.github
+.DS_Store

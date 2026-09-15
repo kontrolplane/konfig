@@ -13,7 +13,7 @@ COPY . .
 # did not, so every agent anyone actually ran was the unstripped build.
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o konfig-agent ./cmd/agent
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-20260824-slim
 ENV container=docker
 # Only the boot substrate the agent cannot install for itself: systemd
 # (systemd-sysv provides /sbin/init) and dbus so systemctl/timedatectl work, and

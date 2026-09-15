@@ -622,7 +622,13 @@ func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 			Shell:          block.Shell,
 			Home:           block.Home,
 			AuthorizedKeys: block.AuthorizedKeys,
-			Requisites:     types.Requisites{Require: block.Require, Watch: block.Watch, OnChanges: block.OnChanges},
+			// requisitesOf like every other kind, rather than a hand-built
+			// Requisites. This was the one decoder of sixteen that built its own,
+			// and it dropped four fields the block accepts: on_fail, creates,
+			// unless and only_if parsed cleanly, validated cleanly, and were then
+			// silently ignored - so a `user` guarded with `unless` ran on every
+			// converge and a rollback handler hung off one never fired.
+			Requisites: requisitesOf(block.Require, block.Watch, block.OnChanges, block.OnFail, block.Creates, block.Unless, block.OnlyIf),
 		})
 	}
 

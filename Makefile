@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help build test fmt check \
-        stack.up stack.up.github stack.down \
+.PHONY: help build test test.db audit fmt check \
+        stack.up stack.up.github stack.down stack.reset \
         dev.controlplane dev.agent \
         bench env
 
@@ -51,24 +51,61 @@ test: ## go vet + go test ./...
 	go test ./...
 
 fmt: ## rewrite go and client sources in place
-	gofmt -w pkg cmd internal
+	gofmt -w pkg cmd internal examples
 	@$(MAKE) --no-print-directory client.deps
 	npm --prefix client run format
 
-# Everything CI runs, in the order CI runs it, so a green `make check` means a
-# green pipeline. Formatting is verified here rather than rewritten: `make fmt`
-# is the one that edits files.
-check: ## run every check ci runs
-	go build ./...
+# What CI runs, minus the parts that need containers. Formatting is verified here
+# rather than rewritten: `make fmt` is the one that edits files.
+#
+# The cheap checks come first, so a missing `make fmt` costs seconds rather than
+# a full test run.
+#
+# This target used to claim "a green `make check` means a green pipeline", and it
+# did not: CI additionally runs the suite with -race, against a real postgres and
+# two NATS brokers, and runs govulncheck and `npm audit`. Those are listed at the
+# end so the gap is visible rather than implied away - `make test.db` closes the
+# database half, and `make audit` the dependency half.
+check: ## run the checks ci runs that need no containers
 	go vet ./...
+	@test -z "$$(gofmt -l pkg cmd internal examples)" || { 		echo 'gofmt: run `make fmt`. these files need it:'; 		gofmt -l pkg cmd internal examples; 		gofmt -d $$(gofmt -l pkg cmd internal examples); 		exit 1; }
+	go build ./...
 	go test ./...
-	@test -z "$$(gofmt -l pkg cmd internal)" || { echo 'gofmt: run `make fmt`'; gofmt -l pkg cmd internal; exit 1; }
 	@$(MAKE) --no-print-directory client.deps
 	@$(MAKE) --no-print-directory types.check
 	npm --prefix client run typecheck
 	npm --prefix client run lint
 	$(CLIENT_BUILD_ENV) npm --prefix client run build
 	npm --prefix client test
+	@echo
+	@echo 'check passed. ci additionally runs, and this does not:'
+	@echo '  make test.db   the suite with -race against a real postgres and nats'
+	@echo '                 (without it, the database-backed tests skip silently)'
+	@echo '  make audit     govulncheck and npm audit'
+
+# The tests CI runs and a bare `go test` does not.
+#
+# internal/testdb.Open skips rather than fails when KONFIG_TEST_DATABASE_URL is
+# unset - deliberately, so a checkout with no postgres can still run the rest -
+# which means a local `go test ./...` is green having executed none of the
+# storage, queries, handlers or controlplane integration tests. CI sets it, so
+# that whole set is a local-green/CI-red gap with no on-ramp. This is the on-ramp.
+#
+# Throwaway containers on non-default ports, so a running `make stack.up` and any
+# local postgres are both left alone. Nothing is seeded: the tests apply the
+# migrations themselves, so a fresh container is the correct starting state.
+PG_TEST_PORT   ?= 45433
+NATS_TEST_PORT ?= 44222
+
+test.db: ## go test -race against a throwaway postgres and nats, as ci runs it
+	@command -v docker >/dev/null || { echo 'test.db needs docker: it starts a throwaway postgres and nats'; exit 1; }
+	@docker rm -f konfig-test-pg konfig-test-nats >/dev/null 2>&1 || true
+	@bash -ec ' 	docker run -d --rm --name konfig-test-pg 	  -e POSTGRES_USER=konfig -e POSTGRES_PASSWORD=konfig -e POSTGRES_DB=konfig 	  -p $(PG_TEST_PORT):5432 postgres:17.6 >/dev/null; 	docker run -d --rm --name konfig-test-nats -p $(NATS_TEST_PORT):4222 nats:2.14.6 -js >/dev/null; 	trap "docker rm -f konfig-test-pg konfig-test-nats >/dev/null 2>&1 || true" EXIT; 	for i in $$(seq 1 60); do docker exec konfig-test-pg pg_isready -q -U konfig 2>/dev/null && break; sleep 0.5; done; 	docker exec konfig-test-pg pg_isready -q -U konfig || { echo "the test postgres never became ready"; exit 1; }; 	KONFIG_TEST_DATABASE_URL="postgres://konfig:konfig@localhost:$(PG_TEST_PORT)/konfig?sslmode=disable" 	KONFIG_TEST_NATS_URL="nats://localhost:$(NATS_TEST_PORT)" 	  go test -race ./...'
+
+audit: ## govulncheck and npm audit, as the security workflow runs them
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+	@$(MAKE) --no-print-directory client.deps
+	cd client && npm audit --omit=dev --audit-level=high
 
 .PHONY: client.deps types types.check
 client.deps:
@@ -230,13 +267,14 @@ bench: ## fan-out benchmark against postgres (what people deploy)
 # Generated per deployment, once, and never printed.
 env: ## write the generated secrets into .env
 	@test -f .env || cp .env.example .env
+	@chmod 600 .env
 	@grep -qE '^KONFIG_MASTER_KEY=.+' .env || { \
 		printf '\nKONFIG_MASTER_KEY=%s\n' "$$(head -c 32 /dev/urandom | base64)" >> .env; \
 		echo 'generated KONFIG_MASTER_KEY into .env: it wraps this deployment'"'"'s sealed secrets, so keep it, back it up, and do not commit it'; }
 	@grep -qE '^NATS_CONTROLPLANE_PASSWORD=.+' .env || \
 		printf '\nNATS_CONTROLPLANE_PASSWORD=%s\n' "$$(head -c 24 /dev/urandom | base64 | tr -d '=+/')" >> .env
 	@grep -qE '^NATS_AGENT_PASSWORD=.+' .env || \
-		printf 'NATS_AGENT_PASSWORD=%s\n' "$$(head -c 24 /dev/urandom | base64 | tr -d '=+/')" >> .env
+		printf '\nNATS_AGENT_PASSWORD=%s\n' "$$(head -c 24 /dev/urandom | base64 | tr -d '=+/')" >> .env
 	@grep -qE '^NATS_AGENT_PASSWORD=.+' .env && grep -qE '^NATS_CONTROLPLANE_PASSWORD=.+' .env && \
 		echo 'message bus credentials present: the controlplane and the agents authenticate as different users, so an agent cannot publish to another agent or read the event stream (packaging/nats/nats.conf)'
 	@grep -qE '^NATS_TOKEN=' .env && \

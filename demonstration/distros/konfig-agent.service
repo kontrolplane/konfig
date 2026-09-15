@@ -1,5 +1,6 @@
 [Unit]
 Description=konfig agent
+Documentation=https://github.com/kontrolplane/konfig
 After=network-online.target
 Wants=network-online.target
 # Never give up on the unit: with the default limit (5 starts in 10s) a NATS blip
@@ -7,13 +8,41 @@ Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
+Type=simple
 ExecStart=/usr/local/bin/konfig-agent
 Restart=always
 # Back off between restarts rather than systemd's default 100ms.
 RestartSec=5
 # Forward the container environment (set by compose) into the unit, so the
 # agent's id, token, and facts reach it even though systemd is PID 1.
-PassEnvironment=NATS_URL AGENT_ID AGENT_NAME AGENT_TOKEN AGENT_FACTS KONFIG_PATCH_FACTS_ENABLED
+#
+# Every variable the agent reads has to be named here or it is silently dropped:
+# the knob is set on the container, systemd does not pass it, and the agent sees
+# an empty string and uses its default. LOG_LEVEL (internal/agent/main.go) and
+# KONFIG_STATE_DIR (internal/agent/identity.go) were the two that mattered - a
+# demonstration where `LOG_LEVEL=debug` changes nothing is worse than one with no
+# knob at all. Unset names are skipped, so listing the whole set costs nothing.
+PassEnvironment=NATS_URL AGENT_ID AGENT_NAME AGENT_TOKEN AGENT_FACTS \
+                LOG_LEVEL GOGC \
+                KONFIG_STATE_DIR KONFIG_CACHE_DIR KONFIG_FACTS_TTL \
+                KONFIG_COMMAND_TIMEOUT \
+                KONFIG_PATCH_FACTS_ENABLED KONFIG_PATCH_FACTS_TTL \
+                HTTP_PROXY HTTPS_PROXY NO_PROXY
+# The agent logs JSON to stdout, and systemd's default sends that to the
+# container's own journald, where `docker compose logs <agent>` cannot see it:
+# systemd points its own stdio at /dev/null once it has booted, so the container's
+# log stream stays empty and the agent's log is reachable only through
+# `docker exec <agent> journalctl -u konfig-agent`. Forwarding to the console puts
+# it back in `docker logs` - but only when the container has a TTY, because that
+# is what gives it a /dev/console at all. The compose services that run this unit
+# therefore need `tty: true`; without it these two lines are simply inert, not
+# harmful. Console output is line-prefixed by journald, so `docker logs` is for
+# reading, and the journal inside the container is still where the raw JSON is.
+#
+# The shipped unit (packaging/konfig-agent.service) deliberately does not do this:
+# on a real host the journal is the right place and the only place.
+StandardOutput=journal+console
+StandardError=journal+console
 
 [Install]
 WantedBy=multi-user.target

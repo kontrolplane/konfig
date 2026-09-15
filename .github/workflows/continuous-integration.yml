@@ -51,6 +51,34 @@ jobs:
         working-directory: client
         run: npm run lint
 
+  # The config-check action is a product surface - it is how a team gates its own
+  # config repository - and nothing here exercised it, so a typo in its action.yml
+  # would have shipped and only a user would have found it. This runs it the way a
+  # user does, against the config repo fixture, with `version: installed` so it
+  # checks the konfig in this commit rather than whatever the last release was.
+  #
+  # The local tier only: the controlplane tier needs an endpoint and a token, and
+  # a fork's pull request must not have either.
+  config-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: build the cli
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/konfig" ./cmd/konfig
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - uses: ./.github/actions/config-check
+        with:
+          version: installed
+          directory: internal/cli/testdata/repo
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -391,8 +419,22 @@ jobs:
       - name: checksums
         run: |
           set -euo pipefail
+          # Distinct names, because release assets are keyed by basename: two
+          # files both called SHA256SUMS collide on upload, and every outcome
+          # breaks install.sh. Either `gh release create` 422s and there is no
+          # release at all, or the packages file wins and the installer greps it
+          # for a binary name it will never contain - then refuses to install,
+          # blaming the release for something this step did.
           (cd dist && sha256sum -- konfig-* > SHA256SUMS)
-          (cd packages && sha256sum -- *.deb *.rpm > SHA256SUMS)
+          (cd packages && sha256sum -- *.deb *.rpm > SHA256SUMS.packages)
+
+          # And a guard, so the collision cannot come back silently.
+          duplicates=$(basename -a dist/* packages/* | sort | uniq -d)
+          if [ -n "$duplicates" ]; then
+            echo "release assets collide on basename:" >&2
+            echo "$duplicates" >&2
+            exit 1
+          fi
 
       - uses: actions/attest-build-provenance@v2
         with:

@@ -22,9 +22,30 @@ case "$os" in
   *) echo "unsupported os: $os" >&2; exit 1 ;;
 esac
 
+# Everything this needs, checked before any work is done.
+#
+# Without this the failure lands after the download has already succeeded, as a
+# raw "sudo: command not found" from a line that is about installing - which
+# tells a user nothing about what to do. A minimal container running as a
+# non-root user is the ordinary case here, not an exotic one.
+for tool in curl install; do
+  command -v "$tool" >/dev/null 2>&1 || {
+    echo "$tool is required but is not installed" >&2
+    exit 1
+  }
+done
+
 # sudo only when not already root.
 sudo=""
-[ "$(id -u)" -ne 0 ] && sudo="sudo"
+if [ "$(id -u)" -ne 0 ]; then
+  if command -v sudo >/dev/null 2>&1; then
+    sudo="sudo"
+  else
+    echo "not running as root, and sudo is not installed" >&2
+    echo "  re-run as root, or set KONFIG_BIN_DIR to a directory you can write" >&2
+    exit 1
+  fi
+fi
 
 asset="konfig-agent-${os}-${arch}"
 
@@ -41,14 +62,36 @@ echo "downloading $asset ..."
 tmp=$(mktemp)
 sums=$(mktemp)
 trap 'rm -f "$tmp" "$sums"' EXIT
-curl -fsSL "$base/$asset" -o "$tmp"
+# -f suppresses the HTTP error body and -s suppresses curl's own message, so
+# without this the user sees "downloading ..." and then nothing at all: no error,
+# no explanation, just an exit. That is the single most likely first run for
+# anyone who mistypes KONFIG_VERSION, since the tag is interpolated verbatim.
+if ! curl -fsSL --retry 3 --retry-connrefused "$base/$asset" -o "$tmp"; then
+  echo "could not download $base/$asset" >&2
+  echo "  releases: https://github.com/$REPO/releases" >&2
+  if [ -n "${KONFIG_VERSION:-}" ]; then
+    echo "  KONFIG_VERSION must be the tag exactly as published, such as v1.2.0 (got '$KONFIG_VERSION')" >&2
+  fi
+  exit 1
+fi
 
 # Verify before installing. konfig refuses to extract an `archive` resource
 # without a sha256 and says why: something fetched over the network and run on
 # the strength of its URL alone is not verified. This binary runs as root on
 # every host it is installed on, so it is held to the standard konfig holds a
 # fleet's archives to.
-if curl -fsSL "$base/SHA256SUMS" -o "$sums" 2>/dev/null && [ -s "$sums" ]; then
+# The status code is the thing, not merely whether the fetch worked.
+#
+# Collapsing 404, DNS failure, a 500, a proxy interception and a dropped
+# connection into one boolean meant any of them fell through to "no SHA256SUMS
+# published" and installed anyway - so anyone able to influence the binary
+# response could also fail the checksum request and the installer would quietly
+# downgrade itself to no verification. The escape hatch for releases that predate
+# checksums is real, but it has to be opt-in and it must not cover a network
+# failure.
+status=$(curl -sSL -o "$sums" -w '%{http_code}' "$base/SHA256SUMS" 2>/dev/null) || status=000
+
+if [ "$status" = 200 ] && [ -s "$sums" ]; then
   expected=$(grep " $asset\$" "$sums" | awk '{print $1}')
   if [ -z "$expected" ]; then
     echo "SHA256SUMS does not list $asset; refusing to install" >&2
@@ -71,15 +114,44 @@ if curl -fsSL "$base/SHA256SUMS" -o "$sums" 2>/dev/null && [ -s "$sums" ]; then
     exit 1
   fi
   echo "verified $asset against SHA256SUMS"
-else
+elif [ "$status" = 404 ] && [ "${KONFIG_ALLOW_UNVERIFIED:-}" = 1 ]; then
   # Releases before checksums existed have no SHA256SUMS to check against.
-  # Refusing outright would make the installer useless for them, so it says so
-  # loudly rather than implying a verification it did not do.
+  # Refusing outright would make the installer useless for them, so it can be
+  # asked to proceed - and says so loudly rather than implying a verification it
+  # did not do.
   echo "warning: no SHA256SUMS published for this release; the download is unverified" >&2
+else
+  echo "could not verify $asset: fetching SHA256SUMS returned HTTP $status" >&2
+  echo "  refusing to install an unverified binary that will run as root" >&2
+  echo "  set KONFIG_ALLOW_UNVERIFIED=1 only if this release predates checksums" >&2
+  exit 1
 fi
 
-$sudo install -m 0755 "$tmp" "$BIN_DIR/konfig-agent"
-echo "installed $BIN_DIR/konfig-agent"
+# Atomically, into a directory that exists.
+#
+# `install` truncates its destination, and writing a binary that is currently
+# executing returns ETXTBSY on Linux - so upgrading a host where the agent is
+# running failed with "Text file busy" from a line about installing. Renaming
+# over it works on a running binary, which is what makes this re-runnable.
+$sudo install -d -m 0755 "$BIN_DIR"
+$sudo install -m 0755 "$tmp" "$BIN_DIR/.konfig-agent.new"
+$sudo mv -f "$BIN_DIR/.konfig-agent.new" "$BIN_DIR/konfig-agent"
+
+# Claimed is not verified. `konfig-agent version` needs no configuration and
+# exits 0, so this is free - and it is what catches a wrong-arch binary on a host
+# whose uname lied, a truncated unverified download, and a KONFIG_BIN_DIR mounted
+# noexec.
+if ! installed=$("$BIN_DIR/konfig-agent" version 2>&1); then
+  echo "installed $BIN_DIR/konfig-agent, but it does not run on this host:" >&2
+  echo "  $installed" >&2
+  exit 1
+fi
+echo "installed $BIN_DIR/konfig-agent ($(echo "$installed" | head -1))"
+
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *) echo "note: $BIN_DIR is not on your PATH; invoke it as $BIN_DIR/konfig-agent" >&2 ;;
+esac
 
 # Without enrolment details we can't start the agent; print how to run it.
 if [ -z "${KONFIG_AGENT_TOKEN:-}" ] || [ -z "${KONFIG_NATS_URL:-}" ]; then

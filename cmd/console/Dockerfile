@@ -2,6 +2,7 @@ FROM golang:1.26-alpine AS server
 
 ARG VERSION=dev
 ARG COMMIT=unknown
+ARG DATE=unknown
 
 WORKDIR /app
 
@@ -14,7 +15,12 @@ COPY . .
 # server image: it is a directory of files with one entry point, and every line
 # of configuration a real one would bring is a line that can disagree with the
 # controlplane's posture. See internal/console for what it does and does not do.
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o console ./cmd/console
+RUN CGO_ENABLED=0 GOOS=linux go build \
+      -ldflags="-s -w \
+        -X github.com/kontrolplane/konfig/internal/version.buildVersion=${VERSION} \
+        -X github.com/kontrolplane/konfig/internal/version.buildCommit=${COMMIT} \
+        -X github.com/kontrolplane/konfig/internal/version.buildDate=${DATE}" \
+      -o console ./cmd/console
 
 FROM node:22-alpine AS builder
 

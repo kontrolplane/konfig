@@ -178,11 +178,24 @@ export interface EnrolRequest {
  * EnrolReply carries the credential the agent uses from then on, or a non-empty
  * Error. Status is "accepted" or "pending": a pending agent has been recorded
  * and is waiting for an operator, and holds no credential yet.
+ * Terminal says whether retrying could ever succeed. It exists because the agent
+ * used to treat every refusal as final and stop asking after one retry, which
+ * meant the most common failure - a controlplane whose enrolment token is not
+ * yet bound to an organisation, because nobody has signed in - left the whole
+ * fleet on the shared organisation token for the life of the process. Almost
+ * every refusal is transient: a database that is not up, a credential that could
+ * not be issued, a token that is not bound *yet*. Only a malformed request and
+ * an agent id already enrolled under a different key can never succeed on a
+ * retry.
+ * The polarity is deliberate. False means "keep trying", so a reply from a
+ * controlplane too old to set the field is retried rather than given up on,
+ * which is the behaviour this field was added to produce.
  */
 export interface EnrolReply {
   credential?: string
   status?: string
   error?: string
+  terminal?: boolean
 }
 
 //////////
@@ -770,13 +783,17 @@ export interface Service extends Requisites {
  * Command is a declarative command resource: the escape hatch for actions no
  * other resource covers. Run is the command and the guards make it idempotent;
  * without a guard it runs on every converge.
+ * The guards live on the embedded Requisites like every other kind's. Command
+ * used to re-declare Creates, Unless and OnlyIf at depth zero with the same JSON
+ * tags, which shadowed them - and since Reqs() returns the embedded struct, the
+ * runner's guard set was empty for the one kind guards were invented for. The
+ * verdict stayed correct only because applyCommandResource carried a duplicate
+ * copy of the logic, so deleting that "redundant" block would have silently
+ * un-guarded every command in the fleet with the tests still green.
  */
 export interface Command extends Requisites {
   name: string
   run: string
-  creates?: string
-  unless?: string
-  only_if?: string
 }
 /**
  * UserAccount is a declarative user account resource (Ensure: present |

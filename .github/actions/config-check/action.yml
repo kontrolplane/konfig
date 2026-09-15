@@ -3,6 +3,10 @@ description: >-
   Format, validate and dry-run a konfig config repository on a pull request, and
   comment what would change on the fleet.
 
+branding:
+  icon: git-pull-request
+  color: purple
+
 # The check phase 9 promised and never shipped, so every config repo has been
 # inventing its own. It runs the two local checks first - they need no
 # controlplane, no network and no credentials, so a fork's pull request gets
@@ -18,7 +22,12 @@ inputs:
     required: false
     default: .
   version:
-    description: The konfig version to install (a release tag, or "latest").
+    description: >-
+      The konfig version to install: a release tag such as v0.4.1, or "latest".
+      Pin it. A gate whose behaviour changes under a team the day konfig cuts a
+      release is a gate they stop trusting. "installed" downloads nothing and
+      uses the konfig already on PATH, which is how konfig's own CI runs this
+      action against the binary it just built.
     required: false
     default: latest
   endpoint:
@@ -28,7 +37,11 @@ inputs:
     required: false
     default: ''
   token:
-    description: Controlplane token, when a dry run is wanted.
+    description: >-
+      Controlplane token, when a dry run is wanted. Pass it from a secret, never
+      inline: it is masked here, but a literal in a workflow file is already
+      public. Today this is the session JWT `konfig login` saves, which expires
+      after JWT_TOKEN_EXPIRY hours (72 by default), so it needs rotating.
     required: false
     default: ''
   profile:
@@ -53,46 +66,133 @@ inputs:
     required: false
     default: 'false'
   comment:
-    description: Comment the result on the pull request.
+    description: >-
+      Comment the result on the pull request. Needs `pull-requests: write` on
+      the job. The report goes to the job summary either way.
     required: false
     default: 'true'
+
+outputs:
+  changed:
+    description: >-
+      "true" when the plan says this ref would change something, "false" when it
+      would not, and empty when the plan did not run or could not run. Empty is
+      never "no changes": a gate that reads an unreachable controlplane as a
+      clean plan is the one failure mode this whole action exists to avoid.
+    value: ${{ steps.plan.outputs.changed }}
+  plan:
+    description: Path to the plan's output, for a caller that wants to render it itself.
+    value: ${{ steps.plan.outputs.file }}
 
 runs:
   using: composite
   steps:
     - name: install konfig
       shell: bash
+      env:
+        KONFIG_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
-        version='${{ inputs.version }}'
-        if [ "$version" = "latest" ]; then
-          url="https://github.com/kontrolplane/konfig/releases/latest/download/konfig-linux-amd64"
-        else
-          url="https://github.com/kontrolplane/konfig/releases/download/${version}/konfig-linux-amd64"
+
+        # An escape hatch for a runner that already has the binary, and the one
+        # thing that lets konfig's own CI run this action against the konfig it
+        # just built rather than against whatever the last release was.
+        if [ "$KONFIG_VERSION" = "installed" ]; then
+          command -v konfig >/dev/null || {
+            echo 'version: installed, but there is no konfig on PATH' >&2
+            exit 1
+          }
+          konfig version
+          exit 0
         fi
-        curl -fsSL "$url" -o /usr/local/bin/konfig
-        chmod +x /usr/local/bin/konfig
-        konfig version
+
+        # The runner's own os and architecture rather than linux/amd64. arm64
+        # runners are generally available and a macOS runner is a legitimate
+        # place to run the two local checks; the release publishes
+        # konfig-<os>-<arch> for all four combinations.
+        case "$(uname -s)" in
+          Linux)  os=linux ;;
+          Darwin) os=darwin ;;
+          *) echo "konfig publishes no cli binary for $(uname -s)" >&2; exit 1 ;;
+        esac
+        case "$(uname -m)" in
+          x86_64|amd64)  arch=amd64 ;;
+          aarch64|arm64) arch=arm64 ;;
+          *) echo "konfig publishes no cli binary for $(uname -m)" >&2; exit 1 ;;
+        esac
+        asset="konfig-$os-$arch"
+
+        if [ "$KONFIG_VERSION" = "latest" ]; then
+          base="https://github.com/kontrolplane/konfig/releases/latest/download"
+          echo "::warning title=konfig version::installing the latest konfig release; pin \`version\` so this gate cannot change behaviour under you"
+        else
+          base="https://github.com/kontrolplane/konfig/releases/download/${KONFIG_VERSION}"
+        fi
+
+        # Under RUNNER_TEMP with GITHUB_PATH rather than /usr/local/bin: no
+        # sudo, and it works on a container or self-hosted runner where that
+        # directory is not the runner user's to write.
+        dir="${RUNNER_TEMP:-/tmp}/konfig-bin"
+        mkdir -p "$dir"
+        curl -fsSL "$base/$asset" -o "$dir/konfig"
+
+        # The release publishes SHA256SUMS beside the binaries. A gate that
+        # executes an unverified download is a larger hole than the one it
+        # closes, so the sum is checked, and a missing SHA256SUMS is reported
+        # rather than quietly treated as a pass.
+        if curl -fsSL "$base/SHA256SUMS" -o "$dir/SHA256SUMS"; then
+          want=$(awk -v asset="$asset" '$2 == asset || $2 == "*"asset { print $1 }' "$dir/SHA256SUMS")
+          if command -v sha256sum >/dev/null; then
+            got=$(sha256sum "$dir/konfig" | cut -d' ' -f1)
+          else
+            got=$(shasum -a 256 "$dir/konfig" | cut -d' ' -f1)
+          fi
+          if [ -z "$want" ]; then
+            echo "SHA256SUMS lists no $asset" >&2
+            exit 1
+          fi
+          if [ "$want" != "$got" ]; then
+            echo "$asset does not match its published sha256 (want $want, got $got)" >&2
+            exit 1
+          fi
+        else
+          echo "::warning title=konfig checksum::this release publishes no SHA256SUMS; the download was not verified"
+        fi
+
+        chmod +x "$dir/konfig"
+        echo "$dir" >> "$GITHUB_PATH"
+        "$dir/konfig" version
+
+    # Masked before it is used anywhere. GitHub masks a `secrets.*` value on its
+    # own, but an input is a plain string by the time it reaches here - a token
+    # minted by an earlier step and passed in gets no masking unless this asks
+    # for it, and the plan's output is pasted into a pull request.
+    - name: mask the token
+      if: inputs.token != ''
+      shell: bash
+      env:
+        KONFIG_TOKEN: ${{ inputs.token }}
+      run: echo "::add-mask::$KONFIG_TOKEN"
 
     # -check writes nothing and exits non-zero naming what needs formatting, so
     # the job fails with the list rather than with a diff nobody asked for.
     - name: konfig fmt -check
       shell: bash
-      run: konfig fmt -d '${{ inputs.directory }}' -check
+      env:
+        DIRECTORY: ${{ inputs.directory }}
+      run: konfig fmt -d "$DIRECTORY" -check
 
     # References, include arguments, konfig:// sources, cron expressions, and
     # reactor patterns against the events konfig can actually emit.
     - name: konfig validate
       shell: bash
-      run: konfig validate -d '${{ inputs.directory }}'
+      env:
+        DIRECTORY: ${{ inputs.directory }}
+      run: konfig validate -d "$DIRECTORY"
 
     # What the pull request would actually do to the fleet. Unlike the dry run
     # below it needs no profile: it plans the whole repository at this commit,
     # and it reaches every host rather than the ones one profile matches.
-    #
-    # --exit-zero because a pull request that changes configuration is the
-    # expected case; whether that should fail the job is the caller's decision,
-    # made below.
     - name: konfig plan
       id: plan
       if: inputs.endpoint != '' && inputs.plan == 'true'
@@ -100,22 +200,49 @@ runs:
       env:
         KONFIG_ENDPOINT: ${{ inputs.endpoint }}
         KONFIG_TOKEN: ${{ inputs.token }}
+        REF: ${{ github.event.pull_request.head.sha || github.sha }}
       run: |
         set -uo pipefail
-        ref='${{ github.event.pull_request.head.sha || github.sha }}'
 
-        # One clone. The exit code carries the answer, so it is read rather than
-        # the output parsed: 0 nothing would change, 1 something would, anything
-        # else is the plan itself failing (2 a bad command line, 3 a
-        # controlplane that could not be reached or refused the token) and must
-        # not be reported as "no changes".
-        konfig plan --ref "$ref" 2>&1 | tee /tmp/konfig-plan.txt
+        file="${RUNNER_TEMP:-/tmp}/konfig-plan.txt"
+        echo "file=$file" >> "$GITHUB_OUTPUT"
+
+        # One clone: the controlplane holds a per-organisation lock across it,
+        # so this is run once and its result reused rather than asked twice.
+        konfig plan --ref "$REF" 2>&1 | tee "$file"
         status=${PIPESTATUS[0]}
 
+        # The exit code carries the answer - 0 nothing would change, 1 something
+        # would - but 1 is also the cli's generic failure code, and `do()` turns
+        # every non-2xx from the controlplane into one: a ref that will not
+        # check out (400), an organisation with no git source (404) and a
+        # controlplane that panicked (500) all arrive here as 1.
+        #
+        # So 1 is only believed when the report itself is present. printPlan
+        # writes its "plan for <ref> (<sha>): N of M agent(s) would change"
+        # headline before anything else and nothing else in the cli emits it,
+        # whereas a failed request prints "error: ..." and no report at all.
+        # Reporting a broken controlplane as "would change" is a nuisance;
+        # reporting it as "no changes" would be the one outcome a gate must
+        # never produce, and neither is what the caller gets.
         case "$status" in
-          0) echo 'changed=false' >> "$GITHUB_OUTPUT" ;;
-          1) echo 'changed=true'  >> "$GITHUB_OUTPUT" ;;
-          *) echo "konfig plan failed (exit $status)" >&2; exit "$status" ;;
+          0)
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+            ;;
+          1)
+            if grep -q '^plan for ' "$file"; then
+              echo 'changed=true' >> "$GITHUB_OUTPUT"
+            else
+              echo 'konfig plan failed: the controlplane returned no plan' >&2
+              exit 1
+            fi
+            ;;
+          *)
+            # 2 a bad command line, 3 a controlplane that could not be reached
+            # or refused the token.
+            echo "konfig plan failed (exit $status)" >&2
+            exit "$status"
+            ;;
         esac
       continue-on-error: true
 
@@ -128,23 +255,32 @@ runs:
       env:
         KONFIG_ENDPOINT: ${{ inputs.endpoint }}
         KONFIG_TOKEN: ${{ inputs.token }}
+        PROFILE: ${{ inputs.profile }}
       run: |
         set -o pipefail
         # Exit 0 means every agent's dry run succeeded (see the CLI's exit
         # convention); the output is kept either way so a failure is readable in
-        # the comment rather than only in the log.
-        konfig test --profile '${{ inputs.profile }}' 2>&1 | tee /tmp/konfig-dryrun.txt
+        # the summary rather than only in the log.
+        konfig test --profile "$PROFILE" 2>&1 | tee "${RUNNER_TEMP:-/tmp}/konfig-dryrun.txt"
       continue-on-error: true
 
-    - name: comment the plan
-      if: >-
-        inputs.comment == 'true' && github.event_name == 'pull_request' &&
-        (steps.plan.outcome != 'skipped' || steps.dryrun.outcome != 'skipped')
+    # Written once, read twice: the job summary always, the pull request when
+    # asked. A reviewer opening a red check should see what it found on the
+    # check's own page, not have to open the log and scroll.
+    - name: report
+      id: report
+      if: steps.plan.outcome != 'skipped' || steps.dryrun.outcome != 'skipped'
       shell: bash
       env:
-        GH_TOKEN: ${{ github.token }}
+        PLAN_OUTCOME: ${{ steps.plan.outcome }}
+        PLAN_CHANGED: ${{ steps.plan.outputs.changed }}
+        DRYRUN_OUTCOME: ${{ steps.dryrun.outcome }}
       run: |
         set -euo pipefail
+
+        tmp="${RUNNER_TEMP:-/tmp}"
+        report="$tmp/konfig-report.md"
+        echo "file=$report" >> "$GITHUB_OUTPUT"
 
         # A section per phase that ran, each bounded: a fleet-wide plan or dry
         # run can be very long, and a comment GitHub truncates is worse than one
@@ -167,38 +303,73 @@ runs:
         {
           echo '### konfig plan'
           echo
-          if [ '${{ steps.plan.outcome }}' != 'skipped' ]; then
-            if [ '${{ steps.plan.outputs.changed }}' = 'true' ]; then
-              echo 'this commit **would change** the fleet. the resources are listed below;'
-              echo 'contents are deliberately not, so a change to a sealed value is safe here.'
-            elif [ '${{ steps.plan.outputs.changed }}' = 'false' ]; then
-              echo 'no config drift: every agent is already converged to this commit.'
-            else
-              echo '**the plan could not run.** see the job log.'
-            fi
+          if [ "$PLAN_OUTCOME" != 'skipped' ]; then
+            case "$PLAN_CHANGED" in
+              true)
+                echo 'this commit **would change** the fleet. the resources are listed below;'
+                echo 'contents are deliberately not, so a change to a sealed value is safe here.'
+                ;;
+              false)
+                echo 'no config drift: every agent is already converged to this commit.'
+                ;;
+              *)
+                echo '**the plan could not run**, so this is not a statement that nothing would'
+                echo 'change. see the job log.'
+                ;;
+            esac
             echo
           fi
-          section 'what would change' /tmp/konfig-plan.txt
+          section 'what would change' "$tmp/konfig-plan.txt"
 
-          if [ '${{ steps.dryrun.outcome }}' != 'skipped' ]; then
-            if [ '${{ steps.dryrun.outcome }}' = 'success' ]; then
+          if [ "$DRYRUN_OUTCOME" != 'skipped' ]; then
+            if [ "$DRYRUN_OUTCOME" = 'success' ]; then
               echo 'dry run succeeded on every matching agent.'
             else
               echo '**dry run failed on at least one agent.**'
             fi
             echo
           fi
-          section 'dry run' /tmp/konfig-dryrun.txt
-        } > /tmp/konfig-comment.md
-        gh pr comment '${{ github.event.number }}' --body-file /tmp/konfig-comment.md
+          section 'dry run' "$tmp/konfig-dryrun.txt"
+        } > "$report"
 
-    # The comment is written first, so a failure still explains itself on the
+        cat "$report" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: comment the plan
+      if: >-
+        inputs.comment == 'true' && github.event_name == 'pull_request' &&
+        steps.report.outcome == 'success'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        NUMBER: ${{ github.event.number }}
+        REPORT: ${{ steps.report.outputs.file }}
+      run: |
+        set -uo pipefail
+
+        # --edit-last so a branch that is pushed to ten times carries one
+        # comment that is current rather than ten that disagree;
+        # --create-if-none because the first push has nothing to edit.
+        if gh pr comment "$NUMBER" --body-file "$REPORT" --edit-last --create-if-none; then
+          exit 0
+        fi
+        if gh pr comment "$NUMBER" --body-file "$REPORT"; then
+          exit 0
+        fi
+
+        # Not fatal. The report is already on the job summary, and the usual
+        # cause is a job without `pull-requests: write` - failing here would
+        # turn a missing permission into a failed config gate, which reads as
+        # "your config is broken".
+        echo "::warning title=konfig comment::could not comment on the pull request; the report is on the job summary. does this job have \`pull-requests: write\`?"
+
+    # The report is written first, so a failure still explains itself on the
     # pull request before the job goes red.
     - name: fail on a failed dry run
       if: steps.dryrun.outcome == 'failure'
       shell: bash
       run: |
-        echo 'the dry run failed; see the comment or the log above' >&2
+        echo 'the dry run failed; see the job summary or the log above' >&2
         exit 1
 
     # A plan that could not run at all is a failure regardless of the setting
@@ -215,5 +386,5 @@ runs:
       if: inputs.fail-on-changes == 'true' && steps.plan.outputs.changed == 'true'
       shell: bash
       run: |
-        echo 'this commit would change the fleet; see the plan in the comment above' >&2
+        echo 'this commit would change the fleet; see the plan in the job summary' >&2
         exit 1

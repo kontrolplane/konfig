@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kontrolplane/konfig/pkg/types"
 )
 
 // A requisite can name the resource it depends on instead of quoting its id, and
@@ -186,5 +188,89 @@ schedule "weekly-rollout" {
 
 	if _, _, err := ParseManifest(dir); err == nil {
 		t.Fatal("expected an error for a reference to an undeclared orchestration")
+	}
+}
+
+// Every kind that accepts a guard must actually carry it into the state.
+//
+// The failure this pins is silent in both directions a reader would check: the
+// HCL parses, `konfig validate` passes, and the resource then converges with no
+// guard at all - so a `command` runs on every converge and a rollback handler
+// never fires. It has happened twice for two different reasons. types.Command
+// re-declared creates/unless/only_if at depth zero, which shadowed the embedded
+// Requisites the runner reads; and the `user` decoder was the one of sixteen
+// that hand-built its Requisites rather than calling requisitesOf, dropping
+// on_fail, creates, unless and only_if on the floor.
+//
+// Table-driven over the registry rather than over a list written here, so a new
+// kind is covered by existing.
+func TestEveryKindCarriesItsGuardsIntoTheState(t *testing.T) {
+
+	// One minimal document per kind, with all four guard-ish requisites set.
+	// The values are deliberately distinct so a field copied from the wrong
+	// source shows up as a wrong value rather than as a pass.
+	const guards = `
+  on_fail = ["command.rollback"]
+  creates = "/var/lib/konfig/stamp"
+  unless  = "test -f /var/lib/konfig/stamp"
+  only_if = "test -d /var/lib/konfig"
+`
+
+	documents := map[string]string{
+		"file":          `file "f" {` + "\n  path = \"/etc/f\"\n  content = \"x\"\n" + guards + `}`,
+		"package":       `package "p" {` + "\n  ensure = \"present\"\n" + guards + `}`,
+		"service":       `service "s" {` + "\n  ensure = \"running\"\n" + guards + `}`,
+		"command":       `command "c" {` + "\n  run = \"true\"\n" + guards + `}`,
+		"user":          `user "u" {` + "\n  ensure = \"present\"\n" + guards + `}`,
+		"group":         `group "g" {` + "\n  ensure = \"present\"\n" + guards + `}`,
+		"cron":          `cron "cr" {` + "\n  command = \"true\"\n  schedule = \"* * * * *\"\n" + guards + `}`,
+		"git":           `git "gi" {` + "\n  repository = \"https://example.com/r.git\"\n  path = \"/srv/r\"\n" + guards + `}`,
+		"sysctl":        `sysctl "sy" {` + "\n  value = \"1\"\n" + guards + `}`,
+		"mount":         `mount "/srv/m" {` + "\n  device = \"/dev/sdb1\"\n  fs_type = \"ext4\"\n" + guards + `}`,
+		"kernel_module": `kernel_module "km" {` + "\n  ensure = \"present\"\n" + guards + `}`,
+		"line_in_file":  `line_in_file "li" {` + "\n  path = \"/etc/f\"\n  line = \"x\"\n" + guards + `}`,
+		"block_in_file": `block_in_file "bl" {` + "\n  path = \"/etc/f\"\n  block = \"x\"\n" + guards + `}`,
+		"pkgrepo":       `pkgrepo "pr" {` + "\n  uri = \"https://example.com/deb\"\n  gpg_check = false\n" + guards + `}`,
+		"systemd_unit":  `systemd_unit "su" {` + "\n  content = \"[Unit]\"\n" + guards + `}`,
+	}
+
+	for _, kind := range types.Kinds {
+		document, covered := documents[kind.Name]
+		if !covered {
+			// `archive` carries its own `creates`, which guards extraction
+			// specifically rather than being the hoisted pair the runner reads,
+			// so it is exercised by its own tests instead.
+			if kind.Name == "archive" {
+				continue
+			}
+			t.Errorf("kind %q has no fixture here; add one so its guards are covered", kind.Name)
+			continue
+		}
+
+		t.Run(kind.Name, func(t *testing.T) {
+			state, err := Parse([]byte(document+"\n"), nil)
+			if err != nil {
+				t.Fatalf("parsing the %s fixture: %v", kind.Name, err)
+			}
+
+			resources := kind.List(&state)
+			if len(resources) != 1 {
+				t.Fatalf("the %s fixture produced %d resources, want 1", kind.Name, len(resources))
+			}
+
+			requisites := resources[0].Reqs()
+			if got := requisites.Creates; got != "/var/lib/konfig/stamp" {
+				t.Errorf("creates = %q, want it carried through: the resource would run on every converge", got)
+			}
+			if got := requisites.Unless; got != "test -f /var/lib/konfig/stamp" {
+				t.Errorf("unless = %q, want it carried through", got)
+			}
+			if got := requisites.OnlyIf; got != "test -d /var/lib/konfig" {
+				t.Errorf("only_if = %q, want it carried through", got)
+			}
+			if len(requisites.OnFail) != 1 || requisites.OnFail[0] != "command.rollback" {
+				t.Errorf("on_fail = %v, want it carried through: the handler would never fire", requisites.OnFail)
+			}
+		})
 	}
 }
