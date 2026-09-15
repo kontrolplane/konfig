@@ -252,8 +252,9 @@ func reportAsyncError(_ *nats.Conn, subscription *nats.Subscription, err error) 
 		log.Printf("slow consumer%s: events were dropped because this process could not keep up. "+
 			"do less in handle, or hand the work to a queue", on)
 	case errors.Is(err, nats.ErrPermissionViolation), errors.Is(err, nats.ErrAuthorization):
-		log.Printf("the broker refused this subscription%s: %v. only the controlplane user may read "+
-			"events; the agent user is deliberately not allowed to (packaging/nats/nats.conf)", on, err)
+		log.Printf("the broker refused this subscription%s: %v. this credential may not read that "+
+			"subject: the controlplane user reads all of events.>, the agent user none of it, and a "+
+			"consumer user only its own organisation (packaging/nats/nats.conf)", on, err)
 	default:
 		log.Printf("nats error%s: %v", on, err)
 	}

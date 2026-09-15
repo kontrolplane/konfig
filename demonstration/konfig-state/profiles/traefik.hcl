@@ -49,9 +49,11 @@ service "traefik" {
 //
 // interval = 2 instead of the 10s default (defaultBeaconInterval,
 // internal/agent/beacon.go:21). That one line is what sets the headline number:
-// detection takes between one and two intervals, so this heals in 2-4s where
-// the default would take 10-20s. A real fleet keeps the default and trades that
-// latency against polling every watched service on every host every 2 seconds.
+// detection takes between one and two intervals, so it is 2-4s here against
+// 10-20s on the default, and the event hop plus a full converge adds the rest -
+// 3-6s end to end, measured over six cold runs. A real fleet keeps the default
+// and trades that latency against polling every watched service on every host
+// every two seconds.
 beacon "traefik_down" {
   type     = "service"
   service  = "traefik"

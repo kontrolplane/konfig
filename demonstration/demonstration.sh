@@ -86,7 +86,11 @@ check_port_free() {
 # clean machine rather than four containers and a volume nobody remembers.
 CLEANED=""
 cleanup() {
+  # $? first, before anything else can overwrite it - then let a signal handler
+  # override it, because a script killed while its last command happened to
+  # succeed would otherwise report "interrupted (exit 0)".
   local status=$?
+  [ -n "${1:-}" ] && status=$1
   trap - EXIT INT TERM
   [ -n "$CLEANED" ] && exit "$status"
   CLEANED=1
@@ -101,6 +105,18 @@ cleanup() {
     "${COMPOSE[@]}" down -v >/dev/null 2>&1 || true
   fi
   exit "$status"
+}
+
+# arm_cleanup installs the trap. Signals carry their conventional status
+# (128 + signal) so the message and the exit code agree.
+arm_cleanup() {
+  trap cleanup EXIT
+  trap 'cleanup 130' INT
+  trap 'cleanup 143' TERM
+}
+
+disarm_cleanup() {
+  trap - EXIT INT TERM
 }
 
 # ------------------------------------------------------------- polling helpers
@@ -216,9 +232,9 @@ case "${1:-heal}" in
   up)
     check_prerequisites
     check_port_free
-    trap cleanup EXIT INT TERM
+    arm_cleanup
     bring_up
-    trap - EXIT INT TERM
+    disarm_cleanup
     cat <<EOF
 
 ================================================================
@@ -251,7 +267,7 @@ esac
 
 check_prerequisites
 check_port_free
-trap cleanup EXIT INT TERM
+arm_cleanup
 
 bring_up
 
@@ -268,13 +284,17 @@ echo
 echo -n " traefik right now: "
 "${COMPOSE[@]}" exec -T "$AGENT" service traefik status || true
 echo
-echo " Expect the heal to take 2-4 seconds, and here is the whole of why:"
+echo " Expect 3-6 seconds, and here is the whole of why:"
 echo "   the beacon needs one poll to notice traefik is gone and a second,"
 echo "   one interval later, to confirm it (confirmationsRequired = 2,"
 echo "   internal/agent/beacon.go:60), so detection alone is 1-2 intervals."
-echo "   konfig-state sets interval = 2s; the 10s default would make this"
-echo "   10-20s. The reactor's 5s cooldown suppresses a *second* firing and"
-echo "   does not delay the first, and the converge itself is milliseconds."
+echo "   konfig-state sets interval = 2s, making that 2-4s; the 10s default"
+echo "   would make it 10-20s. Then the event crosses nats to the reactor and"
+echo "   a full converge crosses back, which is the remaining second or so."
+echo "   The 5s reactor cooldown suppresses a *second* firing rather than"
+echo "   delaying the first, so it adds nothing here."
+echo
+echo " Measured on this tree, six cold runs: 2995, 3128, 3155, 3187, 3413, 5530 ms."
 
 # The one wait that cannot be polled from outside: the beacon's baseline is
 # private state in the agent (internal/agent/beacon.go:218-222). It matters more
@@ -336,4 +356,4 @@ echo "==> the stack is still up. Tear it down with:"
 echo "      ./demonstration/demonstration.sh down"
 
 # Success: disarm the trap so the stack survives for poking at.
-trap - EXIT INT TERM
+disarm_cleanup

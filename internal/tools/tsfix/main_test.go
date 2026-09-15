@@ -420,4 +420,22 @@ func TestTheCheckedInOutputIsAlreadyFixed(t *testing.T) {
 	if fixed != generated {
 		t.Error("running tsfix over the checked-in generated types changed them; run `make types`")
 	}
+
+	// The three assertions above are all "found nothing to do", which is also
+	// what a tsfix whose patterns match nothing at all reports - and that was
+	// true for years: prettier reformats the checked-in file under
+	// `semi: false, singleQuote: true`, and every pattern was anchored on `;$`
+	// with double quotes, so this test passed by being unable to read its own
+	// input. These two look for the marks a *successful* run leaves, so the test
+	// fails if the file was never fixed rather than silently agreeing with it.
+	if !strings.Contains(generated, "extends Requisites") {
+		t.Error("the checked-in generated types hold no `extends Requisites`: " +
+			"tsfix cannot have flattened anything, so either it did not run or " +
+			"its patterns no longer match what tygo emits")
+	}
+	if !strings.Contains(generated, "export type AgentStatus = 'online'") {
+		t.Error("AgentStatus is not a narrowed union in the checked-in generated types: " +
+			"tsfix cannot have narrowed anything, so either it did not run or " +
+			"its patterns no longer match what tygo emits")
+	}
 }

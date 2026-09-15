@@ -39,22 +39,34 @@ import (
 	"strings"
 )
 
+// The patterns below tolerate a missing semicolon and either quote style,
+// because tsfix has two inputs, not one. `make types` hands it tygo's raw output
+// (double quotes, semicolons), but internal/tools/tsfix's own test runs fix()
+// over the *checked-in* file, which prettier has since reformatted under
+// `semi: false, singleQuote: true`. Anchoring on `;$` and `"` meant every
+// pattern missed that file entirely, so TestTheCheckedInOutputIsAlreadyFixed
+// reported "0 un-narrowed, 0 surviving" for any input at all - including a file
+// where every enum was still `= string`. The one test guarding against a tsfix
+// that silently stopped matching could not observe whether it matched.
+
 // aliasPattern matches a tygo string-type alias: `export type X = string;`.
-var aliasPattern = regexp.MustCompile(`(?m)^export type (\w+) = string;$`)
+var aliasPattern = regexp.MustCompile(`(?m)^export type (\w+) = string;?$`)
 
 // constPattern matches a tygo enum member. The trailing group is deliberate: a
 // Go const carrying a line comment renders it after the semicolon, and an
 // anchored `;$` silently skipped exactly those - which is how SelectorOperator
 // first came out of here as `"equals" | "not_equals"`, quietly dropping the
-// three operators whose consts happened to be commented.
-var constPattern = regexp.MustCompile(`(?m)^export const \w+: (\w+) = ("(?:[^"\\]|\\.)*");.*$`)
+// three operators whose consts happened to be commented. The value is captured
+// with its quotes and re-emitted as-is, so the union comes out in whichever
+// style the input used and prettier has nothing left to normalise.
+var constPattern = regexp.MustCompile(`(?m)^export const \w+: (\w+) = ('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*");?.*$`)
 
 // embeddedPattern matches tygo's rendering of an embedded struct: a property
 // whose name is exactly its type. A tagged field renders under its json name,
 // which is lower case by convention, so requiring the two to match (checked in
 // code, since RE2 has no backreferences) and to start upper case keeps this off
 // ordinary fields.
-var embeddedPattern = regexp.MustCompile(`^  ([A-Z]\w*): ([A-Z]\w*);$`)
+var embeddedPattern = regexp.MustCompile(`^  ([A-Z]\w*): ([A-Z]\w*);?$`)
 
 // declPattern finds the interface declaration a line belongs to.
 var declPattern = regexp.MustCompile(`(?m)^export interface (\w+)( extends [\w, ]+)? \{$`)

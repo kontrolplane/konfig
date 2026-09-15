@@ -56,7 +56,12 @@ fmt: ## rewrite go and client sources in place
 	npm --prefix client run format
 
 # What CI runs, minus the parts that need containers. Formatting is verified here
-# rather than rewritten: `make fmt` is the one that edits files.
+# rather than rewritten: `make fmt` is the one that edits files. That was true of
+# the Go half only until the client's `format:check` was added below - the client
+# tree was formatted as a side effect of `make types` running `prettier --write .`
+# to normalise one generated file, which meant unformatted sources were silently
+# repaired by a *check* rather than reported, and nothing failed when they were
+# committed.
 #
 # The cheap checks come first, so a missing `make fmt` costs seconds rather than
 # a full test run.
@@ -73,6 +78,10 @@ check: ## run the checks ci runs that need no containers
 	go test ./...
 	@$(MAKE) --no-print-directory client.deps
 	@$(MAKE) --no-print-directory types.check
+	@npm --prefix client run format:check >/dev/null || { \
+		echo 'prettier: run `make fmt`. these files need it:'; \
+		npm --prefix client run format:check; \
+		exit 1; }
 	npm --prefix client run typecheck
 	npm --prefix client run lint
 	$(CLIENT_BUILD_ENV) npm --prefix client run build
@@ -111,6 +120,22 @@ audit: ## govulncheck and npm audit, as the security workflow runs them
 client.deps:
 	@test -d client/node_modules || npm --prefix client ci
 
+# The one file tygo owns. Named once so the generator, the formatter and the
+# staleness check cannot drift apart, and so nothing below has to spell the
+# path into a shell fragment by hand. Twice, because prettier resolves
+# .prettierignore against its working directory, so it has to be run from
+# client/ and handed a path relative to it.
+GENERATED_TS     = client/src/lib/api/generated.ts
+GENERATED_TS_REL = src/lib/api/generated.ts
+
+# The binary, not `npx prettier`: npx falls back to fetching a package from the
+# registry when the local one is missing, which in CI turns a broken install
+# into a silent download of some other prettier version. `npm --prefix client
+# exec` is not an option either - it does not change the working directory, so
+# the path resolves against the repo root, prettier matches no file, and it
+# exits 0 having formatted nothing.
+PRETTIER = ./node_modules/.bin/prettier --write
+
 # The console's domain types come from pkg/types rather than being kept in step
 # with it by hand. tygo is pinned as a module tool dependency, so this needs no
 # separate install and CI runs the same version.
@@ -118,24 +143,47 @@ client.deps:
 # tsfix is not optional polish: tygo renders a Go string enum as `= string` and
 # an embedded struct as a nested property, and both are wrong for the wire shape
 # the API actually sends. See internal/tools/tsfix.
-types: ## regenerate client types from pkg/types
+#
+# Prettier is run over the generated file alone, not the tree: tygo's output has
+# to match what a formatted checkout holds or types.check sees a diff, but
+# normalising one file is no reason to rewrite every other source in client/.
+# `make fmt` is the target that formats the tree.
+types: client.deps ## regenerate client types from pkg/types
 	go tool tygo generate
-	go run ./internal/tools/tsfix client/src/lib/api/generated.ts
-	@$(MAKE) --no-print-directory client.deps
-	npm --prefix client run format >/dev/null
+	go run ./internal/tools/tsfix $(GENERATED_TS)
+	cd client && $(PRETTIER) $(GENERATED_TS_REL) >/dev/null
 
 # Fails when the checked-in file is not what pkg/types currently generates,
 # which is the whole point: a changed Go type that nobody regenerated for is a
 # console reading a field the server stopped sending, and that is a silent
 # failure at runtime rather than a loud one at build time.
-types.check: ## fail if the generated client types are stale
-	@go tool tygo generate
-	@go run ./internal/tools/tsfix client/src/lib/api/generated.ts >/dev/null
-	@npm --prefix client run format >/dev/null 2>&1 || true
-	@git diff --quiet -- client/src/lib/api/generated.ts || { \
-		echo 'client types are stale: run `make types` and commit the result'; \
-		git --no-pager diff -- client/src/lib/api/generated.ts; \
-		exit 1; }
+#
+# client.deps is a prerequisite rather than an assumption. Without it a fresh
+# clone has no prettier, the formatting step is skipped, and the check fails
+# with a several-hundred-line whitespace diff for a file that is perfectly
+# current - which trains everyone to disbelieve this target.
+#
+# It also puts the file back. A *check* that leaves the tree dirty makes the
+# next `git status` lie about what the working copy contains, and the failure
+# message is the fix anyway: the bytes generated here are exactly what `make
+# types` would commit, so keeping them buys nothing and costs a confused diff.
+types.check: client.deps ## fail if the generated client types are stale
+	@bash -ec 'committed=$$(mktemp); \
+		cp $(GENERATED_TS) "$$committed"; \
+		trap '"'"'cp "$$committed" $(GENERATED_TS); rm -f "$$committed"'"'"' EXIT INT TERM; \
+		go tool tygo generate; \
+		go run ./internal/tools/tsfix $(GENERATED_TS) >/dev/null; \
+		(cd client && $(PRETTIER) $(GENERATED_TS_REL) >/dev/null); \
+		if cmp -s $(GENERATED_TS) "$$committed"; then exit 0; fi; \
+		diff -u -L "committed $(GENERATED_TS)" -L "generated from pkg/types" \
+		  "$$committed" $(GENERATED_TS) || true; \
+		echo; \
+		echo "client types are stale: $(GENERATED_TS) is not what pkg/types"; \
+		echo "currently generates. Above: committed (-) vs generated (+)."; \
+		echo; \
+		echo "    make types && git add $(GENERATED_TS)"; \
+		echo; \
+		exit 1'
 
 .PHONY: brand.sync brand.check
 # The brand's logo is authored in kontrolplane/assets and generated from

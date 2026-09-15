@@ -133,12 +133,23 @@ postgres is the durable record and this is how you find out quickly.
 
   ```
   CONSUMER = {
-    publish:   { allow: ["$JS.API.CONSUMER.>"] }   # omit entirely if live-only
+    publish: {
+      allow: [
+        "$JS.API.STREAM.NAMES",   # the subject -> stream lookup js.Subscribe does
+        "$JS.API.CONSUMER.>",     # creating and resuming the durable
+        "$JS.ACK.>"               # the acks; drop all three if you run live-only
+      ]
+    }
     subscribe: { allow: ["events.<org-uuid>.>", "_INBOX.>"] }
   }
   ```
 
-  then the subject permission enforces the tenancy that `-org` only expresses.
+  then the subject permission enforces the tenancy that `-org` only expresses:
+  that user reads its own organisation live or durably, and `events.>` is
+  refused. `_INBOX.>` is there because a push consumer is delivered to an inbox,
+  and it is the same fleet-wide inbox subscription the agent user has — per-host
+  inbox scoping needs nats auth callout, which is the open item named at the top
+  of `nats.conf`.
 
 - **treats delivery as at-least-once.** a durable consumer redelivers anything
   un-acked when it stopped, so the same event arrives twice after a crash or an

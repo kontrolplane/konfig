@@ -44,6 +44,13 @@ jobs:
         run: npm ci
       - name: generated client types are current
         run: make types.check
+      # Prettier is checked, not applied. It used to be neither: `make types`
+      # ran `prettier --write .` over the whole client tree to normalise the one
+      # generated file, so unformatted sources were repaired as a side effect of
+      # a check and nothing ever failed on them.
+      - name: prettier
+        working-directory: client
+        run: npm run format:check
       - name: typecheck
         working-directory: client
         run: npm run typecheck
