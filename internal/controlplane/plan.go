@@ -21,6 +21,7 @@ import (
 	"github.com/kontrolplane/konfig/pkg/config"
 	"github.com/kontrolplane/konfig/pkg/handlers"
 	"github.com/kontrolplane/konfig/pkg/middlewares"
+	"github.com/kontrolplane/konfig/pkg/panics"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/targeting"
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -123,31 +124,59 @@ func (cp *Controlplane) planRef(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	agents, err := cp.storage.ListAgents(r.Context())
+	// Scoped in SQL rather than filtered in Go.
+	//
+	// ListAgents reads every tenant's agents, each with its full facts blob, to
+	// render a handful - so the cost and the row exposure both scaled with the
+	// size of the deployment rather than with the caller's fleet. scoping.go
+	// documents this exact anti-pattern and provides the scoped lister that the
+	// converge and profile paths already use.
+	agents, err := cp.storage.ListAgentsByOrganisation(r.Context(), organisationId)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	report := planReport{Ref: request.Ref, Sha: sha, Agents: []planAgent{}}
+	report.Matched = len(agents)
 
-	for _, agent := range agents {
-		if agent.OrganisationId != organisationId {
-			continue
-		}
-		report.Matched++
+	// Rendered in parallel, bounded like the drift sweep.
+	//
+	// A plan renders every host through the same code path a converge uses, and
+	// it did so one host at a time on one goroutine while holding the
+	// organisation's plan lock - so a thousand-host fleet spent the whole of a
+	// pull-request gate's budget in a loop whose body is independent per agent,
+	// with every other plan for that organisation queued behind it.
+	planned := make([]planAgent, len(agents))
+	var rendering sync.WaitGroup
+	slots := make(chan struct{}, driftWorkers)
 
-		planned := cp.planForAgent(r.Context(), agent, manifest)
-		if planned.Error != "" {
+	for index, agent := range agents {
+		rendering.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer rendering.Done()
+			defer func() { <-slots }()
+			// Per agent rather than per worker: one host's render must not take
+			// the plan with it.
+			defer panics.Guard("plan for " + agent.Id)
+			planned[index] = cp.planForAgent(r.Context(), agent, manifest)
+		}()
+	}
+	rendering.Wait()
+
+	// Tallied afterwards, in agent order, so the counts do not depend on which
+	// goroutine finished first.
+	for _, result := range planned {
+		switch {
+		case result.Error != "":
 			report.NoBaseline++
-			report.Agents = append(report.Agents, planned)
-			continue
+			report.Agents = append(report.Agents, result)
+		case len(result.Changes) == 0:
+		default:
+			report.Changed++
+			report.Agents = append(report.Agents, result)
 		}
-		if len(planned.Changes) == 0 {
-			continue
-		}
-		report.Changed++
-		report.Agents = append(report.Agents, planned)
 	}
 
 	sort.SliceStable(report.Agents, func(i, j int) bool {
@@ -205,8 +234,11 @@ func (cp *Controlplane) planForAgent(ctx context.Context, agent *types.Agent, ma
 // file interpolating a secret as changed, on every agent, forever. The resolved
 // plaintext never leaves this function - diffStates reduces it to a resource id
 // and a verb.
-// Values are applied in priority order, lowest first, so the highest wins - the
-// same rule valueFor applies to the database's values.
+// Values must arrive in priority order, lowest first, so the last write wins -
+// the same rule valueFor applies to the database's values, where the ORDER BY
+// provides it. ParseManifest sorts for this caller, which is where the ordering
+// belongs: it is a property of the manifest, and sorting here meant copying and
+// re-sorting an identical slice once per agent.
 func (cp *Controlplane) planVars(ctx context.Context, agent *types.Agent, values []types.Value) map[string]any {
 
 	vars := map[string]any{"agent_id": agent.Id, "name": agent.Name}
@@ -217,9 +249,7 @@ func (cp *Controlplane) planVars(ctx context.Context, agent *types.Agent, values
 	merged := map[string]string{}
 	hasSecret := false
 
-	ordered := append([]types.Value{}, values...)
-	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Priority < ordered[j].Priority })
-	for _, value := range ordered {
+	for _, value := range values {
 		if !targeting.Matches(agent.Facts, value.Selector) {
 			continue
 		}

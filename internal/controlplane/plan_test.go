@@ -196,9 +196,14 @@ func TestThePlanReportCarriesNoContent(t *testing.T) {
 func TestPlanValuesMergeByPriority(t *testing.T) {
 
 	agent := &types.Agent{Id: "web-01", Facts: map[string]string{"role": "web"}}
+
+	// In the order ParseManifest and the database's ORDER BY both produce:
+	// lowest priority first, so the last write wins. planVars consumes that
+	// order rather than establishing it, which is why the ordering is asserted
+	// where it is produced - see TestAManifestOrdersProfilesAndValuesLikeTheDatabase.
 	values := []types.Value{
-		{Name: "high", Priority: 10, Data: map[string]string{"env": "production"}},
 		{Name: "low", Priority: 1, Data: map[string]string{"env": "default", "region": "eu"}},
+		{Name: "high", Priority: 10, Data: map[string]string{"env": "production"}},
 	}
 
 	data := (&Controlplane{}).planVars(t.Context(), agent, values)["value"].(map[string]string)

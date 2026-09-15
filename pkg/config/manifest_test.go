@@ -399,3 +399,84 @@ func write(t *testing.T, dir, rel, content string) {
 		t.Fatal(err)
 	}
 }
+
+// A manifest hands back profiles and values in the order the database would, so
+// a plan and a converge merge them the same way.
+//
+// The merge is last-wins in slice order. A dispatch reads profiles `ORDER BY
+// priority ASC, name ASC`; a plan reads the manifest, which appended them in
+// konfig.hcl declaration order. Wherever two matching profiles declared the same
+// resource id and the declaration order differed from priority order, the plan
+// reported a change that would not happen, or missed one that would - the one
+// place the "a plan uses the exact converge code path" guarantee leaked, because
+// the code was shared and the input ordering was not.
+//
+// Declared here deliberately backwards: highest priority first, and within one
+// priority, reverse alphabetical.
+func TestAManifestOrdersProfilesAndValuesLikeTheDatabase(t *testing.T) {
+
+	dir := t.TempDir()
+	write(t, dir, "profiles/a.hcl", `package "a" {
+  ensure = "present"
+}
+`)
+	write(t, dir, ManifestFile, `
+profile "zulu" {
+  priority = 20
+  document = "profiles/a.hcl"
+}
+
+profile "beta" {
+  priority = 5
+  document = "profiles/a.hcl"
+}
+
+profile "alpha" {
+  priority = 5
+  document = "profiles/a.hcl"
+}
+
+value "zulu" {
+  priority = 20
+  data     = { env = "prod" }
+}
+
+value "alpha" {
+  priority = 5
+  data     = { env = "dev" }
+}
+`)
+
+	manifest, _, err := ParseManifest(dir)
+	if err != nil {
+		t.Fatalf("ParseManifest failed: %v", err)
+	}
+
+	profiles := []string{}
+	for _, profile := range manifest.Profiles {
+		profiles = append(profiles, profile.Name)
+	}
+	if want := []string{"alpha", "beta", "zulu"}; !equalStrings(profiles, want) {
+		t.Errorf("profiles = %v, want %v: priority ascending, then name, as the database returns them", profiles, want)
+	}
+
+	values := []string{}
+	for _, value := range manifest.Values {
+		values = append(values, value.Name)
+	}
+	if want := []string{"alpha", "zulu"}; !equalStrings(values, want) {
+		t.Errorf("values = %v, want %v", values, want)
+	}
+}
+
+func equalStrings(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}

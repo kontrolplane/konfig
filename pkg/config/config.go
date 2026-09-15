@@ -12,7 +12,7 @@ import (
 	"github.com/kontrolplane/konfig/pkg/types"
 
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsimple"
+	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -544,10 +544,18 @@ func ensurePresentAbsent(kind, name, ensure string) error {
 // unless and only_if are the hoisted pair the runner evaluates.
 func parseHCL(data []byte, vars map[string]any) (types.DesiredState, error) {
 
+	// The syntax tree and the reference scan come from the cache: both depend
+	// only on the document, and both used to be redone for every host that
+	// matched the profile - twice over, since the reference scan parsed the same
+	// bytes that hclsimple.Decode was about to parse again.
+	parsed := parseDocument(data)
+	if parsed.diagnostic != nil {
+		return types.DesiredState{}, parsed.diagnostic
+	}
+
 	var root hclRoot
-	err := hclsimple.Decode("config.hcl", data, evalContext(vars, documentReferences(data)), &root)
-	if err != nil {
-		return types.DesiredState{}, err
+	if diagnostics := gohcl.DecodeBody(parsed.body, evalContext(vars, parsed.references), &root); diagnostics.HasErrors() {
+		return types.DesiredState{}, diagnostics
 	}
 
 	var state types.DesiredState

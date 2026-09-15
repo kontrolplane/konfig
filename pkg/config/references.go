@@ -3,6 +3,7 @@ package config
 import (
 	"github.com/kontrolplane/konfig/pkg/types"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
@@ -73,7 +74,17 @@ func references(data []byte, kinds []string, value func(kind, name string) strin
 	if file == nil || diagnostics.HasErrors() {
 		return map[string]cty.Value{}
 	}
-	body, ok := file.Body.(*hclsyntax.Body)
+	return referencesFromBody(file.Body, kinds, value)
+}
+
+// referencesFromBody is the scan itself, over a body somebody else parsed.
+//
+// Split out so the per-host render can reuse one syntax tree rather than parsing
+// the same document again for every host: this half depends only on the
+// document, and the evaluation that does depend on the host happens elsewhere.
+func referencesFromBody(parsed hcl.Body, kinds []string, value func(kind, name string) string) map[string]cty.Value {
+
+	body, ok := parsed.(*hclsyntax.Body)
 	if !ok {
 		return map[string]cty.Value{}
 	}

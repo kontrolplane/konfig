@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -200,6 +201,23 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 		})
 	}
 
+	// Ordered the way the database returns them, because the merge is last-wins
+	// in slice order and the two have to agree.
+	//
+	// A plan renders through the same code as a converge - which is what makes it
+	// trustworthy - but it was handed profiles in konfig.hcl declaration order
+	// while a dispatch reads them `ORDER BY priority ASC, name ASC`. Wherever two
+	// matching profiles declare the same resource id and the declaration order
+	// differs from priority order, the plan reported a change that would not
+	// happen, or missed one that would. The code was shared; the input ordering
+	// was not.
+	sort.SliceStable(manifest.Profiles, func(i, j int) bool {
+		if manifest.Profiles[i].Priority != manifest.Profiles[j].Priority {
+			return manifest.Profiles[i].Priority < manifest.Profiles[j].Priority
+		}
+		return manifest.Profiles[i].Name < manifest.Profiles[j].Name
+	})
+
 	for _, v := range root.Values {
 		data := v.Data
 		if data == nil {
@@ -212,6 +230,18 @@ func ParseManifest(dir string) (manifest Manifest, found bool, err error) {
 			Priority: v.Priority,
 		})
 	}
+
+	// Sorted once here rather than per agent. planVars copied and re-sorted the
+	// whole slice inside its per-agent loop, which is a thousand allocations and
+	// a thousand sorts of an identical slice on a thousand-host plan - and it is
+	// also the evidence that the ordering mattered and had been noticed for
+	// values while the profiles above went unsorted.
+	sort.SliceStable(manifest.Values, func(i, j int) bool {
+		if manifest.Values[i].Priority != manifest.Values[j].Priority {
+			return manifest.Values[i].Priority < manifest.Values[j].Priority
+		}
+		return manifest.Values[i].Name < manifest.Values[j].Name
+	})
 
 	for _, m := range root.Modules {
 		document, err := readDocument(dir, m.Document)
