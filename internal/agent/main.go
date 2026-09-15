@@ -352,6 +352,22 @@ func heartbeatDelay() time.Duration {
 	return heartbeatInterval + time.Duration(rand.Int63n(int64(heartbeatJitter)))
 }
 
+// rejectTask tells the controlplane now that this task will not run.
+//
+// A task the agent never accepted has no report and no result, only a reason -
+// which is exactly the shape handleTaskResult already treats as a failure, so
+// this needs no new message type and no controlplane change.
+func (a *Agent) rejectTask(message *types.Message, reason string) {
+
+	a.publish("task rejected", &types.Message{
+		Type:      types.MessageTypeTaskResult,
+		AgentId:   a.id,
+		TaskId:    message.TaskId,
+		Payload:   types.MustPayload(map[string]interface{}{"error": reason}),
+		Timestamp: time.Now(),
+	})
+}
+
 func (a *Agent) handleMessage(message *types.Message) {
 	switch message.Type {
 	case types.MessageTypeTask:
@@ -360,9 +376,28 @@ func (a *Agent) handleMessage(message *types.Message) {
 		select {
 		case a.tasks <- message:
 		case <-a.stop:
+			// Shutting down. Say so rather than dropping it: the agent restart
+			// that a converge triggers is the documented upgrade path, so this
+			// fires across a whole fleet on every rollout, and the alternative
+			// is a false "host unreachable" five minutes later on every host.
+			a.rejectTask(message, "agent is shutting down")
 		default:
-			slog.Warn("a task arrived while another was queued behind a running one; letting the controlplane time it out",
-				slog.String("task_id", message.TaskId))
+			// One running and one queued is the limit, and a third is refused
+			// now rather than left for the controlplane to time out.
+			//
+			// Dropping it in silence meant the operator waited the full
+			// taskTimeout - five minutes - and was then told "task timed out: no
+			// result from agent", which is false: the agent refused in
+			// milliseconds and knew why. The wave that dispatched it had already
+			// given up at two minutes, and the metrics counted it as an
+			// unreachable host.
+			//
+			// No new message type is needed. A result carrying an error is
+			// failed immediately by handleTaskResult, so this lands as a real
+			// failure with a real reason, in milliseconds.
+			slog.Warn("refusing a task: one is already running and another is queued",
+				slog.String("task_id", message.TaskId), slog.String("agent_id", a.id))
+			a.rejectTask(message, "agent is busy: one task is running and another is already queued")
 		}
 	case types.MessageTypeFactsRequest:
 		// Answered now rather than on the next tick: the controlplane only asks
@@ -382,6 +417,42 @@ func (a *Agent) handleMessage(message *types.Message) {
 // report ended up in the task's error field with result empty, leaving the
 // console a failure with no detail and the detail with no home. Both are sent
 // now, with the structured report alongside them.
+// resultPayload builds what a finished task sends back.
+//
+// A converge sends its report and not a second copy of the report's prose.
+// executeTaskType returns report.Text as the flat result *and* the whole
+// StateReport, which contains Text again - and every resource's Diff a third
+// time, since renderReport inlines them. Every row in the tasks table therefore
+// stored `result` and `report->>'text'` byte-identical: measured against a live
+// fleet, 172 rows out of 172, 107 kB duplicated against 229 kB of report.
+//
+// It matters beyond the bytes. The NATS payload ceiling is 1 MB, and when a
+// report crosses it publish() replaces the entire message with a bare error
+// string - so the doubling brought that cliff forward to half the resource count
+// it should have been, and the converge that actually changed the host is the one
+// whose detail is discarded.
+//
+// Readers already coalesce `report->>'text'` over `result`, so dropping it needs
+// no change on the other side. Only for a converge, though: a `query` task also
+// returns both, but there the two are different things - prose in one, rows in
+// the other - and its report carries no `text` to fall back to.
+func resultPayload(result string, structured any, err error) map[string]interface{} {
+
+	payload := map[string]interface{}{}
+
+	_, isConverge := structured.(*types.StateReport)
+	if result != "" && !isConverge {
+		payload["result"] = result
+	}
+	if err != nil {
+		payload["error"] = err.Error()
+	}
+	if structured != nil {
+		payload["report"] = structured
+	}
+	return payload
+}
+
 // logTaskOutcome writes the one line that says what a task actually did.
 //
 // The agent used to log only that a task had started, so a fleet's whole record
@@ -445,17 +516,7 @@ func (a *Agent) executeTask(message *types.Message) {
 		Timestamp: time.Now(),
 	}
 
-	payload := map[string]interface{}{}
-	if result != "" {
-		payload["result"] = result
-	}
-	if err != nil {
-		payload["error"] = err.Error()
-	}
-	if structured != nil {
-		payload["report"] = structured
-	}
-	resultMessage.Payload = types.MustPayload(payload)
+	resultMessage.Payload = types.MustPayload(resultPayload(result, structured, err))
 
 	a.publish("task result", resultMessage)
 

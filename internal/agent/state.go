@@ -357,6 +357,15 @@ func applyState(raw json.RawMessage) (types.StateReport, error) {
 // console had a failure with no detail and the detail with no home.
 func runState(desired types.DesiredState, test bool) (types.StateReport, error) {
 
+	// Per-run caches start empty. Both are snapshots of the host that this run is
+	// about to change, so they are scoped to the run rather than given a TTL:
+	// keeping them across converges would answer a later run with an earlier
+	// host, and rebuilding them per resource is what made `package` the most
+	// expensive kind in the product by an order of magnitude.
+	convergePackages.reset()
+	convergeUnits.reset()
+	refreshedThisRun = false
+
 	nodes := buildNodes(desired)
 
 	ordered, err := orderNodes(nodes)

@@ -1024,8 +1024,11 @@ runcmd:
             <code>konfig_task_timeouts_total</code>, <code>konfig_jobs_total</code> and{' '}
             <code>konfig_job_targets_total</code> by function, <code>konfig_converges_total</code>{' '}
             by result, <code>konfig_converge_resources_total</code> by outcome,{' '}
-            <code>konfig_converge_duration_seconds</code>, <code>konfig_nats_connected</code>,{' '}
-            <code>konfig_nats_reconnects_total</code>.
+            <code>konfig_converge_duration_seconds</code>,{' '}
+            <code>konfig_resource_duration_seconds</code> by resource kind (which is what answers
+            "why is a converge slow": a <code>file</code> check costs nothing next to a{' '}
+            <code>package</code> or a <code>service</code>, and the histogram shows it),{' '}
+            <code>konfig_nats_connected</code>, <code>konfig_nats_reconnects_total</code>.
           </li>
           <li>
             <strong>sweeps &amp; git</strong>: <code>konfig_drift_sweeps_total</code>,{' '}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 
 	"github.com/kontrolplane/konfig/pkg/types"
 )
@@ -88,11 +89,20 @@ func applyPackageResource(pkg types.Package, test bool) (bool, string, error) {
 
 		current := ""
 		if installed {
-			version, known := manager.installedVersion(pkg.Name)
-			if known && versionSatisfied(version, pkg.Version) {
-				return false, "", nil
+			versions, err := manager.installedVersions(pkg.Name)
+			if err != nil {
+				return false, "", err
 			}
-			current = version
+			// Any installed version satisfying the pin means there is nothing
+			// to do - which is what a host carrying three kernels needs.
+			for _, version := range versions {
+				if versionSatisfied(version, pkg.Version) {
+					return false, "", nil
+				}
+			}
+			if len(versions) > 0 {
+				current = versions[0]
+			}
 		}
 
 		if test {
@@ -101,10 +111,20 @@ func applyPackageResource(pkg types.Package, test bool) (bool, string, error) {
 			}
 			return true, "would install " + pkg.Version, nil
 		}
-		if err = manager.refreshIndex(); err != nil {
-			return false, "", err
-		}
+		// A refresh that fails does not block the install.
+		//
+		// `apt-get update` fails on an expired key, an unreachable third-party
+		// mirror, or a DNS blip - none of which prevents installing a package
+		// from a base mirror whose index is already on disk. Returning here meant
+		// one broken pkgrepo took every package resource on the host offline, and
+		// via `require` the services behind them, with the failure attributed to
+		// the package rather than to the repository. The install's own error is
+		// the verdict; a failed refresh is context for it.
+		refreshErr := manager.refreshIndex()
 		if err = manager.run(manager.install, manager.target(pkg.Name, pkg.Version)); err != nil {
+			if refreshErr != nil {
+				return false, "", fmt.Errorf("%w (the package index refresh had also failed: %v)", err, refreshErr)
+			}
 			return false, "", err
 		}
 		if pkg.Version == "" {
@@ -221,56 +241,51 @@ func (m packageManager) target(name, version string) string {
 // and the version together, so a package in a config-files state cannot report
 // the version it used to have. rpm prints the version and release, which is
 // what a declared version is compared against (see versionSatisfied).
+// installedVersion reports one installed version, for the report. Use
+// installedVersions when the question is whether a pin is satisfied: a host can
+// hold several versions of a package, and any of them satisfying the pin means
+// there is nothing to do.
 func (m packageManager) installedVersion(name string) (string, bool) {
-
-	switch m.binary {
-	case "apk":
-		output, err := probeOutput(m.binary, "info", "-v", "-e", name)
-		if err != nil {
-			return "", false
-		}
-		line := strings.TrimSpace(string(output))
-		if line == "" {
-			return "", false
-		}
-		return strings.TrimPrefix(line, name+"-"), true
-
-	case "apt-get":
-		output, err := probeOutput("dpkg-query", "-W", "-f", "${Status}\t${Version}", name)
-		if err != nil {
-			return "", false
-		}
-		status, version, found := strings.Cut(string(output), "\t")
-		if !found || !dpkgStatusInstalled(status) {
-			return "", false
-		}
-		return strings.TrimSpace(version), true
-
-	default:
-		output, err := probeOutput("rpm", "-q", "--queryformat", "%{VERSION}-%{RELEASE}", name)
-		if err != nil {
-			return "", false
-		}
-		version := strings.TrimSpace(string(output))
-		if version == "" {
-			return "", false
-		}
-		return version, true
+	versions, err := convergePackages.lookup(m, name)
+	if err != nil || len(versions) == 0 || versions[0] == "" {
+		return "", false
 	}
+	return versions[0], true
+}
+
+func (m packageManager) installedVersions(name string) ([]string, error) {
+	return convergePackages.lookup(m, name)
 }
 
 // detectPackageManager returns the first supported package manager found on the
 // host's PATH.
+// detectedManager memoises the answer, which cannot change while the process
+// runs: a host does not swap package managers under a live agent.
+//
+// It was re-derived per resource and from six other call sites - facts, patch
+// posture, inventory, pkgrepo - and each derivation walks PATH once per
+// candidate manager. That is four LookPath calls per package resource, so ~80
+// PATH walks on a twenty-package converge, for an answer that is the same every
+// time.
+var (
+	detectedManagerOnce sync.Once
+	detectedManager     packageManager
+	detectedManagerErr  error
+)
+
 func detectPackageManager() (packageManager, error) {
 
-	for _, manager := range packageManagers {
-		_, err := exec.LookPath(manager.binary)
-		if err == nil {
-			return manager, nil
+	detectedManagerOnce.Do(func() {
+		for _, manager := range packageManagers {
+			if _, err := exec.LookPath(manager.binary); err == nil {
+				detectedManager = manager
+				return
+			}
 		}
-	}
+		detectedManagerErr = fmt.Errorf("no supported package manager found")
+	})
 
-	return packageManager{}, fmt.Errorf("no supported package manager found")
+	return detectedManager, detectedManagerErr
 }
 
 // dpkgStatusInstalled reports whether a dpkg-query "${Status}" line means the
@@ -290,37 +305,51 @@ func dpkgStatusInstalled(status string) bool {
 // code alone would report it installed and konfig would never reinstall it. The
 // actual status is checked instead.
 func (m packageManager) packageInstalled(name string) (bool, error) {
-
-	switch m.binary {
-	case "apk":
-		output, _ := probeOutput(m.binary, "info", "-e", name)
-		return strings.TrimSpace(string(output)) != "", nil
-
-	case "apt-get":
-		output, _ := probeOutput("dpkg-query", "-W", "-f", "${Status}", name)
-		return dpkgStatusInstalled(string(output)), nil
-
-	default:
-		return probeSucceeds("rpm", "-q", name), nil
-	}
+	versions, err := convergePackages.lookup(m, name)
+	return len(versions) > 0, err
 }
+
+// refreshedThisRun records whether the index has already been refreshed during
+// the converge in progress.
+//
+// refreshIndex sits inside the per-resource install branch, so a converge
+// installing twenty packages ran `apt-get update` twenty times, serially, each
+// one re-fetching every InRelease and rebuilding the apt cache - and a pkgrepo
+// in the same run refreshed again on top. On a host with a handful of sources
+// that is three to fifteen seconds apiece, turning a one-minute converge into
+// several, on the single goroutine that also has to answer the controlplane.
+//
+// Once per run is the right granularity: the index cannot go stale inside one
+// converge in a way that matters, and every resource that needs it needs the
+// same refresh.
+var refreshedThisRun bool
 
 // refreshIndex refreshes the package index (e.g. `apt-get update`) when the
 // manager needs it, so an install can find packages on a minimal base image. A
-// manager with no refresh args is a no-op.
+// manager with no refresh args is a no-op, and so is a second call within one
+// converge.
 func (m packageManager) refreshIndex() error {
 
-	if len(m.refresh) == 0 {
+	if len(m.refresh) == 0 || refreshedThisRun {
 		return nil
 	}
 
-	return runCommand(m.binary, m.refresh...)
+	if err := runCommand(m.binary, m.refresh...); err != nil {
+		return err
+	}
+	refreshedThisRun = true
+	return nil
 }
 
 // run executes a package-manager subcommand (install/remove) for the package.
 func (m packageManager) run(subcommand []string, name string) error {
 
 	args := append(append([]string{}, subcommand...), name)
+
+	// Whatever the outcome, the snapshot of the host's packages is no longer
+	// trustworthy: a failed install can still have unpacked something, and
+	// confirmVersion is about to ask what is actually there.
+	defer convergePackages.invalidate()
 
 	return runCommand(m.binary, args...)
 }

@@ -153,6 +153,14 @@ func boolGauge(value bool) int {
 // the histogram shows work that was killed rather than hiding it in +Inf.
 var convergeBuckets = []float64{0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 600}
 
+// resourceBuckets are seconds for one resource check, which is a different scale
+// from a whole converge. Measured against a live fleet: file, sysctl, user and
+// group check in under a millisecond, package and service in single-digit
+// milliseconds, and an install or an index refresh in tens of seconds. The low
+// end has to be fine enough to show that a file check costs nothing, since that
+// is what makes an expensive kind stand out beside it.
+var resourceBuckets = []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 30, 120}
+
 // requestBuckets are seconds for an HTTP API call. Tighter and lower than a
 // converge's: these are database reads and NATS publishes, and anything past a
 // couple of seconds is already a problem worth seeing separately.
@@ -181,6 +189,11 @@ type metrics struct {
 	convergesCompleted uint64
 	convergesFailed    uint64
 	convergeDuration   *histogram
+	// resourceDuration is per resource kind, built from the per-resource timings
+	// every converge report already carries. The report has them; nothing read
+	// them, so "which kind makes a converge slow" was unanswerable from the
+	// metrics even though the data arrived on every result.
+	resourceDuration map[string]*histogram
 	// tasks the timeout sweep gave up on: an agent that stopped answering
 	// mid-task, which no outcome count can show.
 	timedOut uint64
@@ -222,6 +235,7 @@ func newMetrics() *metrics {
 	m := &metrics{
 		resources:        map[types.Verdict]uint64{},
 		convergeDuration: newHistogram(convergeBuckets),
+		resourceDuration: map[string]*histogram{},
 		requests:         newCounters(),
 		requestDuration:  newHistogram(requestBuckets),
 		agentAuth:        newCounters(),
@@ -259,6 +273,41 @@ func (m *metrics) observeConverge(report *types.StateReport, failed bool, durati
 	m.resources[types.VerdictUnchanged] += uint64(report.Unchanged)
 	m.resources[types.VerdictFailed] += uint64(report.Failed)
 	m.resources[types.VerdictSkipped] += uint64(report.Skipped)
+
+	// Per-resource timings, keyed by kind.
+	//
+	// The kind is the id's prefix, collapsed through a closed set: a resource id
+	// is operator-authored and carries a name, so labelling by the id itself
+	// would put tenant data on an unauthenticated endpoint and make its
+	// cardinality grow with the fleet's configuration. The kind is sixteen
+	// values and does not grow.
+	for _, result := range report.Results {
+		kind := knownResourceKind(result.Id)
+		bucket, ok := m.resourceDuration[kind]
+		if !ok {
+			bucket = newHistogram(resourceBuckets)
+			m.resourceDuration[kind] = bucket
+		}
+		bucket.observe(float64(result.DurationMs) / 1000)
+	}
+}
+
+// knownResourceKind collapses a resource id to its kind, bounding the label.
+//
+// types.Kinds is the registry every kind registers into, so this stays correct
+// as kinds are added rather than being a second list to forget.
+func knownResourceKind(id string) string {
+
+	prefix, _, found := strings.Cut(id, ".")
+	if !found {
+		return "other"
+	}
+	for _, kind := range types.Kinds {
+		if kind.Name == prefix {
+			return prefix
+		}
+	}
+	return "other"
 }
 
 // observeTimeout records tasks the sweep failed for never answering.
@@ -415,6 +464,18 @@ func (m *metrics) write(out *strings.Builder) {
 
 	metric(out, "konfig_converge_duration_seconds", "histogram", "Converge round-trip duration, dispatch to result.")
 	m.convergeDuration.write(out, "konfig_converge_duration_seconds", "")
+
+	// Sorted, so a diff of two scrapes is a diff of values rather than of map
+	// iteration order.
+	metric(out, "konfig_resource_duration_seconds", "histogram", "How long one resource check took, by kind.")
+	kinds := make([]string, 0, len(m.resourceDuration))
+	for kind := range m.resourceDuration {
+		kinds = append(kinds, kind)
+	}
+	sort.Strings(kinds)
+	for _, kind := range kinds {
+		m.resourceDuration[kind].write(out, "konfig_resource_duration_seconds", fmt.Sprintf("kind=%q", kind))
+	}
 
 	metric(out, "konfig_drift_sweeps_total", "counter", "Drift sweeps completed.")
 	fmt.Fprintf(out, "konfig_drift_sweeps_total %d\n", m.sweeps)

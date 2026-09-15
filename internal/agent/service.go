@@ -262,7 +262,8 @@ func (m serviceManager) serviceRunning(name string) bool {
 
 	switch m {
 	case serviceManagerSystemd:
-		return probeSucceeds(string(m), "is-active", "--quiet", name)
+		active, _ := convergeUnits.running(name)
+		return active
 
 	case serviceManagerOpenRC:
 		return probeSucceeds(string(m), name, "status")
@@ -294,6 +295,7 @@ func (m serviceManager) setEnabled(name string, on bool) error {
 		if on {
 			verb = "enable"
 		}
+		defer convergeUnits.invalidate(name)
 		return runCommand(string(m), verb, name)
 	case serviceManagerOpenRC:
 		verb := "del"
@@ -331,8 +333,7 @@ func (m serviceManager) enablement(name string) serviceEnablement {
 
 	switch m {
 	case serviceManagerSystemd:
-		output, _ := probeCombined(string(m), "is-enabled", name)
-		return classifySystemdEnablement(strings.TrimSpace(string(output)))
+		return convergeUnits.enablement(name)
 
 	case serviceManagerOpenRC:
 		output, err := probeOutput("rc-update", "show", "default")
@@ -470,6 +471,9 @@ func (m serviceManager) stop(name string) error {
 //
 // systemd takes the verb first, OpenRC and SysV take the service first.
 func (m serviceManager) control(action, name string) error {
+
+	// The cached view of this unit is about to be wrong.
+	defer convergeUnits.invalidate(name)
 
 	if m == serviceManagerSystemd {
 		return runCommand(string(m), action, name)
