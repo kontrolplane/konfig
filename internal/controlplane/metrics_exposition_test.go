@@ -39,7 +39,7 @@ func TestExpositionIsWellFormed(t *testing.T) {
 	cp.metrics.observeDispatch("state", nil)
 	cp.metrics.observeDispatch("state", errors.New("bus down"))
 	cp.metrics.observeJob("command", 40)
-	cp.metrics.observeSweep(3, 90*time.Second)
+	cp.metrics.observeSweep(3, 90*time.Second, driftCheckInterval)
 	cp.metrics.observeGitSync(nil)
 	cp.metrics.observeConverge(&types.StateReport{Changed: 2, Unchanged: 5}, false, 1500*time.Millisecond)
 	cp.metrics.observeTimeout(1)

@@ -13,6 +13,7 @@ import (
 	"github.com/kontrolplane/konfig/pkg/panics"
 	"github.com/kontrolplane/konfig/pkg/queries"
 	"github.com/kontrolplane/konfig/pkg/types"
+	"github.com/kontrolplane/konfig/pkg/variables"
 )
 
 // The drift check, paced.
@@ -28,10 +29,27 @@ import (
 // and the cache reduces *how much* of it there is. Either alone leaves the other
 // problem.
 
-// driftWorkers bounds how many converges are in flight at once. The dispatch
-// itself is cheap (a NATS publish), but the state computation behind it is not,
-// and an unbounded sweep of a large fleet is a self-inflicted load spike.
-const driftWorkers = 16
+// defaultDriftWorkers bounds how many converges are in flight at once. The
+// dispatch itself is cheap (a NATS publish), but the state computation behind it
+// is not, and an unbounded sweep of a large fleet is a self-inflicted load spike.
+//
+// DRIFT_WORKERS raises it for a fleet whose sweep overruns its interval. That is
+// the case raising DRIFT_INTERVAL can only paper over: the interval buys
+// throughput by giving up detection latency, this buys it outright. It was an
+// unexported constant, so the documented remedy for an overrun was a knob that
+// did not exist - and the other half of that remedy, adding a replica, makes the
+// problem worse, because the sweep is not coordinated across replicas.
+//
+// A floor of one, and no ceiling: the converges draw on the same connection pool
+// ingest does, so the number an operator wants depends on DATABASE_MAX_CONNS and
+// konfig is not in a position to guess it.
+const defaultDriftWorkers = 16
+
+// driftWorkerCount is read per sweep rather than cached, which costs one
+// environment lookup every five minutes and means the value is never stale.
+func driftWorkerCount() int {
+	return variables.Int("DRIFT_WORKERS", defaultDriftWorkers, 1)
+}
 
 // driftSplay spreads an agent's converge deterministically across the interval:
 // the same agent lands in the same slot every sweep, so its converges stay
@@ -99,9 +117,11 @@ func (cp *Controlplane) sweep(ctx context.Context) {
 // neighbours rather than a timer per agent, and each waits for its own slot. A
 // sweep that overruns its interval - a very large fleet, or a slow database -
 // simply stops sleeping and drains, so the next tick finds the work done rather
-// than piling a second sweep on top; the overrun is recorded on the way out,
-// since it is the signal that the fleet has outgrown the pacing and is
-// invisible in any per-converge number. The check is always full, never fast
+// than piling a second sweep on top; the overrun is counted on the way out
+// (konfig_drift_sweep_overruns_total), since it is the signal that the fleet
+// has outgrown the pacing and is invisible in any per-converge number - the
+// duration histogram cannot say it, because a sweep filling its interval is the
+// design rather than a symptom. The check is always full, never fast
 // and never partial, because catching out-of-band drift is its whole job.
 func (cp *Controlplane) driftSweep(ctx context.Context) {
 
@@ -136,7 +156,7 @@ func (cp *Controlplane) driftSweep(ctx context.Context) {
 
 	work := make(chan *types.Agent)
 	var workers sync.WaitGroup
-	for i := 0; i < driftWorkers; i++ {
+	for i := 0; i < driftWorkerCount(); i++ {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -153,7 +173,7 @@ func (cp *Controlplane) driftSweep(ctx context.Context) {
 	}
 
 	started := time.Now()
-	defer func() { cp.metrics.observeSweep(len(online), time.Since(started)) }()
+	defer func() { cp.metrics.observeSweep(len(online), time.Since(started), cp.config.DriftInterval) }()
 
 	for _, placed := range slots {
 		if wait := placed.slot - time.Since(started); wait > 0 {
@@ -184,7 +204,7 @@ func (cp *Controlplane) driftSweep(ctx context.Context) {
 // sweep, because ssh has no equivalent of the heartbeat that tells the agent
 // sweep who is online.
 
-// sshDriftWorkers bounds concurrent ssh converges. Lower than driftWorkers
+// sshDriftWorkers bounds concurrent ssh converges. Lower than defaultDriftWorkers
 // because each one holds a TCP connection and a remote process for its whole
 // life, rather than being a publish that returns immediately.
 const sshDriftWorkers = 4

@@ -992,7 +992,18 @@ runcmd:
             <strong>DRIFT_INTERVAL</strong>: seconds between drift checks, the sweep that re-applies
             desired state to every online agent. defaults to 300; <code>0</code> turns it off, which
             leaves converges to git sync, reactors, and schedules, so self-healing only happens when
-            one of those fires.
+            one of those fires. anything above zero but under 30 is raised to 30 — the sweep
+            dispatches to the whole fleet each pass, so a value in single seconds is a
+            self-inflicted load spike rather than faster healing.
+          </li>
+          <li>
+            <strong>DRIFT_WORKERS</strong>: how many converges the drift sweep runs at once,
+            defaulting to 16. the sweep paces itself across the interval, so raise this when{' '}
+            <code>konfig_drift_sweep_overruns_total</code> starts climbing — that is the fleet
+            outgrowing the pacing, and it is the one lever that buys throughput without giving up
+            detection latency the way a longer interval does. the converges draw on the same
+            database pool as heartbeat ingest, so raise <code>DATABASE_MAX_CONNS</code> alongside
+            it.
           </li>
           <li>
             <strong>CONVERGE_ON_SYNC</strong>: <code>false</code> stops a changed{' '}
@@ -1044,9 +1055,13 @@ runcmd:
           <li>
             <strong>sweeps &amp; git</strong>: <code>konfig_drift_sweeps_total</code>,{' '}
             <code>konfig_drift_sweep_agents</code>, <code>konfig_drift_sweep_duration_seconds</code>{' '}
-            (a sweep is paced across the drift interval by design, so a long one is not a slow one),{' '}
-            <code>konfig_git_syncs_total</code> by outcome, <code>konfig_git_sources</code>,{' '}
-            <code>konfig_git_sources_failing</code>, <code>konfig_git_sync_age_seconds</code>.
+            (a sweep is paced across the drift interval by design, so a long one is not a slow one —
+            which is why the duration cannot tell you the fleet has outgrown the pacing, and{' '}
+            <code>konfig_drift_sweep_overruns_total</code> can: it counts the sweeps that stopped
+            sleeping and drained. alert on that against <code>konfig_drift_interval_seconds</code>,
+            which is published so the alert need not hardcode an interval the deployment can
+            change), <code>konfig_git_syncs_total</code> by outcome, <code>konfig_git_sources</code>
+            , <code>konfig_git_sources_failing</code>, <code>konfig_git_sync_age_seconds</code>.
           </li>
           <li>
             <strong>the autonomous loop</strong>: <code>konfig_events_total</code> by category,{' '}

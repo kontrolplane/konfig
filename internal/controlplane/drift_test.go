@@ -125,3 +125,50 @@ func TestSSHHostsSplayLikeAgents(t *testing.T) {
 		t.Error("an ssh host and a same-named agent landed in the same slot")
 	}
 }
+
+// A drift interval in single seconds is a load generator, not faster healing.
+//
+// The reader's minimum cannot carry this floor, because 0 is the disable
+// sentinel rather than a bound - so `DRIFT_INTERVAL=1` was accepted in silence
+// and dispatched to the entire fleet every second, forever.
+func TestTheDriftIntervalHasAFloorThatIsNotTheDisableSentinel(t *testing.T) {
+
+	cases := map[string]time.Duration{
+		"":    driftCheckInterval,
+		"0":   0, // the sentinel survives: it means off, not "too small".
+		"1":   minimumDriftInterval,
+		"29":  minimumDriftInterval,
+		"30":  minimumDriftInterval,
+		"600": 10 * time.Minute,
+	}
+
+	for value, want := range cases {
+		t.Setenv("DRIFT_INTERVAL", value)
+		if got := driftInterval(); got != want {
+			t.Errorf("DRIFT_INTERVAL=%q gave %v, want %v", value, got, want)
+		}
+	}
+}
+
+// DRIFT_WORKERS is the lever the overrun remedy names, and it was a constant -
+// so the documented fix for a sweep that cannot keep up was a knob that did not
+// exist, alongside a second suggestion (add a replica) that makes it worse.
+func TestTheDriftWorkerCountIsSettableAndCannotBeZero(t *testing.T) {
+
+	cases := map[string]int{
+		"":   defaultDriftWorkers,
+		"32": 32,
+		"1":  1,
+		// A zero or negative count would deadlock the sweep: nothing drains the
+		// work channel and the walk blocks on its first send, forever.
+		"0":  defaultDriftWorkers,
+		"-4": defaultDriftWorkers,
+	}
+
+	for value, want := range cases {
+		t.Setenv("DRIFT_WORKERS", value)
+		if got := driftWorkerCount(); got != want {
+			t.Errorf("DRIFT_WORKERS=%q gave %d, want %d", value, got, want)
+		}
+	}
+}

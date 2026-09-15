@@ -225,6 +225,8 @@ type metrics struct {
 	sweepDuration *histogram
 	sweepAgents   uint64
 	sweeps        uint64
+	sweepOverruns uint64
+	sweepInterval time.Duration
 	gitSyncs      *counters
 
 	// The autonomous loop had no numbers at all. Events emitted, events dropped
@@ -407,12 +409,24 @@ func (m *metrics) observeJob(function string, targets int) {
 }
 
 // observeSweep records one completed drift sweep.
-func (m *metrics) observeSweep(agents int, duration time.Duration) {
+// observeSweep records one drift sweep, including whether it overran.
+//
+// The overrun is a separate signal from the duration, and the duration cannot
+// substitute for it: the sweep paces itself across the whole interval by
+// design, so a long sweep is the normal case and a histogram of durations
+// cannot say whether one stopped sleeping and drained. That is the number which
+// says the fleet has outgrown the pacing. The interval is published beside it so
+// an alert need not hardcode a value the deployment can change.
+func (m *metrics) observeSweep(agents int, duration, interval time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sweeps++
 	m.sweepAgents = uint64(agents)
 	m.sweepDuration.observe(duration.Seconds())
+	m.sweepInterval = interval
+	if interval > 0 && duration > interval {
+		m.sweepOverruns++
+	}
 }
 
 // observeGitSync records the outcome of one sync attempt.
@@ -501,6 +515,12 @@ func (m *metrics) write(out *strings.Builder) {
 
 	metric(out, "konfig_drift_sweep_duration_seconds", "histogram", "Drift sweep duration. A sweep is paced across the drift interval by design.")
 	m.sweepDuration.write(out, "konfig_drift_sweep_duration_seconds", "")
+
+	metric(out, "konfig_drift_sweep_overruns_total", "counter", "Drift sweeps that did not finish inside the drift interval.")
+	fmt.Fprintf(out, "konfig_drift_sweep_overruns_total %d\n", m.sweepOverruns)
+
+	metric(out, "konfig_drift_interval_seconds", "gauge", "The configured drift interval, so an alert on the overrun need not hardcode it.")
+	fmt.Fprintf(out, "konfig_drift_interval_seconds %g\n", m.sweepInterval.Seconds())
 
 	metric(out, "konfig_git_syncs_total", "counter", "Git source syncs attempted, by outcome.")
 	m.gitSyncs.write(out, "konfig_git_syncs_total")

@@ -149,7 +149,10 @@ func (cp *Controlplane) planRef(w http.ResponseWriter, r *http.Request) {
 	// with every other plan for that organisation queued behind it.
 	planned := make([]planAgent, len(agents))
 	var rendering sync.WaitGroup
-	slots := make(chan struct{}, driftWorkers)
+	// defaultDriftWorkers rather than driftWorkerCount(): the two bounds happen
+	// to be the same number and are not the same decision, so a fleet that
+	// widened its drift sweep should not also widen every pull-request plan.
+	slots := make(chan struct{}, defaultDriftWorkers)
 
 	for index, agent := range agents {
 		rendering.Add(1)

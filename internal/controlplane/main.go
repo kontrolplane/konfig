@@ -3674,7 +3674,7 @@ func Run() int {
 	deployment := Config{
 		AgentToken:     os.Getenv("AGENT_TOKEN"),
 		ConvergeOnSync: variables.Truthy("CONVERGE_ON_SYNC", true),
-		DriftInterval:  variables.Seconds("DRIFT_INTERVAL", driftCheckInterval, 0),
+		DriftInterval:  driftInterval(),
 		RetentionDays:  variables.Int("RETENTION_DAYS", 0, 0),
 		SSH: sshexec.Config{
 			PrivateKeyPath: os.Getenv("KONFIG_SSH_KEY"),
@@ -3778,4 +3778,31 @@ func loadAuthConfig() variables.ServerServiceConfiguration {
 		BasicAuthUser:           os.Getenv("BASIC_AUTH_USER"),
 		BasicAuthPassword:       os.Getenv("BASIC_AUTH_PASSWORD"),
 	}
+}
+
+// minimumDriftInterval is the shortest sweep cadence konfig will run.
+//
+// The reader's minimum cannot carry this, because 0 is the disable sentinel
+// rather than a bound - so `DRIFT_INTERVAL=1` was accepted in silence and
+// dispatched to the entire fleet every second, forever. Thirty seconds is the
+// liveness window: a cadence shorter than that converges hosts faster than the
+// controlplane can observe them to be online.
+const minimumDriftInterval = 30 * time.Second
+
+// driftInterval reads the sweep cadence, refusing a value that would make the
+// sweep a load generator. The floor is applied loudly, because silently running
+// at a different cadence than the operator asked for is its own surprise.
+func driftInterval() time.Duration {
+
+	interval := variables.Seconds("DRIFT_INTERVAL", driftCheckInterval, 0)
+
+	if interval > 0 && interval < minimumDriftInterval {
+		slog.Warn("DRIFT_INTERVAL is below the floor, so the floor is used",
+			slog.Duration("configured", interval),
+			slog.Duration("using", minimumDriftInterval),
+			slog.String("note", "0 disables the drift sweep entirely"))
+		return minimumDriftInterval
+	}
+
+	return interval
 }
