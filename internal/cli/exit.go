@@ -22,11 +22,21 @@ import (
 //	   a partial fan-out)
 //	2  the command line was wrong
 //	3  the controlplane could not be reached or refused the session
+//	4  the command ran correctly and found a difference
+//
+// 4 exists because a gate's finding is not a failure, and collapsing the two
+// made the gate unreliable. `konfig plan` returned 1 for "something would
+// change", and do() returns 1 for every non-2xx - so a ref that will not check
+// out, an organisation with no git source and a controlplane that panicked were
+// all indistinguishable from drift. The repository's own CI action worked around
+// it by grepping the human headline out of the report, which made a gate's
+// correctness depend on a format string in printPlan.
 const (
 	exitOK          = 0
 	exitFailed      = 1
 	exitUsage       = 2
 	exitUnreachable = 3
+	exitDifference  = 4
 )
 
 // exitError carries the status the process should end with. Its message is
@@ -61,6 +71,13 @@ func usageErrorf(format string, args ...interface{}) error {
 // failedErrorf is work that ran and did not succeed.
 func failedErrorf(format string, args ...interface{}) error {
 	return exitError{code: exitFailed, err: fmt.Errorf(format, args...)}
+}
+
+// differenceErrorf is a gate's finding rather than a failure: the work ran
+// correctly and the answer is "yes, this differs". Separate from failedErrorf
+// so a caller can tell drift from a controlplane that never answered.
+func differenceErrorf(format string, args ...interface{}) error {
+	return exitError{code: exitDifference, err: fmt.Errorf(format, args...)}
 }
 
 // unreachable wraps a transport or session failure, adding the hint that names

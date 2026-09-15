@@ -727,6 +727,83 @@ for the most recent pair.
 
 ---
 
+## scripting konfig
+
+everything below is the machine-facing half of the cli: what a pipeline reads
+instead of prose.
+
+### exit codes
+
+one convention, every command:
+
+| code | meaning |
+|---|---|
+| 0 | everything asked for succeeded |
+| 1 | the work ran and something failed - a failed resource, a failed agent, a partial fan-out |
+| 2 | the command line was wrong |
+| 3 | the controlplane could not be reached, or refused the session |
+| 4 | the command ran correctly and found a difference |
+
+4 is the one worth understanding. a gate's finding is not a failure, and while
+the two shared a code there was no way to tell `konfig plan` saying "this ref
+would change three hosts" from `konfig plan` failing to produce a plan at all -
+a ref that will not check out, an organisation with no git source, a
+controlplane that panicked. the shipped `config-check` action worked around it
+by grepping the report's headline, which made the gate's correctness depend on a
+format string. so:
+
+```sh
+konfig plan --ref "$GITHUB_HEAD_REF"
+case $? in
+  0) echo "no changes" ;;
+  4) echo "this ref would change something" ;;
+  *) echo "the plan did not run"; exit 1 ;;
+esac
+```
+
+note that a command killed by a signal reports the shell's usual `128 + signal`
+- `konfig events | head` ends as 141 (SIGPIPE), which is normal and not part of
+the scheme above.
+
+### output
+
+`-o json` prints the controlplane's own response body, so the shape is the api's
+rather than one the cli invented. an unrecognised format is a usage error rather
+than a silent fall-through to the human rendering - `-o yaml` used to print
+tab-aligned prose and exit 0, which is the worst thing a pipeline can be handed.
+
+machine output goes to stdout and human narration to stderr, so `konfig ... -o
+json | jq` is safe. `konfig events` is the exception to the document shape: it
+emits one compact object per line, because a stream has no end to put a closing
+bracket on.
+
+`konfig run -o json` waits for the fleet and prints the terminal report, not the
+dispatch envelope. it exits non-zero when an agent failed, which is the whole
+point: the envelope carries no outcome, so a script that read it could not see a
+failure at all.
+
+### configuration precedence
+
+flag, then environment, then `~/.config/konfig/config.json`, then the default:
+
+| setting | flag | environment |
+|---|---|---|
+| controlplane url | `--endpoint` | `KONFIG_ENDPOINT` |
+| session token | `--token` | `KONFIG_TOKEN` |
+| output format | `-o` | `KONFIG_OUTPUT` |
+
+the default endpoint is `http://localhost:8080`, which is the bare binary's
+port. compose publishes `:10720`, and that mismatch is the most common first-run
+failure - the unreachable error says so rather than leaving you to find it.
+
+### running against the fleet from a pipeline
+
+`konfig run` with neither `--fact` nor `--agent` reaches every agent in the
+organisation, as root. it refuses to do that without `--yes`, so a dropped
+`--fact` in a script is a usage error rather than a fleet-wide command. preview
+with `--targets`, which dispatches nothing and prints the hosts a selector
+matches.
+
 ## capacity
 
 `/metrics` on the controlplane is hand-written Prometheus exposition, and it is

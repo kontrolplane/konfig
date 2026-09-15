@@ -105,7 +105,11 @@ secret. use konfig test for the bodies.`},
 		return nil
 	}
 	if report.Changed > 0 {
-		return failedErrorf("%d of %d agent(s) would change", report.Changed, report.Matched)
+		// 4, not 1: "the plan ran and found drift" and "the controlplane
+		// never produced a plan" are different answers, and a gate that cannot
+		// tell them apart either has to parse the output or risk reporting a
+		// broken controlplane as clean.
+		return differenceErrorf("%d of %d agent(s) would change", report.Changed, report.Matched)
 	}
 	return nil
 }

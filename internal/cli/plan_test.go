@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,11 +11,11 @@ import (
 	"testing"
 )
 
-// The exit code is the whole point of `konfig plan` in CI, and its polarity is
-// the opposite of `konfig test`'s: there, 1 means the dry run failed; here, 1
-// means the ref would change something, which is an expected outcome that a
-// human should read before merging. Getting this backwards would make every
-// pull request pass.
+// The exit code is the whole point of `konfig plan` in CI, and it reports a
+// finding rather than a failure: `konfig test` exits 1 because the dry run
+// failed, while plan exits 4 because the ref would change something - an
+// expected outcome a human should read before merging, not an error. Getting
+// this backwards would make every pull request pass.
 func TestPlanExitsNonZeroWhenTheRefWouldChangeSomething(t *testing.T) {
 
 	server := planServer(t, planReport{
@@ -29,6 +30,35 @@ func TestPlanExitsNonZeroWhenTheRefWouldChangeSomething(t *testing.T) {
 	err := runPlan(t, server.URL, "--ref", "my-branch")
 	if err == nil {
 		t.Fatal("a ref that would change something exited 0, so a CI gate would never fire")
+	}
+	// 4, distinct from 1: "the plan ran and found drift" and "the controlplane
+	// never produced a plan" are different answers, and while they shared a code
+	// the repository's own CI action had to grep printPlan's headline out of the
+	// report to tell them apart - a gate whose correctness depended on a format
+	// string.
+	if code := exitCodeFor(err); code != exitDifference {
+		t.Errorf("exit code %d, want %d", code, exitDifference)
+	}
+}
+
+// The other half of the same contract: a controlplane that cannot produce a
+// plan must not look like drift, and must never look like "nothing would
+// change" - which is the one answer a gate must never invent.
+func TestPlanDistinguishesABrokenControlplaneFromDrift(t *testing.T) {
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"error":"this organisation has no git source"}`)
+	}))
+	defer server.Close()
+
+	err := runPlan(t, server.URL, "--ref", "my-branch")
+	if err == nil {
+		t.Fatal("a controlplane with no git source reported a clean plan")
+	}
+	if code := exitCodeFor(err); code == exitDifference {
+		t.Error("a failed request was reported as a found difference")
 	}
 	if code := exitCodeFor(err); code != exitFailed {
 		t.Errorf("exit code %d, want %d", code, exitFailed)

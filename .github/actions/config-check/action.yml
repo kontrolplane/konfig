@@ -212,34 +212,28 @@ runs:
         konfig plan --ref "$REF" 2>&1 | tee "$file"
         status=${PIPESTATUS[0]}
 
-        # The exit code carries the answer - 0 nothing would change, 1 something
-        # would - but 1 is also the cli's generic failure code, and `do()` turns
-        # every non-2xx from the controlplane into one: a ref that will not
-        # check out (400), an organisation with no git source (404) and a
-        # controlplane that panicked (500) all arrive here as 1.
+        # The exit code carries the answer on its own: 0 nothing would change,
+        # 4 something would, anything else the plan did not run.
         #
-        # So 1 is only believed when the report itself is present. printPlan
-        # writes its "plan for <ref> (<sha>): N of M agent(s) would change"
-        # headline before anything else and nothing else in the cli emits it,
-        # whereas a failed request prints "error: ..." and no report at all.
+        # 4 rather than 1 is what makes this readable. While a found difference
+        # and a failure shared code 1, this step had to grep printPlan's
+        # "plan for <ref> (<sha>)" headline out of the report to tell drift from
+        # a ref that will not check out (400), an organisation with no git
+        # source (404) or a controlplane that panicked (500) - so a gate's
+        # correctness depended on a format string in the cli's renderer.
         # Reporting a broken controlplane as "would change" is a nuisance;
         # reporting it as "no changes" would be the one outcome a gate must
-        # never produce, and neither is what the caller gets.
+        # never produce, and neither is reachable now.
         case "$status" in
           0)
             echo 'changed=false' >> "$GITHUB_OUTPUT"
             ;;
-          1)
-            if grep -q '^plan for ' "$file"; then
-              echo 'changed=true' >> "$GITHUB_OUTPUT"
-            else
-              echo 'konfig plan failed: the controlplane returned no plan' >&2
-              exit 1
-            fi
+          4)
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
             ;;
           *)
-            # 2 a bad command line, 3 a controlplane that could not be reached
-            # or refused the token.
+            # 1 the plan did not run, 2 a bad command line, 3 a controlplane
+            # that could not be reached or refused the token.
             echo "konfig plan failed (exit $status)" >&2
             exit "$status"
             ;;
