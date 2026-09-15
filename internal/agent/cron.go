@@ -100,7 +100,20 @@ func readCrontab(username string) (string, error) {
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 
-	return interpretCrontabList(stdout.String(), stderr.String(), command.Run())
+	// Run first, then read the buffers. This used to be
+	// `interpretCrontabList(stdout.String(), stderr.String(), command.Run())`,
+	// and Go evaluates call operands left to right - so both buffers were read
+	// before Run filled them. readCrontab therefore always answered ("", nil):
+	// every user looked like a user with no crontab, and since the caller
+	// writes back what it reads, `ensure: present` installed a crontab holding
+	// only konfig's entry and deleted whatever the user had. It was also never
+	// idempotent, because `updated != current` on every pass, so the resource
+	// reported changed for ever and rewrote the spool each converge.
+	// `ensure: absent` was the mirror: reconciling from "" is a no-op, so a
+	// declared removal never happened.
+	err := command.Run()
+
+	return interpretCrontabList(stdout.String(), stderr.String(), err)
 }
 
 // interpretCrontabList separates "this user has no crontab" from a genuine

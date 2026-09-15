@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -126,6 +127,52 @@ func TestInterpretCrontabList(t *testing.T) {
 // The whole point of the fix: when the read fails, konfig must not go on to
 // install a crontab assembled from an empty one. A stub crontab on PATH records
 // every invocation, so the test can prove no write was attempted.
+// TestReadCrontabReturnsWhatCrontabPrinted covers the wiring rather than the
+// pieces, which is the gap that let a data-loss bug ship. reconcileCrontab and
+// interpretCrontabList were both tested as pure functions, and both were
+// correct - readCrontab passed them an empty string, because
+// `interpretCrontabList(stdout.String(), stderr.String(), command.Run())`
+// reads the buffers before Run fills them. So every user looked like a user
+// with no crontab, and `ensure: present` replaced the user's spool with
+// konfig's single entry.
+//
+// Asserted through a stub `crontab` on PATH rather than a real spool: the bug
+// is in how the command's output is collected, so anything that collects
+// output the same way reproduces it.
+func TestReadCrontabReturnsWhatCrontabPrinted(t *testing.T) {
+
+	existing := "0 2 * * * /opt/pg_dump.sh\n@daily /usr/sbin/logrotate\n"
+
+	dir := t.TempDir()
+
+	// The stub cats a file rather than printf-ing the content, so no shell
+	// escaping sits between the fixture and what the command prints. (My first
+	// attempt used `printf '%s'`, which emitted a literal backslash-n and made
+	// the test fail against correct code.)
+	spool := filepath.Join(dir, "spool")
+	if err := os.WriteFile(spool, []byte(existing), 0o600); err != nil {
+		t.Fatalf("writing the spool fixture: %v", err)
+	}
+
+	stub := filepath.Join(dir, "crontab")
+	script := "#!/bin/sh\nexec cat " + strconv.Quote(spool) + "\n"
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatalf("writing the crontab stub: %v", err)
+	}
+	t.Setenv("PATH", dir+":/bin:/usr/bin")
+
+	out, err := readCrontab("")
+	if err != nil {
+		t.Fatalf("readCrontab: %v", err)
+	}
+
+	// The whole point: not empty. An empty answer here is what made the
+	// reconciler delete the user's entries.
+	if out != existing {
+		t.Errorf("readCrontab returned %q, want the crontab the command printed (%q)", out, existing)
+	}
+}
+
 func TestApplyCronDoesNotWriteAfterAFailedRead(t *testing.T) {
 
 	dir := t.TempDir()

@@ -402,14 +402,36 @@ func (c *Client) resolveDetails(ctx context.Context, ids map[string]bool) {
 				func() {
 					defer panics.Guard("advisory detail " + id)
 
-					// A detail that could not be fetched is still recorded, as
-					// an entry carrying only its id: the advisory is real -
-					// something named it - and dropping it would under-report
-					// exposure, which is the one direction this package must
-					// never be wrong in.
+					// A detail that could not be fetched records nothing, so
+					// the next read tries again.
+					//
+					// This used to store `types.Vulnerability{Id: id}` on
+					// error, reasoning that the advisory is real and dropping
+					// it would under-report exposure. That goal is already met
+					// without the write: detail() returns exactly that value
+					// for an absent entry. What the write actually did was
+					// make the failure permanent, because resolveDetails only
+					// fetches ids missing from c.details and - unlike c.cache -
+					// this map has no TTL and no eviction. One transient error
+					// therefore stripped that advisory's Summary, Severity and
+					// Aliases for the life of the process. Aliases is where the
+					// CVE number lives, so `konfig vulnerabilities --id
+					// CVE-...` answered "no host's inventory matches" for a
+					// fleet that matches, with report.Error empty and the blank
+					// severity rendering as "no severity stated by the advisory
+					// database" - a positive false statement, in the one
+					// direction this package must never be wrong in.
+					//
+					// It needed no broken upstream: resolveDetails runs on the
+					// caller's context, so an operator opening the patch page
+					// and navigating away poisoned every advisory then in
+					// flight. Same defect class as b18a3c8 ("a cache that
+					// remembered failures"), which fixed render/cache.go and
+					// touched this function without noticing the memoised
+					// error.
 					detail, err := c.fetchDetail(ctx, id)
 					if err != nil {
-						detail = types.Vulnerability{Id: id}
+						return
 					}
 
 					c.mutex.Lock()
