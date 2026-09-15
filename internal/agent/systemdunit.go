@@ -173,9 +173,23 @@ func removeSystemdUnit(unit types.SystemdUnit, name string, test bool) (bool, st
 // against, and the exec stays at the one call site that has a real unit name.
 func convergeUnitEnablement(unit types.SystemdUnit, name string, state serviceEnablement, test bool) (bool, string, string, error) {
 
-	want := unit.Enabled != nil && *unit.Enabled
+	want, declared := unit.BootPersistent()
 
-	action, note, err := enablementDecision("systemd_unit", unit.Name, want, unit.Enabled != nil, state)
+	// An undeclared `enabled` is silence, not a request for disabled, and it has
+	// to be answered before the decision table is consulted.
+	//
+	// enablementDecision cannot answer this for us, because `service` reaches it
+	// with declared=false meaning something different: an unset `enabled` on a
+	// running service is an *implication* that the service should come back after
+	// a reboot, which is converged but not worth failing over. A `systemd_unit`
+	// converges its two halves independently by design, so silence here means
+	// leave that half alone - and conflating the two is what made a document
+	// managing only a unit's content run `systemctl disable` against sshd.
+	if !declared {
+		return false, "", "", nil
+	}
+
+	action, note, err := enablementDecision("systemd_unit", unit.Name, want, declared, state)
 	if err != nil || action == "" {
 		return false, "", note, err
 	}

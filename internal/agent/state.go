@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -135,8 +136,16 @@ func (c *stateHashCache) set(hash string) {
 }
 
 // reset forgets the clean state, so the next converge runs a full check pass.
-// In-memory only: it is for tests and benchmarks that need a cold cache, not for
-// invalidating what is on disk.
+//
+// In-memory only: the marker on disk is left alone, because what this
+// invalidates is the claim "this host currently matches that state", and a
+// restart re-reads the marker and full-passes once anyway.
+//
+// Called whenever something has happened that the hash cannot see: a converge
+// that failed, a dry run that found drift, and any ad-hoc task that mutates the
+// host outside a state run. That last one is the quiet case - `konfig run` can
+// stop a managed service or rewrite a managed file, and without this the agent
+// would go on claiming the host was converged until the next drift check.
 func (c *stateHashCache) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -278,7 +287,26 @@ func applyState(raw json.RawMessage) (types.StateReport, error) {
 
 	report, err := runState(desired, test)
 
-	if err == nil && !test {
+	// Success caches; anything else forgets.
+	//
+	// Only caching on success was already right, but leaving the *previous* claim
+	// standing on failure was not. A state that converged clean, then failed
+	// transiently on its next run - a repository down, a service that would not
+	// start, a path gone read-only - kept the hash from the run that worked. The
+	// next fast dispatch of that same state then matched it and returned "no-op:
+	// desired state unchanged since last converge" for a host it had just been
+	// unable to converge, and the controlplane recorded that task completed and
+	// credited the host with the commit it had failed to apply.
+	//
+	// A dry run that finds drift disproves the claim too: the marker says "this
+	// host matches this state", and a test run reporting changes is direct
+	// evidence it does not, even though the run itself wrote nothing.
+	switch {
+	case err != nil:
+		cleanStateHash.reset()
+	case test && report.Changed > 0:
+		cleanStateHash.reset()
+	case !test:
 		cleanStateHash.set(stateHash)
 	}
 
@@ -361,6 +389,21 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 				})
 				continue
 			}
+			// Guards bind here too. They are carried by every kind rather than
+			// only by `command`, and this branch used to return before they were
+			// ever consulted - so `unless` and `only_if` on a rollback handler
+			// were silently ignored, and a handler with `creates` pointing at a
+			// stamp it had already written ran again on every failure.
+			if reason := guardSkips(node.guards); reason != "" {
+				record(types.ResourceResult{
+					Id:         node.id,
+					Verdict:    types.VerdictUnchanged,
+					Reason:     reason,
+					DurationMs: since(),
+				})
+				continue
+			}
+
 			didChange, message, err := node.apply(test)
 			if err != nil {
 				failed[node.id] = true
@@ -396,21 +439,29 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 			continue
 		}
 
-		if reason := guardSkips(node.guards); reason != "" {
-			record(types.ResourceResult{
-				Id:         node.id,
-				Verdict:    types.VerdictUnchanged,
-				Reason:     reason,
-				DurationMs: since(),
-			})
-			continue
-		}
-
+		// on_changes before the guards, because the guards cost a fork.
+		//
+		// guardSkips runs `unless` and `only_if` through `sh -c`. A resource
+		// carrying both a guard and an on_changes whose trigger did not fire was
+		// never going to run, and paid a process spawn on every converge to
+		// establish that - 288 wasted forks per resource per host per day at the
+		// five-minute drift cadence, on the most frequently executed path in the
+		// product. Both orders report `unchanged`; only the Reason differs.
 		if len(node.onChanges) > 0 && !anyChanged(node.onChanges, changed) {
 			record(types.ResourceResult{
 				Id:         node.id,
 				Verdict:    types.VerdictUnchanged,
 				Reason:     "no on_changes trigger",
+				DurationMs: since(),
+			})
+			continue
+		}
+
+		if reason := guardSkips(node.guards); reason != "" {
+			record(types.ResourceResult{
+				Id:         node.id,
+				Verdict:    types.VerdictUnchanged,
+				Reason:     reason,
 				DurationMs: since(),
 			})
 			continue
@@ -440,9 +491,18 @@ func runState(desired types.DesiredState, test bool) (types.StateReport, error) 
 				})
 				continue
 			}
+			// Appended, not assigned. Overwriting lost whatever the applier had
+			// already reported: a service that was started and enabled by this
+			// same run, and then refreshed because a watched file moved, reported
+			// only "restarted (watch)" - so the enablement change that genuinely
+			// happened vanished from the report.
 			if refreshed {
 				didChange = true
-				message = refreshMessage
+				if message == "" {
+					message = refreshMessage
+				} else {
+					message = message + "; " + refreshMessage
+				}
 			}
 		}
 
@@ -650,7 +710,22 @@ func buildNodes(desired types.DesiredState) []*stateNode {
 	nodes = appendNode(nodes, desired.Blocks, func(r types.BlockInFile, _ *stateNode) applyFunc {
 		return func(test bool) (bool, string, error) { return applyBlockInFileResource(r, test) }
 	})
-	nodes = appendNode(nodes, desired.SystemdUnits, func(r types.SystemdUnit, _ *stateNode) applyFunc {
+	nodes = appendNode(nodes, desired.SystemdUnits, func(r types.SystemdUnit, node *stateNode) applyFunc {
+		// A systemd_unit is refreshable, and marking it so is what makes `watch`
+		// mean anything on it.
+		//
+		// Only `service` nodes used to set this, and the refresh below is gated on
+		// it - so `systemd_unit "myapp" { watch = ["file.config"] }` parsed,
+		// ordered correctly, and then did nothing when the file changed. No
+		// restart, no warning, no note: the resource reported unchanged while the
+		// host went on running the old config. That is precisely the failure
+		// systemd_unit was introduced to close, reintroduced one level up.
+		//
+		// The synthesized Service carries the unit's real name - the one with the
+		// type suffix systemd expects - so restartService drives the same unit the
+		// applier just wrote.
+		node.isService = true
+		node.service = types.Service{Name: r.UnitName(), Ensure: r.State}
 		return func(test bool) (bool, string, error) { return applySystemdUnitResource(r, test) }
 	})
 
@@ -667,74 +742,111 @@ func orderNodes(nodes []*stateNode) ([]*stateNode, error) {
 
 	byId := map[string]*stateNode{}
 	for _, node := range nodes {
+		// Two resources sharing an id used to collapse into one map entry, and
+		// the second was then skipped by the ordering loop: it never applied,
+		// never appeared in the report, and the converge returned success - which
+		// also cached the state hash, so every later fast dispatch no-opped on a
+		// host that was never fully converged.
+		//
+		// It is reachable from ordinary config rather than only from a
+		// hand-written payload: Kind.Merge dedupes files by Path while File.Id is
+		// built from Name, so two profiles declaring `file "nginx_conf"` at
+		// different paths both survive the merge carrying one id. Failing the
+		// whole converge is the right answer - a document that names two things
+		// the same has no correct interpretation, and silently applying one of
+		// them is the worst of the options.
+		if _, clash := byId[node.id]; clash {
+			return nil, fmt.Errorf("duplicate resource %s: two resources cannot share an id", node.id)
+		}
 		byId[node.id] = node
 	}
 
-	remaining := map[string]bool{}
+	// The dependency set is built once per node rather than rebuilt on every
+	// visit. The old loop re-derived it inside dependenciesSatisfied, so the
+	// allocation count was passes x nodes: measured at 2.0M allocations and 32MB
+	// of transient garbage for 2000 backward-declared resources, on the process
+	// with the smallest memory budget in the system, before a single resource was
+	// checked.
+	//
+	// on_fail is in the set, which it was not. It is a reverse edge - the handler
+	// runs *because* its target failed - but it is still an edge, and leaving it
+	// out meant a handler was ordered by nothing but the kind order in
+	// buildNodes. A `file` with `on_fail = ["command.boom"]` was evaluated
+	// against a failed set that did not yet contain command.boom, because files
+	// are emitted before commands, so the rollback the feature exists for simply
+	// did not run. Unknown references in an on_fail list were invisible for the
+	// same reason: never validated, and reported forever as "no on_fail trigger".
+	//
+	// Note that this makes on_fail an *ordering* edge only. blockedRequisite
+	// still reads require alone, so a handler is not skipped because the thing it
+	// answers for failed - which would defeat the entire point.
+	deps := make(map[string][]string, len(nodes))
 	for _, node := range nodes {
-		remaining[node.id] = true
-	}
-
-	dependencies := func(node *stateNode) []string {
-		combined := []string{}
+		combined := make([]string, 0, len(node.require)+len(node.watch)+len(node.onChanges)+len(node.onFail))
 		combined = append(combined, node.require...)
 		combined = append(combined, node.watch...)
 		combined = append(combined, node.onChanges...)
+		combined = append(combined, node.onFail...)
 
 		for _, dependency := range combined {
 			if _, known := byId[dependency]; !known {
-				return nil
+				return nil, fmt.Errorf("resource %s requires unknown resource %s", node.id, dependency)
 			}
 		}
-		return combined
+		deps[node.id] = combined
 	}
 
+	// Kahn's algorithm over that set. Linear, and with no per-visit allocation:
+	// each node is appended once, and each edge is walked once when its
+	// dependency is emitted.
+	dependents := make(map[string][]string, len(nodes))
+	indegree := make(map[string]int, len(nodes))
 	for _, node := range nodes {
-		if dependencies(node) == nil {
-			return nil, fmt.Errorf("resource %s references an unknown requisite", node.id)
+		indegree[node.id] = len(deps[node.id])
+		for _, dependency := range deps[node.id] {
+			dependents[dependency] = append(dependents[dependency], node.id)
 		}
 	}
 
-	ordered := []*stateNode{}
-	for len(remaining) > 0 {
+	// Seeded and drained in declaration order, so a document with no requisites
+	// at all converges in the order it was written - which is what buildNodes'
+	// kind ordering relies on, and what makes a report readable.
+	ready := make([]*stateNode, 0, len(nodes))
+	for _, node := range nodes {
+		if indegree[node.id] == 0 {
+			ready = append(ready, node)
+		}
+	}
 
-		progressed := false
+	ordered := make([]*stateNode, 0, len(nodes))
+	for len(ready) > 0 {
+		node := ready[0]
+		ready = ready[1:]
+		ordered = append(ordered, node)
 
+		for _, dependent := range dependents[node.id] {
+			indegree[dependent]--
+			if indegree[dependent] == 0 {
+				ready = append(ready, byId[dependent])
+			}
+		}
+	}
+
+	if len(ordered) != len(nodes) {
+		// Whatever never reached indegree zero is the cycle, and naming it is the
+		// difference between a fixable error and a search through every profile
+		// that merged into this state. The error used to name nothing at all.
+		stuck := []string{}
 		for _, node := range nodes {
-			if !remaining[node.id] {
-				continue
+			if indegree[node.id] > 0 {
+				stuck = append(stuck, node.id)
 			}
-			if !dependenciesSatisfied(node, remaining) {
-				continue
-			}
-
-			ordered = append(ordered, node)
-			delete(remaining, node.id)
-			progressed = true
 		}
-
-		if !progressed {
-			return nil, fmt.Errorf("requisite cycle among resources")
-		}
+		sort.Strings(stuck)
+		return nil, fmt.Errorf("requisite cycle among resources: %s", strings.Join(stuck, " -> "))
 	}
 
 	return ordered, nil
-}
-
-func dependenciesSatisfied(node *stateNode, remaining map[string]bool) bool {
-
-	combined := []string{}
-	combined = append(combined, node.require...)
-	combined = append(combined, node.watch...)
-	combined = append(combined, node.onChanges...)
-
-	for _, dependency := range combined {
-		if remaining[dependency] {
-			return false
-		}
-	}
-
-	return true
 }
 
 // blockedRequisite reports the first requisite standing in this resource's way,

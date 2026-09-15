@@ -68,7 +68,7 @@ type Resolver struct {
 	// reveal time rather than on every scrub: a report is scrubbed on every task
 	// an agent returns, and the expansion depends only on the secret.
 	mu         sync.Mutex
-	dispatched map[string]*redactor
+	dispatched map[string]*agentSecrets
 
 	// keys caches each organisation's opened sealing keypair.
 	//
@@ -252,29 +252,80 @@ func (r *Resolver) open(item string, public, private []byte) (string, error) {
 	}
 }
 
-// remember records the plaintexts last revealed to an agent so a later task
-// report from it can be scrubbed. Each reveal replaces the set, so a secret
-// removed from an agent's state stops being tracked.
+// secretGenerations is how many recent reveals a scrub still covers.
+//
+// One is not enough, and one is what this used to be. A reveal carries only the
+// secrets an agent's *current* state holds, so the converge that rotates a
+// sealed value is dispatched knowing the new plaintext and nothing else - while
+// the diff that converge produces is `-oldsecret / +newsecret`. The old value
+// would be scrubbed by no pattern and land in tasks.report in cleartext, on
+// precisely the converge run because that secret needed rotating. Removing a
+// secret from a document has the same shape: the diff that takes it off the host
+// is the one carrying it.
+//
+// Three covers a rotation and the converge that follows it, and still bounds how
+// long a withdrawn secret is tracked - which is what the replace-on-reveal was
+// reaching for. It is a ceiling on memory too: at most three sets of plaintexts
+// per agent.
+const secretGenerations = 3
+
+// agentSecrets is the recent reveal history for one agent and the redactor
+// covering their union. The history is kept so a rotation's previous value is
+// still scrubbed; the redactor is derived from it and cached so Scrub - which
+// runs on every task an agent returns - is a lookup rather than a rebuild.
+type agentSecrets struct {
+	generations [][]string
+	redactor    *redactor
+}
+
+// remember records the plaintexts revealed to an agent so a later task report
+// from it can be scrubbed, keeping the last secretGenerations reveals so a value
+// that has just been rotated away is still redacted.
 func (r *Resolver) remember(agentId string, plaintexts []string) {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if len(plaintexts) == 0 {
+	if r.dispatched == nil {
+		r.dispatched = map[string]*agentSecrets{}
+	}
+
+	tracked := r.dispatched[agentId]
+	if tracked == nil {
+		tracked = &agentSecrets{}
+	}
+
+	// An empty reveal is recorded as an empty generation rather than dropping the
+	// agent, so the converge that removes the last secret from a document is
+	// still scrubbed of the value it is removing. The agent falls out once every
+	// generation in the window is empty.
+	tracked.generations = append(tracked.generations, append([]string(nil), plaintexts...))
+	if len(tracked.generations) > secretGenerations {
+		tracked.generations = tracked.generations[len(tracked.generations)-secretGenerations:]
+	}
+
+	union := map[string]bool{}
+	for _, generation := range tracked.generations {
+		for _, plaintext := range generation {
+			union[plaintext] = true
+		}
+	}
+	if len(union) == 0 {
 		delete(r.dispatched, agentId)
 		return
-	}
-	if r.dispatched == nil {
-		r.dispatched = map[string]*redactor{}
 	}
 
 	// Shared across agents revealed the same secrets, which is nearly all of
 	// them: the redactor depends only on the plaintexts, so building one per
 	// agent compiled the same patterns once per host in the fleet. The digest is
 	// over a sorted copy so two agents whose secrets arrived in a different order
-	// still share one.
-	sorted := make([]string, len(plaintexts))
-	copy(sorted, plaintexts)
+	// still share one - and sorting the union rather than the reveal keeps that
+	// sharing across the rotation window, where two agents mid-rotation hold the
+	// same old and new pair.
+	sorted := make([]string, 0, len(union))
+	for plaintext := range union {
+		sorted = append(sorted, plaintext)
+	}
 	sort.Strings(sorted)
 
 	digest := sha256.New()
@@ -290,10 +341,12 @@ func (r *Resolver) remember(agentId string, plaintexts []string) {
 	}
 	shared, ok := r.redactors[key]
 	if !ok {
-		shared = newRedactor(plaintexts)
+		shared = newRedactor(sorted)
 		r.redactors[key] = shared
 	}
-	r.dispatched[agentId] = shared
+
+	tracked.redactor = shared
+	r.dispatched[agentId] = tracked
 }
 
 // Scrub replaces any known secret for an agent with a redaction marker, before
@@ -309,8 +362,11 @@ func (r *Resolver) remember(agentId string, plaintexts []string) {
 func (r *Resolver) Scrub(agentId, text string) string {
 
 	r.mu.Lock()
-	redactions := r.dispatched[agentId]
+	tracked := r.dispatched[agentId]
 	r.mu.Unlock()
 
-	return redactions.scrub(text)
+	if tracked == nil {
+		return text
+	}
+	return tracked.redactor.scrub(text)
 }

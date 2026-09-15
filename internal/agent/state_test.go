@@ -63,6 +63,86 @@ func TestOrderNodesCycle(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a cycle error")
 	}
+
+	// The members, not just the fact. A cycle in a state merged from several
+	// profiles is unfindable from "requisite cycle among resources", which is all
+	// this used to say.
+	for _, id := range []string{"a.one", "a.two"} {
+		if !strings.Contains(err.Error(), id) {
+			t.Errorf("error %q does not name %s: an operator cannot find a cycle that is not named", err, id)
+		}
+	}
+}
+
+// Two resources sharing an id must fail the whole converge rather than one of
+// them being silently dropped.
+//
+// The map keyed by id collapsed them, and the ordering loop then skipped the
+// second: it never applied, never appeared in the report, and the run returned
+// success - which also cached the state hash, so every later fast dispatch
+// no-opped on a host that was missing a resource. Reachable from ordinary
+// config, because Kind.Merge dedupes files by path while File.Id is built from
+// name.
+func TestADuplicateResourceIdIsRejected(t *testing.T) {
+
+	nodes := []*stateNode{
+		{id: "file.shared"},
+		{id: "file.shared"},
+		{id: "package.nginx"},
+	}
+
+	_, err := orderNodes(nodes)
+	if err == nil {
+		t.Fatal("two resources sharing an id were accepted; one of them would be dropped in silence")
+	}
+	if !strings.Contains(err.Error(), "file.shared") {
+		t.Errorf("error %q does not name the duplicated id", err)
+	}
+}
+
+// on_fail is an ordering edge, so a handler runs after the thing it answers for
+// whatever order the kinds were emitted in.
+//
+// buildNodes emits files before commands, so a `file` handler answering for a
+// `command` was evaluated against a failed set that did not yet contain it, and
+// the rollback the feature exists for simply did not run. The edge is reverse -
+// the handler runs *because* its target failed - but it is still an edge.
+func TestOnFailIsAnOrderingEdge(t *testing.T) {
+
+	nodes := []*stateNode{
+		{id: "file.rollback", onFail: []string{"command.migrate"}},
+		{id: "command.migrate"},
+	}
+
+	ordered, err := orderNodes(nodes)
+	if err != nil {
+		t.Fatalf("orderNodes: %v", err)
+	}
+
+	position := map[string]int{}
+	for index, node := range ordered {
+		position[node.id] = index
+	}
+	if position["command.migrate"] > position["file.rollback"] {
+		t.Error("the on_fail handler was ordered before the resource it answers for, so its trigger can never have fired")
+	}
+}
+
+// And an on_fail naming something that does not exist is a config error, not a
+// handler that reports "no on_fail trigger" for the life of the fleet.
+func TestAnUnknownOnFailReferenceIsRejected(t *testing.T) {
+
+	nodes := []*stateNode{
+		{id: "command.rollback", onFail: []string{"command.typo"}},
+	}
+
+	_, err := orderNodes(nodes)
+	if err == nil {
+		t.Fatal("an on_fail naming a resource that does not exist was accepted")
+	}
+	if !strings.Contains(err.Error(), "command.typo") {
+		t.Errorf("error %q does not name the missing resource", err)
+	}
 }
 
 // runState with test=true must not touch the system: a file resource pointing

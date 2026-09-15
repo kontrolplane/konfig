@@ -174,6 +174,17 @@ func NewNamedMessageBus(url, name string) (*MessageBus, error) {
 // anything; with subject permissions it is a publish violation logged on the
 // server for each agent in the fleet, which is the broker correctly pointing out
 // that an agent was doing something it has no business doing.
+// ConnectedURL is the broker this bus is talking to, with any credential in the
+// userinfo removed. NATS_URL carries the bus password, so this is the only form
+// of it that may be logged - the reconnect handler has always redacted, and a
+// caller that wants to announce a successful connection needs the same.
+func (mb *MessageBus) ConnectedURL() string {
+	if mb.conn == nil {
+		return ""
+	}
+	return mb.conn.ConnectedUrlRedacted()
+}
+
 func (mb *MessageBus) EnsureEventStream() {
 	js, err := mb.conn.JetStream()
 	if err != nil {

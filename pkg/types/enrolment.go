@@ -57,8 +57,23 @@ type EnrolRequest struct {
 // EnrolReply carries the credential the agent uses from then on, or a non-empty
 // Error. Status is "accepted" or "pending": a pending agent has been recorded
 // and is waiting for an operator, and holds no credential yet.
+//
+// Terminal says whether retrying could ever succeed. It exists because the agent
+// used to treat every refusal as final and stop asking after one retry, which
+// meant the most common failure - a controlplane whose enrolment token is not
+// yet bound to an organisation, because nobody has signed in - left the whole
+// fleet on the shared organisation token for the life of the process. Almost
+// every refusal is transient: a database that is not up, a credential that could
+// not be issued, a token that is not bound *yet*. Only a malformed request and
+// an agent id already enrolled under a different key can never succeed on a
+// retry.
+//
+// The polarity is deliberate. False means "keep trying", so a reply from a
+// controlplane too old to set the field is retried rather than given up on,
+// which is the behaviour this field was added to produce.
 type EnrolReply struct {
 	Credential string `json:"credential,omitempty"`
 	Status     string `json:"status,omitempty"`
 	Error      string `json:"error,omitempty"`
+	Terminal   bool   `json:"terminal,omitempty"`
 }

@@ -3,6 +3,7 @@ package orgsecrets
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -234,8 +235,10 @@ func TestScrubbingWithNoSecretsIsANoOp(t *testing.T) {
 // which would be a leak of the fact that the value exists, in the other
 // direction.
 //
-// A reveal with nothing in it stops the tracking, so a secret removed from
-// an agent's state stops being scrubbed from its reports.
+// Tracking is bounded rather than immediate: a secret withdrawn from an agent's
+// state stops being scrubbed once it has fallen out of the reveal window, not on
+// the very next reveal. The converge that removes a secret is the one whose diff
+// carries it, so dropping it the moment it leaves the document would leak it.
 func TestScrubIsPerAgent(t *testing.T) {
 
 	resolver := Resolver{}
@@ -250,8 +253,62 @@ func TestScrubIsPerAgent(t *testing.T) {
 		t.Errorf("an agent that was never given the secret had text rewritten: %q", got)
 	}
 
-	resolver.remember("agent-a", nil)
+	for range secretGenerations {
+		resolver.remember("agent-a", nil)
+	}
 	if got := resolver.Scrub("agent-a", "leaked "+encoded); !strings.Contains(got, encoded) {
-		t.Errorf("a forgotten secret is still being scrubbed: %q", got)
+		t.Errorf("a secret that has fallen out of the reveal window is still being scrubbed: %q", got)
+	}
+}
+
+// Rotating a sealed value is the converge most likely to leak it.
+//
+// The dispatch reveals only the new plaintext, because that is what the agent's
+// state now holds - but the diff the agent sends back is `-old / +new`. When the
+// reveal replaced the tracked set rather than adding to it, no pattern covered
+// the old value and it landed in tasks.report in cleartext, on precisely the
+// converge that was run because that secret needed rotating.
+func TestARotatedSecretIsStillScrubbed(t *testing.T) {
+
+	const old = "old-password-that-leaked"
+	const new = "new-password-just-issued"
+
+	resolver := Resolver{}
+	resolver.remember("agent-a", []string{old})
+	resolver.remember("agent-a", []string{new})
+
+	diff := "-password = " + old + "\n+password = " + new
+
+	got := resolver.Scrub("agent-a", diff)
+	if strings.Contains(got, old) {
+		t.Errorf("the rotated-away secret survived the scrub and would be stored in cleartext: %q", got)
+	}
+	if strings.Contains(got, new) {
+		t.Errorf("the newly revealed secret was not scrubbed: %q", got)
+	}
+}
+
+// The window is a window, not unbounded growth: a value is tracked for
+// secretGenerations reveals and then forgotten, which is what keeps the memory
+// per agent flat on a fleet that rotates regularly.
+func TestTheRevealWindowIsBounded(t *testing.T) {
+
+	resolver := Resolver{}
+	resolver.remember("agent-a", []string{"generation-zero-secret"})
+
+	for i := range secretGenerations {
+		resolver.remember("agent-a", []string{fmt.Sprintf("generation-%d-secret", i+1)})
+	}
+
+	if got := resolver.Scrub("agent-a", "leaked generation-zero-secret"); !strings.Contains(got, "generation-zero-secret") {
+		t.Errorf("a secret %d reveals old is still tracked: %q", secretGenerations, got)
+	}
+
+	tracked := resolver.dispatched["agent-a"]
+	if tracked == nil {
+		t.Fatal("the agent was forgotten entirely")
+	}
+	if len(tracked.generations) != secretGenerations {
+		t.Errorf("generations = %d, want %d: the window must not grow", len(tracked.generations), secretGenerations)
 	}
 }

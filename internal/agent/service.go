@@ -146,6 +146,18 @@ func pastTense(actions []string) string {
 // when a watched resource changed.
 func restartService(service types.Service, test bool) (bool, string, error) {
 
+	// A service the document says must be stopped is not restarted when something
+	// it watches changes.
+	//
+	// The refresh used to ignore Ensure entirely, so `ensure = "stopped"` with a
+	// `watch` ended the run with the service *running*: apply stopped it, the
+	// watch fired, and the refresh started it again - reported as
+	// "restarted (watch)", on a resource whose whole declaration was that it must
+	// not run. Refreshing a stopped service is a contradiction, not a refresh.
+	if service.Ensure == "stopped" {
+		return false, "", nil
+	}
+
 	if test {
 		return true, "would restart (watch)", nil
 	}
@@ -153,6 +165,22 @@ func restartService(service types.Service, test bool) (bool, string, error) {
 	manager, err := detectServiceManager()
 	if err != nil {
 		return false, "", err
+	}
+
+	// One `restart` where systemd has one, rather than stop-then-start.
+	//
+	// The pair is not atomic: it widens the downtime window, and a failure
+	// between the two halves leaves the service down with the resource reporting
+	// an error about the start. On SysV it is worse - `service X stop` against an
+	// already-stopped unit exits non-zero on many scripts, which failed the whole
+	// resource for a service that was simply not running. systemd's `restart`
+	// starts a stopped unit rather than failing, which is exactly the semantic a
+	// watch refresh wants.
+	if manager == serviceManagerSystemd {
+		if err := manager.control("restart", service.Name); err != nil {
+			return false, "", err
+		}
+		return true, "restarted (watch)", nil
 	}
 
 	err = manager.stop(service.Name)

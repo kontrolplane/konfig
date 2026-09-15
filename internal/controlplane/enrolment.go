@@ -118,7 +118,7 @@ func (cp *Controlplane) decideEnrolment(ctx context.Context, request *types.Enro
 	}
 
 	if request.AgentId == "" || request.PublicKey == "" {
-		return &types.EnrolReply{Error: "enrolment needs an agent id and a public key"}
+		return &types.EnrolReply{Error: "enrolment needs an agent id and a public key", Terminal: true}
 	}
 
 	organisationId, err := queries.OrganisationByAgentToken(ctx, cp.authDB, request.Token)
@@ -136,7 +136,7 @@ func (cp *Controlplane) decideEnrolment(ctx context.Context, request *types.Enro
 		cp.auditor().Machine(ctx, existing.OrganisationId, types.ActorSystem, "enrolment",
 			types.AuditAgentApply, request.AgentId,
 			map[string]interface{}{"refused": "public key does not match the enrolled identity"})
-		return &types.EnrolReply{Error: "agent id is already enrolled with a different key; revoke it first"}
+		return &types.EnrolReply{Error: "agent id is already enrolled with a different key; revoke it first", Terminal: true}
 
 	case err == nil:
 		if existing.Status == types.EnrolmentPending {

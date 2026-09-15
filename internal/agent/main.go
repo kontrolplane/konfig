@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kontrolplane/konfig/internal/version"
 	"github.com/kontrolplane/konfig/pkg/messagebus"
 	"github.com/nats-io/nats.go"
 
@@ -381,9 +382,50 @@ func (a *Agent) handleMessage(message *types.Message) {
 // report ended up in the task's error field with result empty, leaving the
 // console a failure with no detail and the detail with no home. Both are sent
 // now, with the structured report alongside them.
+// logTaskOutcome writes the one line that says what a task actually did.
+//
+// The agent used to log only that a task had started, so a fleet's whole record
+// of itself was a stream of task ids: no duration, no counts, no success or
+// failure. A converge that failed outright logged nothing at all locally, since
+// the error travels in the result payload. The numbers were already in hand -
+// applyState returns a StateReport carrying all four verdict counts - and were
+// marshalled onto the bus and then dropped on the floor.
+//
+// One line per task, at the end, so the volume is unchanged (a drift check is
+// one converge) while the content is not. A converge with failures is a warning:
+// the count is the thing an operator greps for, and "changed=0 failed=0" is the
+// steady state that should look boring.
+func logTaskOutcome(taskId, agentId string, took time.Duration, structured any, err error) {
+
+	attrs := []any{
+		slog.String("task_id", taskId),
+		slog.String("agent_id", agentId),
+		slog.Int64("duration_ms", took.Milliseconds()),
+	}
+
+	report, isState := structured.(*types.StateReport)
+	if isState && report != nil {
+		attrs = append(attrs,
+			slog.Int("changed", report.Changed),
+			slog.Int("failed", report.Failed),
+			slog.Int("skipped", report.Skipped),
+			slog.Int("unchanged", report.Unchanged),
+		)
+	}
+
+	switch {
+	case err != nil:
+		slog.Error("task failed", append(attrs, slog.Any("error", err))...)
+	case isState && report != nil && report.Failed > 0:
+		slog.Warn("converge finished with failures", attrs...)
+	default:
+		slog.Info("task complete", attrs...)
+	}
+}
+
 func (a *Agent) executeTask(message *types.Message) {
 
-	slog.Info("executing task", slog.String("task_id", message.TaskId))
+	slog.Info("executing task", slog.String("task_id", message.TaskId), slog.String("agent_id", a.id))
 
 	a.publish("task ack", &types.Message{
 		Type:      types.MessageTypeTaskAck,
@@ -392,7 +434,9 @@ func (a *Agent) executeTask(message *types.Message) {
 		Timestamp: time.Now(),
 	})
 
+	started := time.Now()
 	result, structured, err := a.runTask(message)
+	logTaskOutcome(message.TaskId, a.id, time.Since(started), structured, err)
 
 	resultMessage := &types.Message{
 		Type:      types.MessageTypeTaskResult,
@@ -508,21 +552,40 @@ func executeTaskType(taskType string, raw json.RawMessage) (string, any, error) 
 		if !ok {
 			return "", nil, fmt.Errorf("shell task is missing a command")
 		}
+		// Every branch below that can touch the host forgets the clean-state
+		// marker first.
+		//
+		// The marker is a claim that the host matches the state it last
+		// converged, and these tasks - reachable from `konfig run` and from the
+		// agent's task API - are exactly the things that can make that claim
+		// false without the desired state changing a byte. A shell command that
+		// stops a managed service, or a file task that rewrites a managed path,
+		// left the agent still asserting it was converged, so the next fast
+		// dispatch no-opped over drift konfig had caused itself.
+		//
+		// Before the work rather than after, because a task that fails partway
+		// has still mutated the host.
+		cleanStateHash.reset()
 		text, err := runShellCommand(command)
 		return text, nil, err
 	case "file":
+		cleanStateHash.reset()
 		text, err := applyFile(payload)
 		return text, nil, err
 	case "file_read":
+		// Reads nothing back into the host, so the marker still holds.
 		text, err := readFile(payload)
 		return text, nil, err
 	case "package":
+		cleanStateHash.reset()
 		text, err := applyPackage(payload)
 		return text, nil, err
 	case "service":
+		cleanStateHash.reset()
 		text, err := applyService(payload)
 		return text, nil, err
 	case "reboot":
+		cleanStateHash.reset()
 		text, err := applyReboot(payload)
 		return text, nil, err
 	case "query":
@@ -634,12 +697,31 @@ func Run(args []string) int {
 
 	agentToken := os.Getenv("AGENT_TOKEN")
 
+	// The build goes in the log before anything can fail, so a fleet mid-rollout
+	// can be told apart and a host that dies during startup still says what it
+	// was. agentBuild() is the same string the converged-state marker is keyed
+	// on, so a marker discarded for a build mismatch can be matched to the line
+	// that names the build that discarded it.
+	build := version.Current()
+	slog.Info("starting agent",
+		slog.String("agent_id", agentId),
+		slog.String("agent_name", agentName),
+		slog.String("version", build.Version),
+		slog.String("commit", build.Commit),
+		slog.String("build", agentBuild()))
+
 	messageBus, err := messagebus.NewNamedMessageBus(natsURL, "konfig-agent "+agentName)
 	if err != nil {
 		slog.Error("connecting to nats failed", slog.Any("error", err))
 		return 1
 	}
 	defer messageBus.Close()
+
+	// A successful connection was silent, so "no output" meant either "not
+	// started" or "started fine" and an operator could not tell which. The URL
+	// carries the bus credential as userinfo, so it is redacted the same way the
+	// reconnect handler redacts it.
+	slog.Info("message bus connected", slog.String("url", messageBus.ConnectedURL()))
 
 	self := loadIdentity()
 	self.enrol(messageBus, agentId, agentName, agentToken)

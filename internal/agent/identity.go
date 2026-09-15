@@ -167,14 +167,21 @@ func (i *identity) saveCredential(credential string) {
 // hostname or something claiming this agent's identity.
 // The boolean is "stop asking", not "succeeded".
 //
-// The three outcomes are genuinely different and retrying treats them
-// differently. A transport failure is the controlplane not being there yet and
-// is worth retrying; a pending enrolment is waiting on a human and becomes a
-// credential the moment they act, so it is worth retrying too. A refusal is
-// neither: "this id is already enrolled with a different key" is the
-// controlplane saying an operator has to revoke something, and retrying it
-// forever is a warning every couple of minutes for the life of the process,
-// about a condition no amount of asking will change.
+// The outcomes are genuinely different and retrying treats them differently. A
+// transport failure is the controlplane not being there yet and is worth
+// retrying; a pending enrolment is waiting on a human and becomes a credential
+// the moment they act, so it is worth retrying too. A refusal depends on which
+// refusal it is, which the reply now says: "this id is already enrolled with a
+// different key" is the controlplane telling an operator to revoke something,
+// and retrying it forever is a warning every couple of minutes for the life of
+// the process about a condition no amount of asking will change.
+//
+// Every other refusal is transient and must be retried. Treating them all as
+// terminal is what left a whole fleet running on the organisation's shared token
+// for sixteen hours: the controlplane's enrolment token is not bound to an
+// organisation until somebody signs in, so an agent that starts first is refused
+// with "token not recognised" - a race that resolves itself minutes later, which
+// the agent had already stopped asking about.
 func (i *identity) enrol(bus *messagebus.MessageBus, agentId, name, token string) bool {
 
 	if i.enrolled() || i.publicKey == "" || token == "" {
@@ -205,10 +212,14 @@ func (i *identity) decide(reply *types.EnrolReply) bool {
 	}
 
 	switch {
-	case reply.Error != "":
-		slog.Warn("enrolment refused; continuing with the configured token until this is resolved",
+	case reply.Error != "" && reply.Terminal:
+		slog.Warn("enrolment refused and cannot succeed on a retry; continuing with the configured token until this is resolved",
 			slog.String("reason", reply.Error))
 		return true
+	case reply.Error != "":
+		slog.Warn("enrolment refused; retrying, and continuing with the configured token meanwhile",
+			slog.String("reason", reply.Error))
+		return false
 	case reply.Status == types.EnrolmentPending:
 		slog.Info("enrolment recorded and awaiting approval; continuing with the configured token")
 		return false
@@ -275,7 +286,7 @@ func (i *identity) keepEnrolling(bus *messagebus.MessageBus, agentId, name, toke
 		select {
 		case <-stop:
 			return
-		case <-time.After(wait + time.Duration(mathrand.Int63n(int64(enrolRetryJitter)))):
+		case <-time.After(enrolRetryDelay(wait)):
 		}
 
 		if i.enrol(bus, agentId, name, token) {
@@ -288,12 +299,37 @@ func (i *identity) keepEnrolling(bus *messagebus.MessageBus, agentId, name, toke
 	}
 }
 
+// enrolRetryDelay spreads a retry across a fraction of its own wait rather than
+// a fixed window.
+//
+// The jitter used to be a flat three seconds, which at the two-minute ceiling
+// spread a whole fleet across 2.5% of the interval - so the herd this recovers
+// from, a controlplane every agent is waiting on at once, came back as a herd.
+// Proportional jitter keeps the early retries tight, where the point is to pick
+// up a credential quickly, and widens them as the backoff grows, where the point
+// is to stop hammering.
+func enrolRetryDelay(wait time.Duration) time.Duration {
+	spread := wait / enrolRetryJitterDivisor
+	if spread <= 0 {
+		return wait
+	}
+	return wait + time.Duration(mathrand.Int63n(int64(spread)))
+}
+
 // The retry schedule. The first retry is quick because the common failure is a
 // controlplane that is seconds from being ready; the ceiling is low enough that
 // an agent unenrolled through a long outage picks up its credential soon after
 // the controlplane returns, rather than at the next restart.
+//
+// The loop no longer stops on a refusal unless the controlplane marks it
+// terminal, so the ceiling is also the cadence at which a genuinely stuck fleet
+// reports itself: one warning per agent every couple of minutes, which is the
+// right volume for a condition that means the fleet is running on a shared
+// token.
 const (
 	enrolRetryMinimum = 5 * time.Second
 	enrolRetryMaximum = 2 * time.Minute
-	enrolRetryJitter  = 3 * time.Second
+	// A quarter of the current wait: 1.25s of spread on the first retry, 30s at
+	// the ceiling.
+	enrolRetryJitterDivisor = 4
 )

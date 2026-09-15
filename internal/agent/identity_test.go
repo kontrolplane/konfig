@@ -105,6 +105,13 @@ func TestIdentityPrefersItsCredential(t *testing.T) {
 // forever trades that for a different bug: "this id is already enrolled with a
 // different key" is the controlplane telling an operator to revoke something,
 // and asking again every couple of minutes never changes the answer.
+//
+// Which of the two a refusal is, is the controlplane's to say, and the default
+// has to be "keep trying". Deciding it agent-side by the text, or by treating
+// every refusal alike, is what put three agents on a shared token for sixteen
+// hours: they raced the first sign-in, were told the token was not recognised,
+// stopped asking, and were never told again. The cases below are the whole
+// contract, and the two transient ones are the regression.
 func TestEnrolmentOutcomesAreTerminalOrNot(t *testing.T) {
 
 	cases := []struct {
@@ -120,10 +127,22 @@ func TestEnrolmentOutcomesAreTerminalOrNot(t *testing.T) {
 			why:      "an enrolled agent has nothing left to ask for",
 		},
 		{
-			name:     "a refusal needs an operator, not another request",
-			reply:    types.EnrolReply{Error: "agent id is already enrolled with a different key; revoke it first"},
+			name:     "a terminal refusal needs an operator, not another request",
+			reply:    types.EnrolReply{Error: "agent id is already enrolled with a different key; revoke it first", Terminal: true},
 			stopping: true,
 			why:      "retrying logs a warning every couple of minutes forever about something asking cannot fix",
+		},
+		{
+			name:     "an unbound enrolment token is a race, not a verdict",
+			reply:    types.EnrolReply{Error: "enrolment token not recognised"},
+			stopping: false,
+			why:      "the token is bound when somebody first signs in, so an agent that started first must keep asking rather than spend its life on the organisation's shared token",
+		},
+		{
+			name:     "a controlplane without a database has not answered yet",
+			reply:    types.EnrolReply{Error: "enrolment requires a controlplane with a database"},
+			stopping: false,
+			why:      "a refusal the controlplane does not mark terminal is transient, and giving up on it is how a whole fleet stays unenrolled",
 		},
 		{
 			name:     "pending is waiting on a human and resolves on its own",

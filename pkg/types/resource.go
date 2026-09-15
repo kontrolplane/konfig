@@ -378,6 +378,27 @@ type SystemdUnit struct {
 // Id returns the resource identifier used in requisite references.
 func (u SystemdUnit) Id() string { return "systemd_unit." + u.Name }
 
+// BootPersistent reports what the document asked of boot persistence, and
+// whether it asked at all.
+//
+// The second return is the whole point, and its absence was a bug: the applier
+// derived want from `Enabled != nil && *Enabled`, so an undeclared `enabled`
+// became a positive request for *disabled*, and any unit the host already had
+// enabled - sshd, docker, a vendor timer - was disabled by a document that only
+// meant to manage its content. That is the opposite of what the type comment
+// above promises, and the opposite of what `service` does through its own
+// BootPersistent.
+//
+// Unlike Service, an unset `enabled` here implies nothing: a `systemd_unit`
+// exists to converge halves independently, so silence about boot persistence
+// means "leave it alone" rather than "infer it from State".
+func (u SystemdUnit) BootPersistent() (want bool, declared bool) {
+	if u.Enabled != nil {
+		return *u.Enabled, true
+	}
+	return false, false
+}
+
 // UnitName is the unit's name as systemd spells it: a name with no type suffix
 // is a service, which is the suffix an operator omits most often.
 func (u SystemdUnit) UnitName() string {

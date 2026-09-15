@@ -96,6 +96,40 @@ func TestAStaticUnitSaysTheDeclarationIsInert(t *testing.T) {
 	}
 }
 
+// An undeclared `enabled` must leave boot persistence alone whatever the host
+// says - including, and especially, when the host has the unit enabled.
+//
+// The regression this pins: want was derived as `Enabled != nil && *Enabled`, so
+// silence became a positive request for *disabled*. Against an enabled,
+// changeable unit that fell through the decision table to "disable", and any
+// document using `systemd_unit` to manage the content of a unit the host already
+// had enabled - sshd, docker, a vendor timer - ran `systemctl disable` on its
+// first converge and reported it as a change it had been asked for.
+//
+// The existing static-unit case above could not catch it: a static unit
+// short-circuits on `!changeable` long before the table is reached.
+func TestAnUndeclaredEnablementLeavesAnEnabledUnitAlone(t *testing.T) {
+
+	for _, host := range []string{"enabled", "disabled"} {
+		t.Run(host, func(t *testing.T) {
+			changed, action, note, err := convergeUnitEnablement(
+				types.SystemdUnit{Name: "sshd"}, "sshd.service",
+				classifySystemdEnablement(host), true)
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed || action != "" {
+				t.Errorf("changed=%v action=%q against a %s unit, want silence: an undeclared enabled is not a request",
+					changed, action, host)
+			}
+			if note != "" {
+				t.Errorf("note = %q, want nothing to report about a half the document said nothing about", note)
+			}
+		})
+	}
+}
+
 // A declaration konfig *can* honour still converges, which is the half the note
 // must not have broken.
 func TestADisabledUnitIsStillEnabled(t *testing.T) {
