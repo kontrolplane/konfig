@@ -57,6 +57,7 @@ require() {
 
 check_prerequisites() {
   require docker "docker and the compose plugin"
+  require curl "a request to the controlplane's sync webhook"
   if ! docker compose version >/dev/null 2>&1; then
     echo "error: 'docker compose' is not available (this needs Compose v2, not docker-compose)" >&2
     exit 1
@@ -65,11 +66,15 @@ check_prerequisites() {
     echo "error: the docker daemon is not reachable; start Docker and try again" >&2
     exit 1
   fi
-  # Published on the host, so a stack already listening there would silently
-  # answer the CLI instead of this one.
+}
+
+# check_port_free is separate from the prerequisites on purpose: `down` must not
+# refuse to run because port 8080 is busy, since a busy 8080 is the single most
+# likely reason somebody is running `down` in the first place.
+check_port_free() {
   if command -v nc >/dev/null 2>&1 && nc -z localhost 8080 >/dev/null 2>&1; then
-    echo "error: something is already listening on localhost:8080." >&2
-    echo "       stop it, or run './demonstration/demonstration.sh down' if it is a previous run." >&2
+    echo "error: something is already listening on localhost:8080, which this stack publishes." >&2
+    echo "       if it is a previous run: ./demonstration/demonstration.sh down" >&2
     exit 1
   fi
 }
@@ -127,13 +132,21 @@ wait_until() {
   done
 }
 
-# psql_true runs a query in the database container and succeeds only when it
-# returns at least one row.
+# psql_query prints one query's result, with no headers or padding. Named so it
+# cannot shadow the host's psql, which this script never uses - every query runs
+# inside the database container.
+psql_query() {
+  "${COMPOSE[@]}" exec -T database psql -U konfig -d konfig -tAc "$1" 2>/dev/null
+}
+
+# psql_true succeeds only when the query returns at least one non-empty row, so
+# "the table exists" and "the table has what I am waiting for" stay different
+# questions. `SELECT 1 FROM reactors LIMIT 1` answers the first and not the
+# second: reactors is empty until the git sync lands, and a wait built on its
+# exit code alone would fall straight through.
 psql_true() {
-  local query=$1
   local out
-  out=$("${COMPOSE[@]}" exec -T database \
-        psql -U konfig -d konfig -tAc "$query" 2>/dev/null) || return 1
+  out=$(psql_query "$1") || return 1
   [ -n "$(printf '%s' "$out" | tr -d '[:space:]')" ]
 }
 
@@ -148,16 +161,34 @@ bring_up() {
   echo "    (first run compiles the controlplane and the agent; this is the slow part)"
   "${COMPOSE[@]}" up -d --build database messagebus config-source controlplane
 
-  echo "==> waiting for the controlplane to apply the schema"
+  echo "==> waiting for the controlplane to apply the schema and answer /health"
   wait_until "$BOOT_TIMEOUT" "the konfig schema" \
-    psql_true "SELECT 1 FROM reactors LIMIT 1"
+    psql_true "SELECT 1 WHERE to_regclass('public.reactors') IS NOT NULL"
+  wait_until "$BOOT_TIMEOUT" "the controlplane api" \
+    curl -fsS -o /dev/null "${ENDPOINT}/health"
 
   echo "==> seeding the organisation and the admin login (nothing else: see seed.sql)"
   "${COMPOSE[@]}" exec -T database \
     psql -U konfig -d konfig -v ON_ERROR_STOP=1 -f - < seed.sql
 
-  echo "==> waiting for the controlplane to clone konfig-state and reconcile the org"
-  echo "    (this is where the profile, the beacon and the reactor come from)"
+  # gitsync's BootstrapSource polls for an organisation to bind GIT_SOURCE_URL
+  # to, so the row appears within a couple of seconds of the seed above.
+  echo "==> waiting for the org to be pointed at konfig-state"
+  wait_until "$SYNC_TIMEOUT" "the git source binding" \
+    psql_true "SELECT 1 FROM git_sources WHERE organisation_id = '$ORG'"
+
+  # Then ask for a sync instead of waiting for one. The poll loop ticks every
+  # two minutes (gitSyncInterval), and two minutes of a blank terminal is the
+  # difference between a demonstration and a hang. This is the same unauthenticated
+  # webhook a forge calls on a push - the secret is generated per source and read
+  # out of the row - so it is the real path, not a shortcut around it.
+  echo "==> asking the controlplane to sync konfig-state now (the push webhook)"
+  local secret
+  secret=$(psql_query "SELECT webhook_secret FROM git_sources WHERE organisation_id = '$ORG'" | tr -d '[:space:]')
+  [ -n "$secret" ] || { echo "error: the git source has no webhook secret" >&2; return 1; }
+  curl -fsS -o /dev/null -X POST "${ENDPOINT}/git-source/webhook/${secret}"
+
+  echo "==> waiting for konfig-state to become the org's profile and reactor"
   wait_until "$SYNC_TIMEOUT" "the traefik profile" \
     psql_true "SELECT 1 FROM profiles WHERE organisation_id = '$ORG' AND name = 'traefik'"
   wait_until "$SYNC_TIMEOUT" "the self-heal reactor" \
@@ -184,6 +215,7 @@ case "${1:-heal}" in
 
   up)
     check_prerequisites
+    check_port_free
     trap cleanup EXIT INT TERM
     bring_up
     trap - EXIT INT TERM
@@ -218,6 +250,7 @@ esac
 # ---------------------------------------------------------- the demonstration
 
 check_prerequisites
+check_port_free
 trap cleanup EXIT INT TERM
 
 bring_up

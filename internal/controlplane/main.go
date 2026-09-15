@@ -3588,22 +3588,30 @@ func Run() int {
 		slog.Info("secrets disabled (set KONFIG_MASTER_KEY to enable sealed values)")
 	}
 
+	// Through variables.* rather than a bare strconv.Atoi with the error
+	// discarded, which is what these three used to be.
+	//
+	// A typo was silence: RETENTION_DAYS=90d parsed as an error, the error was
+	// dropped, and retention stayed off forever with nothing said. DRIFT_INTERVAL=5m
+	// was worse for being plausible - it reverted to the default, which happens to
+	// be five minutes, so it looked like it had worked. And CONVERGE_ON_SYNC was
+	// `!= "false"`, so `False`, `0`, `no` and `off` all meant *true*, which is the
+	// opposite of what anybody writing them intended.
+	//
+	// The minimums are part of the contract: a negative drift interval silently
+	// disables drift checking and a negative retention silently disables pruning,
+	// and "surprising" is exactly what a typo should not be able to reach.
 	deployment := Config{
 		AgentToken:     os.Getenv("AGENT_TOKEN"),
-		ConvergeOnSync: os.Getenv("CONVERGE_ON_SYNC") != "false",
-		DriftInterval:  driftCheckInterval,
+		ConvergeOnSync: variables.Truthy("CONVERGE_ON_SYNC", true),
+		DriftInterval:  variables.Seconds("DRIFT_INTERVAL", driftCheckInterval, 0),
+		RetentionDays:  variables.Int("RETENTION_DAYS", 0, 0),
 		SSH: sshexec.Config{
 			PrivateKeyPath: os.Getenv("KONFIG_SSH_KEY"),
 			KnownHostsPath: os.Getenv("KONFIG_SSH_KNOWN_HOSTS"),
 		},
 		ApplierBinaryPath: os.Getenv("KONFIG_APPLIER_BINARY"),
 		MasterKey:         masterKey,
-	}
-	if days, err := strconv.Atoi(os.Getenv("RETENTION_DAYS")); err == nil {
-		deployment.RetentionDays = days
-	}
-	if secs, err := strconv.Atoi(os.Getenv("DRIFT_INTERVAL")); err == nil {
-		deployment.DriftInterval = time.Duration(secs) * time.Second
 	}
 
 	controlplane := NewControlplane(store, messageBus)
@@ -3660,13 +3668,10 @@ func checkAuthConfig(config variables.ServerServiceConfiguration) error {
 // loadAuthConfig reads the authentication configuration from the environment.
 func loadAuthConfig() variables.ServerServiceConfiguration {
 
-	tokenExpiry := 72
-	if raw := os.Getenv("JWT_TOKEN_EXPIRY"); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		if err == nil {
-			tokenExpiry = parsed
-		}
-	}
+	// A minimum of one hour: a negative or zero expiry is accepted by the signer
+	// and issues sessions that are already expired, so every sign-in appears to
+	// succeed and every subsequent request 401s.
+	tokenExpiry := variables.Int("JWT_TOKEN_EXPIRY", 72, 1)
 
 	callbackURL := os.Getenv("GITHUB_CALLBACK_URL")
 	if callbackURL == "" {
@@ -3683,12 +3688,9 @@ func loadAuthConfig() variables.ServerServiceConfiguration {
 		gitSourceBranch = "main"
 	}
 
-	gitSourceInstallationId := int64(0)
-	if raw := os.Getenv("GIT_SOURCE_INSTALLATION_ID"); raw != "" {
-		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil {
-			gitSourceInstallationId = parsed
-		}
-	}
+	// Zero means "leave it to the UI connect flow", which is a real choice - so a
+	// mistyped id silently looked like a deliberate one.
+	gitSourceInstallationId := variables.Int64("GIT_SOURCE_INSTALLATION_ID", 0, 0)
 
 	return variables.ServerServiceConfiguration{
 		JwtSigningToken:         os.Getenv("JWT_SIGNING_TOKEN"),

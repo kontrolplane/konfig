@@ -17,7 +17,13 @@
 #   konfig agents
 services:
   messagebus:
-    image: nats:latest
+    # Pinned to the version the root stack runs (compose.yaml), rather than
+    # :latest, so the demonstration and the deployment are the same broker.
+    # -js enables JetStream, which backs the events stream; without it the
+    # controlplane logs "jetstream unavailable, events are live-only" at ERROR
+    # on every start, which is a poor first line for a demonstration.
+    image: nats:2.14.6
+    command: ["-js"]
     networks: [demonstration]
 
   database:

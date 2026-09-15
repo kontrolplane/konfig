@@ -1,0 +1,81 @@
+#!/bin/sh
+# A konfig custom fact: where this host physically is, and what kind of machine
+# it is. Copy to /etc/konfig/facts.d/10-placement, root-owned, mode 0755.
+#
+# konfig probes what it can work out for itself - os, arch, kernel, distro,
+# package manager, cloud identity - and a custom fact is for everything it
+# cannot: a rack position, a datacentre, a licence tier, an application version.
+# The agent runs every executable in /etc/konfig/facts.d as root, in name order,
+# and parses the `key=value` lines it prints on stdout. The facts join the set
+# the host reports, so `konfig run converge --fact datacentre=ams1` targets on
+# them like any other.
+#
+# Five rules, which this script is built around:
+#
+#   * Exit 0, always. A non-zero exit discards everything the script printed,
+#     so there is no such thing as partially reporting. Omit a fact you cannot
+#     determine rather than guessing one: an absent fact fails a selector, which
+#     is recoverable, while a wrong one matches the wrong hosts.
+#   * One `key=value` per line. No spaces around the `=`, and no comma in a
+#     value: the parser splits on commas as well as newlines, so `rack 4, row 2`
+#     silently becomes the fact `rack 4` and a discarded fragment.
+#   * Be fast, and stay local. Each script is bounded by a 30-second timeout,
+#     the whole directory runs one script after another on the agent's heartbeat
+#     path, and the controlplane marks an agent offline after 30 seconds without
+#     a beat. One slow script is enough to make a healthy host flap. No network
+#     calls, no package manager, no sleep, no lock waits.
+#   * Print only facts. stdout is parsed and stderr is discarded, so a
+#     diagnostic line has nowhere to go and a failure is silent. Test on the
+#     host before you install.
+#   * It runs as root. Anyone who can write into facts.d, or into anything this
+#     script reads or executes, is choosing what root runs on a timer. Keep the
+#     directory and the scripts root-owned and not group- or world-writable.
+#
+# Try it before installing, then check what the agent makes of it:
+#
+#   ./10-placement
+#   konfig-agent facts
+
+set -u
+
+# emit prints one fact, and drops anything a selector could not usefully match:
+# an empty value, and the comma or newline the parser treats as a separator.
+emit() {
+	value=$(printf '%s' "${2:-}" | tr -d '\r' | tr ',\n' '  ' | sed 's/^ *//; s/ *$//')
+	[ -n "$value" ] || return 0
+	printf '%s=%s\n' "$1" "$value"
+}
+
+# dmi reads one field of the firmware's own description of the machine. Absent
+# in a container and on most cloud instances, which is why every read here is
+# allowed to come back empty.
+dmi() {
+	[ -r "/sys/class/dmi/id/$1" ] && head -n 1 "/sys/class/dmi/id/$1" 2>/dev/null
+}
+
+# The datacentre comes from a marker the operator wrote, not from a hostname
+# pattern. A naming convention is a convention: derive facts from one and the
+# day somebody renames a host is the day a fleet's targeting quietly changes.
+if [ -r /etc/konfig/datacentre ]; then
+	emit datacentre "$(head -n 1 /etc/konfig/datacentre 2>/dev/null)"
+fi
+
+# The rack, as recorded in the chassis asset tag by whoever installed it. This
+# is the fact that answers "which machine do I walk over to and pull".
+emit rack "$(dmi chassis_asset_tag)"
+
+# hardware_class is the shape of the machine, for states that only make sense on
+# one of them: a RAID monitor on a rack server, a battery check on a laptop,
+# neither on a blade. The numbers are the SMBIOS chassis types; anything not
+# listed reports nothing rather than a guess.
+case "$(dmi chassis_type)" in
+	3 | 4 | 5 | 6 | 7 | 15 | 16) emit hardware_class desktop ;;
+	8 | 9 | 10 | 11 | 14 | 31 | 32) emit hardware_class laptop ;;
+	17 | 23) emit hardware_class rack ;;
+	27) emit hardware_class blade ;;
+	28) emit hardware_class blade_enclosure ;;
+esac
+
+# Always, whatever happened above: a non-zero exit throws away every line this
+# script printed.
+exit 0

@@ -323,12 +323,29 @@ jobs:
         id: version
         run: |
           set -euo pipefail
+          # One string for the linker stamp, for nfpm and for the image tag.
+          #
+          # They used to disagree: a tag build stamped "v1.2.0" into the binary
+          # while dpkg was given "1.2.0". That breaks the upgrade path the README
+          # documents, because `package "konfig-agent" { version = "v1.2.0" }` is
+          # matched against the *packager's* spelling - so the converge installs,
+          # then fails its own version check on every run from then on. A branch
+          # build was worse: it stamped the branch name as the binary's version
+          # while the packages said 0.0.0.
+          #
+          # The v-less form is the canonical one, since that is what dpkg, rpm
+          # and metadata-action's {{version}} all produce. Only the git tag and
+          # the GitHub release keep the v, which is what install.sh indexes.
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            echo "package=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            version="${GITHUB_REF_NAME#v}"
           else
-            # deb and rpm reject a ref name as a version.
-            echo "package=0.0.0" >> "$GITHUB_OUTPUT"
+            # deb and rpm reject a ref name as a version, and a branch name is
+            # not a version for a binary either.
+            version="0.0.0"
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "package=$version" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: build the binaries
         run: |
@@ -336,9 +353,9 @@ jobs:
           mkdir -p dist
           version_pkg="github.com/kontrolplane/konfig/internal/version"
           ldflags="-s -w \
-            -X ${version_pkg}.buildVersion=${GITHUB_REF_NAME} \
+            -X ${version_pkg}.buildVersion=${{ steps.version.outputs.version }} \
             -X ${version_pkg}.buildCommit=$(git rev-parse --short HEAD) \
-            -X ${version_pkg}.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            -X ${version_pkg}.buildDate=${{ steps.version.outputs.date }}"
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
             os=${target%/*}; arch=${target#*/}
             for cmd in agent konfig controlplane; do
@@ -493,6 +510,12 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
 
+      - id: stamp
+        run: |
+          set -euo pipefail
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - id: build
         uses: docker/build-push-action@v6
         with:
@@ -502,13 +525,20 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Note: the block below is data, not YAML. build-push-action splits it
+          # on newlines with no comment character, so a `#` line here becomes an
+          # empty --build-arg rather than a comment. Explanations go out here.
+          #
+          # VERSION is the tag without its leading v, which is how dpkg, rpm and
+          # metadata-action's {{version}} all spell it - and what
+          # `package "konfig-agent" { version = ... }` is matched against.
+          # DATE is RFC3339 because that is the shape internal/version reports
+          # and the console parses; repository.pushed_at is an epoch integer and
+          # names a push rather than this build.
           build-args: |
-            VERSION=${{ github.ref_name }}
+            VERSION=${{ steps.stamp.outputs.version }}
             COMMIT=${{ github.sha }}
-            # Every Dockerfile stamps buildDate and none of them were being given
-            # one, so a released image reported its version and commit correctly
-            # and "unknown" for when it was built.
-            DATE=${{ github.event.repository.pushed_at }}
+            DATE=${{ steps.stamp.outputs.date }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
