@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 
@@ -151,11 +152,15 @@ func repoLayout(manager packageManager, repo types.PkgRepo) (repoFiles, error) {
 
 // convergeKey writes (or removes) the repository's signing key.
 //
-// In test mode the fetch is skipped: a dry run must not reach out to a
-// third party, and what it would report - "the key would be written" - does
-// not depend on the bytes. It does mean a dry run cannot tell a key that
-// changed upstream from one that did not, which is the argument for
-// inlining it. 0644, because apt and dnf both read the keyring as the
+// A key already on disk is neither re-fetched nor previewed as a change: the
+// fetch is a request to somebody else's server, and doing it on every converge
+// of every host was both a standing load on them and a way for their outage to
+// fail a resource that was already correct. A dry run still never reaches out -
+// it reports what it can see locally, which now means an already-keyed host
+// previews clean instead of always saying "would configure". The cost is that
+// neither a real converge nor a dry run notices a key that changed upstream
+// under an unchanged URL, which is the argument for inlining it with `key`.
+// 0644, because apt and dnf both read the keyring as the
 // unprivileged user their update runs as; a key is public by definition, so
 // there is nothing here to protect.
 func (f repoFiles) convergeKey(repo types.PkgRepo, ensure string, test bool) (bool, error) {
@@ -172,6 +177,28 @@ func (f repoFiles) convergeKey(repo types.PkgRepo, ensure string, test bool) (bo
 
 	key := repo.Key
 	if key == "" && repo.KeyURL != "" {
+		// A key already on disk is not re-fetched.
+		//
+		// The fetch used to be unconditional on every non-test converge, before
+		// anything was compared - so each keyed repository cost one outbound
+		// request to somebody else's server per host per drift interval, and a
+		// key host that was down or rate-limiting failed the resource rather than
+		// leaving an already-correct key alone. The Refreshes() gate next door is
+		// the pattern this should have followed from the start.
+		//
+		// A key is a long-lived credential and a rotation is a `key` or a new
+		// `key_url`, both of which change the declaration - so "the file is
+		// already there" is the right condition. There is no digest to compare
+		// against: the URL is the only identity the document gives it.
+		existing, readErr := os.ReadFile(f.keyPath)
+		if readErr == nil && len(existing) > 0 {
+			return false, nil
+		}
+
+		// And a dry run says "would configure" only when there is genuinely
+		// nothing on disk. Hard-coding changed=true meant `--test` and `konfig
+		// plan` never previewed clean for any host with a keyed repository - the
+		// report-crying-wolf failure applyDirectory was rewritten to end.
 		if test {
 			return true, nil
 		}

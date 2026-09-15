@@ -100,6 +100,31 @@ func applyMountResource(mount types.Mount, test bool, record changeRecorder) (bo
 		}
 		record("mounted", "", mount.Device)
 
+	case ensure == "mounted" && mounted && mount.Options != "":
+		// A filesystem that is mounted with the wrong options is drift, and it
+		// used to be invisible.
+		//
+		// The runtime check keyed on "is this path mounted" alone, so changing
+		// `options = "noatime"` to `"ro"` rewrote fstab, reported success, left
+		// the running filesystem on the old options, and reported unchanged on
+		// every converge after that - because fstab now matched. The drift
+		// survived until somebody rebooted. That is the inverse of the problem
+		// Persist was added to close: Persist fixed "converged now, wrong after
+		// reboot", and this is "wrong now, right after reboot".
+		missing, err := missingMountOptions(mount.Name, mount.Options)
+		if err != nil {
+			return persisted, "", err
+		}
+		if len(missing) > 0 {
+			runtimeChanged = true
+			if !test {
+				if err := runCommand("mount", "-o", "remount,"+mount.Options, mount.Name); err != nil {
+					return persisted, "", err
+				}
+			}
+			record("options", "", strings.Join(missing, ","))
+		}
+
 	case ensure == "unmounted" && mounted:
 		runtimeChanged = true
 		if !test {
@@ -335,11 +360,72 @@ func isMounted(path string) bool {
 
 // mountsContain reports whether a /proc/mounts listing has an entry mounted at
 // path. Split out so the parsing is testable.
+// Both sides are normalised the way the fstab half already normalises them.
+//
+// /proc/mounts escapes exactly as fstab does - \040 for a space, \011 for a tab
+// - and this compared the raw field against the raw declaration. A mount point
+// with a space in it, or a declaration with a trailing slash, therefore never
+// matched its own entry: the resource re-ran `mount` on every converge and
+// reported changed, and on a point that was in fact already mounted that either
+// errored or stacked a second mount over the first. reconcileFstab was fixed for
+// this exact hazard - its comment says so - and the runtime path was not.
+// missingMountOptions reports which of the declared options the live mount does
+// not carry.
+//
+// Only the declared ones, and only in that direction. The kernel normalises what
+// it is given and adds its own - `rw`, `relatime`, `seclabel`, per-filesystem
+// defaults - so comparing the two sets for equality would find a difference on
+// every converge and remount forever. Asking "is each thing the document asked
+// for actually in effect" is the question the resource exists to answer, and it
+// is stable.
+//
+// `defaults` is skipped: it is fstab shorthand that expands to a set the kernel
+// never reports back under that name.
+func missingMountOptions(path, declared string) ([]string, error) {
+
+	data, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		// No /proc/mounts is not drift. A host konfig cannot read the mount table
+		// on - a container, darwin - has nothing to say about options either way,
+		// and failing the resource here would fail every mount resource on it.
+		return nil, nil
+	}
+
+	live := map[string]bool{}
+	want := fstabMountPoint(path)
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 || fstabMountPoint(fstabUnescape(fields[1])) != want {
+			continue
+		}
+		for _, option := range strings.Split(fields[3], ",") {
+			live[strings.TrimSpace(option)] = true
+		}
+	}
+	if len(live) == 0 {
+		return nil, nil
+	}
+
+	missing := []string{}
+	for _, option := range strings.Split(declared, ",") {
+		option = strings.TrimSpace(option)
+		if option == "" || option == "defaults" {
+			continue
+		}
+		if !live[option] {
+			missing = append(missing, option)
+		}
+	}
+	return missing, nil
+}
+
 func mountsContain(mounts, path string) bool {
+
+	want := fstabMountPoint(path)
 
 	for _, line := range strings.Split(mounts, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[1] == path {
+		if len(fields) >= 2 && fstabMountPoint(fstabUnescape(fields[1])) == want {
 			return true
 		}
 	}

@@ -66,6 +66,22 @@ func applyGitResource(git types.Git, test bool) (bool, string, error) {
 		}
 	}
 
+	// A pinned revision already at HEAD needs no network.
+	//
+	// `fetch --all` ran unconditionally on every converge of an already-cloned
+	// tree, before anything was compared - so every host with a `git` resource
+	// hit its remote every drift interval, and a remote that was down turned an
+	// otherwise-converged resource into a hard failure. That directly contradicts
+	// "a converge that finds nothing to do costs almost nothing".
+	//
+	// Only for a revision that resolves locally to what is already checked out: a
+	// tag or a sha names one commit, so if the working tree is on it there is
+	// nothing a fetch could change. A branch is deliberately excluded - `main`
+	// means "whatever the remote has now", and answering that does require asking.
+	if !dirty && git.Revision != "" && gitResolve(git.Path, git.Revision) == before {
+		return false, "", nil
+	}
+
 	if err := runCommand("git", "-C", git.Path, "fetch", "--all", "--quiet"); err != nil {
 		return false, "", err
 	}

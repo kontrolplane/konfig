@@ -67,13 +67,30 @@ func applyUserPresent(account types.UserAccount, existing *user.User, exists, te
 	if account.UID != "" && account.UID != existing.Uid {
 		modArgs = append(modArgs, "-u", account.UID)
 	}
-	if account.GID != "" && account.GID != existing.Gid {
-		modArgs = append(modArgs, "-g", account.GID)
+	// The declared gid is resolved to a number before it is compared.
+	//
+	// `gid` is free-form and unvalidated, and usermod -g accepts a group *name* -
+	// but os/user always reports Gid numerically, so `gid = "docker"` never
+	// compared equal to anything. usermod ran on every converge, the resource
+	// reported changed forever, and anything watching it restarted every five
+	// minutes. Resolving the declared side is what makes the comparison answer
+	// the question actually being asked: is this account in that group.
+	if account.GID != "" {
+		declaredGid, err := resolveGroupId(account.GID)
+		if err != nil {
+			return false, "", err
+		}
+		if declaredGid != existing.Gid {
+			modArgs = append(modArgs, "-g", account.GID)
+		}
 	}
 	if account.Home != "" && account.Home != existing.HomeDir {
 		modArgs = append(modArgs, "-d", account.Home, "-m")
 	}
-	if account.Shell != "" && account.Shell != currentShell(account.Name) {
+	// currentShell falls back to the account os/user resolved, so an NSS-backed
+	// host - SSSD, LDAP, winbind - is not read as "no shell" and re-usermod'd on
+	// every converge. /etc/passwd is only the fast path.
+	if account.Shell != "" && account.Shell != currentShell(account.Name, existing) {
 		modArgs = append(modArgs, "-s", account.Shell)
 	}
 
@@ -119,18 +136,60 @@ func useraddArgs(account types.UserAccount, sameNameGroupExists bool) []string {
 	return args
 }
 
-// currentShell reads the login shell for a user from /etc/passwd.
-func currentShell(name string) string {
+// resolveGroupId turns a declared gid - which may be a number or a group name -
+// into the numeric form os/user reports, so the two can be compared.
+//
+// A name that does not resolve is an error rather than a silent mismatch: the
+// document asked for a group this host does not have, and running `usermod -g`
+// with it would fail anyway, one converge later and with a worse message.
+func resolveGroupId(gid string) (string, error) {
+
+	if _, err := strconv.Atoi(gid); err == nil {
+		return gid, nil
+	}
+
+	group, err := user.LookupGroup(gid)
+	if err != nil {
+		return "", fmt.Errorf("group %q does not resolve on this host: %w", gid, err)
+	}
+	return group.Gid, nil
+}
+
+// currentShell reads the login shell for a user.
+//
+// /etc/passwd is the fast path and covers the ordinary host. It is not the only
+// source of accounts though: on an SSSD, LDAP or winbind host a user resolves
+// through NSS and is absent from the file entirely, so reading only the file
+// returned "" for every such account - which never equalled the declared shell,
+// so usermod -s ran on every converge and the resource reported changed forever.
+// The account os/user already resolved is the fallback, since it went through
+// NSS to find the user in the first place.
+func currentShell(name string, existing *user.User) string {
 
 	contents, err := os.ReadFile("/etc/passwd")
-	if err != nil {
+	if err == nil {
+		for _, line := range strings.Split(string(contents), "\n") {
+			fields := strings.Split(line, ":")
+			if len(fields) >= 7 && fields[0] == name {
+				return fields[6]
+			}
+		}
+	}
+
+	if existing == nil {
 		return ""
 	}
-	for _, line := range strings.Split(string(contents), "\n") {
-		fields := strings.Split(line, ":")
-		if len(fields) >= 7 && fields[0] == name {
-			return fields[6]
-		}
+
+	// getent goes through NSS, so it answers for a directory-backed account the
+	// file cannot. Only reached when the file did not have the user, which on an
+	// ordinary host is never - so this does not put a fork on the common path.
+	output, probeErr := probeOutput("getent", "passwd", name)
+	if probeErr != nil {
+		return ""
+	}
+	fields := strings.Split(strings.TrimSpace(string(output)), ":")
+	if len(fields) >= 7 {
+		return fields[6]
 	}
 	return ""
 }
