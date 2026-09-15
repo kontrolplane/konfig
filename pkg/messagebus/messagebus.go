@@ -584,6 +584,35 @@ func (mb *MessageBus) ReplayEvents(pattern string, limit int) ([]*types.Event, e
 // so a subject filter that matches a minority of the stream still finds enough.
 const replayOverscan = 4
 
+// SubscribeEventsQueued delivers each matching event to exactly one controlplane
+// in the deployment, and returns a function that ends the subscription.
+//
+// This is what the reactor engine needs and SubscribeEvents is not. A plain
+// subscription delivers to every subscriber, which is right for an SSE stream -
+// each connected console must see every event - and wrong for a rule that acts
+// on one: with two replicas every reactor fired twice, two converges, two job
+// rows, two audit entries and two webhook POSTs, and the cooldown could not
+// dedupe them because it is a map in one process. The queue group is also the
+// honest semantic: a reactor fires once per fleet, not once per replica.
+func (mb *MessageBus) SubscribeEventsQueued(pattern string, handler func(*types.Event)) (func(), error) {
+	subscription, err := mb.conn.QueueSubscribe(pattern, "controlplane", guarded(pattern, func(msg *nats.Msg) {
+		var event types.Event
+		if err := json.Unmarshal(msg.Data, &event); err != nil {
+			slog.Error("unmarshaling event failed", slog.Any("error", err))
+			return
+		}
+		handler(&event)
+	}))
+	if err != nil {
+		return nil, err
+	}
+	// Tracked, unlike the per-connection subscription below: this one lives for
+	// the life of the process, so a drain has to finish the events already
+	// delivered to it rather than dropping them with the connection.
+	mb.track(subscription)
+	return func() { _ = subscription.Unsubscribe() }, nil
+}
+
 // SubscribeEvents delivers every event matching the subject pattern (e.g.
 // "events.>" for the whole fleet or "events.<org>.>" for one org) to the
 // handler, and returns a function that ends the subscription.

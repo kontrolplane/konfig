@@ -86,6 +86,15 @@ type Fleet interface {
 // backoff sleep inside it. The bound turns a burst into a queue.
 const fireWorkers = 8
 
+// webhookWorkers bounds concurrent webhook deliveries, separately from the rest.
+//
+// A delivery holds its slot for up to 34 seconds in the worst case - three
+// ten-second client timeouts plus the backoff sleeps between them - and on one
+// shared semaphore eight deliveries to a single dead sink stalled every converge
+// reactor in every organisation until they drained. A slow third party is now a
+// slow third party rather than a fleet-wide reactor outage.
+const webhookWorkers = 4
+
 // Engine fires reactors on matching events.
 type Engine struct {
 	db    *sql.DB
@@ -98,7 +107,11 @@ type Engine struct {
 	// did not happen.
 	fires chan struct{}
 
-	// fired debounces converge/run actions per reactor+agent.
+	// webhooks is the webhook half of that bound, kept separate so an
+	// unreachable sink cannot starve the actions that change hosts.
+	webhooks chan struct{}
+
+	// fired debounces every action per reactor+agent.
 	mu    sync.Mutex
 	fired map[string]time.Time
 }
@@ -106,11 +119,12 @@ type Engine struct {
 // NewEngine returns an engine reading reactors from db.
 func NewEngine(db *sql.DB, recorder audit.Recorder, fleet Fleet) *Engine {
 	return &Engine{
-		db:    db,
-		audit: recorder,
-		fleet: fleet,
-		fires: make(chan struct{}, fireWorkers),
-		fired: map[string]time.Time{},
+		db:       db,
+		audit:    recorder,
+		fleet:    fleet,
+		fires:    make(chan struct{}, fireWorkers),
+		webhooks: make(chan struct{}, webhookWorkers),
+		fired:    map[string]time.Time{},
 	}
 }
 
@@ -151,10 +165,17 @@ func (e *Engine) Handle(ctx context.Context, event *types.Event) {
 			})
 		}
 		fire := reactor
+		// The slot is taken before the goroutine, not inside it.
+		//
+		// Acquiring after the `go` bounded the concurrent *work* but not the
+		// goroutines waiting to do it, so a burst parked an unbounded number of
+		// them - each holding a converge that was already stale by the time its
+		// slot came free.
+		slot := e.slotFor(fire.Action)
+		slot <- struct{}{}
 		go func() {
 			defer panics.Guard("reactor " + fire.Name)
-			e.fires <- struct{}{}
-			defer func() { <-e.fires }()
+			defer func() { <-slot }()
 			e.Fire(ctx, fire, event)
 		}()
 	}
@@ -197,12 +218,38 @@ func (e *Engine) Fire(ctx context.Context, reactor types.Reactor, event *types.E
 		}
 
 	case types.ReactorActionWebhook:
+		// Webhooks are debounced like everything else.
+		//
+		// Fire gated converge and run on Allow and sent webhooks straight
+		// through, so the one action that reaches outside the deployment was the
+		// one with no rate limit on it - and a flapping beacon meant a POST per
+		// flap at somebody else's endpoint. The package doc named this hazard and
+		// then did not guard it.
+		//
+		// Keyed on the event's agent where there is one, and on the reactor alone
+		// for a fleet-wide event, so a webhook with no agent is still debounced
+		// rather than falling through the key.
+		target := event.AgentId
+		if target == "" {
+			target = "fleet"
+		}
+		if !e.Allow(reactor.Id.String(), target) {
+			return
+		}
 		e.PostWebhook(reactor, event)
 	}
 }
 
-// Allow reports whether a converge/run reactor may fire for an agent now,
-// enforcing the per-reactor+agent cooldown.
+// slotFor picks the semaphore an action waits on.
+func (e *Engine) slotFor(action string) chan struct{} {
+	if action == types.ReactorActionWebhook {
+		return e.webhooks
+	}
+	return e.fires
+}
+
+// Allow reports whether a reactor may fire for an agent now, enforcing the
+// per-reactor+agent cooldown.
 func (e *Engine) Allow(reactorId, agentId string) bool {
 
 	e.mu.Lock()

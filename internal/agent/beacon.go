@@ -33,7 +33,31 @@ type beaconState struct {
 	fileSig     string
 	serviceUp   bool
 	diskHigh    bool
+
+	// pending is the observation waiting to be confirmed, and confirmations is
+	// how many consecutive polls have agreed with it.
+	//
+	// Edge triggering alone is not enough. A crash-looping service alternates
+	// between up and down on successive polls, and each transition is a genuine
+	// edge - so the beacon emitted service_down every other poll, the reactor
+	// cooldown (5s) is shorter than the poll interval (10s) and so never engaged,
+	// and the host converged roughly six times an hour forever, writing a job
+	// row, a task row and an audit row each time. Requiring two consecutive
+	// agreeing observations turns a flap into silence while leaving a real
+	// transition one poll later than it was.
+	pending       beaconObservation
+	pendingKnown  bool
+	confirmations int
 }
+
+// confirmationsRequired is how many consecutive polls must agree before a
+// transition is emitted.
+//
+// Two: enough that a single-poll flap or a one-off probe failure is absorbed,
+// few enough that a real change is detected within one extra interval. Anything
+// higher trades detection latency for a robustness the poll interval already
+// bounds.
+const confirmationsRequired = 2
 
 // beaconObservation is the current reading for a beacon, separated from the
 // transition logic so the edge-triggering can be tested without touching the
@@ -42,6 +66,14 @@ type beaconObservation struct {
 	fileSig   string
 	serviceUp bool
 	diskUsed  int
+	// unreadable marks an observation the host could not answer, as distinct from
+	// one it answered negatively.
+	//
+	// serviceIsRunning returned a bare false for "the service is down" and for
+	// "the probe timed out", so a thirty-second systemctl under load was
+	// indistinguishable from a crash and emitted service_down - converging a host
+	// that was merely busy, which is the worst moment to add work to it.
+	unreadable bool
 }
 
 // beaconManager polls the agent's configured beacons and publishes a beacon
@@ -170,32 +202,65 @@ func (b *beaconManager) poll(now time.Time) {
 // not flood events for conditions that were already true.
 func (state *beaconState) transition(beacon types.Beacon, observation beaconObservation) (string, map[string]interface{}) {
 
-	first := !state.known
-	state.known = true
+	// An observation the host could not give is not an observation. Holding the
+	// stored state rather than recording a negative is what stops a slow probe
+	// manufacturing a service_down on a host that is only busy.
+	if observation.unreadable {
+		state.pendingKnown = false
+		state.confirmations = 0
+		return "", nil
+	}
+
+	// A baseline, then confirmation. The first observation of a beacon only takes
+	// a baseline, so an agent restart does not flood events for conditions that
+	// were already true; after that a change has to hold for
+	// confirmationsRequired consecutive polls before it is believed.
+	if !state.known {
+		state.known = true
+		state.adopt(beacon, observation)
+		return "", nil
+	}
+
+	if !state.matches(beacon, observation) {
+		// Something moved, or moved back. Either way this is a fresh candidate.
+		if !state.pendingKnown || !sameObservation(beacon, state.pending, observation) {
+			state.pending, state.pendingKnown, state.confirmations = observation, true, 1
+		} else {
+			state.confirmations++
+		}
+		if state.confirmations < confirmationsRequired {
+			return "", nil
+		}
+	} else {
+		// Back to what is already recorded: whatever was pending never settled.
+		state.pendingKnown, state.confirmations = false, 0
+		return "", nil
+	}
+
+	state.pendingKnown, state.confirmations = false, 0
 
 	switch beacon.Type {
 	case "file":
-		previous := state.fileSig
-		state.fileSig = observation.fileSig
-		if !first && observation.fileSig != previous {
-			return "file_changed", map[string]interface{}{"path": beacon.Path}
-		}
+		state.adopt(beacon, observation)
+		return "file_changed", map[string]interface{}{"path": beacon.Path}
 
 	case "service":
-		previous := state.serviceUp
-		state.serviceUp = observation.serviceUp
-		if !first && observation.serviceUp != previous {
-			if observation.serviceUp {
-				return "service_up", map[string]interface{}{"service": beacon.Service}
-			}
-			return "service_down", map[string]interface{}{"service": beacon.Service}
+		state.adopt(beacon, observation)
+		if observation.serviceUp {
+			return "service_up", map[string]interface{}{"service": beacon.Service}
 		}
+		return "service_down", map[string]interface{}{"service": beacon.Service}
 
 	case "disk":
-		previous := state.diskHigh
-		high := observation.diskUsed >= beacon.Threshold
-		state.diskHigh = high
-		if !first && high && !previous {
+		rising := !state.diskHigh
+		state.adopt(beacon, observation)
+		// Only the rising edge is an event - there is no disk_ok in the
+		// catalogue - but the falling edge still has to be recorded, or usage
+		// oscillating around the threshold never re-arms and re-fires on every
+		// crossing. The low-water mark is what makes that oscillation quiet:
+		// 89/91 around a threshold of 90 is ordinary with logrotate running, and
+		// it used to emit disk_high every time it crossed.
+		if rising {
 			return "disk_high", map[string]interface{}{
 				"mount_point": beacon.MountPoint, "used_percent": observation.diskUsed, "threshold": beacon.Threshold,
 			}
@@ -205,13 +270,71 @@ func (state *beaconState) transition(beacon types.Beacon, observation beaconObse
 	return "", nil
 }
 
+// diskRearmMargin is how far below the threshold usage must fall before a
+// disk_high can fire again. Without hysteresis a filesystem hovering at the
+// threshold re-fires on every crossing.
+const diskRearmMargin = 5
+
+// matches reports whether an observation agrees with the state already recorded.
+func (state *beaconState) matches(beacon types.Beacon, observation beaconObservation) bool {
+
+	switch beacon.Type {
+	case "file":
+		return observation.fileSig == state.fileSig
+	case "service":
+		return observation.serviceUp == state.serviceUp
+	case "disk":
+		return state.diskLevel(beacon, observation) == state.diskHigh
+	}
+	return true
+}
+
+// diskLevel applies the low-water mark: high once usage reaches the threshold,
+// and not low again until it has fallen a margin below it.
+func (state *beaconState) diskLevel(beacon types.Beacon, observation beaconObservation) bool {
+
+	if state.diskHigh {
+		return observation.diskUsed > beacon.Threshold-diskRearmMargin
+	}
+	return observation.diskUsed >= beacon.Threshold
+}
+
+// adopt records an observation as the new state.
+func (state *beaconState) adopt(beacon types.Beacon, observation beaconObservation) {
+
+	switch beacon.Type {
+	case "file":
+		state.fileSig = observation.fileSig
+	case "service":
+		state.serviceUp = observation.serviceUp
+	case "disk":
+		state.diskHigh = state.diskLevel(beacon, observation)
+	}
+}
+
+// sameObservation reports whether two observations say the same thing about the
+// one field this beacon watches.
+func sameObservation(beacon types.Beacon, a, b beaconObservation) bool {
+
+	switch beacon.Type {
+	case "file":
+		return a.fileSig == b.fileSig
+	case "service":
+		return a.serviceUp == b.serviceUp
+	case "disk":
+		return a.diskUsed == b.diskUsed
+	}
+	return true
+}
+
 // observeBeacon reads the current value for a beacon (the IO half of a poll).
 func observeBeacon(beacon types.Beacon) beaconObservation {
 	switch beacon.Type {
 	case "file":
 		return beaconObservation{fileSig: fileSignature(beacon.Path)}
 	case "service":
-		return beaconObservation{serviceUp: serviceIsRunning(beacon.Service)}
+		up, known := serviceIsRunning(beacon.Service)
+		return beaconObservation{serviceUp: up, unreadable: !known}
 	case "disk":
 		return beaconObservation{diskUsed: diskUsedPercent(beacon.MountPoint)}
 	}
@@ -228,13 +351,23 @@ func fileSignature(path string) string {
 	return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
 }
 
-// serviceIsRunning reports whether the named service is currently running.
-func serviceIsRunning(name string) bool {
+// serviceIsRunning reports whether the named service is running, and whether
+// that could be established at all.
+//
+// The second return is the difference between "down" and "we could not tell",
+// which used to be the same bare false - so a host with no init system, or one
+// whose systemd was too busy to answer inside the probe deadline, looked exactly
+// like a crashed service and got converged for it.
+func serviceIsRunning(name string) (up bool, known bool) {
+
 	manager, err := detectServiceManager()
 	if err != nil {
-		return false
+		return false, false
 	}
-	return manager.serviceRunning(name)
+	if manager == serviceManagerSystemd {
+		return convergeUnits.running(name)
+	}
+	return manager.serviceRunning(name), true
 }
 
 // diskUsedPercent returns the percent of the filesystem at mountpoint that is

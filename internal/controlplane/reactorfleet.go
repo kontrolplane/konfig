@@ -20,7 +20,10 @@ import (
 // stored reactors can fire on matching events. It runs only in auth mode, where
 // reactors (org-scoped, postgres-backed) exist.
 func (cp *Controlplane) startReactorEngine() error {
-	_, err := cp.messageBus.SubscribeEvents("events.>", func(event *types.Event) {
+	// Queued, so each event is handled by one controlplane rather than by all of
+	// them: a reactor fires once per fleet, and the cooldown that would otherwise
+	// dedupe a double fire is per-process state.
+	_, err := cp.messageBus.SubscribeEventsQueued("events.>", func(event *types.Event) {
 		cp.reactors.Handle(cp.ctx, event)
 	})
 	return err
