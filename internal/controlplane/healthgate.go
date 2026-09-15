@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -228,3 +229,42 @@ func nameSome(ids []string, limit int) string {
 	}
 	return fmt.Sprintf("%s and %d more", strings.Join(ids[:limit], ", "), len(ids)-limit)
 }
+
+// readyHandler answers whether this controlplane can do its job right now.
+//
+// Plain text and a status code, because the consumer is a kubelet or a load
+// balancer rather than a person: the body names what is wrong for whoever reads
+// the probe's output afterwards, and the code is what actually decides.
+func (cp *Controlplane) readyHandler(w http.ResponseWriter, r *http.Request) {
+
+	problems := []string{}
+
+	if cp.messageBus != nil {
+		if connected, _ := cp.messageBus.Stats(); !connected {
+			problems = append(problems, "message bus disconnected")
+		}
+	}
+
+	// authDB is nil in the no-database mode, which is a supported deployment
+	// rather than a fault - so it is only checked when there is one.
+	if cp.authDB != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), readinessProbeTimeout)
+		defer cancel()
+		if err := cp.authDB.PingContext(ctx); err != nil {
+			problems = append(problems, "database unreachable")
+		}
+	}
+
+	if len(problems) > 0 {
+		http.Error(w, strings.Join(problems, "; "), http.StatusServiceUnavailable)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ready\n"))
+}
+
+// readinessProbeTimeout bounds the database check. Short, because a probe that
+// hangs is a probe that fails: an orchestrator reading no answer treats the
+// instance as unready anyway, and a slow answer only delays that.
+const readinessProbeTimeout = 2 * time.Second

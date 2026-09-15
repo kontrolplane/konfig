@@ -1037,6 +1037,14 @@ runcmd:
             <code>konfig_git_syncs_total</code> by outcome, <code>konfig_git_sources</code>,{' '}
             <code>konfig_git_sources_failing</code>, <code>konfig_git_sync_age_seconds</code>.
           </li>
+          <li>
+            <strong>the autonomous loop</strong>: <code>konfig_events_total</code> by category,{' '}
+            <code>konfig_events_dropped_total</code> (a dropped event is a reactor that never fires,
+            so the fleet stops acting on itself under exactly the load that makes acting most
+            useful), and <code>konfig_reactor_fires_total</code> by outcome — fired, suppressed by
+            the cooldown, or failed. A reactor that has quietly stopped firing and one firing in a
+            loop look the same without these.
+          </li>
         </ul>
         <p>
           three of them answer "is konfig healthy" on their own and are worth alerting on before

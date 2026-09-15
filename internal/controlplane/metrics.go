@@ -226,6 +226,16 @@ type metrics struct {
 	sweepAgents   uint64
 	sweeps        uint64
 	gitSyncs      *counters
+
+	// The autonomous loop had no numbers at all. Events emitted, events dropped
+	// when the publish queue overflows, and reactors fired by outcome are the
+	// three that answer "is the fleet acting on its own, and is it acting too
+	// much" - which, before these, could only be answered by reading the jobs
+	// table by hand. Every failure mode of that loop, from a flapping beacon to a
+	// stalled webhook sink, was invisible until somebody went looking.
+	events        *counters
+	eventsDropped uint64
+	reactorFires  *counters
 }
 
 // newMetrics builds the accumulators. The security-relevant outcomes are seeded
@@ -245,8 +255,14 @@ func newMetrics() *metrics {
 		jobTargets:       newCounters(),
 		sweepDuration:    newHistogram(sweepBuckets),
 		gitSyncs:         newCounters(),
+		events:           newCounters(),
+		reactorFires:     newCounters(),
 	}
 
+	// Seeded so an alert can fire on a rate going to zero as well as on one
+	// rising: a reactor that stops firing is as interesting as one that fires too
+	// much, and a series that does not exist yet cannot be alerted on.
+	m.reactorFires.seed(`outcome="fired"`, `outcome="cooldown"`, `outcome="failed"`)
 	m.agentAuth.seed(`result="accepted"`, `result="refused"`)
 	m.enrolments.seed(`result="enrolled"`, `result="pending"`, `result="refused"`)
 	m.gitSyncs.seed(`result="success"`, `result="failure"`)
@@ -488,6 +504,54 @@ func (m *metrics) write(out *strings.Builder) {
 
 	metric(out, "konfig_git_syncs_total", "counter", "Git source syncs attempted, by outcome.")
 	m.gitSyncs.write(out, "konfig_git_syncs_total")
+
+	metric(out, "konfig_events_total", "counter", "Fleet events emitted, by category.")
+	m.events.write(out, "konfig_events_total")
+
+	metric(out, "konfig_events_dropped_total", "counter", "Fleet events discarded because the publish queue was full.")
+	fmt.Fprintf(out, "konfig_events_dropped_total %d\n", m.eventsDropped)
+
+	metric(out, "konfig_reactor_fires_total", "counter", "Reactor actions, by outcome.")
+	m.reactorFires.write(out, "konfig_reactor_fires_total")
+}
+
+// observeEvent records one emitted fleet event.
+//
+// Labelled by category rather than by name: the categories are a closed set the
+// catalogue declares, while a name can carry an agent id or a resource name and
+// would grow the series with the fleet.
+func (m *metrics) observeEvent(category string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events.inc(fmt.Sprintf("category=%q", knownEventCategory(category)))
+}
+
+// observeEventDropped records an event the publish queue could not take.
+//
+// This is the one that matters most and had only a log line: a dropped event is
+// a reactor that never fires, so the fleet silently stops acting on itself under
+// exactly the load that makes acting most useful.
+func (m *metrics) observeEventDropped() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.eventsDropped++
+}
+
+// observeReactorFire records one reactor action and how it went.
+func (m *metrics) observeReactorFire(outcome string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reactorFires.inc(fmt.Sprintf("outcome=%q", outcome))
+}
+
+// knownEventCategory bounds the label to the categories the catalogue declares.
+func knownEventCategory(category string) string {
+	switch category {
+	case "agent", "config", "state", "job", "beacon", "reactor", "orchestration", "schedule", "run":
+		return category
+	default:
+		return "other"
+	}
 }
 
 // ---------------------------------------------------------------------------

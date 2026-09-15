@@ -74,6 +74,12 @@ type Fleet interface {
 	// DispatchFunction resolves a fan-out function and dispatches it to one agent
 	// under a job id.
 	DispatchFunction(ctx context.Context, agentId, jobId, function string, args map[string]interface{}) error
+
+	// ObserveReactorFire records one action's outcome: "fired", "cooldown" or
+	// "failed". Without it the whole autonomous loop had no numbers, so a
+	// flapping beacon converging a host every five minutes and a reactor that had
+	// silently stopped firing looked identical from outside.
+	ObserveReactorFire(outcome string)
 }
 
 // fireWorkers bounds how many reactor actions run at once.
@@ -194,9 +200,14 @@ func (e *Engine) Fire(ctx context.Context, reactor types.Reactor, event *types.E
 
 	switch reactor.Action {
 	case types.ReactorActionConverge:
-		if event.AgentId == "" || !e.Allow(reactor.Id.String(), event.AgentId) {
+		if event.AgentId == "" {
 			return
 		}
+		if !e.Allow(reactor.Id.String(), event.AgentId) {
+			e.fleet.ObserveReactorFire("cooldown")
+			return
+		}
+		e.fleet.ObserveReactorFire("fired")
 		slog.Info("reactor converging agent", slog.String("reactor", reactor.Name), slog.String("agent_id", event.AgentId), slog.String("category", event.Category), slog.String("event", event.Name))
 		e.audit.Machine(ctx, reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
 			types.AuditAgentConverge, event.AgentId,
@@ -205,15 +216,21 @@ func (e *Engine) Fire(ctx context.Context, reactor types.Reactor, event *types.E
 		e.fleet.ConvergeForJob(ctx, event.AgentId, jobId)
 
 	case types.ReactorActionRun:
-		if event.AgentId == "" || !e.Allow(reactor.Id.String(), event.AgentId) {
+		if event.AgentId == "" {
 			return
 		}
+		if !e.Allow(reactor.Id.String(), event.AgentId) {
+			e.fleet.ObserveReactorFire("cooldown")
+			return
+		}
+		e.fleet.ObserveReactorFire("fired")
 		slog.Info("reactor running function", slog.String("reactor", reactor.Name), slog.String("function", reactor.Function), slog.String("agent_id", event.AgentId))
 		e.audit.Machine(ctx, reactor.OrganisationId, types.ActorReactor, "reactor "+reactor.Name,
 			audit.ActionFor(reactor.Function), event.AgentId,
 			map[string]interface{}{"function": reactor.Function, "category": event.Category, "event": event.Name})
 		jobId := e.fleet.JobForTrigger(ctx, reactor.OrganisationId, reactor.Function, "reactor "+reactor.Name, event.AgentId)
 		if err := e.fleet.DispatchFunction(ctx, event.AgentId, jobId, reactor.Function, reactor.Args); err != nil {
+			e.fleet.ObserveReactorFire("failed")
 			slog.Error("reactor dispatch failed", slog.String("reactor", reactor.Name), slog.Any("error", err))
 		}
 
@@ -234,8 +251,10 @@ func (e *Engine) Fire(ctx context.Context, reactor types.Reactor, event *types.E
 			target = "fleet"
 		}
 		if !e.Allow(reactor.Id.String(), target) {
+			e.fleet.ObserveReactorFire("cooldown")
 			return
 		}
+		e.fleet.ObserveReactorFire("fired")
 		e.PostWebhook(reactor, event)
 	}
 }

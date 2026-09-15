@@ -77,6 +77,7 @@ func runCommandOutput(name string, args ...string) ([]byte, error) {
 
 	command := exec.CommandContext(ctx, name, args...)
 	command.WaitDelay = 10 * time.Second
+	command.Env = execEnvironment()
 
 	killWholeGroup(command)
 
@@ -117,6 +118,22 @@ func runCommandOutput(name string, args ...string) ([]byte, error) {
 // both the agent's memory budget and the message bus's payload limit, with room
 // for the JSON the report is wrapped in.
 const maximumCommandOutput = 256 << 10
+
+// maximumProbeOutput caps what a read-only probe may return.
+//
+// The work path was bounded and the probe path was not, which is backwards:
+// probeOutput hands stdout to the stdlib's unbounded bytes.Buffer, and
+// factsFromDirectory runs every executable in /etc/konfig/facts.d through it on a
+// timer, on the heartbeat goroutine. A fact script that prints in a loop filled
+// memory at pipe speed for the full thirty-second probe window - hundreds of
+// megabytes into a process budgeted at ten - and the same shape covers
+// queryPackages against a large host.
+//
+// Smaller than the work cap because a probe's output is a parsed value: a
+// version, a status word, a revision, or a package list. A megabyte is already
+// far more than any of those, and anything past it is a symptom rather than an
+// answer.
+const maximumProbeOutput = 1 << 20
 
 // boundedBuffer keeps the last limit bytes written to it.
 //
@@ -191,6 +208,7 @@ func probeOutput(name string, args ...string) ([]byte, error) {
 
 	command := exec.CommandContext(ctx, name, args...)
 	command.WaitDelay = 5 * time.Second
+	command.Env = execEnvironment()
 
 	// Its own process group, for the reason runCommandOutput needs one: the kill
 	// on the deadline has to reach what the command started, not only the command.
@@ -199,12 +217,15 @@ func probeOutput(name string, args ...string) ([]byte, error) {
 	// every heartbeat, and a fact script is very plausibly a shell that forks.
 	killWholeGroup(command)
 
-	output, err := command.Output()
+	stdout := &boundedBuffer{limit: maximumProbeOutput}
+	command.Stdout = stdout
+
+	err := command.Run()
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return output, fmt.Errorf("%s %s: timed out after %s", name, strings.Join(args, " "), probeTimeout)
+		return stdout.Bytes(), fmt.Errorf("%s %s: timed out after %s", name, strings.Join(args, " "), probeTimeout)
 	}
 
-	return output, err
+	return stdout.Bytes(), err
 }
 
 // probeSucceeds runs a read-only command whose exit code is the answer.
@@ -215,6 +236,7 @@ func probeSucceeds(name string, args ...string) bool {
 
 	command := exec.CommandContext(ctx, name, args...)
 	command.WaitDelay = 5 * time.Second
+	command.Env = execEnvironment()
 
 	// Its own process group, for the reason runCommandOutput needs one: the kill
 	// on the deadline has to reach what the command started, not only the command.
@@ -235,6 +257,7 @@ func probeCombined(name string, args ...string) ([]byte, error) {
 
 	command := exec.CommandContext(ctx, name, args...)
 	command.WaitDelay = 5 * time.Second
+	command.Env = execEnvironment()
 
 	// Its own process group, for the reason runCommandOutput needs one: the kill
 	// on the deadline has to reach what the command started, not only the command.
@@ -243,12 +266,15 @@ func probeCombined(name string, args ...string) ([]byte, error) {
 	// every heartbeat, and a fact script is very plausibly a shell that forks.
 	killWholeGroup(command)
 
-	output, err := command.CombinedOutput()
+	combined := &boundedBuffer{limit: maximumProbeOutput}
+	command.Stdout, command.Stderr = combined, combined
+
+	err := command.Run()
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return output, fmt.Errorf("%s %s: timed out after %s", name, strings.Join(args, " "), probeTimeout)
+		return combined.Bytes(), fmt.Errorf("%s %s: timed out after %s", name, strings.Join(args, " "), probeTimeout)
 	}
 
-	return output, err
+	return combined.Bytes(), err
 }
 
 // commandContext and probeContext hand the same two deadlines to the callers that

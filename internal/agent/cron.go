@@ -97,6 +97,14 @@ func readCrontab(username string) (string, error) {
 	var stdout, stderr bytes.Buffer
 	command := exec.CommandContext(ctx, "crontab", crontabArgs(username, "-l")...)
 	command.WaitDelay = 5 * time.Second
+	// The same environment and process group every other exec gets. These three
+	// sites build their commands by hand because they wire stdin or read the two
+	// streams separately, and in doing so they missed both - which matters most
+	// for the environment: interpretCrontabList below distinguishes "no crontab
+	// for user" from a real failure by matching English in stderr, so an
+	// inherited non-C locale made a working command read as a broken one.
+	command.Env = execEnvironment()
+	killWholeGroup(command)
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 
@@ -147,7 +155,14 @@ func writeCrontab(username, content string) error {
 	if content == "" {
 		ctx, cancel := probeContext()
 		defer cancel()
-		_ = exec.CommandContext(ctx, "crontab", crontabArgs(username, "-r")...).Run()
+		remove := exec.CommandContext(ctx, "crontab", crontabArgs(username, "-r")...)
+		remove.WaitDelay = 5 * time.Second
+		remove.Env = execEnvironment()
+		killWholeGroup(remove)
+		// A removal that fails because there was nothing to remove is the normal
+		// case, which is why the error is discarded - but the process still needs
+		// its deadline and its group.
+		_ = remove.Run()
 		return nil
 	}
 
@@ -156,6 +171,8 @@ func writeCrontab(username, content string) error {
 
 	command := exec.CommandContext(ctx, "crontab", crontabArgs(username, "-")...)
 	command.WaitDelay = 10 * time.Second
+	command.Env = execEnvironment()
+	killWholeGroup(command)
 	command.Stdin = strings.NewReader(content)
 	output, err := command.CombinedOutput()
 	if err != nil {

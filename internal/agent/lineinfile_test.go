@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -256,5 +257,73 @@ func TestApplyLineInFileTestModeDoesNotWrite(t *testing.T) {
 	}
 	if content, _ := os.ReadFile(path); string(content) != "PermitRootLogin yes\n" {
 		t.Errorf("dry run wrote the file: %q", content)
+	}
+}
+
+// A surgical edit writes atomically and leaves the file's permissions alone.
+//
+// Both kinds used os.WriteFile with a hardcoded 0644, which truncates in place -
+// so a reader arriving mid-write saw a partial file, on exactly the files these
+// resources exist to edit: sudoers, sshd_config, fstab. The mode was the other
+// half: an existing 0600 file survived only because WriteFile applies its mode on
+// create, and a file either kind *created* was world-readable with no way for the
+// document to say otherwise.
+func TestASurgicalEditPreservesModeAndDoesNotTruncateInPlace(t *testing.T) {
+
+	directory := t.TempDir()
+	path := filepath.Join(directory, "sshd_config")
+	if err := os.WriteFile(path, []byte("Port 22\nPermitRootLogin yes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	line := types.LineInFile{
+		Name: "rootlogin", Path: path,
+		Line: "PermitRootLogin no", Regexp: "^PermitRootLogin",
+	}
+
+	changed, _, err := applyLineInFileResource(line, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("changed = false, want the line rewritten")
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %04o, want 0600 preserved: the document said nothing about permissions", info.Mode().Perm())
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), "PermitRootLogin no") {
+		t.Errorf("the edit did not land:\n%s", content)
+	}
+	assertNoTemporaryFiles(t, directory)
+}
+
+// A file the resource has to create is not world-readable. These kinds edit
+// credentials fragments, and neither carries a mode for the document to set.
+func TestACreatedSurgicalEditIsPrivate(t *testing.T) {
+
+	path := filepath.Join(t.TempDir(), "new.conf")
+
+	if _, _, err := applyLineInFileResource(
+		types.LineInFile{Name: "token", Path: path, Line: "token = hunter2"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != surgicalEditMode {
+		t.Errorf("mode = %04o, want %04o: nobody chose permissions for a file konfig materialised",
+			info.Mode().Perm(), surgicalEditMode)
 	}
 }

@@ -592,9 +592,26 @@ func (cp *Controlplane) buildRouter() *mux.Router {
 
 	router := mux.NewRouter()
 
+	// /health is liveness: the process is up and serving. It deliberately checks
+	// nothing else, because a controlplane whose database is briefly away should
+	// be waited for rather than killed and restarted into the same outage.
 	router.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}).Methods("GET")
+
+	// /readyz is readiness: can this instance actually do its job.
+	//
+	// There was no such endpoint, so the only probe available answered 200
+	// unconditionally - and the repo's own alert text says what that costs: "a
+	// controlplane with a dead NATS connection serves a perfectly healthy
+	// /health". Under an orchestrator that instance stays in the load-balancer
+	// rotation forever, accepting requests it cannot dispatch, while a healthy
+	// replica sits beside it.
+	//
+	// The two dependencies that make the difference between serving and
+	// pretending: the bus carries every dispatch and every result, and the
+	// database is where all of it lands.
+	router.HandleFunc("/readyz", cp.readyHandler).Methods("GET")
 
 	router.HandleFunc("/metrics", cp.metricsHandler).Methods("GET")
 
@@ -916,7 +933,13 @@ func (cp *Controlplane) emitEvent(category, name, agentId string, orgId uuid.UUI
 
 	select {
 	case cp.events <- event:
+		cp.metrics.observeEvent(category)
 	default:
+		// Counted as well as logged. A dropped event is a reactor that never
+		// fires, so the fleet quietly stops acting on itself under exactly the
+		// load that makes acting most useful - and a log line nobody is tailing
+		// is not a signal anything can alert on.
+		cp.metrics.observeEventDropped()
 		slog.Warn("event queue full, dropping event", slog.String("category", category), slog.String("event", name))
 	}
 }

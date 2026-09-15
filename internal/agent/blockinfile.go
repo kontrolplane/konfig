@@ -3,7 +3,6 @@ package agent
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -35,10 +34,7 @@ func applyBlockInFileResource(block types.BlockInFile, test bool) (bool, string,
 		return true, "would change", nil
 	}
 
-	if err := os.MkdirAll(filepath.Dir(block.Path), 0o755); err != nil {
-		return false, "", err
-	}
-	if err := os.WriteFile(block.Path, []byte(updated), 0o644); err != nil {
+	if err := writeEditedFile(block.Path, updated); err != nil {
 		return false, "", err
 	}
 

@@ -54,3 +54,8 @@ func (cp *Controlplane) DispatchFunction(ctx context.Context, agentId, jobId, fu
 	_, err = cp.dispatchTask(ctx, agentId, jobId, taskType, payload)
 	return err
 }
+
+// ObserveReactorFire records one reactor action's outcome for /metrics.
+func (cp *Controlplane) ObserveReactorFire(outcome string) {
+	cp.metrics.observeReactorFire(outcome)
+}

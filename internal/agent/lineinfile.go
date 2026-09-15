@@ -3,7 +3,6 @@ package agent
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/kontrolplane/konfig/pkg/types"
@@ -42,10 +41,7 @@ func applyLineInFileResource(line types.LineInFile, test bool) (bool, string, er
 		return true, "would change", nil
 	}
 
-	if err := os.MkdirAll(filepath.Dir(line.Path), 0o755); err != nil {
-		return false, "", err
-	}
-	if err := os.WriteFile(line.Path, []byte(updated), 0o644); err != nil {
+	if err := writeEditedFile(line.Path, updated); err != nil {
 		return false, "", err
 	}
 

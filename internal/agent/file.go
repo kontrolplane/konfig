@@ -156,10 +156,18 @@ func applyPlainFile(file types.File, test bool, record changeRecorder) (bool, st
 	}
 
 	// Something has to change, so the current contents are needed for the diff.
+	//
+	// A file that cannot be read is a failure, not drift. Nil-ing current on a
+	// read error made contentMatches false, diffed the desired content against
+	// "", recorded it as `rewritten`, and rewrote the file - so a path that was
+	// already correct but momentarily unreadable (EIO, a fuse mount, a concurrent
+	// replace, a permission konfig does not have) was reported as drifted and
+	// rewritten on every converge, forever, while the actual error never reached
+	// anyone. It also fired every watch hanging off the resource each time.
 	if existed && current == nil {
 		current, readErr = os.ReadFile(file.Path)
 		if readErr != nil {
-			current = nil
+			return false, "", fmt.Errorf("reading %s to compare it: %w", file.Path, readErr)
 		}
 	}
 
@@ -326,6 +334,20 @@ func writeFileAtomically(file types.File, mode os.FileMode) error {
 		return err
 	}
 	renamed = true
+
+	// Fsync the directory, so the rename itself survives a crash.
+	//
+	// The temp file's contents are synced above, which makes the *data* durable;
+	// the rename that publishes it is a directory operation and is not. Without
+	// this a host that loses power moments after a converge can come back with
+	// the old file, or with neither - having reported the change as applied. Best
+	// effort, because some filesystems do not allow opening a directory for sync
+	// and failing a write that already landed would be worse than the window this
+	// closes.
+	if directory, err := os.Open(filepath.Dir(file.Path)); err == nil {
+		_ = directory.Sync()
+		_ = directory.Close()
+	}
 
 	return nil
 }
@@ -802,4 +824,41 @@ func resolveOwnership(owner, group string) (int, int, error) {
 	}
 
 	return uid, gid, nil
+}
+
+// surgicalEditMode is what a file gets when line_in_file or block_in_file has to
+// create it.
+//
+// 0600 rather than 0644, because neither kind carries a mode and a file konfig
+// materialises is one nobody chose permissions for. These resources edit
+// /etc/sudoers, /etc/ssh/sshd_config, a credentials fragment - the cost of
+// guessing too tight is a file an operator widens deliberately, and the cost of
+// guessing too wide is a secret readable by every account on the host.
+//
+// It applies only on creation: an existing file keeps its own mode, because the
+// document said nothing about permissions and taking ownership of them would be
+// konfig answering a question it was not asked.
+const surgicalEditMode = os.FileMode(0o600)
+
+// writeEditedFile writes back a file that line_in_file or block_in_file has
+// edited, atomically and without changing its permissions.
+//
+// Both used to call os.WriteFile with a hardcoded 0644. That truncates in place,
+// so a reader arriving mid-write - sshd re-reading its config, sudo resolving a
+// rule, the mount at boot reading fstab - sees a partial file, which is precisely
+// the failure the `file` resource was rewritten to eliminate while the atomic
+// writer sat unused in the same package. And the 0644 meant a file either of them
+// created was world-readable with no way for the document to say otherwise.
+func writeEditedFile(path, content string) error {
+
+	mode := surgicalEditMode
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+
+	return writeFileAtomically(types.File{Path: path, Content: content}, mode)
 }
