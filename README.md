@@ -14,6 +14,8 @@ konfig has three parts. the **controlplane** is the central server, the brain th
 
 you pick which machines an operation runs on by the **facts** they report, such as their hostname, os, or a role you assign. there is no inventory file to keep in sync. every fleet operation fans out over nats in parallel, and re-running a config that is already applied is nearly free.
 
+<img width="1509" height="851" alt="dashboard overview kontrolplane/konfig" src="https://github.com/user-attachments/assets/7b6a6945-563d-42f6-83c3-192cbfce86b7" />
+
 here is a config that installs traefik, writes its config file, and keeps the service running:
 
 ```hcl
