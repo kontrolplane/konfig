@@ -2,8 +2,8 @@
 
 this is the day-two document: what a konfig deployment needs after the first
 one works. the [README](../README.md) covers getting a fleet running; this
-covers upgrading it, backing it up, rotating its secrets, and rolling it back
-when an upgrade was wrong.
+covers upgrading it, backing it up, rotating its secrets, rolling it back
+when an upgrade was wrong, scripting against it, sizing it, and recovering it.
 
 everything here is derived from the code as it stands. where konfig has no
 answer yet, this says so rather than implying one.
@@ -15,6 +15,7 @@ answer yet, this says so rather than implying one.
 - [backups](#backups)
 - [rotating secrets](#rotating-secrets)
 - [rollback](#rollback)
+- [scripting konfig](#scripting-konfig)
 - [capacity](#capacity)
 - [disaster recovery](#disaster-recovery)
 
@@ -57,14 +58,17 @@ eleven beats in twelve where nothing changed. a controlplane that predates the
 fingerprint protocol does not know to look at those fields. it takes the full
 path with an empty fact map, and the agent upsert writes
 `facts = EXCLUDED.facts` with no `COALESCE` - deliberately, and documented as a
-judgement call in `internal/storage/postgres.go`. the consequences, every ten
-seconds, per host:
+judgement call in `internal/storage/postgres.go`. the consequences, per host:
 
-- **every agent's facts are blanked in the database.** fact-based targeting is
-  the entire inventory model, so hosts stop matching their profiles, stop
-  matching `--fact` selectors, and render no profile layers at all.
-- **a converge is dispatched on every beat**, because `factsEqual(existing,
-  facts)` is false each time the row flips between full and empty.
+- **every agent's facts are blanked in the database** on eleven beats in
+  twelve, and restored only by the full beat every two minutes. fact-based
+  targeting is the entire inventory model, so for most of that window hosts stop
+  matching their profiles, stop matching `--fact` selectors, and render no
+  profile layers at all.
+- **two converges are dispatched every two minutes**, one on the beat that
+  blanks the row and one on the beat that restores it, because
+  `factsEqual(existing, facts)` is false each time the row flips between full
+  and empty.
 
 this is fleet-wide and it is not self-correcting while the versions are
 inverted. it is the reason the ordering is not a preference.
@@ -78,9 +82,18 @@ one.
 
 the reverse is a hard failure, not a degradation: the HCL decode has no
 `,remain` catch-all anywhere in `pkg/config`, so a block an older controlplane
-does not know is a parse error that fails the **whole document**. if a config
-repo starts using a block added in the version you are about to run, that
-version is now a floor for the controlplane.
+does not know is a parse error that fails the **whole file**. where that file
+is decides the blast radius:
+
+- in `konfig.hcl`, the manifest, it fails the git sync. nothing from that
+  commit is applied and the organisation stays on what it last synced.
+- in a profile or module document, the sync succeeds (documents are stored as
+  text) and the parse fails at render time instead. every host the profile
+  targets is converged without any of that profile's resources, and the
+  controlplane logs `profile failed to render for agent` per host.
+
+if a config repo starts using a block added in the version you are about to
+run, that version is now a floor for the controlplane.
 
 ### summary
 
@@ -89,14 +102,14 @@ version is now a floor for the controlplane.
 | new | new | yes |
 | new | old | yes - this is the designed mid-upgrade state |
 | old | old | yes |
-| **old** | **new** | **no** - facts blanked fleet-wide, converge storm every beat |
+| **old** | **new** | **no** - facts blanked fleet-wide, two converges per host every two minutes |
 
 and independently of the two binaries:
 
 | config repo uses a block added in | controlplane | safe? |
 |---|---|---|
 | this version or earlier | this version | yes |
-| a **later** version | this version | **no** - the document fails to parse, git sync fails, nothing renders |
+| a **later** version | this version | **no** - in `konfig.hcl` the git sync fails; in a profile or module the profile renders nothing |
 
 | config repo uses a resource kind added in | agents | safe? |
 |---|---|---|
@@ -110,31 +123,39 @@ and independently of the two binaries:
 the controlplane owns its schema. `storage.NewPostgres` runs `Migrate` on every
 boot (`internal/storage/migrate.go`), embedded via `go:embed`, tracked in
 `schema_migrations` keyed on the full filename. there is no separate migrate
-step and no way to opt out - a migration failure is fatal and the process exits.
+step and no way to opt out. a migration failure is fatal: the process logs
+`failed to connect to postgres` with the migration's error and exits 1.
 
 a second controlplane starting at the same time is handled: the runner takes
-`pg_advisory_lock(8253001)` on a dedicated connection for the duration. this is
-why `DATABASE_MAX_CONNS` has a floor of 2; a pool of one deadlocks on itself.
+`pg_advisory_lock(8253001)` on a dedicated connection for the duration, and the
+loser waits rather than failing. this is why `DATABASE_MAX_CONNS` has a floor of
+2 (a pool of one deadlocks on itself); a lower value is ignored with a warning
+and the default of 25 is used.
 
 what to know before you press the button:
 
 - **migrations run with `statement_timeout`, `lock_timeout` and
   `idle_in_transaction_session_timeout` all set to 0.** nothing will time a
-  migration out. `0022_timestamptz_remainder.sql` rewrites roughly thirty
-  columns across every declarative table in one transaction, and there is no
-  `CREATE INDEX CONCURRENTLY` anywhere, so index builds on `tasks` and
-  `audit_log` take blocking locks. on a large fleet, boot can take a while and
+  migration out. `0022_timestamptz_remainder.sql` rewrites thirty-two
+  `created_at`/`updated_at` columns across the declarative tables in one
+  transaction, and there is no `CREATE INDEX CONCURRENTLY` anywhere, so index
+  builds on `tasks` and `audit_log` take blocking locks. on a large fleet, boot can take a while and
   the old controlplane must already be stopped.
-- **draining is 8 seconds.** `shutdownGrace` sits under docker's 10-second
-  default stop timeout. in-flight HTTP requests, the ingest queue and the event
-  queue are drained in that order; anything still running is cancelled.
+- **the drain budget is 8 seconds per stage, not per stop.** `shutdownGrace`
+  was chosen to sit under docker's 10-second default stop timeout. on SIGTERM
+  the controlplane drains, in order, in-flight HTTP requests, its inbound NATS
+  subscriptions, the ingest queue and the event queue, then cancels whatever is
+  still running. the HTTP, subscription and event stages each get their own 8
+  seconds and the ingest queue is waited on without a bound, so a busy
+  controlplane can outlast docker's 10 seconds and be killed mid-drain.
 - **do not restart during a batched rollout or an orchestration run.** the
   goroutine driving the waves is in-process and there is no resume. remaining
   waves are never dispatched, and an orchestration run's row stays
   `status = 'running'` forever - nothing sweeps it on boot.
-- **job cancellation is in-memory** (`cp.cancelled`), so a cancelled batch job
-  resumes its waves if the controlplane restarts, and cancelling on one replica
-  does not stop a rollout driven by another.
+- **job cancellation is in-memory** (`cp.cancelled`). only the process walking
+  a job's waves can stop it, so with replicas, a `konfig jobs cancel` that lands
+  on a replica other than the one driving the rollout answers `cancelling` and
+  stops nothing.
 
 after the restart, the first converge to each host is *not* a full state push:
 the partial-converge baseline is persisted in `dispatched_state` and reloaded on
@@ -143,10 +164,13 @@ facts directly rather than waiting out the two-minute resend window.
 
 ### replicas
 
-more than one controlplane is supported. all four NATS subscriptions use the
-`controlplane` queue group, so ingest, artifacts, enrolment and events are
-shared rather than duplicated, and schedules claim their run with a conditional
-`UPDATE` on `last_run_at`.
+more than one controlplane is supported. the four NATS subscriptions that do
+work (ingest, artifacts, enrolment, and the reactor engine's event feed) use the
+`controlplane` queue group, so each message is handled by one replica rather
+than by all of them, and schedules claim their run with a conditional `UPDATE`
+on `last_run_at`. the live event stream that the console and `konfig events`
+tail is the deliberate exception: every replica sees every event, because every
+connected client must.
 
 two loops are **not** coordinated and will double-fire:
 
@@ -159,7 +183,8 @@ neither corrupts anything (the unique constraints added in
 `0025_profile_value_name_unique.sql` make the loser of a racing reconcile error
 rather than duplicate), but both multiply load. size the database pool
 accordingly: the default is 25 connections *per controlplane* against a stock
-Postgres limit of 100.
+Postgres limit of 100, so set `DATABASE_MAX_CONNS` to keep replicas × pool
+under the server's `max_connections`.
 
 ---
 
@@ -181,12 +206,17 @@ so it will never upgrade anything.
 stamps the tag without it (`${GITHUB_REF_NAME#v}`) into the binary, the deb and
 the rpm, while the git tag and the GitHub release keep it. so the config repo
 wants `version = "1.3.0"` and `install.sh` wants `KONFIG_VERSION=v1.3.0`. get it
-the wrong way round and the converge installs the package and then fails its own
-version check on every run from then on:
+the wrong way round and the agent asks the package manager for
+`konfig-agent=v1.3.0`, a version no repository carries, so the install fails on
+every converge until the spelling is fixed.
+
+konfig's own version check is for the subtler case, where the package manager
+accepts the pin but what lands is spelled differently. it fails the resource
+rather than reinstalling forever:
 
 ```
-package "konfig-agent" installed as "1.3.0", which does not satisfy the
-declared version "v1.3.0"
+package "konfig-agent" installed as "...", which does not satisfy the declared
+version "...": declare the version the way apt-get spells it
 ```
 
 **merging that is the rollout.** `CONVERGE_ON_SYNC` defaults to true, and a git
@@ -251,9 +281,10 @@ in practice this means:
 - expect stragglers whose package transaction was interrupted.
   `dpkg --configure -a` (or `dnf` equivalent) is the repair, and it is worth a
   pass over the fleet after a rollout rather than a surprise on the next one.
-- for the same reason, a wave gate of `for = "online"` is the honest check and
-  `for = "converged"` is not: a host can come back with a half-configured
-  package manager, which the next converge will report.
+- gate an agent-upgrade wave on `for = "online"`, not `for = "converged"`. the
+  converged gate waits for a converge dispatched after the wave, which nothing
+  sends during a controlled rollout (see the notes under
+  [the recipe](#the-recipe)).
 
 ### after an upgrade, every host converges in full once
 
@@ -274,7 +305,8 @@ batch.
 packaged one in `/usr/lib/systemd/system` and still points at
 `/usr/local/bin/konfig-agent`. on such a host, installing the package succeeds,
 restarts the unit, and runs the **old** binary - silently. the postinstall
-prints a warning naming the fix:
+prints a warning naming the fix, but during a self-upgrade that output goes
+nowhere anyone reads, because the task's result is never sent. the fix:
 
 ```sh
 systemctl disable --now konfig-agent
@@ -377,7 +409,15 @@ agent version bump, also disable drift for the duration:
 DRIFT_INTERVAL=0
 ```
 
-with both off, merging the pin changes nothing until you ask for it.
+both are read once at startup, so each change is a controlplane restart. make
+them before the rollout and undo them after it, never while a batched job or an
+orchestration is running (see
+[upgrading the controlplane](#upgrading-the-controlplane)).
+
+with both off, merging the pin no longer rolls out on its own. what still
+converges a host is per host: an agent starting (a reboot, a restart), an agent
+coming back after being marked offline, a change in its facts, and any reactor
+or schedule that converges. expect a few hosts to pick up the pin early.
 
 **2. merge the pin**, and confirm nothing moved: `konfig agents` should show the
 fleet unchanged, and `konfig plan --ref main` reports the difference the merge
@@ -397,11 +437,6 @@ orchestration "agent-rollout" {
       value    = "web"
     }
 
-    // the agent restarts itself mid-converge, so no wave returns a result and
-    // the step's own job report is always incomplete. the gate is the real
-    // verdict; without this the run stops after the first wave.
-    continue_on_failure = true
-
     wait {
       for     = "online"   // heard from again *after* this wave ran
       timeout = "10m"
@@ -410,27 +445,39 @@ orchestration "agent-rollout" {
 }
 ```
 
-then `konfig orchestrations run agent-rollout`, and put `DRIFT_INTERVAL` back
-when it is done.
+then `konfig orchestrations run agent-rollout`. when it is done, put
+`DRIFT_INTERVAL` back, and `CONVERGE_ON_SYNC` too if you want merges to roll
+out immediately again.
 
 notes on the shape:
 
 - `function = "converge"` rather than `"package"`, because converge dispatches
   the host's whole rendered desired state - including the pin you just merged -
   and the ad-hoc `package` function cannot carry a version at all.
-- `for = "online"` rather than `"converged"`: an upgraded agent will converge,
-  but the gate only counts a converge that finished *after* the wave, and the
-  post-upgrade full pass takes longer than a normal one. `"online"` is the
-  question you actually want answered - did the host come back.
-- `continue_on_failure = true` is required here and only here. a step succeeds
-  only when every target returned and none failed, and an agent that restarts
-  itself never returns. the gate still fails the run if hosts do not come back,
-  which is the check that matters.
-- one step per tier, with `require` between them. there is no ordering inside a
-  wave, and wave membership is arbitrary (see above).
+- `for = "online"` rather than `"converged"`. the online gate asks whether the
+  host has been heard from since the wave's wait ended, which is the question
+  you want answered: did it come back. the converged gate only counts a converge
+  *dispatched* after that point. the converge a restarted agent gets when it
+  re-registers normally goes out before the wave's two-minute wait is over, so
+  it does not count, and with drift and converge-on-sync off nothing sends
+  another. every wave would time out.
+- expect the step, the run, and `konfig orchestrations run` (exit 1) to report
+  failure even when every host upgraded. a step succeeds only when every target
+  returned and none failed, and an agent that restarts itself never returns.
+  the gate is the real verdict: a wave whose hosts are not back within the
+  timeout stops the step before the next wave, and the controlplane logs
+  `a wave did not come back; stopping the rollout` with the hosts it was
+  waiting for.
+- one tier per orchestration, run one after the other. a second step in the
+  same orchestration does not work as a second gate: `require` only lets a step
+  through when the step it names succeeded, which an agent-upgrade step never
+  does, and without `require` the run either stops after the first step or,
+  with `continue_on_failure = true`, carries on into the next tier even when
+  the first tier's gate failed. inside a step there is no ordering, and wave
+  membership is arbitrary (see above).
 
 a cheaper version of the same thing, without an orchestration, is to merge the
-pin with `CONVERGE_ON_SYNC=false` and then fan converges out by hand:
+pin with both settings from step 1 in place and then fan converges out by hand:
 
 ```sh
 konfig run --fact role=web --batch 10% converge
@@ -446,14 +493,20 @@ build - the agent logs its version at startup and reports nothing. the two ways
 to check:
 
 - `konfig agents` for liveness, and the host's own journal
-  (`journalctl -u konfig-agent | grep 'starting agent'`) for the version.
+  (`journalctl -u konfig-agent | grep 'starting agent'`) for the version: the
+  startup line carries `version`, `commit` and `build`.
 - if the patch feature is on (`KONFIG_ADVISORIES_ENABLED=true`),
   `konfig run --fact ... query packages` followed by
   `konfig inventory <agent>` lists `konfig-agent` with its installed version.
   the inventory read 404s when the feature is off.
 
-for stragglers, `konfig jobs rerun <id>` re-dispatches to the hosts that failed,
-as a new job.
+for stragglers, `konfig jobs rerun <id>` re-dispatches to the online hosts that
+failed, as a new job. two things to know before using it on an agent-upgrade
+job: every host in that job is recorded as failed (the timeout sweep fails the
+results that never came), so the rerun targets all of them, not just the
+stragglers; and a rerun is never batched or gated, whatever the original was.
+hosts already on the new version find the pin satisfied and do nothing, but
+every host still on the old one upgrades and restarts at once.
 
 ---
 
@@ -484,8 +537,8 @@ the value, and an audit entry is recorded per failure:
 konfig audit --action secrets.reveal   # outcome: failure
 ```
 
-the only place this is mentioned anywhere today is a line `make env` prints when
-it generates one: *"keep it, back it up, and do not commit it"*.
+the only reminder in the tooling is the line `make env` prints when it
+generates one: *"keep it, back it up, and do not commit it"*.
 
 ### 2. the database
 
@@ -497,31 +550,46 @@ elsewhere:
 - the wrapped org sealing keypairs.
 - agent identities (public key + sha256 of the issued credential).
 - the audit log, which is the durable record of fleet events (the NATS stream
-  is not - see below).
+  is not - see below). it is kept forever unless `RETENTION_DAYS` is set, which
+  prunes it along with task, job and orchestration-run history.
 
 a plain `pg_dump` is sufficient. nothing is stored outside the database that the
-database refers to by path.
+database refers to by path. under compose, run it inside the database container,
+which already has the credentials in its environment:
+
+```sh
+docker compose exec -T database sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > konfig.dump
+```
+
+and restore with the controlplane stopped:
+
+```sh
+docker compose exec -T database sh -c \
+  'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' < konfig.dump
+```
 
 ### 3. the config git repository
 
 profiles, values, modules, reactors, orchestrations, schedules and the ssh
 inventory are declared in the org's repo and **cannot be written over the API or
 the console**. the database holds a reconciled projection that git sync rebuilds.
-back it up the way you back up any repository; a lost database is largely
-re-derivable from the repo plus re-enrolment, but a lost repo is not re-derivable
-from anything.
+back it up the way you back up any repository. a lost repo is not re-derivable
+from anything. a lost database is largely re-derivable from the repo plus
+re-enrolment, with one large exception: the org sealing keypairs exist only in
+the database, so without it every `ENC[...]` value in the repo is unreadable and
+has to be sealed again.
 
 ### 4. the rest of the controlplane's environment
 
-not state, but not reproducible either. losing any of these is an outage, not a
-data loss:
+not state, but not reproducible either. apart from `KONFIG_MASTER_KEY`, losing
+one of these is an outage rather than data loss:
 
 | what | losing it costs |
 |---|---|
 | `KONFIG_MASTER_KEY` | **every sealed secret, permanently** |
 | `JWT_SIGNING_TOKEN` | every live session and saved CLI token |
 | `NATS_CONTROLPLANE_PASSWORD` / `NATS_AGENT_PASSWORD` | the bus; the agent one is deployed to every host |
-| `AGENT_ENROLMENT_TOKEN` | new enrolments (already-enrolled hosts are fine) |
+| `AGENT_ENROLMENT_TOKEN` | little once an organisation has claimed it: the organisation's copy is in the database, and `konfig agent-token` reads it back |
 | `GITHUB_APP_PRIVATE_KEY`, `GITHUB_CLIENT_SECRET` | private repo clones, github sign-in |
 | `KONFIG_SSH_KEY`, `KONFIG_SSH_KNOWN_HOSTS` | the agentless fleet |
 | `KONFIG_APPLIER_BINARY` | agentless converge (re-shippable) |
@@ -537,13 +605,17 @@ data loss:
     token stays in `agent.env` after enrolment.
   - **the keypair too**: the agent generates a new one, presents it under the
     same agent id, and is refused *terminally* -
-    `agent id is already enrolled with a different key; revoke it first`. the
-    host keeps running on the org token until somebody runs
-    `konfig enrolments revoke <agent-id>`.
+    `agent id is already enrolled with a different key; revoke it first` - and
+    stops asking. its messages then carry the org token, which the
+    controlplane refuses for an id that has enrolled, so the host is cut off
+    until somebody runs `konfig enrolments revoke <agent-id>`. the revoke
+    admits it on the org token straight away, but it only enrols on its new
+    key the next time the agent restarts.
   - the marker: one full check pass on the next converge, nothing more.
 
   so `/etc/konfig/agent.key` is the file worth including in a host image backup,
-  and a host rebuild is a `konfig enrolments revoke` away from clean either way.
+  and a rebuilt host is a `konfig enrolments revoke` and an agent restart away
+  from clean either way.
 
 ### restoring from an older dump
 
@@ -552,7 +624,8 @@ agents reconcile themselves. each one resends its full fact map every
 precisely so a controlplane restored from an older backup converges back to the
 truth within one window rather than staying wrong forever. the controlplane also
 asks directly - `facts_request` - for any agent whose fingerprint it cannot
-place.
+place. the exception is a host that enrolled after the dump was taken: see
+[recovery order](#recovery-order).
 
 ---
 
@@ -591,29 +664,37 @@ konfig enrolments pending    # recorded but awaiting approval: no credential yet
 konfig agents                # every agent that is beating
 ```
 
-an agent that is beating but is absent from the first list, or sitting in the
-second, is still on the org token and will stop being authorised. an
-agent in that state logs it loudly at startup:
+an agent that is beating but absent from the first list is still on the org
+token, and rotation cuts it off. a pending agent is refused until it is
+approved, and once approved it collects its credential by re-enrolling with the
+org token, so approve pending agents before rotating or give them the new token
+afterwards. an agent without a credential of its own says so at startup:
 
 ```
 running on the organisation's enrolment token; retrying for a credential of this agent's own
 ```
 
-after rotating, update `/etc/konfig/agent.env` on hosts you will build from that
-image, and update `AGENT_ENROLMENT_TOKEN` if the deployment sets it - a rotated
-token is not fought over on restart, because the env value is only *claimed*
-when no org holds one, but the `.env` value will no longer match anything.
+after rotating, put the new token wherever new hosts get their `agent.env` from
+(an image, an install script), and into `AGENT_ENROLMENT_TOKEN` if the
+deployment sets it. a restart will not undo the rotation, because the
+controlplane only *claims* `AGENT_ENROLMENT_TOKEN` for an organisation that has
+no token, but the stale value no longer matches anything. enrolled hosts keep
+working on the old `agent.env`. update theirs too when convenient: the token in
+that file is what lets a host that loses its credential re-enrol on its own.
 
-to revoke one host rather than the fleet: `konfig enrolments revoke <agent-id>`.
-that host re-enrols with the org token; re-issue to the same key is automatic, a
-different key on the same agent id is refused permanently.
+to cut off one host rather than the fleet: `konfig enrolments revoke <agent-id>`.
+that deletes its identity, so the credential it holds no longer admits it to the
+organisation. the host does not re-enrol by itself; it keeps presenting the
+revoked credential. to readmit it, delete `/etc/konfig/agent.credential` on the
+host and restart the agent, which then enrols afresh with the org token.
 
 ### `JWT_SIGNING_TOKEN` - restart, and everyone is logged out
 
 one HS256 key signs everything: the console session cookie, the CLI bearer token
-saved in `~/.config/konfig/config.json`, and any CI token. verification uses a
-single key with no `kid` header and no previous-key fallback, and there is no
-session table - the JWT *is* the session.
+`konfig login` saves to `config.json` (see
+[configuration precedence](#configuration-precedence)), and any CI token.
+verification uses a single key with no `kid` header and no previous-key
+fallback, and there is no session table - the JWT *is* the session.
 
 so rotation is: change it, restart, and every live session and every saved CLI
 token is invalid immediately. there is no zero-downtime path without multi-key
@@ -637,10 +718,14 @@ permanently closed connection exits the agent process (`os.Exit(1)`), relying on
 systemd to restart it - so the window between changing the broker and changing
 the hosts is a fleet-wide crash loop.
 
-if you must: roll the new password out to `agent.env` **first** with konfig
-itself (a `file` resource and a `service` watch), verify it everywhere, then
-change the broker and let the reconnects land. there is no way to make it
-seamless.
+if you must: roll the new `NATS_URL` out to `agent.env` **first** with konfig
+itself, as a `file` resource with no `service` watch. restarting an agent
+before the broker changes puts it on a password the broker does not accept yet;
+left alone, the running agents keep the connection they already have. verify
+the file everywhere, then change the broker. each agent's reconnect is refused,
+nats.go gives up after the same auth error twice, the agent exits, and systemd
+restarts it on the new file. every agent drops off for a moment; there is no way
+to make it seamless.
 
 `NATS_CONTROLPLANE_PASSWORD` is a broker change plus a controlplane restart.
 
@@ -651,8 +736,8 @@ seamless.
 | `GITHUB_APP_PRIVATE_KEY` | restart; cached installation tokens keep working until expiry |
 | `GITHUB_CLIENT_SECRET` | restart; only in-flight logins break |
 | `BASIC_AUTH_PASSWORD` | restart; already-issued JWTs survive, nothing re-checks it |
-| `DATABASE_PASSWORD` | restart |
-| `KONFIG_SSH_KEY` | **none** - the identity is cached on path and revalidated on mtime, so replacing the file takes effect on the next dial. the one secret with a genuine hot-rotation story. |
+| `DATABASE_PASSWORD` | change the role's password in Postgres (`ALTER ROLE`), then restart the controlplane with it. the controlplane reads it through `DATABASE_URL`, which compose builds from it, and the postgres image only reads `POSTGRES_PASSWORD` when it first initialises the volume, so editing `.env` alone locks the controlplane out. |
+| `KONFIG_SSH_KEY`, `KONFIG_SSH_KNOWN_HOSTS` | **none** - both files are cached by path and revalidated on mtime, so replacing either takes effect on the next dial. the only secrets here that rotate hot. |
 | git webhook secret | **no rotate path exists.** it is a capability in the URL, generated on git-source insert and preserved across updates. changing it means deleting and re-creating the git source, then reconfiguring the webhook on the forge. |
 
 ---
@@ -667,15 +752,20 @@ pinned package by shelling out to `apt-get install -y name=version` (or
 `--allow-downgrades`, and dnf treats an older NEVRA as already satisfied. konfig
 passes neither flag and has no `downgrade` verb.
 
-the failure is at least loud: `confirmVersion` re-reads the installed version
-after the install and reports
+the failure is at least loud, on every converge until it is resolved. on apt
+the install itself fails, with apt's own
 
 ```
-package "konfig-agent" installed as "1.3.0", which does not satisfy the
-declared version "1.2.0"
+E: Packages were downgraded and -y was used without --allow-downgrades.
 ```
 
-on every converge, forever, until it is resolved.
+where the install instead exits 0 without downgrading, `confirmVersion` re-reads
+the installed version and fails the resource. its closing hint is written for a
+version the host spells differently, and does not apply here:
+
+```
+package "konfig-agent" installed as "1.3.0", which does not satisfy the declared version "1.2.0": declare the version the way dnf spells it
+```
 
 to actually roll an agent back you need an out-of-band step on the host -
 `apt-get install --allow-downgrades konfig-agent=1.2.0`, or removing and
@@ -696,11 +786,12 @@ how much they matter:
 
 - **`0020_task_state_store.sql`** moves each task payload's `state` key into a
   content-addressed `task_states` table and **strips it from `tasks.payload` in
-  place**. an older binary reading `payload->'state'` finds nothing. historical
-  converge state is gone from where it used to look. **irreversible.**
+  place**. an older binary reading `payload->'state'` finds nothing. the state
+  survives in `task_states`, keyed by `tasks.state_hash`, but nothing puts it
+  back.
 - **`0021_task_result_dedupe.sql`** blanks `tasks.result` where it duplicated
-  the report text. older readers that only knew `result` show empty output.
-  **irreversible.**
+  the report text. older readers that only knew `result` show empty output. the
+  text survives in `tasks.report`, but nothing copies it back.
 - **`0025_profile_value_name_unique.sql`** deletes duplicate profiles and values
   (keeping the newest per name) and adds UNIQUE constraints. an older binary
   that considered a duplicate legal now gets a constraint violation on write.
@@ -711,8 +802,9 @@ how much they matter:
 - **`0024_declarative_foreign_keys.sql`** makes thirteen org-scoped tables
   cascade on organisation delete. deleting an org now takes its declared config
   with it.
-- **`0018` / `0022`** convert timestamp columns to `timestamptz`. reversing is
-  lossy.
+- **`0018` / `0022`** convert timestamp columns to `timestamptz`. no stored
+  value shifts, because they were already UTC, so this matters least; it is
+  listed because there is no down step here either.
 
 and the config format: if the repo has started using blocks the older binary
 does not know, git sync fails outright on the whole document and nothing
@@ -761,9 +853,12 @@ case $? in
 esac
 ```
 
-note that a command killed by a signal reports the shell's usual `128 + signal`
-- `konfig events | head` ends as 141 (SIGPIPE), which is normal and not part of
-the scheme above.
+`konfig plan --exit-zero` turns 4 into 0, for a caller that wants the report
+rather than the gate.
+
+a command killed by a signal reports the shell's usual `128 + signal`:
+`konfig events | head` leaves konfig with 141 (SIGPIPE, visible under
+`set -o pipefail`), which is normal and not part of the scheme above.
 
 ### output
 
@@ -772,19 +867,22 @@ rather than one the cli invented. an unrecognised format is a usage error rather
 than a silent fall-through to the human rendering - `-o yaml` used to print
 tab-aligned prose and exit 0, which is the worst thing a pipeline can be handed.
 
-machine output goes to stdout and human narration to stderr, so `konfig ... -o
-json | jq` is safe. `konfig events` is the exception to the document shape: it
-emits one compact object per line, because a stream has no end to put a closing
-bracket on.
+with `-o json`, stdout carries the document and nothing else: narration is left
+out, and errors and warnings go to stderr, so `konfig ... -o json | jq` is safe.
+`konfig events` is the exception to the document shape: it emits one compact
+object per line, because a stream has no end to put a closing bracket on.
 
 `konfig run -o json` waits for the fleet and prints the terminal report, not the
-dispatch envelope. it exits non-zero when an agent failed, which is the whole
-point: the envelope carries no outcome, so a script that read it could not see a
-failure at all.
+dispatch envelope. it exits 1 when an agent failed or did not return, which is
+the whole point: the envelope carries no outcome, so a script that read it could
+not see a failure at all.
 
 ### configuration precedence
 
-flag, then environment, then `~/.config/konfig/config.json`, then the default:
+flag, then environment, then the config file `konfig login` writes
+(`~/.config/konfig/config.json` on linux, the OS user config directory
+elsewhere), then the default. the file holds only the endpoint and the token, so
+the output format comes from `-o` or `KONFIG_OUTPUT` alone:
 
 | setting | flag | environment |
 |---|---|---|
@@ -804,6 +902,8 @@ organisation, as root. it refuses to do that without `--yes`, so a dropped
 with `--targets`, which dispatches nothing and prints the hosts a selector
 matches.
 
+---
+
 ## capacity
 
 `/metrics` on the controlplane is hand-written Prometheus exposition, and it is
@@ -812,9 +912,9 @@ the authenticated subrouter, deliberately, alongside `/health` and `/readyz`. it
 reports deployment-wide numbers only: never an org id, an agent id, a repo url,
 or a resource name.
 
-`examples/grafana/` ships a dashboard and three alert rules. the dashboard's
-scrape target is written as `controlplane:10720` (the compose port); the
-binary's own default is `8080`.
+`examples/grafana/` ships a dashboard and ten alert rules. its README's scrape
+config targets `controlplane:10720` (the compose port); the binary's own
+default is `8080`.
 
 **the agent exposes no metrics at all.** everything about agent health is
 inferred controlplane-side.
@@ -826,7 +926,7 @@ inferred controlplane-side.
 | database pool saturated | `konfig_db_wait_total` rising | queries are queuing for a connection. the pool is 25 per controlplane (`DATABASE_MAX_CONNS`) against a stock Postgres limit of 100. **this is the first wall you hit.** |
 | drift sweep overruns its interval | `konfig_drift_sweep_overruns_total` > 0 | the sweep is paced across the interval on purpose, so a long sweep is not a slow one and the duration histogram cannot tell you which is which - this counter can: it counts the sweeps that stopped sleeping and drained, which is the fleet outgrowing the pacing. two levers, and they are not equivalent: `DRIFT_WORKERS` (16) buys throughput outright, and `DRIFT_INTERVAL` buys it by giving up detection latency. **do not add a replica for this** - the drift sweep is not coordinated across replicas (see [replicas](#replicas)), so a second one doubles the converge dispatches and shortens nothing. |
 | events being dropped | `konfig_events_dropped_total` > 0 | the 4096-deep event queue is full and a single publisher goroutine is the ceiling. **reactors stop firing on the dropped events.** usually a slow broker. |
-| converges failing or slowing | `konfig_converges_total{result="failed"}`, `konfig_converge_duration_seconds` p95 | the top duration bucket is 600s, past the 5-minute task timeout, so p99 pinned at +Inf means tasks are being swept rather than returning. |
+| converges failing or slowing | `konfig_converges_total{result="failed"}`, `konfig_converge_duration_seconds` p95 | duration is dispatch to result. the top bucket, 600s, sits past the 5-minute task timeout, so a result that arrives after the sweep has already failed its task still lands in a real bucket rather than +Inf. a task that never returns is not in the histogram at all; it is in `konfig_task_timeouts_total`. |
 | tasks never returning | `konfig_task_timeouts_total` | agents are not answering within `taskTimeout`. expected during agent upgrades (see above); otherwise investigate. |
 | bus health | `konfig_nats_connected`, `konfig_nats_reconnects_total` | a controlplane with a dead bus still serves a perfectly healthy `/health` - use `/readyz`, which checks the bus and the database. |
 | git sync falling behind | `konfig_git_sync_age_seconds`, `konfig_git_sources_failing` | the watcher syncs every org **sequentially** every two minutes, so one slow clone delays every other org by up to `CloneTimeout` (10m). |
@@ -872,10 +972,12 @@ rewrite of the row and its facts jsonb.
 
 ### alerting
 
-the three shipped rules cover the bus being down, git sync being stale, and task
-dispatch failing. **nothing alerts on a saturation signal.** at minimum add
-`konfig_db_wait_total` and `konfig_events_dropped_total`, and a log-based alert
-on `fleet ingest is falling behind`.
+the shipped rules cover the bus (down or flapping), readiness (a blackbox probe
+of `/readyz`), stale git sync, task dispatch failing, the fleet not converging
+or mostly failing, dropped events and failing reactors. of the saturation
+signals above, only `konfig_events_dropped_total` is covered. at minimum add
+`konfig_db_wait_total`, and a log-based alert on `fleet ingest is falling
+behind`.
 
 ---
 
@@ -897,7 +999,8 @@ the two asterisks:
 2. **one piece of in-memory state does not self-heal**: an orchestration run's
    driver goroutine. the row is created `running` and only the driver writes a
    terminal status, so a controlplane that restarts mid-run leaves the row
-   `running` forever. nothing sweeps it on boot. everything else in memory -
+   `running` until retention prunes it, which is never unless `RETENTION_DAYS`
+   is set. nothing sweeps it on boot. everything else in memory -
    cancelled jobs, metrics counters, reactor cooldowns, render and token caches
    - either rebuilds itself or is harmless to lose. the partial-converge
    baseline is explicitly persisted and reloaded.
@@ -919,7 +1022,9 @@ replicas 1
 memory-backed, one replica, and the compose broker mounts no volume - so a NATS
 restart empties it and every consumer cursor with it. what you lose:
 
-- the console's events page history and `konfig events` replay for the window.
+- the history the console's events page replays when it opens (`?history=N` on
+  the event stream). `konfig events` only tails live events, so it loses
+  nothing.
 - any external consumer's position (`examples/event-consumer` is the only
   durable consumer in the tree, and only with `-durable` set).
 
@@ -941,24 +1046,40 @@ somewhere you control, or read `konfig audit`.
 
 ### recovery order
 
-1. Postgres, from a dump.
-2. the controlplane environment, `KONFIG_MASTER_KEY` first. verify it by
-   dispatching one converge to a host with a sealed value and checking
-   `konfig audit --action secrets.reveal` is clean.
+1. Postgres, from a dump (see [the database](#2-the-database)), with the
+   controlplane stopped.
+2. the controlplane environment, `KONFIG_MASTER_KEY` first.
 3. NATS. the stream re-creates itself on the controlplane's next boot; the
    history does not come back.
 4. the controlplane. migrations run on boot; the dispatch baseline reloads.
-5. agents reconcile themselves. an agent that kept `/etc/konfig` presents its
+5. check the master key, since nothing else will: converge one host that has a
+   sealed value, then look for reveal failures.
+
+   ```sh
+   konfig run --agent <agent-id> converge
+   konfig audit --action secrets.reveal --since 15m   # should list nothing
+   ```
+
+6. agents reconcile themselves. an agent that kept `/etc/konfig` presents its
    existing credential and is recognised.
 
 if the **database** was restored from a dump taken before some hosts enrolled,
 those hosts hold a credential the `agent_identities` table no longer knows
-about. the controlplane does not recognise the credential, falls through to the
-org token - which the agent is no longer sending, because it is enrolled - and
-refuses the heartbeat. the fix is per host: delete `/etc/konfig/agent.credential`
-(leaving `agent.key`) and restart the agent, which re-enrols on the same key.
-`konfig agents` against `konfig enrolments` is how you find them.
+about. the controlplane does not recognise it and falls back to treating it as
+an org token, which it is not. with a global `AGENT_TOKEN` set the heartbeat is
+refused; without one the host is admitted as an agent belonging to no
+organisation. either way it drops out of its organisation's fleet. a host whose
+credential was re-issued after the dump is refused too, for not matching the
+restored hash. the fix is per host: delete `/etc/konfig/agent.credential`
+(leaving `agent.key`) and restart the agent, which re-enrols with the org token.
 
-a fleet whose hosts kept `/etc/konfig` and whose config repo is intact needs
-nothing done to it during any of this. the agents will have been logging failed
-publishes and retrying throughout.
+finding them: the controlplane logs each refusal with the agent id, as
+`rejecting heartbeat from agent: invalid token`, and counts it in
+`konfig_agent_auth_total{result="refused"}`. a host admitted with no
+organisation leaves no such trace and is simply missing from `konfig agents`,
+so check that list against your own inventory.
+
+a fleet whose hosts kept `/etc/konfig`, whose config repo is intact and whose
+dump is newer than its last enrolment needs nothing done to it during any of
+this. the agents will have been logging failed publishes and retrying
+throughout.

@@ -1,7 +1,7 @@
 // Vite strips `?raw` and hands back the file's text, which is how the two
 // cross-file pacts below are checked from a test. The suppression is needed
-// because vite-env.d.ts only declares `*.svg?raw`; `*.css?raw` and `*.html?raw`
-// belong there too, and that file is owned elsewhere.
+// because vite-env.d.ts declares no `?raw` modules; `*.html?raw` belongs there,
+// and that file is owned elsewhere.
 // @ts-expect-error - vite resolves ?raw at transform time; see vite-env.d.ts
 import indexHtml from '../../index.html?raw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'

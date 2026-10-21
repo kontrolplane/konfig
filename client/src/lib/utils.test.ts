@@ -26,6 +26,15 @@ describe('cn', () => {
     expect(cn('border', false, undefined, null, '', 'mt-4')).toBe('border mt-4')
   })
 
+  // The two steps index.css adds to the type scale. Unregistered, tailwind-merge
+  // took them for colours, and a small primary button's `text-ui` dropped its
+  // `text-primary-foreground` - leaving the label the colour of its own fill.
+  it('treats the console’s own type steps as sizes, not colours', () => {
+    expect(cn('text-primary-foreground', 'text-ui')).toBe('text-primary-foreground text-ui')
+    expect(cn('text-muted-foreground', 'text-2xs')).toBe('text-muted-foreground text-2xs')
+    expect(cn('text-sm', 'text-ui')).toBe('text-ui')
+  })
+
   it('flattens arrays and objects, which is what clsx is here for', () => {
     expect(cn(['border', 'mt-4'], { 'text-destructive': true, 'text-success': false })).toBe(
       'border mt-4 text-destructive',

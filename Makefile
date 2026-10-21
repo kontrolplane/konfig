@@ -194,47 +194,6 @@ types.check: client.deps ## fail if the generated client types are stale
 		echo; \
 		exit 1'
 
-.PHONY: brand.sync brand.check
-# The brand's logo is authored in kontrolplane/assets and generated from
-# tokens/ there. It is vendored into client/src/brand rather than installed,
-# because @kontrolplane/brand is not published yet and the console's docker
-# build has no access to a sibling checkout. Every file under client/src/brand
-# carries the generating build's "GENERATED - do not edit" header; the one here
-# is brand.check, which fails when the vendored bytes stop matching what assets
-# currently produces. Same idea as types.check above.
-#
-# Only the logo and the favicon set are vendored. The brand also ships
-# typefaces, which this console does not use - it keeps the stock font stack -
-# so syncing them would vendor ~80KB of woff2 that nothing imports.
-#
-# When the package is published this collapses to a dependency: delete
-# client/src/brand, point the import specifiers at @kontrolplane/brand, and
-# drop these targets.
-ASSETS ?= ../assets
-# favicon.svg is deliberately not in this list: this console drops the brand's
-# navy plate and draws the mark white on transparent, which is a local decision
-# and would be overwritten on every sync. The png/ico set still comes from the
-# brand, so the two disagree by design - see client/src/brand/favicon/favicon.svg.
-BRAND_FILES := logo
-
-brand.sync: ## regenerate client/src/brand from the assets repo
-	@test -d $(ASSETS) || { echo 'assets checkout not found at $(ASSETS); set ASSETS=/path/to/assets'; exit 1; }
-	$(MAKE) -C $(ASSETS) build
-	@cp client/src/brand/favicon/favicon.svg /tmp/konfig-favicon.svg
-	@rm -rf client/src/brand && mkdir -p client/src/brand/favicon
-	@cp /tmp/konfig-favicon.svg client/src/brand/favicon/favicon.svg
-	@cd $(ASSETS)/packages/brand/dist && cp -R $(BRAND_FILES) $(CURDIR)/client/src/brand/
-	@cd $(ASSETS)/packages/brand/dist/favicon && \
-		find . -type f ! -name favicon.svg -exec cp {} $(CURDIR)/client/src/brand/favicon/ \;
-	@echo 'client/src/brand is up to date with $(ASSETS)'
-
-brand.check: ## fail if the vendored brand is stale
-	@$(MAKE) --no-print-directory brand.sync >/dev/null
-	@git diff --quiet -- client/src/brand || { \
-		echo 'the vendored brand is stale: run `make brand.sync` and commit the result'; \
-		git --no-pager diff --stat -- client/src/brand; \
-		exit 1; }
-
 ##@ stack
 
 # The batteries-included stack: seeds an example organisation with a

@@ -52,7 +52,7 @@ describe('highlightCode', () => {
     })
 
     it('escapes angle brackets and ampersands in every language', () => {
-      for (const language of ['hcl', 'conf', 'bash', 'json'] as const) {
+      for (const language of ['hcl', 'conf', 'bash', 'json', 'text'] as const) {
         const html = highlightCode('a = "<img src=x onerror=y> & more"', language)
 
         expect(html).not.toMatch(/<(?!\/?span)/)
@@ -213,7 +213,7 @@ describe('highlightCode', () => {
   it('preserves the source exactly, for every language', () => {
     const source = '# note\nkey = "value" # trailing\nlist = [1, 2]\nrun --flag $VAR\n'
 
-    for (const language of ['hcl', 'conf', 'bash', 'json'] as const) {
+    for (const language of ['hcl', 'conf', 'bash', 'json', 'text'] as const) {
       const text = highlightCode(source, language)
         .replace(/<[^>]+>/g, '')
         .replace(/&lt;/g, '<')
@@ -222,6 +222,10 @@ describe('highlightCode', () => {
 
       expect(text).toBe(source)
     }
+  })
+
+  it('leaves a text diagram without tokens, however much it looks like code', () => {
+    expect(tokens(highlightCode('agent.<id> = "apply" # 10s', 'text'))).toEqual([])
   })
 
   it('renders an empty document as an empty string rather than hanging', () => {
@@ -290,6 +294,7 @@ describe('highlightCode', () => {
       conf: '# note\nlisten = 8080\nname = "web"\ntls = true',
       bash: '# note\nkonfig apply --profile web $VAR "quoted" 8080 | tail -n 1',
       json: '{"name": "web", "port": 8080, "enabled": true, "extra": null}',
+      text: 'agent ──► controlplane',
     }
 
     const emitted = new Set<string>()

@@ -1,4 +1,4 @@
-export type CodeLanguage = 'hcl' | 'bash' | 'json' | 'conf'
+export type CodeLanguage = 'hcl' | 'bash' | 'json' | 'conf' | 'text'
 
 // A tiny, dependency-free syntax highlighter for the documentation code samples.
 // It emits Prism-compatible `.token.*` spans, so the shared token CSS in
@@ -61,6 +61,8 @@ const RULES_BY_LANGUAGE: Record<CodeLanguage, Rule[]> = {
   conf: HCL_RULES,
   bash: BASH_RULES,
   json: JSON_RULES,
+  // Diagrams: box-drawing art that any grammar would paint at random.
+  text: [PLAIN],
 }
 
 // Whether nothing but whitespace has been emitted since the last newline, so

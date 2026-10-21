@@ -23,12 +23,13 @@ SOFTWARE.
 ---
 
 The licence above covers the source code in this repository. It does not cover
-the kontrolplane and konfig names, logos, or marks, including everything under
-client/src/brand/, which are reserved.
+the kontrolplane and konfig names, logos, or marks, including
+client/src/assets/logo-white-no-border.png and everything under
+client/public/favicons/, which are reserved.
 
 You may use them to refer to this project. You may not use them to identify a
 modified version, a fork, or your own product, or in any way that suggests
-endorsement. A fork should replace the contents of client/src/brand/.
+endorsement. A fork should replace those files.
 
 This note is separate from the MIT text above so that the grant itself stays
 verbatim and machine-detectable; it narrows nothing about the code.
