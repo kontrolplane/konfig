@@ -14,7 +14,7 @@ you pick which machines an operation runs on by the **facts** they report, such 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/dashboard-dark.png">
-  <img width="1500" alt="the konfig dashboard: fleet health, converge activity per host, and the fleet by status, os and architecture" src="./assets/dashboard-light.png">
+  <img width="1500" alt="the konfig dashboard: every agent online and current, and converge activity per host" src="./assets/dashboard-light.png">
 </picture>
 
 here is a config that installs traefik, writes its config file, and keeps the service running:
