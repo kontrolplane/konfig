@@ -12,7 +12,10 @@ konfig has three parts. the **controlplane** is the central server: it stores th
 
 you pick which machines an operation runs on by the **facts** they report, such as their hostname, os, or a role you assign. there is no inventory file to keep in sync. every fleet operation fans out over nats in parallel, and re-running a config that is already applied is nearly free.
 
-<img width="1509" height="851" alt="dashboard overview kontrolplane/konfig" src="https://github.com/user-attachments/assets/7b6a6945-563d-42f6-83c3-192cbfce86b7" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/dashboard-dark.png">
+  <img width="1500" alt="the konfig dashboard: fleet health, converge activity per host, and the fleet by status, os and architecture" src="./assets/dashboard-light.png">
+</picture>
 
 here is a config that installs traefik, writes its config file, and keeps the service running:
 
@@ -66,6 +69,11 @@ secrets can live in the same repository as everything else. `konfig seal` encryp
 konfig reports exposure without pretending to audit. `konfig run query packages` collects what each host actually has installed, and `konfig vulnerabilities` matches that inventory against advisory data, always beside its own coverage - an answer over nine of a thousand hosts is not a statement about the fleet, and it says so rather than reading as a clean one. the whole feature is off unless a deployment turns it on, because asking sends the fleet's package names and versions to a third party. a config repo also checks itself: `konfig validate` and `konfig fmt` run with no controlplane at all, and the bundled [github action](.github/actions/config-check/) runs both, plans the pull request, and comments the result, while `/metrics` is prometheus exposition for the controlplane and the fleet.
 
 the agent stays small and quiet: about 8 MB on disk, 10 MB resident, one outbound nats connection and no listening port, so a managed machine needs no inbound firewall rule. re-applying config it already matches costs around 20 µs instead of 800, and every command it runs has a deadline, so a package manager waiting on a lock cannot quietly take a host out of the fleet. you drive all of it from a cli, an http api, or a web console that shows what each host is running, where every resource came from, and what changed the last time it converged.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/agent-dark.png">
+  <img width="1500" alt="an agent in the konfig console: its facts, the profiles that apply to it, and its last converge" src="./assets/agent-light.png">
+</picture>
 
 ## quickstart
 
