@@ -363,9 +363,11 @@ jobs:
             # not a version for a binary either.
             version="0.0.0"
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "package=$version" >> "$GITHUB_OUTPUT"
-          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "package=$version"
+            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
 
       - name: build the binaries
         run: |
