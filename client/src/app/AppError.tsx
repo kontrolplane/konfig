@@ -26,6 +26,14 @@ import { Button } from '@/components/ui/button'
 // through its own console.error, and the router warns which match it came from.
 export function AppError({ error, reset }: ErrorComponentProps) {
   const router = useRouter()
+  // The router types a caught error as unknown: anything can be thrown.
+  const message =
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof error.message === 'string'
+      ? error.message
+      : undefined
 
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-4 py-24 text-center">
@@ -43,9 +51,9 @@ export function AppError({ error, reset }: ErrorComponentProps) {
             TypeError's text and an api error string are both data the console
             was handed. break-words because a stack-shaped message has no
             spaces to wrap at. */}
-        {error?.message && (
+        {message && (
           <p data-verbatim className="text-ui break-words text-muted-foreground">
-            <code>{error.message}</code>
+            <code>{message}</code>
           </p>
         )}
       </div>

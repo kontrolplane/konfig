@@ -243,7 +243,7 @@ describe('Stat', () => {
       // The query string only, not its encoding: the app's router owns the
       // stringifier (a memory router here uses the default JSON one), and
       // pinning that would make this a test of TanStack rather than of the tile.
-      const href = /<a href="([^"]*)"/.exec(markup)?.[1] ?? ''
+      const href = /<a\b[^>]*\shref="([^"]*)"/.exec(markup)?.[1] ?? ''
       expect(href.startsWith('/agents?')).toBe(true)
       expect(decodeURIComponent(href)).toContain('offline')
       expect(decodeURIComponent(href)).toContain('unreachable')
