@@ -59,9 +59,9 @@ package manager, and the init arrangement is the difference that matters:
 
 | agent | image | `package_manager` | `init` | how the agent runs |
 |-------|-------|-------------------|--------|--------------------|
-| `debian-web` / `debian-db` | `debian:bookworm-20260824-slim` | `apt-get` | `systemctl` (systemd) | pid 1 is `/sbin/init` and the agent is a systemd unit (`konfig-agent.service`, `Restart=always`), so it survives its own restart the way it would on a real host. needs a privileged container. |
-| `alpine-web` / `alpine-db` | `alpine:3.22` | `apk` | `rc-service` (openrc) | the agent is pid 1. the CMD lays down openrc's runtime (`/run/openrc/softlevel`) instead of a real boot, so `rc-service` works without privilege, but the image cannot show the agent surviving its own restart. |
-| `fedora-web` / `fedora-db` | `fedora:44` | `dnf` | *(absent)* | the agent is pid 1 and there is no init system. |
+| `debian-web` / `debian-db` | `debian:trixie-20261218-slim` | `apt-get` | `systemctl` (systemd) | pid 1 is `/sbin/init` and the agent is a systemd unit (`konfig-agent.service`, `Restart=always`), so it survives its own restart the way it would on a real host. needs a privileged container. |
+| `alpine-web` / `alpine-db` | `alpine:3.25` | `apk` | `rc-service` (openrc) | the agent is pid 1. the CMD lays down openrc's runtime (`/run/openrc/softlevel`) instead of a real boot, so `rc-service` works without privilege, but the image cannot show the agent surviving its own restart. |
+| `fedora-web` / `fedora-db` | `fedora:45` | `dnf` | *(absent)* | the agent is pid 1 and there is no init system. |
 
 the `package_manager` and `init` columns are the fact values the agent reports.
 

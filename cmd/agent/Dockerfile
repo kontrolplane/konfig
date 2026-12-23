@@ -40,8 +40,8 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # alpine has no init/service manager. ca-certificates lets the archive resource
 # (and any HTTPS fetch) verify TLS; git backs the git resource (internal/agent/git.go).
 # Pinned: see the controlplane image for why a released tag cannot sit on a
-# moving base. Bump the date when a bookworm point release lands.
-FROM debian:bookworm-20260824-slim
+# moving base. Bump the date when a trixie point release lands.
+FROM debian:trixie-20261218-slim
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates git \

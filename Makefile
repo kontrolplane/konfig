@@ -109,8 +109,8 @@ check: ## run the checks ci runs that need no containers
 # postgres:17.6 while `make bench` measured postgres:16-alpine, so the published
 # fan-out numbers described a database a major version behind the one they were
 # quoted about. Keep these in step with compose.yaml.
-PG_IMAGE ?= postgres:17.6
-NATS_IMAGE ?= nats:2.14.6
+PG_IMAGE ?= postgres:17.12
+NATS_IMAGE ?= nats:2.15.4
 
 PG_TEST_PORT   ?= 45433
 NATS_TEST_PORT ?= 44222

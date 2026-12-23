@@ -22,7 +22,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
         -X github.com/kontrolplane/konfig/internal/version.buildDate=${DATE}" \
       -o console ./cmd/console
 
-FROM node:22-alpine AS builder
+FROM node:26-alpine AS builder
 
 WORKDIR /app/client
 
@@ -43,7 +43,7 @@ RUN npm run build
 # The same base the controlplane ships on, pinned for the same reason: a base
 # that moves under a released tag means the image behind v1.2.3 is not the same
 # thing next month.
-FROM alpine:3.22
+FROM alpine:3.25
 
 WORKDIR /workspace/console/
 

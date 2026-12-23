@@ -22,7 +22,7 @@ import (
 //	docker run -d --name konfig-authz-nats -p 44223:4222 \
 //	  -e NATS_CONTROLPLANE_PASSWORD=cp-secret -e NATS_AGENT_PASSWORD=agent-secret \
 //	  -v "$PWD/packaging/nats/nats.conf:/etc/nats/nats.conf:ro" \
-//	  nats:2.14.6 -js -c /etc/nats/nats.conf
+//	  nats:2.15.4 -js -c /etc/nats/nats.conf
 //	KONFIG_TEST_AUTHZ_NATS_URL=localhost:44223 go test ./pkg/messagebus/
 func TestBrokerPermissionsRefuseWhatTheyClaimTo(t *testing.T) {
 

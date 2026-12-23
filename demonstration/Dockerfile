@@ -12,7 +12,7 @@ COPY . .
 # did not, so every agent anyone actually ran was the unstripped build.
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o agent ./cmd/agent
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 # procps provides pgrep/pkill for the init script; the base image already ships
 # the SysV `service` command the agent's service resource drives.

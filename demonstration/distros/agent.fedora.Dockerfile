@@ -16,9 +16,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o konfig-agent ./cmd/age
 # so the build kept passing, but nothing in this image has had an update -
 # security ones included - for over a year, and a harness whose whole purpose is
 # to say "this is what konfig does on Fedora" should be a Fedora anyone still
-# runs. 44 is current; Fedora ships every six months and supports a release for
+# runs. 45 is current; Fedora ships every six months and supports a release for
 # about thirteen, so this wants a bump roughly once a year.
-FROM fedora:44
+FROM fedora:45
 # install_weak_deps=False: dnf pulls recommends by default, which is how a
 # two-package install became a 470MB image (380MB with this). It is the dnf
 # equivalent of the --no-install-recommends the debian images already use.
