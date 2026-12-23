@@ -20,7 +20,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o konfig-agent ./cmd/age
 
 # 3.20 went end-of-life on 2026-04-01. Pinned to the same release the
 # controlplane image uses, so there is one alpine to bump, not two.
-FROM alpine:3.22
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates git openrc
 COPY --from=builder /app/konfig-agent /usr/local/bin/konfig-agent
 # Initialise the OpenRC runtime so `rc-service` works without a full boot.

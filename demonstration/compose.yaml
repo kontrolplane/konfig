@@ -22,12 +22,12 @@ services:
     # -js enables JetStream, which backs the events stream; without it the
     # controlplane logs "jetstream unavailable, events are live-only" at ERROR
     # on every start, which is a poor first line for a demonstration.
-    image: nats:2.14.6
+    image: nats:2.15.4
     command: ["-js"]
     networks: [demonstration]
 
   database:
-    image: postgres:17.6
+    image: postgres:17.12
     environment:
       - POSTGRES_USER=konfig
       - POSTGRES_PASSWORD=konfig
@@ -84,7 +84,7 @@ services:
   # the first sync finds a repository rather than failing and retrying two
   # minutes later.
   config-source:
-    image: alpine:3.22
+    image: alpine:3.25
     volumes:
       - ./konfig-state:/src:ro
       - config-source:/srv

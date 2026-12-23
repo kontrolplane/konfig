@@ -122,7 +122,7 @@ services:
   # seeded example competing for the fleet.
   seed:
     profiles: ["example"]
-    image: postgres:17.6
+    image: postgres:17.12
     environment:
       - PGPASSWORD=${DATABASE_PASSWORD}
     volumes:
@@ -229,7 +229,7 @@ services:
 
   messagebus:
     container_name: nats
-    image: nats:2.14.6
+    image: nats:2.15.4
     # -js enables JetStream, which backs the events stream (replay/history on the
     # events page); without it events are live-only.
     #
@@ -251,7 +251,7 @@ services:
 
   database:
     container_name: postgres
-    image: postgres:17.6
+    image: postgres:17.12
     volumes:
       - postgres:/var/lib/postgresql/data
     environment:

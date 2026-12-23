@@ -33,7 +33,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 # Pinned rather than :latest. A base that moves under a released tag means the
 # image behind v1.2.3 is not the same thing next month, which defeats the point
 # of tagging it.
-FROM alpine:3.22
+FROM alpine:3.25
 
 # git is used to sync org git sources into the file store. Mark all repositories
 # safe so cloning a mounted git source owned by another user is not rejected.
