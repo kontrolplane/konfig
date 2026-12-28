@@ -101,9 +101,12 @@ func Run() int {
 		slog.String("port", port),
 		slog.String("api_url", apiURL))
 
+	handler, bundle := newHandler(os.DirFS(root), apiURL)
+	bundle.warm()
+
 	server := &http.Server{
 		Addr:              ":" + port,
-		Handler:           secure(apiURL, Handler(os.DirFS(root), apiURL)),
+		Handler:           secure(apiURL, handler),
 		ReadHeaderTimeout: readHeaderTimeout,
 		// The largest thing served is a few hundred kilobytes, so a minute is
 		// generous even on a slow link. IdleTimeout matters more: it otherwise
@@ -124,8 +127,16 @@ func Run() int {
 // other choice this binary makes. Empty keeps the file, which is what a mounted
 // config.js and the vite dev server both still want.
 func Handler(files fs.FS, apiURL string) http.Handler {
+	handler, _ := newHandler(files, apiURL)
+	return handler
+}
+
+// newHandler is Handler plus the in-memory bundle behind it, so Run can load
+// the bundle before it starts listening.
+func newHandler(files fs.FS, apiURL string) (http.Handler, *assets) {
 
 	mux := http.NewServeMux()
+	bundle := newAssets(files)
 
 	// More specific than "GET /", so this wins the match when it is registered
 	// and the file answers when it is not.
@@ -147,16 +158,22 @@ func Handler(files fs.FS, apiURL string) http.Handler {
 	})
 
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		name, found := resolve(files, r.URL.Path)
+		name, info, found := resolve(files, r.URL.Path)
 		if !found {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Cache-Control", cacheControl(name))
+		// config.js stays on the streaming path: it is the file a deployment
+		// mounts and rewrites, it is tiny and never cached by the browser, so
+		// holding it in memory buys nothing and risks serving a stale one.
+		if name != configFile && bundle.serve(w, r, name, info) {
+			return
+		}
 		http.ServeFileFS(w, r, files, name)
 	})
 
-	return mux
+	return mux, bundle
 }
 
 // configScript renders the global the console reads its controlplane URL from.
@@ -247,37 +264,57 @@ func contentSecurityPolicy(apiURL string) string {
 //
 // os.DirFS rejects a path that tries to leave the root, so an escape attempt
 // fails the stat and is answered like anything else that is not there.
-func resolve(files fs.FS, requestPath string) (string, bool) {
+//
+// The stat is returned with the name because the in-memory bundle validates
+// its copy against it; that makes this the only filesystem call a warm request
+// makes.
+func resolve(files fs.FS, requestPath string) (string, fs.FileInfo, bool) {
 
 	name := strings.TrimPrefix(path.Clean("/"+requestPath), "/")
-	if name == "" {
-		return indexFile, true
+	if name != "" {
+		info, err := fs.Stat(files, name)
+		if err == nil && !info.IsDir() {
+			return name, info, true
+		}
+
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrInvalid) {
+			slog.Warn("could not stat a console file", slog.String("name", name), slog.Any("error", err))
+		}
+
+		if path.Ext(name) != "" {
+			return "", nil, false
+		}
 	}
 
-	info, err := fs.Stat(files, name)
-	if err == nil && !info.IsDir() {
-		return name, true
+	info, err := fs.Stat(files, indexFile)
+	if err != nil {
+		// Run refuses to start without it, so this is a bundle removed from
+		// under a running server, and a 404 says so more honestly than a 500.
+		slog.Warn("could not stat the console document", slog.Any("error", err))
+		return "", nil, false
 	}
 
-	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrInvalid) {
-		slog.Warn("could not stat a console file", slog.String("name", name), slog.Any("error", err))
-	}
-
-	if path.Ext(name) != "" {
-		return "", false
-	}
-
-	return indexFile, true
+	return indexFile, info, true
 }
 
 // cacheControl decides how long a browser may keep a file. The two files a
-// deployment replaces are never cached; the fingerprinted bundles are cached
-// indefinitely; everything else - favicons, and anything added later - gets an
-// hour, which is short enough to fix a mistake and long enough to be worth it.
+// deployment replaces are never used without asking; the fingerprinted bundles
+// are cached indefinitely; everything else - favicons, and anything added
+// later - gets an hour, which is short enough to fix a mistake and long enough
+// to be worth it.
+//
+// index.html is no-cache rather than no-store. Both make the browser ask on
+// every navigation, so a new deployment's document is never missed; the
+// difference is that no-cache lets it keep the old copy and ask with its ETag,
+// and an unchanged document then costs a 304 instead of the whole file.
+// config.js keeps no-store: when CONSOLE_API_URL is set it is synthesised and
+// has no validator, and it is too small for a 304 to save anything.
 func cacheControl(name string) string {
 
 	switch {
-	case name == indexFile, name == configFile:
+	case name == indexFile:
+		return "no-cache"
+	case name == configFile:
 		return "no-store"
 	case strings.HasPrefix(name, assetPrefix):
 		return "public, max-age=31536000, immutable"

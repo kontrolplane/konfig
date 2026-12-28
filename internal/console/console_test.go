@@ -42,8 +42,9 @@ func TestClientRoutesAreServedTheDocument(t *testing.T) {
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("%s: got %d, want 200", path, response.StatusCode)
 		}
-		if got := response.Header.Get("Cache-Control"); got != "no-store" {
-			t.Fatalf("%s: cache-control %q, want no-store", path, got)
+		// Revalidated on every navigation, never used blind.
+		if got := response.Header.Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("%s: cache-control %q, want no-cache", path, got)
 		}
 	}
 }
@@ -79,14 +80,14 @@ func TestAMissingAssetIsNotTheDocument(t *testing.T) {
 func TestTraversalDoesNotEscapeTheBundle(t *testing.T) {
 	for _, path := range []string{"/../console.go", "/..%2f..%2fetc/passwd", "//etc/passwd"} {
 		response := get(t, path)
-		if response.StatusCode == http.StatusOK && response.Header.Get("Cache-Control") != "no-store" {
+		if response.StatusCode == http.StatusOK && response.Header.Get("Cache-Control") != "no-cache" {
 			t.Fatalf("%s: served something other than the document", path)
 		}
 	}
 }
 
 func TestResolveFallsBackForDirectories(t *testing.T) {
-	got, found := resolve(bundle(), "/assets")
+	got, _, found := resolve(bundle(), "/assets")
 	if !found || got != indexFile {
 		t.Fatalf("got %q (found=%v), want %q", got, found, indexFile)
 	}
