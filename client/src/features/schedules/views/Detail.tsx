@@ -16,6 +16,7 @@ import { orchestrationsQuery } from '@/features/orchestrations/queries'
 import { agentsQuery } from '@/features/agents/queries'
 import { agentsMatching } from '@/lib/selector'
 import { cronNeverFires, cronPhrase, ZONE_NOTE } from '@/features/schedules/cron'
+import { NextRun } from '@/features/schedules/components/NextRun'
 import { scheduleKind, UNKNOWN_KIND_NOTE } from '@/features/schedules/schedule'
 import { DateTooltip } from '@/components/DateTooltip'
 import { SelectorCard } from '@/components/SelectorCard'
@@ -396,13 +397,12 @@ function ScheduleDetail({
               )}
             </Field>
             <Field label="next run">
-              {schedule.next_run_at ? (
-                <span className="font-normal">
-                  <DateTooltip date={schedule.next_run_at} future />
-                </span>
-              ) : (
-                <span className="font-normal text-muted-foreground">never</span>
-              )}
+              <NextRun
+                schedule={schedule}
+                className={
+                  schedule.next_run_at ? 'font-normal' : 'font-normal text-muted-foreground'
+                }
+              />
             </Field>
             <Field label="last run">
               {schedule.last_run_at ? (

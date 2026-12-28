@@ -10,6 +10,7 @@ import {
   UNKNOWN_KIND_NOTE,
 } from '@/features/schedules/schedule'
 import { cronNeverFires, cronPhrase, ZONE_NOTE } from '@/features/schedules/cron'
+import { NextRun } from '@/features/schedules/components/NextRun'
 import { orchestrationsQuery } from '@/features/orchestrations/queries'
 import { DateTooltip } from '@/components/DateTooltip'
 import { HintTooltip } from '@/components/HintTooltip'
@@ -386,14 +387,10 @@ const ScheduleRow = memo(function ScheduleRow({
       {/* The controlplane computes this on the clock the sweep fires on and
           sends an instant, so unlike the `when` cell it needs no zone
           qualifier: "in 8h" is true wherever the reader is, and the tooltip
-          gives the time in their own zone. No next run means the expression
-          can never fire, which the detail page explains. */}
+          gives the time in their own zone. NextRun owns the two readings of
+          an absent value ("never" against "unknown"). */}
       <TableCell className="text-muted-foreground">
-        {schedule.next_run_at ? (
-          <DateTooltip date={schedule.next_run_at} future />
-        ) : (
-          <span className={subtextClass}>never</span>
-        )}
+        <NextRun schedule={schedule} />
       </TableCell>
       {/* "never run" in words, the same reading the orchestrations list
           gives its own last-run column. This was an em dash, and the two

@@ -259,13 +259,29 @@ describe('the schedules list, in words', () => {
       schedules: [schedule({ next_run_at: eightHours })],
       orchestrations: [],
     })
-    const impossible = await list({ schedules: [schedule({})], orchestrations: [] })
-
     expect(upcoming).toContain('next run')
     expect(upcoming).toContain('in 8h')
     expect(upcoming).not.toContain('just now')
-    // no next_run_at is the controlplane saying the expression never fires
-    expect(impossible).toContain('never')
+  })
+
+  // An absent next_run_at has two causes. An expression no calendar satisfies is
+  // "never", and the console can see that for itself; a controlplane older than
+  // the field sends no next run for anything, and calling a nightly schedule
+  // "never" there would be the console inventing a fault.
+  it('says never only for an expression that cannot fire, and unknown otherwise', async () => {
+    const impossible = await list({
+      schedules: [schedule({ cron: '0 0 30 2 *' })],
+      orchestrations: [],
+    })
+    const olderControlplane = await list({
+      schedules: [schedule({ cron: '0 3 * * *' })],
+      orchestrations: [],
+    })
+
+    // the next-run cell sits just before the last-run cell's "never run"
+    expect(impossible).toMatch(/\bnever never run\b/)
+    expect(olderControlplane).toMatch(/\bunknown never run\b/)
+    expect(olderControlplane).not.toMatch(/\bnever never run\b/)
   })
 
   // A schedule that names no target fires nothing, and says so in the reactor
