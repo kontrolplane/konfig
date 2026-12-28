@@ -352,7 +352,7 @@ describe('the assembled route tree', () => {
   // Found" with no sidebar. It has to land on the shell's catch-all; and the
   // splat must never shadow a real page.
   it('sends an unknown top-level path to the in-shell catch-all, and nothing real to it', () => {
-    const leaf = (path: string) => router.getMatchedRoutes(path).foundRoute?.id
+    const leaf = (path: string) => router.getMatchedRoutes(path)[2]?.id
     expect(leaf('/agnets')).toBe('/app/$')
     expect(leaf('/no/such/page')).toBe('/app/$')
     expect(leaf('/agents')).not.toBe('/app/$')
