@@ -1126,6 +1126,15 @@ export interface Schedule {
   kind: string
   target: ScheduleTarget
   last_run_at?: string
+  /**
+   * NextRunAt is computed when the schedule is read, never stored: the next
+   * minute the cron matches on the controlplane's own clock, which is the
+   * clock the sweep fires on. Sent as an instant because that zone is not on
+   * the wire - a browser handed "03:00" cannot know whose 03:00 it is, but it
+   * can render an instant in its own. Absent when the expression can never
+   * fire (a february 30th) or does not parse.
+   */
+  next_run_at?: string
   created_at: string
   updated_at: string
 }
