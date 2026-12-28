@@ -1,7 +1,8 @@
-import type { ComponentType, MouseEvent, ReactNode } from 'react'
+import { memo, type ComponentType, type MouseEvent, type ReactNode } from 'react'
 import { Link, useNavigate, type LinkProps } from '@tanstack/react-router'
-import { ChevronRight, Search } from 'lucide-react'
+import { ChevronRight, RefreshCw, Search, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -39,14 +40,48 @@ export function ListSearch({
           phone the box and a sibling filter control together overflowed the bar
           rather than the box giving up its spare width. */}
       <div className="relative min-w-0 flex-1">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Search
+          aria-hidden
+          className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+        />
         <Input
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          // Escape clears, the way a native search field does. Only when there
+          // is something to clear: an empty box hands the key on, so an Escape
+          // meant for a dialog or a popover around the bar still reaches it.
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && value) {
+              e.preventDefault()
+              onChange('')
+            }
+          }}
           placeholder={placeholder}
-          className="h-8 pl-8"
+          // pr-8 always, not only while the clear button shows: toggling the
+          // padding moved the caret and reflowed long queries on the first
+          // keystroke.
+          className="h-8 pr-8 pl-8"
           aria-label={placeholder}
         />
+        {/* The way back from "no matches" without selecting the query and
+            deleting it. Only rendered while there is a query, so an empty bar
+            has no dead control in its tab order. */}
+        {value && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="clear search"
+            onClick={() => onChange('')}
+            // Centred with inset-y-0 + my-auto rather than top-1/2 and a
+            // translate: Button's active state sets translate-y-px, which
+            // replaced the -50% and dropped the control half its height on
+            // every press.
+            className="absolute inset-y-0 right-1 my-auto text-muted-foreground hover:text-foreground"
+          >
+            <X aria-hidden />
+          </Button>
+        )}
       </div>
       {children}
     </div>
@@ -141,7 +176,10 @@ export function RowLink({
   }
 
   return (
-    <TableRow onClick={onClick} className="group cursor-pointer">
+    // focus-within carries the hover tint to the keyboard: tabbing onto the
+    // name link lit only the link's own focus ring, so which row the next Enter
+    // would open had to be read off a ring around one word of it.
+    <TableRow onClick={onClick} className="group cursor-pointer focus-within:bg-muted/50">
       {children}
     </TableRow>
   )
@@ -173,7 +211,12 @@ export function RowName({
 }
 
 // The trailing affordance of a RowLink, matching the agent cards.
-export function RowChevron() {
+//
+// memo because it takes no props and sits in every row of every list: the
+// pages poll, and each poll re-renders the whole table, so without it a
+// thousand-row list rebuilt a thousand identical cell-plus-svg subtrees per
+// tick. With no props to compare, the bail-out is free.
+export const RowChevron = memo(function RowChevron() {
   return (
     <TableCell className="w-10 text-right">
       <ChevronRight
@@ -182,14 +225,33 @@ export function RowChevron() {
       />
     </TableCell>
   )
-}
+})
 
 // A cell that absorbs the table's spare width and truncates rather than
 // stretching the row: one per table, on the most descriptive column.
-export function RowFill({ children, className }: { children: ReactNode; className?: string }) {
+//
+// A plain-string cell gets its full text as a `title`, so what the ellipsis cut
+// is a hover away rather than nowhere: this column is by construction the one
+// most likely to be clipped, and it is usually a description or a path an
+// operator wants to read whole. A node cannot be stringified honestly, so a
+// caller rendering one passes `title` itself where it matters.
+export function RowFill({
+  children,
+  className,
+  title,
+}: {
+  children: ReactNode
+  className?: string
+  title?: string
+}) {
   return (
     <TableCell className="w-full max-w-0">
-      <div className={cn('truncate', className)}>{children}</div>
+      <div
+        className={cn('truncate', className)}
+        title={title ?? (typeof children === 'string' ? children : undefined)}
+      >
+        {children}
+      </div>
     </TableCell>
   )
 }
@@ -318,7 +380,9 @@ export function ListEmpty({
 }
 
 // The empty state that means "your filter excluded everything", which is a
-// different message from "there is nothing here yet".
+// different message from "there is nothing here yet". The second sentence is
+// the next action: a filtered-out list looks exactly like a list that lost its
+// data, and the way out is the one thing the row can say that the table cannot.
 export function ListNoMatches({ colSpan, label }: { colSpan: number; label: string }) {
   return (
     <TableRow className="hover:bg-transparent">
@@ -326,7 +390,7 @@ export function ListNoMatches({ colSpan, label }: { colSpan: number; label: stri
         colSpan={colSpan}
         className="whitespace-normal py-10 text-center text-sm text-muted-foreground"
       >
-        no {label} match your search.
+        no {label} match your search. clear the filter to see all of them.
       </TableCell>
     </TableRow>
   )
@@ -339,14 +403,44 @@ export function ListNoMatches({ colSpan, label }: { colSpan: number; label: stri
 // was pinned to one line and forced the table to scroll sideways to read it.
 //
 // `subject` is the plural noun this list holds ("reactors", "files").
-export function ListError({ colSpan, subject }: { colSpan: number; subject: string }) {
+//
+// `onRetry` is optional and adds the one action this state has. Without it an
+// operator's only way to ask again was reloading the whole page, which throws
+// away the filter and the page they were on. `retrying` disables the button
+// while that request is out, so a double click is one fetch and the spinner is
+// the answer to "did that do anything" - an error that is retried and fails
+// again otherwise renders exactly the same row.
+export function ListError({
+  colSpan,
+  subject,
+  onRetry,
+  retrying = false,
+}: {
+  colSpan: number
+  subject: string
+  onRetry?: () => unknown
+  retrying?: boolean
+}) {
   return (
     <TableRow className="hover:bg-transparent">
       <TableCell
         colSpan={colSpan}
         className="whitespace-normal py-10 text-center text-sm text-muted-foreground"
       >
-        {subject} could not be loaded; the request to the controlplane failed.
+        <p>{subject} could not be loaded; the request to the controlplane failed.</p>
+        {onRetry && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="mt-3"
+            onClick={() => void onRetry()}
+            disabled={retrying}
+            aria-busy={retrying}
+          >
+            <RefreshCw aria-hidden className={cn(retrying && 'animate-spin')} />
+            retry
+          </Button>
+        )}
       </TableCell>
     </TableRow>
   )
@@ -394,7 +488,17 @@ export function ListBody({
   // pass `state={query}` and get the two flags that matter. `isPending`, never
   // `isLoading` - v5's `isLoading` is `isPending && isFetching`, which is false
   // during the first load of a query that has been given placeholder data.
-  state: { isPending: boolean; isError: boolean }
+  //
+  // `refetch` and `isFetching` are optional and also come for free with a query
+  // result: when present the error row offers a retry, and the button holds a
+  // pending state while it runs. A page that composes its own flags (two
+  // queries behind one table) leaves them out and gets the row as before.
+  state: {
+    isPending: boolean
+    isError: boolean
+    refetch?: () => unknown
+    isFetching?: boolean
+  }
   // How many rows the page is about to render, after its own filtering.
   rows: number
   // Whether a filter is currently narrowing the list, which is what separates
@@ -425,7 +529,12 @@ export function ListBody({
       {state.isPending ? (
         <ListLoading colSpan={colSpan} rows={skeletonRows} label={label} />
       ) : state.isError ? (
-        <ListError colSpan={colSpan} subject={subject} />
+        <ListError
+          colSpan={colSpan}
+          subject={subject}
+          onRetry={state.refetch}
+          retrying={state.isFetching}
+        />
       ) : rows === 0 ? (
         filtered ? (
           <ListNoMatches colSpan={colSpan} label={label} />

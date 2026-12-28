@@ -12,14 +12,15 @@ export const invitationKeys = {
 export const invitationsQuery = (enabled: boolean) =>
   queryOptions({
     queryKey: invitationKeys.all,
-    queryFn: () => api.invitations.list({ page: 1, limit: 100 }).then((r) => r.items),
+    queryFn: ({ signal }) =>
+      api.invitations.list({ page: 1, limit: 100 }, { signal }).then((r) => r.items),
     enabled,
   })
 
 export const invitationPreviewQuery = (token: string) =>
   queryOptions({
     queryKey: invitationKeys.preview(token),
-    queryFn: () => api.invitations.preview(token),
+    queryFn: ({ signal }) => api.invitations.preview(token, { signal }),
     retry: false,
   })
 

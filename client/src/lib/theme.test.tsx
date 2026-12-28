@@ -7,7 +7,15 @@ import indexHtml from '../../index.html?raw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { applyTheme, getTheme, setTheme, useResolvedTheme, useTheme, type Theme } from './theme'
+import {
+  applyTheme,
+  getTheme,
+  setTheme,
+  THEME_COLOR,
+  useResolvedTheme,
+  useTheme,
+  type Theme,
+} from './theme'
 
 // The theme store replaced next-themes' `useTheme`, which the console never
 // actually provided a provider for - so every consumer silently read "system"
@@ -281,6 +289,44 @@ describe('following the OS while the preference is `system`', () => {
   })
 })
 
+describe('the browser chrome colour', () => {
+  // The bar a phone browser draws around the page follows the console's theme,
+  // not the OS: a dark console on a light phone used to sit under a white bar.
+  it('points every theme-color meta at the resolved theme', () => {
+    const metas = [new Map<string, string>(), new Map<string, string>()]
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: false, addEventListener() {} }) })
+    vi.stubGlobal('document', {
+      documentElement: { classList: { toggle: () => {} } },
+      querySelectorAll: (selector: string) => {
+        expect(selector).toBe('meta[name="theme-color"]')
+        return metas.map((attrs) => ({ setAttribute: (k: string, v: string) => attrs.set(k, v) }))
+      },
+    })
+
+    applyTheme('dark')
+    expect(metas.map((m) => m.get('content'))).toEqual([THEME_COLOR.dark, THEME_COLOR.dark])
+
+    // `system` on a light OS resolves light, and both metas follow it.
+    applyTheme('system')
+    expect(metas.map((m) => m.get('content'))).toEqual([THEME_COLOR.light, THEME_COLOR.light])
+  })
+
+  // index.html carries the same two colours for the parse before any script,
+  // and its pre-paint script repoints them; a drift is a bar that flips colour
+  // a moment after load.
+  it('ships the same colours in index.html', () => {
+    const html: string = indexHtml
+
+    expect(html).toContain(
+      `<meta name="theme-color" content="${THEME_COLOR.light}" media="(prefers-color-scheme: light)" />`,
+    )
+    expect(html).toContain(
+      `<meta name="theme-color" content="${THEME_COLOR.dark}" media="(prefers-color-scheme: dark)" />`,
+    )
+    expect(html).toContain(`dark ? '${THEME_COLOR.dark}' : '${THEME_COLOR.light}'`)
+  })
+})
+
 // index.html applies the same preference inline, at parse time, before first
 // paint - main.tsx is a deferred module, and <html> used to ship class="dark"
 // hardcoded, so anyone who had chosen light got a full dark page flash on every
@@ -345,6 +391,29 @@ describe('the store', () => {
     unsubscribe()
     setTheme('dark')
     expect(notified).toBe(2)
+  })
+
+  // useSyncExternalStore resubscribes whenever `subscribe` changes identity, so
+  // an inline arrow there detached and reattached the media-query listener on
+  // every render of the Toaster. Both stores have to hand React the same
+  // function on every call.
+  it('hands react the same subscribe functions on every render', () => {
+    const seen: ((listener: () => void) => () => void)[] = []
+    reactHooks.capturing = (sub) => {
+      seen.push(sub)
+    }
+    try {
+      // Not real hook calls, as in capture() above.
+      useResolvedTheme()
+      useResolvedTheme()
+    } finally {
+      reactHooks.capturing = undefined
+    }
+
+    // useTheme's store, then the OS-preference store, per call.
+    expect(seen).toHaveLength(4)
+    expect(seen[2]).toBe(seen[0])
+    expect(seen[3]).toBe(seen[1])
   })
 
   // Server rendering has no store to read, and useResolvedTheme's media query

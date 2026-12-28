@@ -160,3 +160,16 @@ describe('CodeBlock', () => {
     expect(markup).not.toContain('copied to the clipboard')
   })
 })
+
+// Indentation is structure in a config document, so the pane does not wrap by
+// default; the toggle is for the one long command or url that otherwise has to
+// be read by panning sideways. A toggle, so its state is aria-pressed rather
+// than a name that changes under a screen reader.
+describe('the wrap toggle', () => {
+  it('is a pressed-state button, off by default', () => {
+    const markup = html('x')
+
+    expect(markup).toMatch(/<button[^>]*aria-pressed="false"[^>]*>.*wrap/)
+    expect(markup).not.toContain('whitespace-pre-wrap')
+  })
+})

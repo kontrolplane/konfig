@@ -15,7 +15,7 @@
 import { createRouter } from '@tanstack/react-router'
 
 import { AppError } from '@/app/AppError'
-import { appRoute, rootRoute } from '@/app/routes'
+import { appRoute, catchAllRoute, rootRoute } from '@/app/routes'
 
 import { accessRoutes } from '@/features/access/routes'
 import { accountRoute } from '@/features/account/routes'
@@ -71,6 +71,9 @@ const routeTree = rootRoute.addChildren([
     settingsRoute,
     documentationRoute,
     legalRoute,
+    // Last by convention only - the router ranks a splat below every
+    // static and param route regardless of order.
+    catchAllRoute,
   ]),
 ])
 
@@ -88,7 +91,20 @@ const routeTree = rootRoute.addChildren([
 // Deliberately no defaultPendingComponent: it would swap a whole page for a
 // generic spinner on the way in, and every list and detail page here already
 // renders a skeleton in the shape of the layout it is about to become.
-export const router = createRouter({ routeTree, defaultErrorComponent: AppError })
+//
+// defaultPreload 'intent' because every page is a lazy chunk, and without it
+// the chunk request only starts on click - so each navigation to a page not yet
+// visited was click, then a round trip for the chunk (and its own imports),
+// then the page's queries. With it, hovering or focusing a <Link> for
+// defaultPreloadDelay (50ms) fetches the chunk, which is usually done by the
+// time the click lands. No route here has a loader, so a preload fetches code
+// only and never fires an API request on a hover; the data still comes from
+// the page's queries once it mounts.
+export const router = createRouter({
+  routeTree,
+  defaultErrorComponent: AppError,
+  defaultPreload: 'intent',
+})
 
 declare module '@tanstack/react-router' {
   interface Register {

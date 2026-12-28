@@ -72,6 +72,35 @@ function requirementHolds(r: Requirement, facts: Record<string, string>): boolea
 // `?` stop at a `/`, `[...]` is a character class, and `\` escapes the next
 // character. Translated to an anchored regular expression.
 function globMatches(pattern: string, value: string): boolean {
+  const compiled = compiledGlob(pattern)
+  return compiled !== null && compiled.test(value)
+}
+
+// Translated patterns, keyed by the glob. agentsMatching runs one selector over
+// the whole fleet, and the profiles list runs every profile's selector over it,
+// so without this a `matches` requirement re-walked and re-compiled the same
+// pattern once per agent per render - profiles x fleet RegExp constructions on a
+// page that polls. The translation is a pure function of the pattern, and a
+// RegExp without the `g` flag keeps no state between `test` calls, so one
+// instance per pattern is safe to share. `null` is cached too: a malformed glob
+// stays malformed.
+//
+// Bounded because the patterns come from git-managed selectors rather than from
+// a fixed set; a cap that clears wholesale is enough for a working set that is
+// a few dozen patterns in practice and never has to be exact.
+const GLOB_CACHE_LIMIT = 512
+const globCache = new Map<string, RegExp | null>()
+
+function compiledGlob(pattern: string): RegExp | null {
+  const hit = globCache.get(pattern)
+  if (hit !== undefined) return hit
+  if (globCache.size >= GLOB_CACHE_LIMIT) globCache.clear()
+  const compiled = compileGlob(pattern)
+  globCache.set(pattern, compiled)
+  return compiled
+}
+
+function compileGlob(pattern: string): RegExp | null {
   let expression = ''
 
   for (let i = 0; i < pattern.length; i++) {
@@ -81,7 +110,7 @@ function globMatches(pattern: string, value: string): boolean {
       // an error there is not a match. This used to fall through to the literal
       // branch and match a value ending in a backslash, which the controlplane
       // would not have matched.
-      if (i + 1 >= pattern.length) return false
+      if (i + 1 >= pattern.length) return null
       expression += escapeRegExp(pattern[++i])
     } else if (character === '*') {
       expression += '[^/]*'
@@ -89,7 +118,7 @@ function globMatches(pattern: string, value: string): boolean {
       expression += '[^/]'
     } else if (character === '[') {
       const translated = translateClass(pattern, i)
-      if (!translated) return false // an unterminated class is a bad pattern
+      if (!translated) return null // an unterminated class is a bad pattern
       expression += translated.expression
       i = translated.end
     } else {
@@ -98,9 +127,9 @@ function globMatches(pattern: string, value: string): boolean {
   }
 
   try {
-    return new RegExp(`^${expression}$`).test(value)
+    return new RegExp(`^${expression}$`)
   } catch {
-    return false
+    return null
   }
 }
 

@@ -10,5 +10,5 @@ export const scheduleKeys = {
 export const schedulesQuery = () =>
   queryOptions({
     queryKey: scheduleKeys.all,
-    queryFn: () => api.schedules.list(),
+    queryFn: ({ signal }) => api.schedules.list({ signal }),
   })

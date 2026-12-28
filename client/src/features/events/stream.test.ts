@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
 import type { FleetEvent } from '@/lib/api/types'
-import { EMPTY_TAIL, feedReading, mergeTail, reconnectDelay, type StreamStatus } from './stream'
+import {
+  EMPTY_TAIL,
+  feedReading,
+  mergeTail,
+  reconnectDelay,
+  type StreamStatus,
+  type Tail,
+} from './stream'
 
 // The live feed's decisions, tested where they are made.
 //
@@ -98,6 +105,30 @@ describe('folding arrivals into the tail', () => {
     // the merge itself.
     expect(tail.dropped).toBe(8)
     expect(tail.events.map((event) => event.id)).toEqual(['d', 'c'])
+  })
+
+  // A burst larger than the tail is cut before it is copied, and the cut must
+  // count exactly what the full copy-then-slice did: every new event past the
+  // capacity and every held one it pushes out, and none of the repeats.
+  it('counts a burst bigger than the tail, and not its repeats', () => {
+    const held: Tail = { events: [ev('b'), ev('a')], dropped: 1 }
+    const burst = { events: [ev('f'), ev('e'), ev('d'), ev('e'), ev('c'), ev('b')], dropped: 0 }
+    const tail = mergeTail(held, burst, 3)
+
+    expect(tail.events.map((event) => event.id)).toEqual(['f', 'e', 'd'])
+    // 1 already dropped, `c` past the capacity, and `b` and `a` pushed out.
+    expect(tail.dropped).toBe(4)
+  })
+
+  it('keeps as much of the held tail as there is room for', () => {
+    const tail = mergeTail(
+      { events: [ev('b'), ev('a')], dropped: 0 },
+      { events: [ev('c')], dropped: 0 },
+      2,
+    )
+
+    expect(tail.events.map((event) => event.id)).toEqual(['c', 'b'])
+    expect(tail.dropped).toBe(1)
   })
 })
 

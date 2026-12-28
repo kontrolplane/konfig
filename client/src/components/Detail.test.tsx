@@ -244,6 +244,20 @@ describe('DetailError versus DetailNotFound', () => {
     expect(renderToStaticMarkup(<DetailError />)).not.toContain('<a')
   })
 
+  // The one action this state has besides leaving, and only when the page can
+  // take it: a retry button that does nothing is worse than none.
+  it('offers a retry when the page passes one, busy while it runs', () => {
+    expect(text(renderToStaticMarkup(<DetailError />))).not.toContain('retry')
+
+    const idle = renderToStaticMarkup(<DetailError onRetry={() => {}} />)
+    expect(text(idle)).toContain('retry')
+    expect(idle).not.toMatch(/<button[^>]* disabled=""/)
+
+    const busy = renderToStaticMarkup(<DetailError onRetry={() => {}} retrying />)
+    expect(busy).toMatch(/<button[^>]* disabled=""/)
+    expect(busy).toContain('aria-busy="true"')
+  })
+
   describe('DetailNotFound', () => {
     it('explains the git source and offers the way back', async () => {
       const markup = await routed(

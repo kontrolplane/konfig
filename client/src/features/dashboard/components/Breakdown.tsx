@@ -1,20 +1,22 @@
-import type { ReactNode } from 'react'
-import { Cell, Pie, PieChart } from 'recharts'
+import { lazy, memo, Suspense, type ReactNode } from 'react'
 import { CardTitle } from '@/components/ui/card'
-import {
-  ChartContainer,
-  ChartTooltip,
-  ChartTooltipContent,
-  type ChartConfig,
-} from '@/components/ui/chart'
 import { Skeleton } from '@/components/ui/skeleton'
+import { chartVar } from './chart-colors'
 
-// Categorical ramp: charts cycle the five --chart-* tokens so a slice's colour
-// is consistent by position across every breakdown. Semantic status colour
-// still lives in StatusBadge. A fleet with more than five distinct os strings
-// repeats colours, so the legend beneath each donut, not the colour, is what
-// identifies a slice.
-const chartVar = (index: number) => `var(--chart-${(index % 5) + 1})`
+// The donut itself, loaded on demand: recharts is the heaviest dependency the
+// dashboard has and nothing else in the console uses it (see Donut.tsx). The
+// import is started here, when this module is evaluated, rather than on first
+// render - the request then goes out alongside the page's own queries instead of
+// after the fleet read answers, so by the time there are counts to draw the
+// chunk is normally already in hand and the fallback below never shows.
+//
+// The preload's failure is swallowed on purpose: lazy() makes its own import()
+// on first render, which resolves from the module map when the preload worked
+// and is a fresh attempt when it did not, so a network blip at page load is not
+// an unhandled rejection and not a broken panel either.
+const loadDonut = () => import('./Donut')
+loadDonut().catch(() => {})
+const Donut = lazy(loadDonut)
 
 // StatBand joins its cells into one connected surface: a single Card outline
 // wrapping a hairline grid (gap-px over bg-border), so a row reads as one panel
@@ -56,7 +58,11 @@ export function Panel({
 // whole point of this component having states at all: an empty breakdown says
 // "this fleet runs nothing", and it must not be what a fleet read that has not
 // answered yet looks like.
-export function PieBreakdown({
+//
+// memo'd because the page around it re-renders on every poll of three queries,
+// and the rows it is handed are memoised against the fleet read: with nothing
+// changed, three panels and their legends skip the render entirely.
+export const PieBreakdown = memo(function PieBreakdown({
   title,
   description,
   rows,
@@ -69,7 +75,7 @@ export function PieBreakdown({
   unit?: string
   loading?: boolean
 }) {
-  const config = { count: { label: unit } } satisfies ChartConfig
+  const total = rows.reduce((sum, row) => sum + row.count, 0)
 
   return (
     <Panel
@@ -102,25 +108,31 @@ export function PieBreakdown({
           <span className="sr-only">loading</span>
         </div>
       ) : rows.length === 0 ? (
-        <p className="py-6 text-sm text-muted-foreground">no data.</p>
+        // Unreachable from the dashboard today - a fleet of zero is a
+        // whole-page state - but "no data." was a sentence about the chart
+        // rather than the fleet, and the day a breakdown is drawn over a
+        // filtered list it is the one an operator would read.
+        <p className="py-6 text-center text-sm text-muted-foreground">
+          no {unit} to break down yet.
+        </p>
       ) : (
         <div className="-mt-2">
-          {/* aria-hidden: recharts draws an unlabelled svg whose only readings
-              are hover tooltips, and the legend below states every slice and
-              its count in words. The chart is the picture of the list, not the
-              other way round, so nothing is lost by keeping it out of the
-              accessibility tree - and a screen reader is not read a pie. */}
-          <ChartContainer aria-hidden config={config} className="mx-auto aspect-square max-h-44">
-            <PieChart>
-              <ChartTooltip content={<ChartTooltipContent nameKey="key" hideLabel />} />
-              <Pie data={rows} dataKey="count" nameKey="key" innerRadius={45} strokeWidth={2}>
-                {rows.map((row, index) => (
-                  <Cell key={row.key} fill={chartVar(index)} />
-                ))}
-              </Pie>
-            </PieChart>
-          </ChartContainer>
-          <ul className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-1.5 text-ui text-muted-foreground">
+          {/* The fallback is the loading state's own donut placeholder, at
+              the chart's height, so the band does not move when the chunk
+              lands. */}
+          <Suspense fallback={<Skeleton className="mx-auto size-44 max-w-full rounded-full" />}>
+            <Donut rows={rows} unit={unit} />
+          </Suspense>
+          {/* The legend is the chart's accessible summary - the donut itself
+              is aria-hidden (see Donut.tsx) - so it is labelled as one: a
+              screen reader arriving here hears which breakdown this is and
+              then every slice with its count, rather than an anonymous list
+              of words and numbers under a heading two panels share a shape
+              with. */}
+          <ul
+            aria-label={`${title}, ${total.toLocaleString()} ${unit}`}
+            className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-1.5 text-ui text-muted-foreground"
+          >
             {rows.map((row, index) => (
               <li key={row.key} className="flex min-w-0 items-center gap-1.5">
                 <span
@@ -129,7 +141,7 @@ export function PieBreakdown({
                   style={{ backgroundColor: chartVar(index) }}
                 />
                 <span className="min-w-0 break-words">{row.key}</span>
-                <span className="tabular-nums text-foreground">{row.count}</span>
+                <span className="tabular-nums text-foreground">{row.count.toLocaleString()}</span>
               </li>
             ))}
           </ul>
@@ -137,4 +149,4 @@ export function PieBreakdown({
       )}
     </Panel>
   )
-}
+})

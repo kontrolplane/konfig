@@ -1,10 +1,12 @@
 import { createContext, useContext, type ReactNode } from 'react'
-import { ArrowLeftIcon, FileWarningIcon } from 'lucide-react'
+import { ArrowLeftIcon, ArrowUpIcon, FileWarningIcon } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
 import { Prose } from '@/components/Prose'
 import { Logo } from '@/components/Logo'
 import { subtextClass } from '@/components/typography'
 import { cn } from '@/lib/utils'
+import { ContentsNav } from '@/features/documentation/components/ContentsNav'
+import { HeadingAnchor } from '@/features/documentation/components/HeadingAnchor'
 
 // Legal pages (terms, privacy) are served in two contexts from one source of
 // copy: `LegalContent` renders the document body and is dropped straight into
@@ -109,7 +111,7 @@ export function DocLink({ doc, children }: { doc: LegalDocId; children: ReactNod
 export function PlaceholderNotice({ children }: { children: ReactNode }) {
   return (
     <div className="flex gap-3 rounded-lg border border-border bg-muted/40 px-4 py-3">
-      <FileWarningIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+      <FileWarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       {/* The measure is on the paragraph, not on the box. This notice is the
           only prose on the in-app page that sits outside the document column,
           and the shell caps nothing, so it rendered as a single 140-character
@@ -162,11 +164,41 @@ export function LegalContent({ doc }: { doc: LegalDoc }) {
           with the code chip and the list markers drifting between copies. */}
       <Prose className="leading-relaxed">{doc.intro}</Prose>
 
+      {/* A contents list, which this page did not have: eighteen numbered
+          sections in one column, and a visitor from the login screen looking
+          for "how is my data transferred" had to scroll the whole policy to
+          find it. Folded behind its button at every width - there is no second
+          column here to stand it in, and open by default it would put a
+          screenful of links between the intro and the first section. */}
+      <ContentsNav
+        label="contents"
+        labelId={`${doc.id}-contents-label`}
+        listId={`${doc.id}-contents-list`}
+        collapse="always"
+      >
+        <ul className="text-ui">
+          {doc.sections.map((s) => (
+            <li key={s.id}>
+              <a
+                href={`#${s.id}`}
+                className="focus-ring-inset block border-l-2 border-border/60 py-1 pl-3 text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
+              >
+                {s.title}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </ContentsNav>
+
       <div className="max-w-2xl space-y-10">
         {doc.sections.map((s) => (
           <section key={s.id} id={s.id} className="scroll-mt-6 space-y-3">
-            {/* A named step: text-[15px] set a size with no line-height. */}
-            <h2 className="text-base font-semibold text-foreground">{s.title}</h2>
+            {/* A named step: text-[15px] set a size with no line-height.
+                Anchored, so a section can be linked to directly - the same
+                affordance the in-app page and the documentation give. */}
+            <h2 className="text-base font-semibold text-foreground">
+              <HeadingAnchor href={`#${s.id}`}>{s.title}</HeadingAnchor>
+            </h2>
             <Prose className="leading-relaxed">{s.body}</Prose>
           </section>
         ))}
@@ -186,9 +218,15 @@ export function LegalContent({ doc }: { doc: LegalDoc }) {
 //
 // min-h-svh, not min-h-screen: `vh` is wrong on a mobile browser whose address
 // bar retracts, and ESLint blocks it.
+//
+// px-4 below sm: px-6 on a 360px phone left the document a 312px column, and
+// every rem of gutter is a word per line on a text this long.
 export function PublicLegalPage({ doc }: { doc: LegalDoc }) {
+  // The page's own top, for the link at the end. Not the first section's id,
+  // which is below the title, the effective date and the not-binding notice.
+  const top = `${doc.id}-top`
   return (
-    <main className="mx-auto min-h-svh max-w-2xl px-6 py-12">
+    <main id={top} className="mx-auto min-h-svh max-w-2xl px-4 py-12 sm:px-6">
       <div className="mb-8 flex flex-wrap items-center justify-between gap-3">
         <Logo />
         <Link
@@ -198,11 +236,23 @@ export function PublicLegalPage({ doc }: { doc: LegalDoc }) {
             'focus-ring inline-flex items-center gap-1.5 rounded-sm transition-colors hover:text-foreground',
           )}
         >
-          <ArrowLeftIcon className="size-3.5" />
+          <ArrowLeftIcon aria-hidden className="size-3.5" />
           back to sign in
         </Link>
       </div>
       <LegalContent doc={doc} />
+      <div className="mt-12 border-t border-border pt-6">
+        <a
+          href={`#${top}`}
+          className={cn(
+            subtextClass,
+            'focus-ring inline-flex items-center gap-1.5 rounded-sm transition-colors hover:text-foreground',
+          )}
+        >
+          <ArrowUpIcon aria-hidden className="size-3.5" />
+          back to top
+        </a>
+      </div>
     </main>
   )
 }

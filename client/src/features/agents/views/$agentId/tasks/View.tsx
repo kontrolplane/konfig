@@ -1,6 +1,6 @@
-import { useMemo, useState, type MouseEvent } from 'react'
-import { AlertTriangle, EyeOff, ListChecks } from 'lucide-react'
-import { cn, relativeTime } from '@/lib/utils'
+import { memo, useCallback, useMemo, useState, type MouseEvent } from 'react'
+import { AlertTriangle, Copy, EyeOff, ListChecks } from 'lucide-react'
+import { cn, copyToClipboard, relativeTime } from '@/lib/utils'
 import { isNoopTask, parseConvergeSummary, taskOutcome } from '@/features/agents/converge'
 import { ConvergeTimeline, type ConvergeMark } from '@/components/ConvergeTimeline'
 import type { Task } from '@/lib/api/types'
@@ -170,8 +170,20 @@ export function TaskDetail({ task }: { task: Task }) {
           <StatusBadge status={task.status} />
         </DialogTitle>
         <DialogDescription>
-          <code className="text-ui">{task.id}</code> &middot; created{' '}
-          <DateTooltip date={task.created_at} />
+          {/* The task id is what `konfig` and the controlplane's logs are
+              searched by, so it copies in one click - the same control the
+              agent header puts on the agent id. break-words because a dialog
+              at 360px is narrower than a uuid set in mono. */}
+          <button
+            type="button"
+            onClick={() => copyToClipboard(task.id, 'task id copied')}
+            className="focus-ring inline-flex max-w-full items-center gap-1.5 rounded-sm align-middle hover:text-foreground"
+          >
+            <code className="min-w-0 break-words text-ui">{task.id}</code>
+            <Copy aria-hidden className="size-3 shrink-0" />
+            <span className="sr-only">copy task id</span>
+          </button>{' '}
+          &middot; created <DateTooltip date={task.created_at} />
         </DialogDescription>
       </DialogHeader>
 
@@ -232,13 +244,26 @@ export function TaskDetail({ task }: { task: Task }) {
   )
 }
 
-function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void }) {
+// Memoised, with a stable `onClose` from the view. The dialog body holds the
+// heaviest render on the tab - a state report parsed line by line and a payload
+// view that may syntax-highlight a whole document - and it sat under a view
+// that re-renders for reasons that are not this task: a history poll that
+// moved some other row, a page turn, the hide-unchanged toggle. Structural
+// sharing keeps `task` the same object while it is unchanged, so this now
+// renders when the open task itself moves and not otherwise.
+const TaskDialog = memo(function TaskDialog({
+  task,
+  onClose,
+}: {
+  task: Task | null
+  onClose: () => void
+}) {
   return (
     <Dialog open={!!task} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-5xl">{task && <TaskDetail task={task} />}</DialogContent>
     </Dialog>
   )
-}
+})
 
 // Per-converge resource counts pulled from each state task's report summary line
 // ("summary: N changed, M failed, K unchanged", emitted by cmd/agent/state.go).
@@ -306,6 +331,78 @@ function ConvergeChart({
   )
 }
 
+// One row of the history, memoised on the task object. The tab polls every
+// five seconds and structural sharing hands back the same object for every task
+// that did not move, so a poll that lands one new converge renders one row
+// rather than the page - and opening or closing the dialog, which is state on
+// the view, renders none. Each row is not cheap: Outcome splits and scans the
+// task's whole report for its headline and tooltip preview, and carries a
+// tooltip and a status badge besides. `onOpen` is the view's state setter,
+// which React keeps stable, so it does not defeat the memo.
+const TaskRow = memo(function TaskRow({
+  task,
+  onOpen,
+}: {
+  task: Task
+  onOpen: (task: Task) => void
+}) {
+  // The type cell holds the real control, the same split RowLink makes in
+  // components/List.tsx: the keyboard and screen-reader path is that button, and
+  // the row click stays a mouse convenience. A click that landed on a control of
+  // its own is left to it rather than being opened twice.
+  function openTask(event: MouseEvent<HTMLTableRowElement>) {
+    // ROW_CONTROLS rather than a hand-typed 'a,button', which is the same guard
+    // written shorter and sixteen selectors worse. Radix portals this dialog to
+    // document.body, but React events still bubble along the React tree, so a
+    // click anywhere inside the open dialog arrived here and re-selected the
+    // task behind it; [role="dialog"] is in the shared list for that exact
+    // reason, and so are the controls a cell could hold later.
+    if (event.target instanceof HTMLElement && event.target.closest(ROW_CONTROLS)) return
+    onOpen(task)
+  }
+
+  return (
+    <TableRow className="cursor-pointer" onClick={openTask}>
+      <TableCell className="py-2.5 tabular-nums text-muted-foreground">
+        <DateTooltip date={task.created_at} />
+      </TableCell>
+      <TableCell className="py-2.5">
+        <button
+          type="button"
+          onClick={() => onOpen(task)}
+          // The row opens a dialog rather than expanding in place, so
+          // the control says so. aria-expanded/aria-controls would
+          // describe a disclosure this is not, and would name an id
+          // that only exists while the dialog is mounted.
+          aria-haspopup="dialog"
+          aria-label={`open ${task.task_type} task from ${relativeTime(task.created_at)}`}
+          className="focus-ring rounded-sm underline-offset-4 hover:underline"
+        >
+          <code className="text-ui">{task.task_type}</code>
+        </button>
+      </TableCell>
+      <TableCell className="py-2.5">
+        <StatusBadge status={task.status} />
+      </TableCell>
+      {/* `w-full max-w-0` is RowFill's geometry (components/List.tsx),
+          spelled out here because this cell's child is the Outcome
+          button rather than RowFill's own div. It is the one column
+          that should absorb the table's spare width - the other
+          three hold a timestamp, a task type and a status word, all
+          of fixed length - and a max-content width of zero is what
+          stops an unbounded outcome line from deciding the table's
+          minimum width. Without it the result column was 28rem at
+          every container width: short of the card on a laptop, and
+          wider than the card at 560px, where it pushed the table
+          past ListCard's overflow-hidden and the line was cut with
+          no ellipsis. */}
+      <TableCell className="w-full max-w-0 py-2.5 text-muted-foreground">
+        <Outcome task={task} />
+      </TableCell>
+    </TableRow>
+  )
+})
+
 const PAGE_SIZE = 15
 
 // View is one agent's task history.
@@ -372,20 +469,8 @@ export function View() {
   // whoever is reading it.
   const active = selected ? (history.find((task) => task.id === selected.id) ?? selected) : null
 
-  // The type cell holds the real control, the same split RowLink makes in
-  // components/List.tsx: the keyboard and screen-reader path is that button, and
-  // the row click stays a mouse convenience. A click that landed on a control of
-  // its own is left to it rather than being opened twice.
-  function openTask(event: MouseEvent<HTMLTableRowElement>, task: Task) {
-    // ROW_CONTROLS rather than a hand-typed 'a,button', which is the same guard
-    // written shorter and sixteen selectors worse. Radix portals this dialog to
-    // document.body, but React events still bubble along the React tree, so a
-    // click anywhere inside the open dialog arrived here and re-selected the
-    // task behind it; [role="dialog"] is in the shared list for that exact
-    // reason, and so are the controls a cell could hold later.
-    if (event.target instanceof HTMLElement && event.target.closest(ROW_CONTROLS)) return
-    setSelected(task)
-  }
+  // Stable, so the memoised dialog is not re-rendered by a fresh closure.
+  const closeTask = useCallback(() => setSelected(null), [])
 
   return (
     <>
@@ -409,7 +494,10 @@ export function View() {
         <h2 className={cn(labelClass, 'flex items-center gap-2')}>
           task history
           {all.length > 0 && (
-            <span className="tabular-nums text-muted-foreground/60">{all.length}</span>
+            // Full muted foreground rather than /60, which put a count at
+            // 2xs under 3:1 in the light theme; the state tab's section
+            // counts make the same correction.
+            <span className="tabular-nums text-muted-foreground">{all.length}</span>
           )}
         </h2>
         {/* Only offered once there is something to hide. */}
@@ -505,50 +593,7 @@ export function View() {
                 }
               />
             ) : (
-              pageTasks.map((t) => (
-                <TableRow
-                  key={t.id}
-                  className="cursor-pointer"
-                  onClick={(event) => openTask(event, t)}
-                >
-                  <TableCell className="py-2.5 tabular-nums text-muted-foreground">
-                    <DateTooltip date={t.created_at} />
-                  </TableCell>
-                  <TableCell className="py-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setSelected(t)}
-                      // The row opens a dialog rather than expanding in place, so
-                      // the control says so. aria-expanded/aria-controls would
-                      // describe a disclosure this is not, and would name an id
-                      // that only exists while the dialog is mounted.
-                      aria-haspopup="dialog"
-                      aria-label={`open ${t.task_type} task from ${relativeTime(t.created_at)}`}
-                      className="focus-ring rounded-sm underline-offset-4 hover:underline"
-                    >
-                      <code className="text-ui">{t.task_type}</code>
-                    </button>
-                  </TableCell>
-                  <TableCell className="py-2.5">
-                    <StatusBadge status={t.status} />
-                  </TableCell>
-                  {/* `w-full max-w-0` is RowFill's geometry (components/List.tsx),
-                      spelled out here because this cell's child is the Outcome
-                      button rather than RowFill's own div. It is the one column
-                      that should absorb the table's spare width - the other
-                      three hold a timestamp, a task type and a status word, all
-                      of fixed length - and a max-content width of zero is what
-                      stops an unbounded outcome line from deciding the table's
-                      minimum width. Without it the result column was 28rem at
-                      every container width: short of the card on a laptop, and
-                      wider than the card at 560px, where it pushed the table
-                      past ListCard's overflow-hidden and the line was cut with
-                      no ellipsis. */}
-                  <TableCell className="w-full max-w-0 py-2.5 text-muted-foreground">
-                    <Outcome task={t} />
-                  </TableCell>
-                </TableRow>
-              ))
+              pageTasks.map((t) => <TaskRow key={t.id} task={t} onOpen={setSelected} />)
             )}
           </TableBody>
         </Table>
@@ -567,7 +612,7 @@ export function View() {
         </p>
       )}
 
-      <TaskDialog task={active} onClose={() => setSelected(null)} />
+      <TaskDialog task={active} onClose={closeTask} />
     </>
   )
 }

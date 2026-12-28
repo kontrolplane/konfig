@@ -1,10 +1,11 @@
+import { memo } from 'react'
 import { Link, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, Copy } from 'lucide-react'
 import { orchestrationRunQuery, orchestrationsQuery } from '@/features/orchestrations/queries'
 import type { OrchestrationRun, StepResult } from '@/lib/api/types'
 import { isApiError } from '@/lib/api'
-import { cn } from '@/lib/utils'
+import { cn, copyToClipboard } from '@/lib/utils'
 import {
   knownOutcomeVariant,
   outcomeVariant,
@@ -22,6 +23,7 @@ import {
   DetailStates,
 } from '@/components/Detail'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 
@@ -65,6 +67,28 @@ interface StepReading {
   verbatim?: boolean
 }
 
+// The two facts about the run as a whole that every step is read against.
+//
+// Derived once per run rather than inside `reading`, which used to take the run
+// and re-scan all of its steps for a failure on every step it read - quadratic
+// in the step count, twice per render (once for the rows, once for the header's
+// tally), on a page that polls every 3s while the run is live. Passing two
+// booleans instead of the run is also what lets StepRow skip a re-render: the
+// run object is new on every poll, these two almost never change.
+interface RunContext {
+  // The run has finished, one way or another.
+  stopped: boolean
+  // Some step in it failed.
+  wrecked: boolean
+}
+
+function runContext(run: OrchestrationRun): RunContext {
+  return {
+    stopped: run.status !== 'running',
+    wrecked: run.steps.some((s) => s.status === 'failed'),
+  }
+}
+
 // What one step's status means given what the run as a whole did.
 //
 // The run's status is the context the step's status is read in, which is why
@@ -72,10 +96,7 @@ interface StepReading {
 // one are opposite facts. Nothing here is a second copy of the
 // status-to-variant map - the colours still come from status-variant.ts, and
 // the branches below are about which *word* is true.
-function reading(step: StepResult, run: OrchestrationRun): StepReading {
-  const stopped = run.status !== 'running'
-  const wrecked = run.steps.some((s) => s.status === 'failed')
-
+function reading(step: StepResult, { stopped, wrecked }: RunContext): StepReading {
   // `skipped` is never "nothing to do" in a run: the engine writes it when a
   // requisite has not succeeded, or when it is abandoning the tail of a failed
   // run. The shared map answers `secondary` for the word, and that is kept
@@ -139,18 +160,85 @@ const BAR: Record<StatusVariant, string> = {
   outline: 'bg-muted-foreground/30',
 }
 
-function StepRow({
+// The run's progression as one strip: a segment per step, in declared order,
+// filled with the same reading the step's own pill and bar take below. A run
+// of a dozen steps is taller than a laptop screen, and "how far did it get, and
+// where did it break" is the question this page is opened with - the strip
+// answers it before the first row, without re-sorting anything.
+//
+// aria-hidden decoration over facts stated in words twice already (the meta
+// strip's tally and every step's own pill), so colour is never the only thing
+// carrying it. Taking the readings rather than the steps is what keeps it from
+// disagreeing with the rows: it is the same `reading` call, not a second map.
+//
+// flex-wrap with a 4px floor per segment: at a 360px phone a forty-step run
+// would otherwise push the strip past the card's edge, where overflow-hidden
+// cuts the tail - the end of the run, which is where a failure usually sits.
+function RunStrip({ readings }: { readings: StepReading[] }) {
+  return (
+    <div aria-hidden className="flex flex-wrap gap-1 border-b border-border px-4 py-3">
+      {readings.map((read, i) => (
+        <span key={i} className={cn('h-1.5 min-w-1 flex-1 rounded-full', BAR[read.variant])} />
+      ))}
+    </div>
+  )
+}
+
+// What the steps section says about itself while the run is live, and the
+// page's one announcement of the run moving.
+//
+// The page polls every 3s until the run settles, and before this nothing said
+// so: a sighted operator could not tell a page that refreshes from a snapshot,
+// and a screen-reader user heard nothing at all when a deploy they were waiting
+// on failed. The sr-only status node is rendered for every state, not only
+// while running, because a live region announces changes to a node that is
+// already there - mounted only for `running` it would vanish at the very
+// transition it exists to report. Its text moves only when the run's status or
+// its succeeded count does, so a poll that brings nothing new says nothing.
+function LiveNote({
+  status,
+  succeeded,
+  total,
+}: {
+  status: OrchestrationRun['status']
+  succeeded: number
+  total: number
+}) {
+  return (
+    <span className="flex items-center gap-1.5">
+      {status === 'running' && (
+        <span className={cn(subtextClass, 'inline-flex items-center gap-1.5')}>
+          {/* motion-safe: the pulse is the one moving thing on the page, and
+              the word beside it says the same without it. */}
+          <span aria-hidden className="size-1.5 rounded-full bg-info motion-safe:animate-pulse" />
+          updating live
+        </span>
+      )}
+      <span role="status" className="sr-only">
+        {`run ${status}${total > 0 ? `, ${succeeded} of ${total} steps succeeded` : ''}`}
+      </span>
+    </span>
+  )
+}
+
+// memo, and the reason StepRow takes the run's two booleans rather than the run:
+// React Query structurally shares each poll's answer, so a step whose counts did
+// not move keeps its object identity, and only the step that is actually
+// fanning out re-renders on each 3s tick instead of the whole list.
+const StepRow = memo(function StepRow({
   step,
   index,
   count,
-  run,
+  stopped,
+  wrecked,
 }: {
   step: StepResult
   index: number
   count: number
-  run: OrchestrationRun
+  stopped: boolean
+  wrecked: boolean
 }) {
-  const read = reading(step, run)
+  const read = reading(step, { stopped, wrecked })
   // Whether the step ever fanned out to anything. A step that did not run has
   // no targets, so its counts are 0 of 0 - and "0/0 returned" is the same
   // sentence a step whose every agent answered would write.
@@ -260,7 +348,7 @@ function StepRow({
       )}
     </li>
   )
-}
+})
 
 // A failed fetch is not a missing run: an operator chasing a failed deploy must
 // not be told the run is gone when the controlplane is simply down.
@@ -324,7 +412,11 @@ export function View() {
         // Counted through `reading` rather than by a second predicate over the
         // statuses, so the header's tally and the pills below it cannot
         // disagree about which steps never happened.
-        const unrun = run.steps.filter((s) => reading(s, run).word === DID_NOT_RUN).length
+        const context = runContext(run)
+        // One reading per step, shared by the strip and the tally so neither
+        // can disagree with the other, or with the pills StepRow draws.
+        const readings = run.steps.map((s) => reading(s, context))
+        const unrun = readings.filter((r) => r.word === DID_NOT_RUN).length
 
         return (
           <DetailPage
@@ -333,6 +425,20 @@ export function View() {
             title={run.name}
             subject="run"
             badges={<RunStatusBadge status={run.status} />}
+            // The run id appears nowhere on the page but the address bar, and
+            // it is what an operator pastes into an incident note, an api call
+            // or a message to whoever owns the orchestration. copyToClipboard
+            // toasts the outcome, failure included.
+            actions={
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void copyToClipboard(run.id, 'run id copied')}
+              >
+                <Copy aria-hidden />
+                copy id
+              </Button>
+            }
             // "<settled>/<total> steps complete" counted the failed step and every
             // abandoned one as complete, so a run that died two steps into five
             // said "2/5 steps complete" - the phrase a healthy run in progress
@@ -437,7 +543,7 @@ export function View() {
                         <Link
                           to="/orchestrations/$orchestrationId"
                           params={{ orchestrationId: definition.id }}
-                          className="focus-ring-inset group flex flex-wrap items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40"
+                          className="focus-ring-inset group flex flex-wrap items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
                         >
                           {/* The same three calls as a step row above, for the
                               same reason: `truncate` took this name down to
@@ -470,7 +576,10 @@ export function View() {
                 </>
               }
             >
-              <DetailSection label="steps">
+              <DetailSection
+                label="steps"
+                action={<LiveNote status={run.status} succeeded={succeeded} total={total} />}
+              >
                 {total === 0 ? (
                   // Not a ratio of zero, and not a skeleton: a run whose steps
                   // could not be ordered (a requisite cycle) is recorded with no
@@ -479,6 +588,7 @@ export function View() {
                   <DetailEmpty>this run recorded no steps.</DetailEmpty>
                 ) : (
                   <Card className="gap-0 p-0">
+                    <RunStrip readings={readings} />
                     {/* Steps in the order the controlplane stored them, which is
                         the order they were declared in - and deliberately not
                         re-sorted here by status or by time. The order is the
@@ -490,7 +600,14 @@ export function View() {
                         it. */}
                     <ol role="list" className="divide-y divide-border">
                       {run.steps.map((step, i) => (
-                        <StepRow key={step.name} step={step} index={i} count={total} run={run} />
+                        <StepRow
+                          key={step.name}
+                          step={step}
+                          index={i}
+                          count={total}
+                          stopped={context.stopped}
+                          wrecked={context.wrecked}
+                        />
                       ))}
                     </ol>
                   </Card>

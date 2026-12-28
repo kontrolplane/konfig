@@ -136,6 +136,17 @@ describe('useIsMobile', () => {
     expect(laptop).toBe('desktop')
   })
 
+  // React reads the snapshot on every render of every consumer. The list the
+  // first read created stays live, so asking matchMedia again only re-parses
+  // the query and allocates another one.
+  it('asks matchMedia once and reuses the list across renders', () => {
+    const { asked } = stubWindow(375)
+    read()
+    read()
+    read()
+    expect(asked).toEqual(['(min-width: 768px)'])
+  })
+
   // No jsdom, so this is the environment every other test in the repo renders
   // in. It must not throw, and it must not guess mobile - the static markup is
   // written against the desktop layout.

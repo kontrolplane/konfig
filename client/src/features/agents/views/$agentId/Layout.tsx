@@ -1,7 +1,9 @@
+import { useCallback } from 'react'
 import { Link, Outlet } from '@tanstack/react-router'
 import { useIsFetching, useQuery, useQueryClient, type Query } from '@tanstack/react-query'
 import { Copy, RefreshCw } from 'lucide-react'
 import { cn, copyToClipboard } from '@/lib/utils'
+import type { ConvergeSummary } from '@/lib/api/types'
 import { agentKeys, convergeSummaryQuery } from '@/features/agents/queries'
 import { DateTooltip } from '@/components/DateTooltip'
 import { DetailError, DetailNotFound, DetailPage } from '@/components/Detail'
@@ -11,7 +13,9 @@ import { ConvergeNowButton } from '@/features/agents/components/ConvergeNowButto
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { usePatchFeature } from '@/features/patch/enabled'
+import { useDetailTitle } from '@/lib/use-detail-title'
 import { useAgent, useAgentId } from './agent'
 
 // The operator-defined facts worth surfacing in the header for at-a-glance
@@ -30,23 +34,13 @@ const tabs = [
   { label: 'settings', to: '/agents/$agentId/settings', exact: false },
 ] as const
 
-// Resources not in their desired state on this agent's last converge; shown as
-// a red count on the state tab so drift or failures are visible from the nav.
-export function Layout() {
-  const agentId = useAgentId()
-  // isPending, not v5's isLoading. `isLoading` is `isPending && isFetching`, so
-  // it is false for a first load that has no data and is not currently in
-  // flight - a query React Query has paused because the browser is offline, or
-  // one whose retry is waiting out its backoff. This page then fell straight
-  // through to the `!agent` branch and told the operator their host "may have
-  // been deregistered from the fleet" on the evidence of a request that had not
-  // been sent yet, which is the same lie detail-failure.test.tsx exists to
-  // prevent, arriving through the loading state instead of the error one.
-  const { data: agent, isPending, isError } = useAgent()
-  const { data: summaries } = useQuery(convergeSummaryQuery())
+// The header's refresh control, in a component of its own so that the
+// in-flight count it watches re-renders this button and nothing else. The
+// tasks tab polls every five seconds, and every poll flips `useIsFetching`
+// true and back again: read in Layout, that was two renders of the whole
+// shell per poll on the one tab that polls fastest, all to animate one icon.
+function RefreshButton({ agentId }: { agentId: string }) {
   const queryClient = useQueryClient()
-  const { enabled: patchEnabled } = usePatchFeature()
-  const visibleTabs = patchEnabled ? tabs : tabs.filter((t) => t.label !== 'packages')
 
   // Everything cached about this host and nothing else. Both halves of the
   // refresh button were fleet-wide before: `useIsFetching()` with no filter
@@ -62,7 +56,74 @@ export function Layout() {
   }
   const fetching = useIsFetching(thisAgent) > 0
 
-  const notApplied = summaries?.[agentId]?.not_applied ?? 0
+  // The console's Tooltip rather than a native `title`, which is mouse-only and
+  // ignores the disable-tooltips preference: an icon with no word beside it is
+  // exactly the control a sighted pointer user needs the name of.
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          // Names what is refreshed. The header sits above five tabs, and a bare
+          // "refresh" beside "dry run" and "converge now" read as one more action
+          // on the host rather than a reload of what this page shows about it.
+          aria-label="refresh agent"
+          // aria-busy beside disabled, the pair §2 asks of any in-flight
+          // control: disabled alone says the button cannot be pressed, not
+          // why, so a screen reader reading it mid-refetch hears an
+          // unavailable control rather than one that is already working.
+          aria-busy={fetching}
+          disabled={fetching}
+          onClick={() => queryClient.invalidateQueries(thisAgent)}
+        >
+          <RefreshCw
+            aria-hidden
+            // An operator who asked the system for less motion did not ask for
+            // less of it only where it is cheap to remove.
+            className={cn('size-4', fetching && 'animate-spin motion-reduce:animate-none')}
+          />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>refresh agent</TooltipContent>
+    </Tooltip>
+  )
+}
+
+// Resources not in their desired state on this agent's last converge; shown as
+// a red count on the state tab so drift or failures are visible from the nav.
+export function Layout() {
+  const agentId = useAgentId()
+  // isPending, not v5's isLoading. `isLoading` is `isPending && isFetching`, so
+  // it is false for a first load that has no data and is not currently in
+  // flight - a query React Query has paused because the browser is offline, or
+  // one whose retry is waiting out its backoff. This page then fell straight
+  // through to the `!agent` branch and told the operator their host "may have
+  // been deregistered from the fleet" on the evidence of a request that had not
+  // been sent yet, which is the same lie detail-failure.test.tsx exists to
+  // prevent, arriving through the loading state instead of the error one.
+  const { data: agent, isPending, isError } = useAgent()
+  // The host's name in the tab, which is the whole point of opening several.
+  useDetailTitle(agent?.name)
+  // Narrowed to this host's one number with `select`. The roll-up is the whole
+  // fleet's, keyed by agent, and polls every ten seconds; on a fleet of
+  // thousands some host converges between almost every two polls, so the map's
+  // identity moved on nearly every tick and re-rendered this entire shell - the
+  // header, the badges, both header dialogs and the tab bar - for a count that
+  // belongs to somebody else's machine. A selected number is compared by value,
+  // so the shell now renders when *this* agent's pill changes and not otherwise.
+  // useCallback because an inline selector is re-run on every render rather
+  // than only when the data moves.
+  const selectNotApplied = useCallback(
+    (summaries: Record<string, ConvergeSummary>) => summaries[agentId]?.not_applied ?? 0,
+    [agentId],
+  )
+  const { data: notApplied = 0 } = useQuery({
+    ...convergeSummaryQuery(),
+    select: selectNotApplied,
+  })
+  const { enabled: patchEnabled } = usePatchFeature()
+  const visibleTabs = patchEnabled ? tabs : tabs.filter((t) => t.label !== 'packages')
 
   // Outside every branch below: it depends on the route param alone, so it can
   // be drawn before the agent arrives. It used to live inside the loaded case,
@@ -90,7 +151,12 @@ export function Layout() {
               to={t.to}
               params={{ agentId }}
               activeOptions={{ exact: t.exact }}
-              className="inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
+              // focus-ring-inset, not the outset focus-ring: the outset one
+              // also paints border-ring, and on a tab whose bottom border *is*
+              // the active marker that drew a second "selected" underline under
+              // whichever tab had keyboard focus. Inset keeps the ring inside
+              // the tab and leaves the underline meaning one thing.
+              className="focus-ring-inset inline-flex items-center gap-1.5 rounded-t-md border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
               activeProps={{
                 className: 'border-foreground font-medium text-foreground',
                 'aria-current': 'page',
@@ -231,25 +297,7 @@ export function Layout() {
           {/* Beside the dry run, so preview then apply is one sequence in one
               place rather than a preview here and an apply on the CLI. */}
           <ConvergeNowButton agentId={agentId} label={agent.name} />
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="refresh"
-            // aria-busy beside disabled, the pair §2 asks of any in-flight
-            // control: disabled alone says the button cannot be pressed, not
-            // why, so a screen reader reading it mid-refetch hears an
-            // unavailable control rather than one that is already working.
-            aria-busy={fetching}
-            disabled={fetching}
-            onClick={() => queryClient.invalidateQueries(thisAgent)}
-          >
-            <RefreshCw
-              aria-hidden
-              // An operator who asked the system for less motion did not ask for
-              // less of it only where it is cheap to remove.
-              className={cn('size-4', fetching && 'animate-spin motion-reduce:animate-none')}
-            />
-          </Button>
+          <RefreshButton agentId={agentId} />
         </>
       }
       meta={[

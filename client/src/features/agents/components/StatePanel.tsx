@@ -447,7 +447,7 @@ export function StateOrphans({ orphans }: { orphans: OrphanedResource[] }) {
 
   return (
     <Card className="overflow-hidden p-0">
-      <div className="flex items-center gap-2 border-b border-border px-4 py-3">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-4 py-3">
         <CircleMinus aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         {/* h3, not the h2 this was: it renders as a sibling of the resource
             sections, which are h3 under the tab's one h2. As an h2 it claimed to
@@ -462,7 +462,12 @@ export function StateOrphans({ orphans }: { orphans: OrphanedResource[] }) {
         <Badge variant="secondary" className="tabular-nums">
           {orphans.length}
         </Badge>
-        <p className={cn(subtextClass, 'ml-auto hidden sm:block')}>
+        {/* On its own line under the heading on a phone rather than hidden
+            there, which is what `hidden sm:block` did: this sentence is the
+            only place the card says what "no longer declared" means, and an
+            operator checking a host from a handset needs it as much as one at
+            a desk. basis-full drops it below; from sm it rejoins the row. */}
+        <p className={cn(subtextClass, 'basis-full sm:ml-auto sm:basis-auto')}>
           still on this host; nothing in the config repo asks for them
         </p>
       </div>
@@ -517,7 +522,7 @@ export function StateUnrecognised({ kinds }: { kinds: UnknownStateKind[] }) {
 
   return (
     <Card className="overflow-hidden p-0">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-4 py-3">
         <AlertTriangle aria-hidden className="size-4 shrink-0 text-warning" />
         {/* h3 and labelClass for the same reasons as StateOrphans above: a
             sibling of the resource sections, in the one label style the console
@@ -526,7 +531,8 @@ export function StateUnrecognised({ kinds }: { kinds: UnknownStateKind[] }) {
         <Badge variant="warning" className="tabular-nums">
           {kinds.length}
         </Badge>
-        <p className={cn(subtextClass, 'ml-auto hidden sm:block')}>
+        {/* Shown at every width, for the reason StateOrphans gives. */}
+        <p className={cn(subtextClass, 'basis-full sm:ml-auto sm:basis-auto')}>
           declared for this host by an agent newer than this console
         </p>
       </div>

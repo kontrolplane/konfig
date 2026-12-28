@@ -162,6 +162,16 @@ describe('a fleet list with nothing on it', () => {
     expect(body).not.toContain('no agents match your filters')
   })
 
+  // The poll re-asks on its own, but the operator who just brought the
+  // controlplane back should not have to wait out the interval to see it.
+  it('offers a retry on the error panel and nowhere else', async () => {
+    const failed = await render('failed')
+    expect(failed.body).toContain('try again')
+
+    const empty = await render([])
+    expect(empty.body).not.toContain('try again')
+  })
+
   it('tells a genuinely empty fleet how an agent gets here', async () => {
     const { body } = await render([])
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Layers } from 'lucide-react'
 import type { Agent, Module, Profile } from '@/lib/api/types'
@@ -63,7 +63,7 @@ export function View() {
   // isLoading false with no data at all, so the branch walked straight past the
   // skeleton into "no profiles yet" and told the operator their config repo
   // declares nothing. ListBody takes the two flags and owns the order.
-  const { data: profiles, isPending, isError } = useQuery(profilesQuery())
+  const { data: profiles, isPending, isError, refetch, isFetching } = useQuery(profilesQuery())
   const { data: modules, isError: modulesFailed } = useQuery(modulesQuery())
   // Three readings out of one query, because this page reads two lists and a
   // partial failure is the normal case: the profiles can be perfectly fine while
@@ -92,6 +92,13 @@ export function View() {
   // run inside the reduce: that was a scan of every module per include per
   // profile per render, which on a config repo with a module per service is the
   // page's whole cost for no reason.
+  //
+  // The fleet's half lives in a memo of its own, below. The agents query polls
+  // every ten seconds and nearly every poll is a new array (a heartbeat moved),
+  // so with the match count in here each poll also rebuilt every profile's
+  // selector summary, include check and haystack - and handed every row a new
+  // object, so nothing beneath could bail out either. Split, a poll recounts
+  // matches and the rest of the row stays the same object.
   const rows = useMemo(() => {
     const byName = new Map(declaredModules.map((module) => [module.name, module]))
     return all.map((profile) => {
@@ -107,7 +114,6 @@ export function View() {
         profile,
         names,
         selector,
-        matched: agentsMatching(profile.selector, fleet).length,
         issues: modulesKnown
           ? includes.reduce(
               (total, include) => total + includeIssues(include, byName.get(include.module)).length,
@@ -117,9 +123,23 @@ export function View() {
         haystack: [profile.name, selector, ...names].join(' ').toLowerCase(),
       }
     })
-  }, [all, fleet, declaredModules, modulesKnown])
+  }, [all, declaredModules, modulesKnown])
 
-  const shown = rows.filter((row) => query === '' || row.haystack.includes(query))
+  // Agents each profile's selector matches right now, by profile id. A Map
+  // rather than a field on the row, so the row object above survives a poll and
+  // ProfileRow's memo can compare it by identity.
+  const matched = useMemo(
+    () =>
+      new Map(all.map((profile) => [profile.id, agentsMatching(profile.selector, fleet).length])),
+    [all, fleet],
+  )
+
+  // Memoised so a re-render that is not a new filter (a fleet poll, the
+  // `filtering` flag flipping) does not rescan every haystack.
+  const shown = useMemo(
+    () => (query === '' ? rows : rows.filter((row) => row.haystack.includes(query))),
+    [rows, query],
+  )
 
   return (
     <div>
@@ -193,7 +213,7 @@ export function View() {
               The copy is unchanged: features/list-failure.test.tsx pins both
               sentences. */}
           <ListBody
-            state={{ isPending, isError }}
+            state={{ isPending, isError, refetch, isFetching }}
             rows={shown.length}
             filtered={query !== ''}
             colSpan={COLUMNS}
@@ -204,190 +224,14 @@ export function View() {
               hint: "declare profiles in your config repo's konfig.hcl; the controlplane syncs them here.",
             }}
           >
-            {shown.map(({ profile, names, selector, matched, issues }) => (
-              <RowLink
-                key={profile.id}
-                to="/profiles/$profileId"
-                params={{ profileId: profile.id }}
-              >
-                {/* whitespace-normal, because TableCell's base is
-                    `whitespace-nowrap`: `decommissioned-legacy-mail-relay-profile`
-                    was pinned at max-content, which is 330px of a seven-column
-                    table spent on one name. It wraps at its hyphens now, and
-                    break-words is the floor under a name with no hyphen in it. */}
-                {/* min-w-40 is the floor, and it is load-bearing rather than
-                    defensive. The selector cell below is this table's RowFill
-                    (`w-full max-w-0`), and auto table layout answers a width
-                    that large by giving every other column its *min-content* -
-                    not its max-content. Rendered against typical rows only, the
-                    name column came out at 140px and `nightly-patch` broke at
-                    its hyphen (min-content for a hyphenated name is `nightly-`,
-                    62px) while the selector column sat on 400px of empty space.
-                    10rem holds the names a config repo really declares on one
-                    line and still lets a 40-character name wrap. */}
-                <RowName
-                  to="/profiles/$profileId"
-                  params={{ profileId: profile.id }}
-                  className="min-w-40 whitespace-normal break-words"
-                >
-                  {profile.name}
-                </RowName>
-                {/* This cell used to be left at content width, on the reasoning
-                    that a name is then never clipped mid-word. In the render
-                    that was the bug: TableCell is `whitespace-nowrap`, so two
-                    40-character module names joined by ", " held the column at
-                    780px of max-content, the table's min-content went past the
-                    card, and Card's `overflow-hidden` swallowed the four columns
-                    to the right of it - selector, agents, priority and updated
-                    were simply not on the page at 1024px, and at 560px the
-                    module name itself was cut mid-word as well.
-                    So: wrap (module names break at their slashes), a min-w floor
-                    so the column still claims real width under auto table
-                    layout, and a max-w cap so it cannot go back to deciding the
-                    table's width on its own. */}
-                {/* min-w-80 rather than the min-w-44 this floor was set to,
-                    and the same RowFill mechanism is why. 11rem was picked to
-                    be "real width" without measuring what the column holds: the
-                    mixed render hid it, because the long module name's own
-                    min-content (`platform/observability/prometheus-` - `/` is
-                    not a break opportunity in WebKit, `-` is) held the column
-                    at 320px on its own. With only typical rows in the table the
-                    floor is all there is, and at 176px
-                    `modules/nginx, node-exporter` came out as three lines, one
-                    of them holding nothing but the issue badge. 20rem is what
-                    two typical module names plus that badge measure (~296px),
-                    so the cap beside it is now the same width: the column is a
-                    predictable 20rem, and the spare width goes to the selector
-                    fill, which had 400px of it to give. */}
-                <TableCell className="min-w-80 max-w-xs whitespace-normal">
-                  {names.length === 0 ? (
-                    <span className="text-muted-foreground/40">—</span>
-                  ) : (
-                    // Inline flow rather than the flex row this was. Once the
-                    // cell wraps, a flex item is a box: the `code` became a
-                    // three-line block and the "+1" and the issues badge were
-                    // laid out beside that whole box, aligned to its first
-                    // baseline - so in the render they floated at the top right
-                    // of the cell, a line clear of the names they qualify.
-                    // Inline, they follow the last module name.
-                    <span className="space-x-1.5">
-                      <code className={cn(subtextClass, 'min-w-0 break-words')}>
-                        {names.slice(0, MODULE_PREVIEW).join(', ')}
-                      </code>
-                      {names.length > MODULE_PREVIEW && (
-                        <HintTooltip
-                          hint={
-                            <span className="break-words font-mono text-ui">
-                              {names.slice(MODULE_PREVIEW).join(', ')}
-                            </span>
-                          }
-                          className="shrink-0 whitespace-nowrap text-ui tabular-nums text-muted-foreground/60"
-                        >
-                          +{names.length - MODULE_PREVIEW}
-                        </HintTooltip>
-                      )}
-                      {/* The badge sat in a focusable span with no role, and
-                          List.tsx's row-click guard skips a,button,input but not
-                          a span - so clicking the warning opened the profile
-                          instead of explaining itself. A real trigger fixes the
-                          announcement and the click at once. */}
-                      {issues > 0 && (
-                        <HintTooltip
-                          underline={false}
-                          hint={
-                            <>
-                              {issues} include {issues === 1 ? 'issue' : 'issues'}: an unknown
-                              module, an unknown arg, or a required parameter left unset
-                            </>
-                          }
-                        >
-                          {/* min-h-4 rather than h-4: a fixed height on a badge
-                              is what clipped a wrapping one to half its line
-                              top and bottom (see ui/badge.tsx). This one holds a
-                              count and an icon and never wraps today, so the
-                              rendered height is unchanged - it just grows
-                              instead of cutting if it ever does. */}
-                          <Badge variant="warning" className="min-h-4 gap-1 px-1.5 tabular-nums">
-                            <AlertTriangle aria-hidden />
-                            {issues}
-                          </Badge>
-                        </HintTooltip>
-                      )}
-                    </span>
-                  )}
-                </TableCell>
-                <RowFill className={subtextClass}>
-                  {/* HintTooltip rather than the native `title` this cell used to
-                      carry: RowFill truncates, so the hint is the only way a
-                      sighted operator reads a selector naming three facts, and
-                      `title` waits out a browser-owned delay, cannot be reached
-                      from the keyboard and ignores the console's tooltip
-                      preference. It is also the cell that carries the row's
-                      width, so `passthrough` keeps the row's own click - without
-                      it the widest column would be the one place clicking does
-                      nothing.
-
-                      It costs a second tab stop per row, which DateTooltip
-                      deliberately refuses for its own trigger. The difference is
-                      what the stop is worth: a date's exact instant is already in
-                      the row as sr-only text, so focusing it leads nowhere, while
-                      a clipped selector has no other reading for anyone not using
-                      a pointer. */}
-                  <HintTooltip
-                    hint={selector}
-                    contentClassName="max-w-lg font-mono"
-                    underline={false}
-                    passthrough
-                    className="block max-w-full truncate font-mono"
-                  >
-                    {selector}
-                  </HintTooltip>
-                </RowFill>
-                {/* Agents the selector matches right now: a profile matching none
-                    converges nowhere.
-                    Four facts and four readings, and the reason they are not
-                    three: the fleet is on its way, the fleet could not be read,
-                    the selector matches nothing, or it matches n. A failed agents
-                    query that fell through to `matched.length` would render 0 on
-                    every row - a whole page of profiles reaching no machine,
-                    which reads as a fleet-wide misconfiguration rather than as
-                    one request that did not answer. */}
-                <TableCell className="text-right tabular-nums text-muted-foreground">
-                  {fleetFailed ? (
-                    <HintTooltip
-                      hint="the fleet could not be loaded, so how many agents this profile reaches is unknown"
-                      className="text-muted-foreground/60"
-                    >
-                      ?
-                    </HintTooltip>
-                  ) : !fleetKnown ? (
-                    // Still counting. A dash rather than a skeleton: the rest of
-                    // the row is real data, and a grey bar in one cell of a live
-                    // row reads as a column that broke. The sr-only word is
-                    // because a lone em dash is announced as nothing at all,
-                    // which is the same reading as a count of none.
-                    <span className="text-muted-foreground/40">
-                      —<span className="sr-only">not counted yet</span>
-                    </span>
-                  ) : matched === 0 ? (
-                    <HintTooltip
-                      hint="no agent matches this selector, so this profile converges nowhere"
-                      className="text-foreground/70"
-                    >
-                      0
-                    </HintTooltip>
-                  ) : (
-                    matched
-                  )}
-                </TableCell>
-                <TableCell className="text-right tabular-nums text-muted-foreground">
-                  {profile.priority}
-                </TableCell>
-                <TableCell className="text-muted-foreground">
-                  <DateTooltip date={profile.updated_at} />
-                </TableCell>
-                <RowChevron />
-              </RowLink>
+            {shown.map((row) => (
+              <ProfileRow
+                key={row.profile.id}
+                row={row}
+                matched={matched.get(row.profile.id) ?? 0}
+                fleetKnown={fleetKnown}
+                fleetFailed={fleetFailed}
+              />
             ))}
           </ListBody>
         </Table>
@@ -395,3 +239,213 @@ export function View() {
     </div>
   )
 }
+
+// The fields of a row that depend only on the profile and the modules, built
+// once per list by the memo in View.
+interface Row {
+  profile: Profile
+  names: string[]
+  selector: string
+  issues: number
+  haystack: string
+}
+
+// One profile's row. memo, and fed the row object from View's memo plus three
+// primitives, so a fleet poll re-renders only the rows whose match count moved
+// and a new filter re-renders none of the rows that stay - instead of every row
+// rebuilding its tooltips and router links to draw the same markup.
+const ProfileRow = memo(function ProfileRow({
+  row: { profile, names, selector, issues },
+  matched,
+  fleetKnown,
+  fleetFailed,
+}: {
+  row: Row
+  matched: number
+  fleetKnown: boolean
+  fleetFailed: boolean
+}) {
+  return (
+    <RowLink key={profile.id} to="/profiles/$profileId" params={{ profileId: profile.id }}>
+      {/* whitespace-normal, because TableCell's base is
+          `whitespace-nowrap`: `decommissioned-legacy-mail-relay-profile`
+          was pinned at max-content, which is 330px of a seven-column
+          table spent on one name. It wraps at its hyphens now, and
+          break-words is the floor under a name with no hyphen in it. */}
+      {/* min-w-40 is the floor, and it is load-bearing rather than
+          defensive. The selector cell below is this table's RowFill
+          (`w-full max-w-0`), and auto table layout answers a width
+          that large by giving every other column its *min-content* -
+          not its max-content. Rendered against typical rows only, the
+          name column came out at 140px and `nightly-patch` broke at
+          its hyphen (min-content for a hyphenated name is `nightly-`,
+          62px) while the selector column sat on 400px of empty space.
+          10rem holds the names a config repo really declares on one
+          line and still lets a 40-character name wrap. */}
+      <RowName
+        to="/profiles/$profileId"
+        params={{ profileId: profile.id }}
+        className="min-w-40 whitespace-normal break-words"
+      >
+        {profile.name}
+      </RowName>
+      {/* This cell used to be left at content width, on the reasoning
+          that a name is then never clipped mid-word. In the render
+          that was the bug: TableCell is `whitespace-nowrap`, so two
+          40-character module names joined by ", " held the column at
+          780px of max-content, the table's min-content went past the
+          card, and Card's `overflow-hidden` swallowed the four columns
+          to the right of it - selector, agents, priority and updated
+          were simply not on the page at 1024px, and at 560px the
+          module name itself was cut mid-word as well.
+          So: wrap (module names break at their slashes), a min-w floor
+          so the column still claims real width under auto table
+          layout, and a max-w cap so it cannot go back to deciding the
+          table's width on its own. */}
+      {/* min-w-80 rather than the min-w-44 this floor was set to,
+          and the same RowFill mechanism is why. 11rem was picked to
+          be "real width" without measuring what the column holds: the
+          mixed render hid it, because the long module name's own
+          min-content (`platform/observability/prometheus-` - `/` is
+          not a break opportunity in WebKit, `-` is) held the column
+          at 320px on its own. With only typical rows in the table the
+          floor is all there is, and at 176px
+          `modules/nginx, node-exporter` came out as three lines, one
+          of them holding nothing but the issue badge. 20rem is what
+          two typical module names plus that badge measure (~296px),
+          so the cap beside it is now the same width: the column is a
+          predictable 20rem, and the spare width goes to the selector
+          fill, which had 400px of it to give. */}
+      <TableCell className="min-w-80 max-w-xs whitespace-normal">
+        {names.length === 0 ? (
+          <span className="text-muted-foreground/40">
+            —<span className="sr-only">no modules</span>
+          </span>
+        ) : (
+          // Inline flow rather than the flex row this was. Once the
+          // cell wraps, a flex item is a box: the `code` became a
+          // three-line block and the "+1" and the issues badge were
+          // laid out beside that whole box, aligned to its first
+          // baseline - so in the render they floated at the top right
+          // of the cell, a line clear of the names they qualify.
+          // Inline, they follow the last module name.
+          <span className="space-x-1.5">
+            <code className={cn(subtextClass, 'min-w-0 break-words')}>
+              {names.slice(0, MODULE_PREVIEW).join(', ')}
+            </code>
+            {names.length > MODULE_PREVIEW && (
+              <HintTooltip
+                hint={
+                  <span className="break-words font-mono text-ui">
+                    {names.slice(MODULE_PREVIEW).join(', ')}
+                  </span>
+                }
+                className="shrink-0 whitespace-nowrap text-ui tabular-nums text-muted-foreground"
+              >
+                +{names.length - MODULE_PREVIEW}
+              </HintTooltip>
+            )}
+            {/* The badge sat in a focusable span with no role, and
+                List.tsx's row-click guard skips a,button,input but not
+                a span - so clicking the warning opened the profile
+                instead of explaining itself. A real trigger fixes the
+                announcement and the click at once. */}
+            {issues > 0 && (
+              <HintTooltip
+                underline={false}
+                hint={
+                  <>
+                    {issues} include {issues === 1 ? 'issue' : 'issues'}: an unknown module, an
+                    unknown arg, or a required parameter left unset
+                  </>
+                }
+              >
+                {/* min-h-4 rather than h-4: a fixed height on a badge
+                    is what clipped a wrapping one to half its line
+                    top and bottom (see ui/badge.tsx). This one holds a
+                    count and an icon and never wraps today, so the
+                    rendered height is unchanged - it just grows
+                    instead of cutting if it ever does. */}
+                <Badge variant="warning" className="min-h-4 gap-1 px-1.5 tabular-nums">
+                  <AlertTriangle aria-hidden />
+                  {issues}
+                </Badge>
+              </HintTooltip>
+            )}
+          </span>
+        )}
+      </TableCell>
+      <RowFill className={subtextClass}>
+        {/* HintTooltip rather than the native `title` this cell used to
+            carry: RowFill truncates, so the hint is the only way a
+            sighted operator reads a selector naming three facts, and
+            `title` waits out a browser-owned delay, cannot be reached
+            from the keyboard and ignores the console's tooltip
+            preference. It is also the cell that carries the row's
+            width, so `passthrough` keeps the row's own click - without
+            it the widest column would be the one place clicking does
+            nothing.
+
+            It costs a second tab stop per row, which DateTooltip
+            deliberately refuses for its own trigger. The difference is
+            what the stop is worth: a date's exact instant is already in
+            the row as sr-only text, so focusing it leads nowhere, while
+            a clipped selector has no other reading for anyone not using
+            a pointer. */}
+        <HintTooltip
+          hint={selector}
+          contentClassName="max-w-lg font-mono"
+          underline={false}
+          passthrough
+          className="block max-w-full truncate font-mono"
+        >
+          {selector}
+        </HintTooltip>
+      </RowFill>
+      {/* Agents the selector matches right now: a profile matching none
+          converges nowhere.
+          Four facts and four readings, and the reason they are not
+          three: the fleet is on its way, the fleet could not be read,
+          the selector matches nothing, or it matches n. A failed agents
+          query that fell through to `matched.length` would render 0 on
+          every row - a whole page of profiles reaching no machine,
+          which reads as a fleet-wide misconfiguration rather than as
+          one request that did not answer. */}
+      <TableCell className="text-right tabular-nums text-muted-foreground">
+        {fleetFailed ? (
+          <HintTooltip
+            hint="the fleet could not be loaded, so how many agents this profile reaches is unknown"
+            className="text-muted-foreground"
+          >
+            ?
+          </HintTooltip>
+        ) : !fleetKnown ? (
+          // Still counting. A dash rather than a skeleton: the rest of
+          // the row is real data, and a grey bar in one cell of a live
+          // row reads as a column that broke. The sr-only word is
+          // because a lone em dash is announced as nothing at all,
+          // which is the same reading as a count of none.
+          <span className="text-muted-foreground/40">
+            —<span className="sr-only">not counted yet</span>
+          </span>
+        ) : matched === 0 ? (
+          <HintTooltip
+            hint="no agent matches this selector, so this profile converges nowhere"
+            className="text-foreground/70"
+          >
+            0
+          </HintTooltip>
+        ) : (
+          matched
+        )}
+      </TableCell>
+      <TableCell className="text-right tabular-nums text-muted-foreground">
+        {profile.priority}
+      </TableCell>
+      <TableCell className="text-muted-foreground">
+        <DateTooltip date={profile.updated_at} />
+      </TableCell>
+      <RowChevron />
+    </RowLink>
+  )
+})

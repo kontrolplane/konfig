@@ -158,6 +158,24 @@ describe('ListError versus ListEmpty', () => {
     expect(body).not.toContain('no reactors')
   })
 
+  // Reloading the tab was the only way to ask again, and it threw away the
+  // filter and the page the operator was on.
+  describe('retry', () => {
+    it('is offered only when the page can retry', () => {
+      expect(rows(<ListError colSpan={4} subject="reactors" />)).not.toContain('retry')
+      const markup = rows(<ListError colSpan={4} subject="reactors" onRetry={() => {}} />)
+      expect(text(markup)).toContain('retry')
+      expect(markup).toContain('<button')
+    })
+
+    it('holds a disabled, busy state while the retry is in flight', () => {
+      const markup = rows(<ListError colSpan={4} subject="reactors" onRetry={() => {}} retrying />)
+      expect(markup).toMatch(/<button[^>]* disabled=""/)
+      expect(markup).toContain('aria-busy="true"')
+      expect(markup).toContain('animate-spin')
+    })
+  })
+
   // And the converse: an empty list must not blame the controlplane for a repo
   // that genuinely declares nothing.
   it('is not what an empty list says', () => {
@@ -211,7 +229,7 @@ describe('ListNoMatches', () => {
   it('blames the search rather than the data or the controlplane', () => {
     const body = text(rows(<ListNoMatches colSpan={3} label="reactors" />))
 
-    expect(body).toBe('no reactors match your search.')
+    expect(body).toBe('no reactors match your search. clear the filter to see all of them.')
     expect(body).not.toContain('controlplane')
   })
 
@@ -345,6 +363,18 @@ describe('ListBody', () => {
   const noMatches = () => body({ rows: 0, filtered: true })
   const data = () => body()
 
+  // A TanStack query result carries `refetch` and `isFetching`, so a page that
+  // passes `state={query}` gets the retry with no wiring of its own.
+  it('offers a retry on the error row when the state can refetch', () => {
+    const markup = body({
+      state: { isPending: false, isError: true, refetch: () => {}, isFetching: false },
+      rows: 0,
+    })
+    expect(text(markup)).toContain('could not be loaded')
+    expect(text(markup)).toContain('retry')
+    expect(text(failed())).not.toContain('retry')
+  })
+
   describe('each state renders, and renders only itself', () => {
     it('is a skeleton while the first read is in flight', () => {
       const markup = pending()
@@ -374,7 +404,9 @@ describe('ListBody', () => {
     it('blames the search when a filter excluded everything', () => {
       const markup = noMatches()
 
-      expect(text(markup)).toBe('no reactors match your search.')
+      expect(text(markup)).toBe(
+        'no reactors match your search. clear the filter to see all of them.',
+      )
       expect(markup).not.toContain('no reactors yet')
       expect(markup).not.toContain('controlplane')
     })
@@ -438,7 +470,9 @@ describe('ListBody', () => {
     it('separates the two zero-row readings on the filter alone', () => {
       expect(empty()).not.toBe(noMatches())
       expect(text(empty())).toContain('no reactors yet')
-      expect(text(noMatches())).toBe('no reactors match your search.')
+      expect(text(noMatches())).toBe(
+        'no reactors match your search. clear the filter to see all of them.',
+      )
     })
   })
 
@@ -475,7 +509,9 @@ describe('ListBody', () => {
     })
 
     it('uses the label for the search and the announcement', () => {
-      expect(text(audit({ rows: 0, filtered: true }))).toBe('no entries match your search.')
+      expect(text(audit({ rows: 0, filtered: true }))).toBe(
+        'no entries match your search. clear the filter to see all of them.',
+      )
       expect(text(audit({ state: { isPending: true, isError: false }, rows: 0 }))).toBe(
         'loading entries',
       )
@@ -484,7 +520,9 @@ describe('ListBody', () => {
     // One noun is the common case, so the label follows the subject unless a
     // page says otherwise - otherwise fourteen pages type the same word twice.
     it('defaults the label to the subject', () => {
-      expect(text(noMatches())).toBe('no reactors match your search.')
+      expect(text(noMatches())).toBe(
+        'no reactors match your search. clear the filter to see all of them.',
+      )
       expect(text(pending())).toBe('loading reactors')
     })
   })
@@ -560,6 +598,32 @@ describe('row parts', () => {
 
     expect(markup).toContain('max-w-0')
     expect(markup).toContain('truncate')
+  })
+
+  // The column most likely to be clipped is the one an operator usually wants
+  // to read whole, so a plain string's full text is a hover away.
+  it('titles a plain-string cell with its full text', () => {
+    expect(rows(<tr>{<RowFill>a very long description</RowFill>}</tr>)).toContain(
+      'title="a very long description"',
+    )
+    expect(
+      rows(
+        <tr>
+          <RowFill title="the whole path">
+            <code>path</code>
+          </RowFill>
+        </tr>,
+      ),
+    ).toContain('title="the whole path"')
+    expect(
+      rows(
+        <tr>
+          <RowFill>
+            <code>node</code>
+          </RowFill>
+        </tr>,
+      ),
+    ).not.toContain('title=')
   })
 
   it('threads a caller class into the truncating child', () => {
@@ -642,6 +706,20 @@ describe('ListSearch', () => {
 
     expect(markup).toContain('aria-label="search reactors"')
     expect(markup).toContain('placeholder="search reactors"')
+  })
+
+  // The way back from "no matches" without selecting the query and deleting
+  // it, and only while there is a query, so an empty bar has no dead tab stop.
+  it('offers a named clear control only while there is a query', () => {
+    const empty = renderToStaticMarkup(
+      <ListSearch value="" onChange={() => {}} placeholder="search" />,
+    )
+    const typed = renderToStaticMarkup(
+      <ListSearch value="north" onChange={() => {}} placeholder="search" />,
+    )
+
+    expect(empty).not.toContain('clear search')
+    expect(typed).toContain('aria-label="clear search"')
   })
 
   it('renders extra controls beside the box', () => {

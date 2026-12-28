@@ -186,6 +186,20 @@ describe('the patch page when the fleet could not be read', () => {
     expect(body).not.toContain('no agents are registered')
   })
 
+  // The read polls, but a failure with no way to ask again leaves the reader
+  // staring at it for the length of the interval.
+  it('offers a retry on the failed fleet read', async () => {
+    const { markup } = await render('failed')
+
+    expect(markup).toMatch(/<button[^>]*>(?:(?!<\/button>).)*retry<\/button>/s)
+  })
+
+  it('offers no retry on a fleet it did read', async () => {
+    const { markup } = await render([])
+
+    expect(markup).not.toMatch(/<button[^>]*>(?:(?!<\/button>).)*retry<\/button>/s)
+  })
+
   // ...and the first-run copy is genuinely reachable, so the assertion above is
   // about which of two states rendered rather than about a string that never
   // appears on this page at all.
@@ -365,5 +379,15 @@ describe('what the page says with no advisories to show', () => {
 
     expect(body).not.toContain('hosts inventoried')
     expect(body).not.toContain('not covered below')
+  })
+
+  // The advisory read does not poll, so the error row would otherwise stand
+  // until the stale window ran out and the page was revisited. The retry is
+  // offered beside the panel's heading, and only there: the fleet read worked.
+  it('offers a retry for the advisory read alone', async () => {
+    const { markup } = await render(FLEET, 1000, 'failed')
+
+    expect(markup.match(/<button[^>]*>(?:(?!<\/button>).)*retry<\/button>/gs)).toHaveLength(1)
+    expect(markup).not.toContain('could not load the fleet')
   })
 })

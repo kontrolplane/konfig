@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Workflow } from 'lucide-react'
 import type { Orchestration, OrchestrationRun } from '@/lib/api/types'
@@ -11,6 +11,10 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 const COLUMNS = 5
+
+// A stable empty list for the first render, so `shown` below is not
+// recomputed against a fresh `[]` while the query is still pending.
+const NO_ORCHESTRATIONS: Orchestration[] = []
 
 // The run outcome goes through the shared RunStatusBadge: this page and the
 // runs list each carried a verbatim copy of the same status-to-variant map, so
@@ -116,6 +120,90 @@ function LastRun({
   )
 }
 
+// One orchestration's row.
+//
+// memo because each prop is stable across the renders that do not concern this
+// row: the orchestration and its latest run come out of React Query's
+// structural sharing, so an unchanged object keeps its identity across polls,
+// and the two flags are booleans. Without it every keystroke in the search box
+// and every runs poll that moved one run re-rendered every row's step chain and
+// date tooltip.
+const OrchestrationRow = memo(function OrchestrationRow({
+  o,
+  run,
+  pending,
+  failed,
+}: {
+  o: Orchestration
+  run: OrchestrationRun | undefined
+  pending: boolean
+  failed: boolean
+}) {
+  return (
+    <RowLink to="/orchestrations/$orchestrationId" params={{ orchestrationId: o.id }}>
+      {/* whitespace-normal, because TableCell defaults to nowrap and
+          an orchestration name is as long as the repo made it. In a
+          560px container the 36-character name held the whole table
+          wider than the card it sits in, and the outcome column
+          rendered as "faile" / "runni" / "succe" - reachable only by
+          scrolling the table sideways. Wrapping it is what makes the
+          table fit. break-words rather than break-all for the reason
+          §4 gives: the name is a structured identifier, and it
+          already has hyphens to break at, so break-words only ever
+          splits a name that has none.
+          min-w-40 is the width floor §4 asks for alongside it, and it
+          is a floor rather than a wider one on purpose: with no floor
+          every name down to "patch-and-reboot" wrapped to two lines
+          on the desktop render, and at min-w-48 the two descriptive
+          columns together pushed "3h ago" back off the card edge at
+          560. This is the value where both renders read.
+
+          Re-checked against typical content, which is the one thing
+          the render above could not tell us: every name an operator
+          really types ("web-tier-restart", "nightly-patch",
+          "rotate-tls") is one line here, so the floor is not costing
+          the common row anything. min-w-48 was tried again and
+          rendered: it buys one line back on the longest name
+          ("rolling-deploy-web-tier-eu-central-1" goes from three
+          stacked fragments to two) and takes that width off the
+          chain, which is the more descriptive column - and at 560 it
+          still cuts "8h ago" at the card edge. Left at min-w-40: the
+          row it improves is the pathological one, which is the
+          fallback working rather than a defect. */}
+      <RowName
+        to="/orchestrations/$orchestrationId"
+        params={{ orchestrationId: o.id }}
+        className="min-w-40 whitespace-normal break-words"
+      >
+        {o.name}
+      </RowName>
+      {/* Not RowFill, and no `w-full` either. RowFill wraps its
+          child in `truncate`, which is right for a single value read
+          left-to-right and wrong for a chain of identifiers - it is
+          what cut the six-step row down to "drain… -> migr… ->
+          resta…". And `w-full` on this cell, tried next, is a second
+          bug in the other direction: it claims every spare pixel in
+          the table, so the name column collapsed to its min-content
+          and "rolling-deploy-web-tier-eu-central-1" rendered as four
+          stacked fragments with 500px of empty table beside it.
+          Letting auto layout share the width between the two
+          descriptive columns is what renders both whole.
+          `whitespace-normal` only undoes TableCell's nowrap, so the
+          chain takes a second line rather than a horizontal scroll. */}
+      <TableCell className="whitespace-normal">
+        <StepFlow orchestration={o} />
+      </TableCell>
+      <TableCell className="text-right tabular-nums text-muted-foreground">
+        {o.steps.length}
+      </TableCell>
+      <TableCell className="text-muted-foreground">
+        <LastRun run={run} pending={pending} failed={failed} />
+      </TableCell>
+      <RowChevron />
+    </RowLink>
+  )
+})
+
 // The last outcome is the question an operator brings to this list: a workflow
 // that has never run, or failed the last time it did, is the one worth opening.
 // Runs come back newest first, but the comparison is explicit so the column
@@ -135,21 +223,35 @@ export function View() {
     isError: runsFailed,
   } = useQuery(orchestrationRunsQuery())
 
-  const latestRun = new Map<string, OrchestrationRun>()
-  for (const run of runs ?? []) {
-    const seen = latestRun.get(run.orchestration_id)
-    if (!seen || run.created_at > seen.created_at) latestRun.set(run.orchestration_id, run)
-  }
+  // A pass over the whole run history, so it runs when the history changes
+  // rather than on every keystroke in the search box. Its entries are the run
+  // objects themselves, so a row whose latest run did not move keeps the same
+  // `run` prop and its memo holds.
+  const latestRun = useMemo(() => {
+    const latest = new Map<string, OrchestrationRun>()
+    for (const run of runs ?? []) {
+      const seen = latest.get(run.orchestration_id)
+      if (!seen || run.created_at > seen.created_at) latest.set(run.orchestration_id, run)
+    }
+    return latest
+  }, [runs])
 
   const query = search.trim().toLowerCase()
-  const all = orchestrations ?? []
-  const shown = all.filter(
-    (o) =>
-      query === '' ||
-      o.name.toLowerCase().includes(query) ||
-      o.steps.some(
-        (s) => s.name.toLowerCase().includes(query) || s.function.toLowerCase().includes(query),
+  const all = orchestrations ?? NO_ORCHESTRATIONS
+  // Not re-filtered when a runs poll lands: the filter reads only the
+  // orchestrations and the search, and lowercases every step name of every
+  // orchestration to do it.
+  const shown = useMemo(
+    () =>
+      all.filter(
+        (o) =>
+          query === '' ||
+          o.name.toLowerCase().includes(query) ||
+          o.steps.some(
+            (s) => s.name.toLowerCase().includes(query) || s.function.toLowerCase().includes(query),
+          ),
       ),
+    [all, query],
   )
 
   return (
@@ -166,7 +268,15 @@ export function View() {
               {/* "steps, in order" rather than "flow": the column is the
                   execution order, which is the whole point of the object. */}
               <TableHead>steps, in order</TableHead>
-              <TableHead className="text-right">steps</TableHead>
+              {/* Two headers reading "steps" announced the count column as
+                  the same thing as the chain beside it, so a screen reader
+                  heard "steps, in order" and then "steps" against "3". The
+                  visible word stays short; the accessible one says what the
+                  number is. */}
+              <TableHead className="text-right">
+                <span aria-hidden>steps</span>
+                <span className="sr-only">step count</span>
+              </TableHead>
               <TableHead>last run</TableHead>
               {/* The chevron column carries no meaning of its own, so it stays
                   out of the header row a screen reader announces. */}
@@ -200,71 +310,13 @@ export function View() {
             }}
           >
             {shown.map((o) => (
-              <RowLink
+              <OrchestrationRow
                 key={o.id}
-                to="/orchestrations/$orchestrationId"
-                params={{ orchestrationId: o.id }}
-              >
-                {/* whitespace-normal, because TableCell defaults to nowrap and
-                    an orchestration name is as long as the repo made it. In a
-                    560px container the 36-character name held the whole table
-                    wider than the card it sits in, and the outcome column
-                    rendered as "faile" / "runni" / "succe" - reachable only by
-                    scrolling the table sideways. Wrapping it is what makes the
-                    table fit. break-words rather than break-all for the reason
-                    §4 gives: the name is a structured identifier, and it
-                    already has hyphens to break at, so break-words only ever
-                    splits a name that has none.
-                    min-w-40 is the width floor §4 asks for alongside it, and it
-                    is a floor rather than a wider one on purpose: with no floor
-                    every name down to "patch-and-reboot" wrapped to two lines
-                    on the desktop render, and at min-w-48 the two descriptive
-                    columns together pushed "3h ago" back off the card edge at
-                    560. This is the value where both renders read.
-
-                    Re-checked against typical content, which is the one thing
-                    the render above could not tell us: every name an operator
-                    really types ("web-tier-restart", "nightly-patch",
-                    "rotate-tls") is one line here, so the floor is not costing
-                    the common row anything. min-w-48 was tried again and
-                    rendered: it buys one line back on the longest name
-                    ("rolling-deploy-web-tier-eu-central-1" goes from three
-                    stacked fragments to two) and takes that width off the
-                    chain, which is the more descriptive column - and at 560 it
-                    still cuts "8h ago" at the card edge. Left at min-w-40: the
-                    row it improves is the pathological one, which is the
-                    fallback working rather than a defect. */}
-                <RowName
-                  to="/orchestrations/$orchestrationId"
-                  params={{ orchestrationId: o.id }}
-                  className="min-w-40 whitespace-normal break-words"
-                >
-                  {o.name}
-                </RowName>
-                {/* Not RowFill, and no `w-full` either. RowFill wraps its
-                    child in `truncate`, which is right for a single value read
-                    left-to-right and wrong for a chain of identifiers - it is
-                    what cut the six-step row down to "drain… -> migr… ->
-                    resta…". And `w-full` on this cell, tried next, is a second
-                    bug in the other direction: it claims every spare pixel in
-                    the table, so the name column collapsed to its min-content
-                    and "rolling-deploy-web-tier-eu-central-1" rendered as four
-                    stacked fragments with 500px of empty table beside it.
-                    Letting auto layout share the width between the two
-                    descriptive columns is what renders both whole.
-                    `whitespace-normal` only undoes TableCell's nowrap, so the
-                    chain takes a second line rather than a horizontal scroll. */}
-                <TableCell className="whitespace-normal">
-                  <StepFlow orchestration={o} />
-                </TableCell>
-                <TableCell className="text-right tabular-nums text-muted-foreground">
-                  {o.steps.length}
-                </TableCell>
-                <TableCell className="text-muted-foreground">
-                  <LastRun run={latestRun.get(o.id)} pending={runsPending} failed={runsFailed} />
-                </TableCell>
-                <RowChevron />
-              </RowLink>
+                o={o}
+                run={latestRun.get(o.id)}
+                pending={runsPending}
+                failed={runsFailed}
+              />
             ))}
           </ListBody>
         </Table>

@@ -17,6 +17,13 @@ const COLUMNS = 6
 // than re-derived here out of the flags: the whole failure this page had was
 // three of those readings collapsing into the fourth, and a table that works
 // them out for itself is a table that can be given two at once.
+//
+// Deliberately not memoised itself. Its rows are, so a render here with
+// nothing new costs two hundred cheap comparisons, and that render carries the
+// clock below. The visible "3m ago" keeps itself current (DateTooltip takes its
+// refreshes from the shared tick in components/ui/tick.ts); the clock here is
+// what moves the rest of a row that reads the time, such as the open button's
+// accessible name, when the minute it names has ticked over.
 export function EventsTable({
   rows,
   reading,
@@ -68,7 +75,12 @@ export function EventsTable({
               ; one enrolled elsewhere reports to that organisation instead.
             </>
           ) : (
-            'agent lifecycle, job returns, state results, and beacons appear here as they happen. a converge or a `konfig run` fills this immediately.'
+            // <code> rather than the backticks this string carried, which
+            // rendered as literal backtick characters on the page.
+            <>
+              agent lifecycle, job returns, state results, and beacons appear here as they happen. a
+              converge or a <code>konfig run</code> fills this immediately.
+            </>
           ),
         }
 
@@ -80,6 +92,10 @@ export function EventsTable({
   // the first line a feed that has quietly discarded four hundred events looks
   // complete; without the second, "no beacon events" reads as a fleet with no
   // beacons rather than as a two-hundred-event window with none in it.
+  // The clock each row's memo compares against, so a row repaints when its
+  // relative time would read differently and not otherwise (see EventRow).
+  const now = Date.now()
+
   const notes: string[] = []
   if (dropped > 0) {
     notes.push(
@@ -94,7 +110,7 @@ export function EventsTable({
 
   return (
     <ListCard>
-      <Table>
+      <Table stickyHeader regionLabel="event stream">
         <TableHeader>
           <TableRow className="border-b border-border hover:bg-transparent">
             <TableHead className="w-28">time</TableHead>
@@ -133,7 +149,7 @@ export function EventsTable({
           empty={empty}
         >
           {rows.map((event) => (
-            <EventRow key={event.id} event={event} onSelect={onSelect} />
+            <EventRow key={event.id} event={event} onSelect={onSelect} now={now} />
           ))}
         </ListBody>
       </Table>

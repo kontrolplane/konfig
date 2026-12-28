@@ -205,3 +205,15 @@ describe('actsOnNoAgent', () => {
     expect(actsOnNoAgent(reactor({ action: 'quarantine', category: 'config' }))).toBe(false)
   })
 })
+
+// The catalogue checks read Set and Map views of the catalogue rather than the
+// object itself, and the object form had a hole: `in` walks the prototype
+// chain, so a category spelled like an Object.prototype key read as one konfig
+// emits, and the reason sentence then tried to join a function.
+describe('catalogue lookups', () => {
+  it('does not mistake a prototype key for a category', () => {
+    const odd = reactor({ category: 'constructor', event: '' })
+    expect(knownEvent('constructor', '')).toBe(false)
+    expect(deadPatternReason(odd)).toMatch(/konfig emits no "constructor" events/)
+  })
+})

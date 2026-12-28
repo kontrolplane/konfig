@@ -1,6 +1,7 @@
 import { Link, useRouter } from '@tanstack/react-router'
 import type { ErrorComponentProps } from '@tanstack/react-router'
-import { TriangleAlertIcon } from 'lucide-react'
+import { CopyIcon, TriangleAlertIcon } from 'lucide-react'
+import { copyToClipboard } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 
 // The console's error boundary, wired as the router's `defaultErrorComponent`
@@ -75,6 +76,16 @@ export function AppError({ error, reset }: ErrorComponentProps) {
         <Button asChild variant="ghost">
           <Link to="/">back to dashboard</Link>
         </Button>
+        {/* The message is the bug report, and selecting a long unbroken
+            TypeError out of a centred paragraph on a phone is its own small
+            ordeal. copyToClipboard toasts both outcomes, so a refused write in
+            a non-secure context is not reported as a copy. */}
+        {message && (
+          <Button variant="ghost" onClick={() => void copyToClipboard(message, 'error copied')}>
+            <CopyIcon aria-hidden />
+            copy error
+          </Button>
+        )}
       </div>
     </div>
   )

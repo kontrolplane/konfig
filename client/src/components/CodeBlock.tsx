@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { CheckIcon, CopyIcon } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { CheckIcon, CopyIcon, WrapText } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { labelClass } from '@/components/typography'
@@ -32,6 +32,17 @@ export function CodeBlock({
   className?: string
 }) {
   const [copied, setCopied] = useState(false)
+  // Off by default because indentation is structure in a config document and
+  // soft-wrapping a deep HCL block makes its nesting harder to read, not
+  // easier. On is for the other case: one long rendered command or a webhook
+  // url that otherwise has to be read by panning sideways, which on a phone is
+  // most of the line.
+  const [wrap, setWrap] = useState(false)
+  // The "copied" flash is a timer outside React, so it is held and cleared: on
+  // unmount (a dialog closed within the 1.4s), and on a second click, where the
+  // first click's timer would otherwise cut the second flash short.
+  const flash = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(flash.current), [])
   // null means "too large to highlight", which is a different branch below
   // rather than an empty string: an empty document highlights to '' legitimately.
   const highlighted = useMemo(
@@ -49,7 +60,8 @@ export function CodeBlock({
     try {
       await navigator.clipboard.writeText(code)
       setCopied(true)
-      setTimeout(() => setCopied(false), 1400)
+      clearTimeout(flash.current)
+      flash.current = setTimeout(() => setCopied(false), 1400)
     } catch {
       toast.error('could not copy to clipboard')
     }
@@ -64,19 +76,38 @@ export function CodeBlock({
     >
       <figcaption className="flex items-center justify-between gap-2 border-b border-code-border px-4 py-2">
         <span className={labelClass}>{language}</span>
-        <button
-          type="button"
-          aria-label="copy code"
-          onClick={copy}
-          className="focus-ring flex items-center gap-1.5 rounded-sm font-mono text-2xs text-muted-foreground transition-colors hover:text-foreground"
-        >
-          {copied ? (
-            <CheckIcon aria-hidden className="size-3.5" />
-          ) : (
-            <CopyIcon aria-hidden className="size-3.5" />
-          )}
-          {copied ? 'copied' : 'copy'}
-        </button>
+        <div className="flex items-center gap-3">
+          {/* A toggle, so aria-pressed rather than a label that flips between
+              "wrap" and "unwrap": a screen reader then hears one control with
+              a state instead of a control whose name changes under it. The
+              pressed state is drawn in foreground colour as well, so it is not
+              only the icon that says which way it is set. */}
+          <button
+            type="button"
+            aria-pressed={wrap}
+            onClick={() => setWrap((w) => !w)}
+            className={cn(
+              'focus-ring flex items-center gap-1.5 rounded-sm font-mono text-2xs transition-colors hover:text-foreground',
+              wrap ? 'text-foreground' : 'text-muted-foreground',
+            )}
+          >
+            <WrapText aria-hidden className="size-3.5" />
+            wrap
+          </button>
+          <button
+            type="button"
+            aria-label="copy code"
+            onClick={copy}
+            className="focus-ring flex items-center gap-1.5 rounded-sm font-mono text-2xs text-muted-foreground transition-colors hover:text-foreground"
+          >
+            {copied ? (
+              <CheckIcon aria-hidden className="size-3.5" />
+            ) : (
+              <CopyIcon aria-hidden className="size-3.5" />
+            )}
+            {copied ? 'copied' : 'copy'}
+          </button>
+        </div>
         {/* The button's accessible name is fixed at "copy code", so the label
             swapping to "copied" is invisible to a screen reader - aria-label
             wins over the content. This node is always in the tree and only its
@@ -93,7 +124,13 @@ export function CodeBlock({
         tabIndex={0}
         role="region"
         aria-label={`${language} code sample`}
-        className="focus-ring-inset overflow-x-auto px-4 py-3.5 text-ui leading-6"
+        // wrap-anywhere, not break-words, for the same reason Flow's hints use
+        // it: a url has no break opportunity break-words will take, and the
+        // line it leaves is still wider than the pane.
+        className={cn(
+          'focus-ring-inset overflow-x-auto px-4 py-3.5 text-ui leading-6',
+          wrap && 'whitespace-pre-wrap wrap-anywhere',
+        )}
       >
         {highlighted === null ? (
           // Rendered as a React child, not through dangerouslySetInnerHTML:

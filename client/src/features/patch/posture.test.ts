@@ -143,6 +143,18 @@ describe('ordering', () => {
       sortRows(rows).map((row) => row.name),
     )
   })
+  // The tie-break goes through one cached Intl.Collator rather than
+  // localeCompare per comparison, for speed on a large fleet. The two are
+  // specified as the same comparison; this pins that the reader sees no
+  // difference on the names where locale ordering and code-unit ordering part.
+  it('orders tied hosts by name exactly as localeCompare would', () => {
+    const names = ['Zeta', 'alpha', 'Émile', 'beta', 'eve', 'web-10', 'web-2', 'Alpha']
+    const rows = names.map((name) => toRow(agent(name, {})))
+
+    expect(sortRows(rows).map((row) => row.name)).toEqual(
+      [...names].sort((left, right) => left.localeCompare(right)),
+    )
+  })
 })
 
 // A host missing the grouping fact must appear, stated. A patch page that
@@ -341,6 +353,20 @@ describe('ordering the advisories', () => {
 
     expect(rows.map((row) => row.id)).toEqual(['low', 'unmapped'])
     expect(rows).toHaveLength(2)
+  })
+
+  // Ranks are worked out once per advisory ahead of the sort, keyed on the row
+  // itself, so the same row appearing twice must still sort as itself both times.
+  it('sorts cvss-scored and repeated rows by their precomputed rank', () => {
+    const critical = advisory('scored', 'CVSS_V3 9.8', 1)
+    const rows = sortAdvisories([
+      advisory('low', 'LOW', 3),
+      critical,
+      advisory('mid', 'MODERATE', 1),
+      critical,
+    ])
+
+    expect(rows.map((row) => row.id)).toEqual(['scored', 'scored', 'mid', 'low'])
   })
 
   it('does not mutate what it was given', () => {

@@ -283,3 +283,28 @@ describe('the version skew check', () => {
     expect(body).not.toContain(AGREE)
   })
 })
+
+// The two controls the build card offers beyond its readings. A failed read
+// gets a retry in place, because "reload" throws the page away to re-ask one
+// request; and the card can be copied for a bug report, but not while the
+// controlplane is still being asked - a "not reported" on the clipboard that
+// really meant "not yet" is a wrong report.
+describe('the build card controls', () => {
+  it('offers a retry on both failed readings and nowhere else', async () => {
+    for (const mode of ['unreachable', 'refused'] as const) {
+      expect(await panel(build('v1.4.0'), { mode })).toContain('try again')
+    }
+    expect(await panel(build('v1.4.0'), { mode: 'not-served' })).not.toContain('try again')
+    expect(await panel(build('v1.4.0'), { mode: 'answered', build: CONTROLPLANE })).not.toContain(
+      'try again',
+    )
+  })
+
+  it('offers the build details for copying once the controlplane has answered', async () => {
+    expect(await panel(build('v1.4.0'), { mode: 'answered', build: CONTROLPLANE })).toContain(
+      'copy build details',
+    )
+    expect(await panel(build('v1.4.0'), { mode: 'unreachable' })).toContain('copy build details')
+    expect(await panel(build('v1.4.0'), { mode: 'pending' })).not.toContain('copy build details')
+  })
+})

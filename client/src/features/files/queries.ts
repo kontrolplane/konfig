@@ -11,13 +11,13 @@ export const fileKeys = {
 export const filesQuery = () =>
   queryOptions({
     queryKey: fileKeys.all,
-    queryFn: () => api.files.list(),
+    queryFn: ({ signal }) => api.files.list({ signal }),
   })
 
 export const gitSourceQuery = () =>
   queryOptions({
     queryKey: fileKeys.gitSource,
     // A 404 (no source configured) is a normal state, not an error to retry.
-    queryFn: () => api.gitSource.get().catch(() => null),
+    queryFn: ({ signal }) => api.gitSource.get({ signal }).catch(() => null),
     retry: false,
   })

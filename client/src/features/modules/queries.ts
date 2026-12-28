@@ -11,5 +11,5 @@ export const moduleKeys = {
 export const modulesQuery = () =>
   queryOptions({
     queryKey: moduleKeys.all,
-    queryFn: () => api.modules.list(),
+    queryFn: ({ signal }) => api.modules.list({ signal }),
   })

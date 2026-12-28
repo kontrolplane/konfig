@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useCallback, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -12,9 +12,11 @@ import {
   ShieldAlert,
 } from 'lucide-react'
 import { copyToClipboard } from '@/lib/utils'
+import type { ConvergeSummary } from '@/lib/api/types'
 import { convergeSummaryQuery } from '@/features/agents/queries'
 import { agentProfilesQuery } from '@/features/profiles/queries'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ConvergeCounts } from '@/features/agents/components/ConvergeCounts'
@@ -133,12 +135,25 @@ export function View() {
     data: profiles,
     isPending: profilesPending,
     isError: profilesFailed,
+    isFetching: profilesFetching,
+    refetch: refetchProfiles,
   } = useQuery(agentProfilesQuery(agentId))
+  // The roll-up is selected down to this host's entry, for the reason Layout
+  // gives for its pill: the map is the whole fleet's and polls every ten
+  // seconds, so its identity moves whenever any host converges, and this tab
+  // re-rendered for each of them. Structural sharing keeps an unchanged entry
+  // the same object across polls, so the selected value is stable until this
+  // host's own counts move. Pending and error still come off the query itself,
+  // so an absent entry and an absent answer stay two readings.
+  const selectSummary = useCallback(
+    (all: Record<string, ConvergeSummary>) => all[agentId],
+    [agentId],
+  )
   const {
-    data: summaries,
+    data: summary,
     isPending: summariesPending,
     isError: summariesFailed,
-  } = useQuery(convergeSummaryQuery())
+  } = useQuery({ ...convergeSummaryQuery(), select: selectSummary })
   const { enabled: patchEnabled } = usePatchFeature()
   // Not a loading branch: the layout renders this tab only once its own read of
   // the same cached query has resolved to an agent, so this is the type
@@ -148,7 +163,6 @@ export function View() {
   // eviction.
   if (!agent) return null
 
-  const summary = summaries?.[agentId]
   const facts = agent.facts ?? {}
 
   const patchRow = toPatchRow(agent)
@@ -213,9 +227,12 @@ export function View() {
           outline around a hairline grid (gap-px over bg-border) that makes the
           cells read as one instrument panel rather than floating tiles; this page
           had re-typed it inline only to pass its own column track, which is what
-          `cols` is for. Auto-fit so the row fills cleanly whether memory
-          (linux-only) is present or not. */}
-      <StatBand cols="grid-cols-[repeat(auto-fit,minmax(160px,1fr))]">
+          `cols` is for. A wrapping flex row rather than an
+          auto-fit grid, so the row fills cleanly whether memory (linux-only) is
+          present or not: an auto-fit grid left the odd fifth tile alone on a
+          phone with a bare hairline-coloured cell beside it, where a growing
+          flex item takes the whole last row. */}
+      <StatBand cols="flex flex-wrap [&>*]:flex-[1_1_160px]">
         <Stat
           size="compact"
           label="status"
@@ -357,9 +374,24 @@ export function View() {
                 </div>
               </div>
             ) : profilesFailed ? (
-              <p className="px-4 py-3 text-sm text-muted-foreground">
-                could not load the profiles for this agent; the request to the controlplane failed.
-              </p>
+              // A retry in place, because nothing else on this tab re-asks: the
+              // profile read does not poll, so the only other way back was a
+              // reload of the whole page for one card's worth of data.
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
+                <p className="text-sm text-muted-foreground">
+                  could not load the profiles for this agent; the request to the controlplane
+                  failed.
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void refetchProfiles()}
+                  disabled={profilesFetching}
+                  aria-busy={profilesFetching}
+                >
+                  {profilesFetching ? 'retrying…' : 'try again'}
+                </Button>
+              </div>
             ) : profiles && profiles.length > 0 ? (
               profiles.map((p) => (
                 <Link

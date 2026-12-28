@@ -103,6 +103,8 @@ const DESTINATIONS = [
   '/orchestration-runs/$runId',
   '/automation/schedules',
   '/events',
+  // The first-run panel's next action: where the agent token lives.
+  '/access/organisation',
 ] as const
 
 const same = (left: readonly unknown[], right: readonly unknown[]) =>
@@ -371,5 +373,29 @@ describe('the dashboard for a fleet of zero', () => {
     expect(failed).toContain('could not load the fleet')
     expect(failed).not.toContain('no agents yet')
     expect(failed).not.toBe(empty)
+  })
+  // A fresh organisation lands here first, and the panel is the whole page, so
+  // it carries the one thing to do next. It names the agent token rather than
+  // the repository's development stack, which a real install does not have.
+  it('points a fresh organisation at its agent token', async () => {
+    const empty = await render({ empty: [agentKeys.all] })
+
+    expect(empty).toContain('enrolling with its agent token')
+    expect(empty).toContain('get the agent token')
+    expect(empty).not.toContain('make stack.up')
+  })
+})
+
+describe('the dashboard when the fleet read fails', () => {
+  // The failure card is a dead end without a way to ask again: the query polls,
+  // but an operator who has just restarted the controlplane should not have to
+  // wait out the interval. The retry belongs to the failure alone.
+  it('offers a retry on the failure card, and only there', async () => {
+    const failed = await render({ failing: agentKeys.all })
+    const answered = await render()
+
+    expect(failed).toContain('could not load the fleet')
+    expect(failed).toContain('retry')
+    expect(answered).not.toContain('retry')
   })
 })

@@ -3,12 +3,32 @@ import type { Orchestration, Schedule, ScheduleKind } from '@/lib/api/types'
 // What a schedule fires when its cron matches: the orchestration by name where
 // we know it (falling back to its id), else the function it runs on the agents
 // its selector matches.
-export function scheduleTarget(schedule: Schedule, orchestrations?: Orchestration[]): string {
+//
+// Takes either the orchestrations array or a name index built once with
+// orchestrationNames. The array form is a linear `find` per call, which is
+// fine for one schedule and quadratic for a list: the schedules table resolved
+// every row's target against every orchestration, twice per row (the cell and
+// the search haystack), on every render and every keystroke.
+export function scheduleTarget(
+  schedule: Schedule,
+  orchestrations?: Orchestration[] | ReadonlyMap<string, string>,
+): string {
   if (schedule.kind === 'orchestration') {
     const id = schedule.target.orchestration_id ?? ''
-    return orchestrations?.find((o) => o.id === id)?.name ?? id
+    if (orchestrations === undefined || Array.isArray(orchestrations))
+      return orchestrations?.find((o) => o.id === id)?.name ?? id
+    return orchestrations.get(id) ?? id
   }
   return schedule.target.function ?? ''
+}
+
+// id -> name for every orchestration, for resolving many schedules' targets in
+// one pass. First occurrence wins, matching `find` in the array form, so the
+// two can never answer differently for a duplicated id.
+export function orchestrationNames(orchestrations?: Orchestration[]): ReadonlyMap<string, string> {
+  const names = new Map<string, string>()
+  for (const o of orchestrations ?? []) if (!names.has(o.id)) names.set(o.id, o.name)
+  return names
 }
 
 // The two kinds the controlplane knows, as the values it actually sends

@@ -53,7 +53,7 @@ export function View() {
   const manager = isManager(account?.role)
   const queryClient = useQueryClient()
 
-  const { data: gitSource, isPending, isError } = useQuery(sourceGitQuery())
+  const { data: gitSource, isPending, isError, isFetching, refetch } = useQuery(sourceGitQuery())
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -224,6 +224,26 @@ export function View() {
       <div>
         {header}
         <DetailError>could not load the git source</DetailError>
+        {/* A way out of the failure that is not a page reload. DetailError
+            names what failed and has no action of its own, and this is the
+            page an operator lands on to find out whether the fleet's config
+            source is still there - so "try again" belongs next to the answer.
+            A refetch rather than an invalidate: nothing was mutated, there is
+            no stale cache to throw away. While it runs the query keeps its
+            error status, so the page stays on this branch and the button says
+            it is working instead of the card flickering through a skeleton. */}
+        <div className="mt-4 flex justify-center">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void refetch()}
+            disabled={isFetching}
+            aria-busy={isFetching}
+          >
+            <RefreshCw aria-hidden className={isFetching ? 'animate-spin' : ''} />
+            {isFetching ? 'retrying' : 'retry'}
+          </Button>
+        </div>
       </div>
     )
   }
@@ -283,7 +303,7 @@ export function View() {
           <Link
             to="/documentation"
             hash="github-app"
-            className="inline-flex items-center gap-1.5 underline underline-offset-4 hover:text-foreground"
+            className="focus-ring inline-flex items-center gap-1.5 rounded-sm underline underline-offset-4 hover:text-foreground"
           >
             <BookOpen aria-hidden className="size-3.5" /> documentation
           </Link>

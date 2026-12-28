@@ -69,6 +69,15 @@ describe('DeclaredIn', () => {
     expect(markup).toContain('rel="noreferrer"')
   })
 
+  // The new tab is announced inside the link's own name, so a screen reader
+  // hears it before activating rather than discovering it afterwards.
+  it('says the link opens a new tab, inside the link', () => {
+    const markup = render('profiles/web.hcl', SOURCE)
+    const anchor = /<a[^>]*>([\s\S]*?)<\/a>/.exec(markup)?.[1] ?? ''
+
+    expect(text(anchor)).toContain('(opens in a new tab)')
+  })
+
   // No path means the object predates the column and has not been re-synced, or
   // there is no git source at all. There is nothing true to say, so it says
   // nothing rather than rendering a row with a blank in it.

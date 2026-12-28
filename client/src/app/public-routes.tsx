@@ -1,14 +1,29 @@
 // The two routes that are neither a feature's nor the shell's: sign-in, and the
 // invitation preview that has to render for someone who has no account yet.
 //
-// Login is eager on purpose. It is the first thing a signed-out visitor sees,
-// and splitting it would trade a fast first paint for a chunk request on the one
-// page that cannot afford one.
+// Login is lazy, like every other page. It used to be eager, on the reasoning
+// that the first page a signed-out visitor sees cannot afford a chunk request -
+// but eager meant the sign-in form's zod schema and react-hook-form rode in the
+// entry chunk for everyone, and most loads are by somebody already signed in
+// who never sees the form. That was ~90 kB of the 530 kB entry paid on every
+// load to save one request on the rarer one.
+//
+// The request it costs is not left to the router to discover: main.tsx calls
+// `preloadLogin()` before it renders anything when there is no session, so the
+// chunk is in flight in parallel with react mounting instead of after it.
 
 import { createRoute, lazyRouteComponent } from '@tanstack/react-router'
 
 import { rootRoute } from '@/app/routes'
-import { Login } from '@/pages/Login'
+
+const LoginPage = lazyRouteComponent(() => import('@/pages/Login'), 'Login')
+
+// Start fetching the sign-in page now. lazyRouteComponent memoises the import,
+// so the route's own load later resolves from the same promise rather than
+// issuing a second request.
+export function preloadLogin(): void {
+  void LoginPage.preload?.()
+}
 
 // Where the visitor was headed before the auth gate sent them here. Optional,
 // so a plain `<Link to="/login">` and the sign-out navigation stay valid: it is
@@ -38,7 +53,7 @@ export const loginRoute = createRoute({
     const to = safeRedirect(search.redirect)
     return to ? { redirect: to } : {}
   },
-  component: Login,
+  component: LoginPage,
 })
 
 // Public invitation preview: viewable signed-out (prompts sign-in to accept).

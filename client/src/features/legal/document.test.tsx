@@ -163,6 +163,14 @@ describe('the in-document links', () => {
     for (const anchor of anchors) expect(markup).toContain(`id="${anchor}"`)
   })
 
+  // Anchored like the documentation's: a reader quoting a clause can copy a
+  // link that lands on it.
+  it('anchor each section heading to its own section', () => {
+    const markup = renderCombined()
+
+    expect(markup).toMatch(/<h3[^>]*><a href="#eligibility"/)
+  })
+
   // Exactly one entry claims to be where the reader is. aria-current is the
   // only thing that tells a screen-reader user what the scroll-spy highlight
   // tells everyone else.
@@ -222,6 +230,31 @@ describe('a public legal page', () => {
     expect(privacy).toContain('1. who we are (controller)')
     expect(terms).not.toContain('1. who we are (controller)')
     expect(privacy).not.toContain('1. eligibility & acceptance')
+  })
+
+  // Eighteen numbered sections in one column had no contents at all, so a
+  // visitor after one clause scrolled the whole policy to find it.
+  it('carries a contents list whose every entry lands on a section', async () => {
+    const markup = await renderPublic('privacy')
+    const nav = /<nav[^>]*>([\s\S]*?)<\/nav>/.exec(markup)?.[1] ?? ''
+    const entries = [...nav.matchAll(/href="#([^"]+)"/g)].map((m) => m[1])
+
+    expect(entries.length).toBeGreaterThan(10)
+    for (const id of entries) expect(markup).toContain(`id="${id}"`)
+    expect(markup).toMatch(/<nav [^>]*aria-labelledby="privacy-contents-label"/)
+  })
+
+  it('anchors each section heading to its own section', async () => {
+    const markup = await renderPublic('terms')
+
+    expect(markup).toMatch(/<h2[^>]*><a href="#eligibility"/)
+  })
+
+  it('ends with a way back to the top of the page itself', async () => {
+    const markup = await renderPublic('terms')
+
+    expect(markup).toContain('href="#terms-top"')
+    expect(markup).toMatch(/<main [^>]*id="terms-top"/)
   })
 
   // svh, not vh: a mobile browser's retracting address bar makes `vh` taller

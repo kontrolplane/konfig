@@ -101,11 +101,22 @@
   }
   /* Semantic, so selection inverts with the theme. The raw neutral-200/900 it
      used to carry are static palette values and stayed light-on-light when the
-     console was dark. */
+     console was dark.
+
+     A --selection token rather than --accent. --accent is oklch(0.97) in
+     light, which is one hundredth off --background and *identical* to --muted,
+     so text selected inside a muted row, a hover state or a card footer showed
+     no highlight at all - an operator copying a hostname out of a table could
+     not see what they had copied. The token is the theme's foreground at 20%,
+     which composites to about oklch(0.85) in light and oklch(0.33) in dark:
+     visibly off every surface the console paints (--background, --card,
+     --muted, --code), still monochrome, and inverted with the theme. Text
+     colour is left alone on purpose, so a selected status keeps its hue and
+     selected code keeps its syntax colours. */
   ::selection {
-    background-color: var(--accent);
-    color: var(--accent-foreground);
+    background-color: var(--selection);
   }
+
   * {
     @apply border-border outline-ring/50;
   }
@@ -165,6 +176,11 @@
   --muted-foreground: oklch(0.535 0 0);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
+  /* Text selection (see ::selection above). Written as a literal alpha rather
+     than color-mix(var(--foreground) 20%): the build emits a solid
+     var(--foreground) fallback ahead of any color-mix, and a browser that took
+     the fallback would paint selected text in its own colour, i.e. invisibly. */
+  --selection: oklch(0.145 0 0 / 20%);
   /* Outcome colours. The palette is otherwise monochrome, which left every
      "converged clean" / "drifting" / "running" state reaching for a raw
      green-600 or amber-500 and hand-writing its own dark variant. A fleet tool's
@@ -315,6 +331,7 @@
   --muted-foreground: oklch(0.708 0 0);
   --accent: oklch(0.269 0 0);
   --accent-foreground: oklch(0.985 0 0);
+  --selection: oklch(0.985 0 0 / 20%);
   /* The dark set is measured on the tint over --card, not over --background.
      Badges live on cards, and --card at oklch(0.205) is lighter than
      --background at 0.145, so the same 10% tint lands lighter and the bright
@@ -555,20 +572,71 @@ code[class*='language-'] {
    so tabbing down a list page visibly changed ring weight and opacity between
    the search input and the row beneath it. Named here so both sides can say
    `focus-ring` and neither has to re-type the triple. */
+/* The 1px solid outline is the half of the treatment a borderless element was
+   missing. On an Input or a Button the ring has two parts: `border-ring`, a
+   solid edge at 3.6-4.2:1, and the 50% halo outside it. A link, a HintTooltip
+   trigger or a stat tile has no border, so `border-ring` did nothing and the
+   halo was the whole indicator - and composited at 50% it measures about
+   1.8:1 against --background in both themes, under the 3:1 a focus indicator
+   owes. The outline is drawn 1px *inside* the edge, which is exactly where a
+   border sits: on a bordered element it paints over a border that is already
+   --ring and changes nothing, on a borderless one it supplies the same solid
+   edge. Every focused thing in the console now reads as one shape.
+
+   It also survives forced-colors mode, where box-shadow is dropped entirely and
+   a ring-only indicator disappears; see the forced-colors rule below. */
 @utility focus-ring {
   outline: none;
   &:focus-visible {
     @apply border-ring ring-3 ring-ring/50;
+    outline: 1px solid var(--ring);
+    outline-offset: -1px;
   }
 }
 
 /* The inset variant, for something that fills its container edge to edge (an
-   inventory row, a table row link) where an outset ring would be clipped. */
+   inventory row, a table row link) where an outset ring would be clipped. The
+   outline is inset for the same reason, and for the same contrast reason as
+   above. */
 @utility focus-ring-inset {
   outline: none;
   &:focus-visible {
     @apply ring-3 ring-inset ring-ring/50;
+    outline: 1px solid var(--ring);
+    outline-offset: -1px;
   }
+}
+
+/* The focus indicator for a sticky-header table's scroll region (ui/table.tsx),
+   drawn on the card that holds it. On the region itself an inset ring sits
+   beneath the pinned header - a positioned, opaque descendant painted after it -
+   so its top edge vanished exactly where a keyboard user looks first. The card's
+   own outline and ring are outside its box, where no child can cover them and
+   its overflow clipping does not reach. Same treatment as `focus-ring`: the
+   solid 1px edge carries the contrast, the halo is the emphasis. A region that
+   is not inside a card falls back to an inset outline of its own. */
+[data-slot='card']:has([data-slot='table-container'][role='region']:focus-visible) {
+  @apply ring-3 ring-ring/50;
+  outline: 1px solid var(--ring);
+  outline-offset: 0;
+}
+[data-slot='table-container'][role='region']:focus-visible:not([data-slot='card'] *) {
+  outline: 1px solid var(--ring);
+  outline-offset: -1px;
+}
+
+/* A quieter scrollbar for scroll containers *inside* a page - a wide table, a
+   select or menu list, a dialog body - where the platform's full-weight bar
+   reads as part of the content rather than as a way through it. Thin, with a
+   muted thumb on a transparent track so it sits on whatever surface the
+   container has. Deliberately not applied to the document: the page scrollbar
+   is the browser's, and `color-scheme` already themes it.
+
+   The thumb is a mix of --muted-foreground rather than --border because the
+   dark --border is 10% white, which made a thumb that could not be found. */
+@utility scrollbar-subtle {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--muted-foreground) 45%, transparent) transparent;
 }
 
 @layer base {
@@ -588,6 +656,43 @@ code[class*='language-'] {
        spinner the console ever grows. */
     .animate-spin {
       animation-duration: 4s;
+    }
+    /* Dialogs, sheets, menus, selects and tooltips enter with tw-animate's
+       `animate-in` plus a zoom-95 or a slide-in-from-*, and leave the same way.
+       The movement is what the preference asks us to drop; the fade is not
+       movement and it is what tells an operator something opened. So the
+       transform half is neutralised and the opacity half kept, by pinning the
+       variables tw-animate's enter/exit keyframes read. Keeping an animation
+       running at all matters: Radix's Presence waits for animationend before
+       unmounting a closing dialog, and a fade still delivers one.
+
+       !important because the zoom-* / slide-* utilities that set these live in
+       a later layer; an important declaration in base wins over a normal one in
+       utilities, which is the one override this rule needs. */
+    *,
+    ::before,
+    ::after {
+      --tw-enter-scale: 1 !important;
+      --tw-enter-translate-x: 0 !important;
+      --tw-enter-translate-y: 0 !important;
+      --tw-enter-rotate: 0 !important;
+      --tw-exit-scale: 1 !important;
+      --tw-exit-translate-x: 0 !important;
+      --tw-exit-translate-y: 0 !important;
+      --tw-exit-rotate: 0 !important;
+    }
+  }
+  /* Windows high contrast and the other forced-colors modes strip box-shadow,
+     and every focus indicator in the console is a box-shadow ring on an element
+     that has set `outline: none` - so under forced colours, tabbing showed
+     nothing at all. A system-coloured outline is put back only there, where the
+     browser is already repainting everything in the user's palette and nothing
+     of the console's own look is at stake. Inset so a row link that fills an
+     overflow-hidden card is not clipped. */
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: 2px solid CanvasText !important;
+      outline-offset: -2px !important;
     }
   }
   pre {

@@ -46,8 +46,17 @@ export interface PatchTotals {
 }
 
 // The facts this page reads. Named here so the parsing and the grouping agree
-// about what is posture and what is an ordinary fact to group by.
-const POSTURE_FACTS = ['pending_updates', 'security_updates', 'reboot_required']
+// about what is posture and what is an ordinary fact to group by. A Set because
+// groupableFacts asks it once per fact per host, which on a fleet of thousands
+// reporting a few dozen facts each is tens of thousands of lookups.
+const POSTURE_FACTS = new Set(['pending_updates', 'security_updates', 'reboot_required'])
+
+// One collator for every name and group-key comparison in this module.
+// `a.localeCompare(b)` with no arguments is specified as exactly this compare,
+// but it builds (or at best looks up) the locale data on every call, and a sort
+// calls it n log n times - on a fleet of thousands that is the bulk of the sort's
+// cost, re-paid on every ten-second poll.
+const byName = new Intl.Collator().compare
 
 /** parseCount reads a fact that should hold a number, or null when it does not. */
 //
@@ -138,14 +147,19 @@ const STATE_ORDER: Record<PatchState, number> = {
  * is stable across polls rather than shuffling under the reader.
  */
 export function sortRows(rows: PatchRow[]): PatchRow[] {
+  // rowState is worked out once per row rather than twice per comparison: the
+  // comparator runs n log n times and the state cannot change mid-sort.
+  const rank = new Map<PatchRow, number>()
+  for (const row of rows) rank.set(row, STATE_ORDER[rowState(row)])
+
   return [...rows].sort((left, right) => {
-    const byState = STATE_ORDER[rowState(left)] - STATE_ORDER[rowState(right)]
+    const byState = rank.get(left)! - rank.get(right)!
     if (byState !== 0) return byState
     const bySecurity = (right.security ?? 0) - (left.security ?? 0)
     if (bySecurity !== 0) return bySecurity
     const byPending = (right.pending ?? 0) - (left.pending ?? 0)
     if (byPending !== 0) return byPending
-    return left.name.localeCompare(right.name)
+    return byName(left.name, right.name)
   })
 }
 
@@ -160,9 +174,10 @@ export function groupableFacts(rows: PatchRow[]): string[] {
 
   for (const row of rows) {
     for (const [key, value] of Object.entries(row.facts)) {
-      if (POSTURE_FACTS.includes(key)) continue
-      if (!values.has(key)) values.set(key, new Set())
-      values.get(key)!.add(value)
+      if (POSTURE_FACTS.has(key)) continue
+      const distinct = values.get(key)
+      if (distinct) distinct.add(value)
+      else values.set(key, new Set([value]))
     }
   }
 
@@ -189,8 +204,9 @@ export function groupRows(rows: PatchRow[], fact: string): PatchGroup[] {
   const groups = new Map<string, PatchRow[]>()
   for (const row of rows) {
     const key = row.facts[fact] ?? '(not reported)'
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key)!.push(row)
+    const grouped = groups.get(key)
+    if (grouped) grouped.push(row)
+    else groups.set(key, [row])
   }
 
   return (
@@ -203,12 +219,13 @@ export function groupRows(rows: PatchRow[], fact: string): PatchGroup[] {
         if (bySecurity !== 0) return bySecurity
         const byPending = right.totals.pending - left.totals.pending
         if (byPending !== 0) return byPending
-        return left.key.localeCompare(right.key)
+        return byName(left.key, right.key)
       })
   )
 }
 
 const CSV_COLUMNS = ['host', 'status', 'pending_updates', 'security_updates', 'reboot_required']
+const CSV_NEEDS_QUOTING = /[",\n]/
 
 /**
  * toCSV renders the rows for a spreadsheet or a ticket.
@@ -219,7 +236,7 @@ const CSV_COLUMNS = ['host', 'status', 'pending_updates', 'security_updates', 'r
  */
 export function toCSV(rows: PatchRow[]): string {
   const cell = (value: string) =>
-    /[",\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value
+    CSV_NEEDS_QUOTING.test(value) ? `"${value.replaceAll('"', '""')}"` : value
 
   const lines = [CSV_COLUMNS.join(',')]
   for (const row of rows) {
@@ -342,8 +359,15 @@ export function severityRank(severity: string): number {
  * across a process boundary without duplicating this table there too.
  */
 export function sortAdvisories<T extends { severity?: string; agents: string[] }>(rows: T[]): T[] {
+  // The rank is read once per advisory rather than twice per comparison.
+  // severityOf trims, upper-cases and may split a CVSS string, and a fleet-wide
+  // report runs to thousands of advisories, so in the comparator that was tens of
+  // thousands of string allocations for an answer that cannot change mid-sort.
+  const rank = new Map<T, number>()
+  for (const row of rows) rank.set(row, severityRank(row.severity ?? ''))
+
   return [...rows].sort((left, right) => {
-    const bySeverity = severityRank(right.severity ?? '') - severityRank(left.severity ?? '')
+    const bySeverity = rank.get(right)! - rank.get(left)!
     if (bySeverity !== 0) return bySeverity
     return right.agents.length - left.agents.length
   })

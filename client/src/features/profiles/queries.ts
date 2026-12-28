@@ -26,12 +26,12 @@ export const profileKeys = {
 export const profilesQuery = () =>
   queryOptions({
     queryKey: profileKeys.all,
-    queryFn: () => api.profiles.list(),
+    queryFn: ({ signal }) => api.profiles.list({ signal }),
   })
 
 // Profiles currently applying to a given agent (agent overview card).
 export const agentProfilesQuery = (agentId: string) =>
   queryOptions({
     queryKey: profileKeys.agentProfiles(agentId),
-    queryFn: () => api.agents.profiles(agentId),
+    queryFn: ({ signal }) => api.agents.profiles(agentId, { signal }),
   })

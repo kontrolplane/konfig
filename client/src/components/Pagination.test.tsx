@@ -234,4 +234,35 @@ describe('Pagination', () => {
       expect(/aria-label="next page"[^>]*disabled/.test(middle)).toBe(false)
     })
   })
+  // Dozens of pages is what an audit log or a long task history has, and
+  // walking back to the newest one click at a time is the thing an operator
+  // gives up on. Three pages are two clicks end to end, so the extra pair would
+  // be chrome there.
+  describe('the jump controls', () => {
+    it('are not drawn for a short range', () => {
+      const markup = render(1, 25, 60)
+
+      expect(markup).not.toContain('aria-label="first page"')
+      expect(markup).not.toContain('aria-label="last page"')
+    })
+
+    it('appear once the range is long, disabled at the end they would go to', () => {
+      const first = render(0, 10, 100)
+      expect(/aria-label="first page"[^>]*disabled/.test(first)).toBe(true)
+      expect(/aria-label="last page"[^>]*disabled/.test(first)).toBe(false)
+
+      const last = render(9, 10, 100)
+      expect(/aria-label="first page"[^>]*disabled/.test(last)).toBe(false)
+      expect(/aria-label="last page"[^>]*disabled/.test(last)).toBe(true)
+    })
+  })
+
+  // A count an operator has to parse digit by digit is the wrong shape for the
+  // one line whose job is saying how much there is.
+  it('groups the thousands in the range and the page count', () => {
+    const markup = text(render(40, 25, 12840))
+
+    expect(markup).toContain(`showing ${(1001).toLocaleString()} to ${(1025).toLocaleString()}`)
+    expect(markup).toContain(`of ${(12840).toLocaleString()}`)
+  })
 })

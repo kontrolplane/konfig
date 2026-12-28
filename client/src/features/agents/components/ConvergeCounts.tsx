@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import { CircleCheck, CircleX } from 'lucide-react'
 import { HintTooltip } from '@/components/HintTooltip'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -62,7 +62,13 @@ function Reading({
 // and a converge the controlplane could not size - an agent it has not
 // dispatched to since it restarted - still says "unchanged": the run happened
 // and found nothing to do, which is the part worth reporting.
-export function ConvergeCounts({
+//
+// Memoised because the fleet list renders one per agent, thousands on a large
+// fleet, under two ten-second polls. Its props are a summary object that
+// structural sharing keeps identical while that host's counts are unchanged,
+// three booleans and a literal class string, so a poll that moved one host's
+// counts renders one of these rather than all of them.
+export const ConvergeCounts = memo(function ConvergeCounts({
   summary,
   // The two readings an absent summary cannot carry on its own, and the reason
   // they are props here rather than branches at each call site.
@@ -164,7 +170,10 @@ export function ConvergeCounts({
         {managed > 0 && (
           <>
             <span className="text-muted-foreground/60">&middot;</span>
-            <span className="tabular-nums text-muted-foreground/60">{managed} managed</span>
+            {/* Full muted foreground, not /60: the middot beside it is
+                decoration and can sit back, but this is a count, and a 60%
+                tint of muted text falls well under 4.5:1 in the light theme. */}
+            <span className="tabular-nums text-muted-foreground">{managed} managed</span>
           </>
         )}
       </div>
@@ -206,4 +215,4 @@ export function ConvergeCounts({
       )}
     </div>
   )
-}
+})

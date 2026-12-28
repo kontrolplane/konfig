@@ -9,6 +9,20 @@ import catalogue from '@/lib/event-catalogue.json'
 export const EVENT_CATEGORIES: Record<string, string[]> = catalogue.categories
 export const FLEET_FUNCTIONS: string[] = catalogue.functions
 
+// Set views of the same catalogue, built once at module load. The dead-pattern
+// and unknown-function checks run per row of the reactors list, and the
+// wildcard-category case was an `Object.values(...).some(includes)` over every
+// event konfig emits for every reactor on every render. The catalogue is a
+// static import, so there is nothing for these to fall behind.
+const EVENTS_BY_CATEGORY = new Map(
+  Object.entries(EVENT_CATEGORIES).map(([name, events]): [string, ReadonlySet<string>] => [
+    name,
+    new Set(events),
+  ]),
+)
+const ALL_EVENTS = new Set(Object.values(EVENT_CATEGORIES).flat())
+const FUNCTION_SET = new Set(FLEET_FUNCTIONS)
+
 // The actions this build understands, as a Record over the narrowed union
 // rather than an array of literals. A Record is total by type: the day
 // pkg/types grows a fourth action kind and `ReactorAction` regenerates, this
@@ -148,9 +162,9 @@ export function reactorTarget(reactor: Reactor): string {
 // so — `konfig validate` already refuses it at author time, and this catches the
 // reactor that predates the check.
 export function knownEvent(category: string, event: string): boolean {
-  if (!event) return !category || category in EVENT_CATEGORIES
-  if (!category) return Object.values(EVENT_CATEGORIES).some((events) => events.includes(event))
-  return (EVENT_CATEGORIES[category] ?? []).includes(event)
+  if (!event) return !category || EVENTS_BY_CATEGORY.has(category)
+  if (!category) return ALL_EVENTS.has(event)
+  return EVENTS_BY_CATEGORY.get(category)?.has(event) ?? false
 }
 
 // Why this reactor can never fire, in words, or null when it can.
@@ -163,7 +177,10 @@ export function deadPatternReason(reactor: Reactor): string | null {
 
   if (knownEvent(category, event)) return null
 
-  if (category && !(category in EVENT_CATEGORIES)) {
+  // Map lookups rather than `in`, here and in knownEvent: `in` walks the
+  // prototype chain, so a category spelled `constructor` read as one konfig
+  // emits.
+  if (category && !EVENTS_BY_CATEGORY.has(category)) {
     return `konfig emits no "${category}" events. the categories are: ${Object.keys(EVENT_CATEGORIES).sort().join(', ')}.`
   }
 
@@ -175,7 +192,7 @@ export function deadPatternReason(reactor: Reactor): string | null {
     return `konfig emits "${event}" under ${elsewhere.join(' and ')}, not under "${category}".`
   }
 
-  return `konfig never emits "${category}.${event}". ${category} emits: ${(EVENT_CATEGORIES[category] ?? []).join(', ')}.`
+  return `konfig never emits "${category}.${event}". ${category} emits: ${[...(EVENTS_BY_CATEGORY.get(category) ?? [])].join(', ')}.`
 }
 
 // Whether a `run` reactor names a function konfig can actually dispatch. Same
@@ -185,6 +202,6 @@ export function unknownFunction(reactor: Reactor): string | null {
   const effect = reactorEffect(reactor)
   if (effect.kind !== 'run') return null
   const fn = effect.function
-  if (!fn || FLEET_FUNCTIONS.includes(fn)) return null
+  if (!fn || FUNCTION_SET.has(fn)) return null
   return `konfig has no "${fn}" function. the functions are: ${FLEET_FUNCTIONS.join(', ')}.`
 }

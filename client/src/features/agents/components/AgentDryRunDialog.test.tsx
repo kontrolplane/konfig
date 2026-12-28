@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { AgentDryRunDialog, DryRunNotice } from './AgentDryRunDialog'
+import { AgentDryRunReport } from './AgentDryRunReport'
 
 // A dry run renders what *would* change and dispatches nothing. Its report is
 // byte-identical in shape to a real converge's - the same summary header, the
@@ -74,5 +75,28 @@ describe('the dry-run trigger', () => {
     expect(markup).not.toContain('disabled=""')
     expect(markup).toContain('aria-busy="false"')
     expect(markup).not.toContain('aria-busy="true"')
+  })
+})
+
+// The report body is split into its own lazily loaded module, and the poll
+// moved in with it. Asserted directly because the dialog around it is a portal:
+// this is the half of the split that a server render can reach.
+describe('the lazily loaded dry-run report', () => {
+  function report(props: { taskId?: string; starting: boolean }) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <AgentDryRunReport taskId={props.taskId} starting={props.starting} />
+      </QueryClientProvider>,
+    )
+  }
+
+  // While the dispatch is on the wire there is no task id yet, and the body
+  // must read as a run in flight - the same line the Suspense fallback draws -
+  // rather than as a failure or an empty report.
+  it('reads as in flight while the dispatch is still being sent', () => {
+    const markup = report({ starting: true })
+    expect(markup).toContain('role="status"')
+    expect(markup).toContain('running dry run')
   })
 })

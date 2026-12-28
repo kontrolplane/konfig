@@ -4,7 +4,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { toast } from 'sonner'
-import { Copy } from 'lucide-react'
+import { Copy, X } from 'lucide-react'
 import { api } from '@/lib/api'
 import { invitationKeys } from '@/features/access/invitations'
 import { copyToClipboard } from '@/lib/utils'
@@ -68,19 +68,25 @@ export function InviteSection() {
       queryClient.invalidateQueries({ queryKey: invitationKeys.all })
       toast.success('invitation created')
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'invite failed'),
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : 'could not create the invitation'),
   })
 
   return (
     <SettingsSection
       title="invite"
+      titleAs="h2"
       description="invited people join this organisation when they open the link."
     >
       <Form {...inviteForm}>
-        {/* items-end, so the button sits on the baseline of the controls
-            rather than being pushed there with a hand-tuned mt-6. */}
+        {/* items-start plus a label-shaped spacer above the button, rather
+            than items-end. items-end aligned the button with the bottom of the
+            email field's *item*, which includes its FormMessage - so the moment
+            "enter a valid email" appeared the button dropped a line below the
+            input it submits. The spacer is the same Label the fields use, so it
+            is exactly their label's height without a hand-tuned mt-6. */}
         <form
-          className="flex flex-wrap items-end gap-2"
+          className="flex flex-wrap items-start gap-2"
           onSubmit={inviteForm.handleSubmit((values) => createInvite.mutate(values))}
         >
           <FormField
@@ -90,7 +96,16 @@ export function InviteSection() {
               <FormItem className="min-w-48 flex-1">
                 <FormLabel>email</FormLabel>
                 <FormControl>
-                  <Input type="email" placeholder="person@example.com" {...field} />
+                  {/* autoComplete off: the browser's suggestion for an email
+                      field is the operator's own address, which is the one
+                      address this form never wants. */}
+                  <Input
+                    type="email"
+                    placeholder="person@example.com"
+                    autoComplete="off"
+                    spellCheck={false}
+                    {...field}
+                  />
                 </FormControl>
                 {/* Was a loose <p> beside an Input that carried neither
                     aria-invalid nor aria-describedby: the console's only
@@ -122,14 +137,20 @@ export function InviteSection() {
               </FormItem>
             )}
           />
-          <Button
-            type="submit"
-            size="sm"
-            disabled={createInvite.isPending}
-            aria-busy={createInvite.isPending}
-          >
-            {createInvite.isPending ? 'inviting…' : 'invite'}
-          </Button>
+          <div className="grid gap-2">
+            <Label aria-hidden className="invisible select-none">
+              invite
+            </Label>
+            {/* Default size, so it is the same h-8 as the input and the select
+                beside it. */}
+            <Button
+              type="submit"
+              disabled={createInvite.isPending}
+              aria-busy={createInvite.isPending}
+            >
+              {createInvite.isPending ? 'inviting…' : 'invite'}
+            </Button>
+          </div>
         </form>
       </Form>
       {link && (
@@ -141,17 +162,33 @@ export function InviteSection() {
               readOnly
               value={link}
               className="min-w-0 flex-1 font-mono text-ui"
+              aria-describedby="invite_link_note"
+              spellCheck={false}
               onFocus={(e) => e.target.select()}
             />
             <Button
               type="button"
-              size="sm"
               variant="outline"
               aria-label="copy the invite link"
               onClick={() => copyToClipboard(link, 'link copied')}
             >
               <Copy aria-hidden />
               copy
+            </Button>
+            {/* A way to put the link away once it has been handed over. It
+                otherwise stayed on screen until the page was left, beside a
+                form that had already reset for the next invitation - two
+                different people's states in one card. Nothing is lost: the
+                invitations table below still offers "copy link" while the
+                link is live. */}
+            <Button
+              type="button"
+              variant="ghost"
+              aria-label="done with the invite link"
+              onClick={() => setLink('')}
+            >
+              <X aria-hidden />
+              done
             </Button>
           </div>
           {/* A position, not an apology for a missing feature. konfig sends
@@ -161,7 +198,7 @@ export function InviteSection() {
               here rather than left to be discovered - the link is a
               credential, and an operator handing one over should know what
               it can do. */}
-          <p className="max-w-3xl text-ui text-muted-foreground">
+          <p id="invite_link_note" className="max-w-3xl text-ui text-muted-foreground">
             konfig sends no email. the link <strong>is</strong> the invitation: hand it over
             yourself, on whatever you already trust. it works once, expires in seven days, and
             revoking it stops it immediately.

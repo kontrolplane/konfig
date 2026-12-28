@@ -20,7 +20,8 @@ export const organisationKeys = {
 export const membersQuery = () =>
   queryOptions({
     queryKey: organisationKeys.members,
-    queryFn: () => api.organisation.members({ page: 1, limit: 100 }).then((r) => r.items),
+    queryFn: ({ signal }) =>
+      api.organisation.members({ page: 1, limit: 100 }, { signal }).then((r) => r.items),
   })
 
 // The enrolment token an agent sets as AGENT_TOKEN to join this organisation.
@@ -33,5 +34,5 @@ export const membersQuery = () =>
 export const agentTokenQuery = () =>
   queryOptions({
     queryKey: organisationKeys.agentToken,
-    queryFn: () => api.organisation.agentToken().then((r) => r.agent_token),
+    queryFn: ({ signal }) => api.organisation.agentToken({ signal }).then((r) => r.agent_token),
   })

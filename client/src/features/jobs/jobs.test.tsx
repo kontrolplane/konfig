@@ -207,6 +207,15 @@ describe('a job whose fan-out partly failed', () => {
     expect(text).toContain('still to answer')
     expect(text).not.toMatch(/failed\s+0\b/)
   })
+
+  // The id is what goes into a ticket or a CLI, and a uuid wrapped over two
+  // lines of a narrow aside is easy to half-select. The button is icon-only, so
+  // its name is the whole of what a screen reader gets.
+  it('offers the job id to the clipboard with a named button', async () => {
+    const { html } = await detail({ job: partly })
+
+    expect(html).toContain('aria-label="copy job id"')
+  })
 })
 
 describe('the colour a per-agent status wears', () => {
@@ -402,5 +411,28 @@ describe('the jobs list', () => {
 
     expect(text).toContain('40/100 returned')
     expect(html).toContain('text-info')
+  })
+
+  // An operator's own run has no trigger, and the column says so in words. It
+  // used to say it at half the muted tone, which is under AA contrast for a
+  // phrase that answers the column's question.
+  it('names an operator run at a readable contrast', async () => {
+    const { html, text } = await list([
+      {
+        id: 'j-4',
+        organisation_id: '0',
+        function: 'ping',
+        targets: 1,
+        created_at: '2026-09-01T10:00:00Z',
+        agents: null,
+        returned: 1,
+        total: 1,
+        complete: true,
+        failed: 0,
+      } as Job,
+    ])
+
+    expect(text).toContain('an operator')
+    expect(html).not.toContain('text-muted-foreground/50')
   })
 })

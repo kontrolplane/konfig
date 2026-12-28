@@ -1,13 +1,13 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { ChevronRight, SearchX, Server, ServerOff } from 'lucide-react'
+import { ChevronRight, RefreshCw, SearchX, Server, ServerOff } from 'lucide-react'
 import { agentsQuery, convergeSummaryQuery } from '@/features/agents/queries'
 import { agentsRoute } from '../routes'
 import {
+  compileFilter,
   fromSearchParams,
-  matches,
   NOT_REPORTING,
   BEHIND_CONFIG,
   type AgentStatusFilter,
@@ -34,6 +34,7 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { labelClass } from '@/components/typography'
+import { cn } from '@/lib/utils'
 
 // The compound filter first: it is the one the dashboard links into, and the one
 // an operator reaches for most.
@@ -51,7 +52,20 @@ function toStatusFilter(value: string): AgentStatusFilter {
   return STATUS_FILTERS.find((s) => s === value) ?? 'all'
 }
 
-function AgentCard({
+// One identity for "no fleet yet", so the filtered list below memoises against
+// a stable input instead of a fresh `[]` on every render before the first answer.
+const NO_AGENTS: Agent[] = []
+
+// Memoised because the fleet can be thousands of cards and View re-renders far
+// more often than any one card changes: every keystroke in the search box (the
+// input state lives here, ahead of the debounce), the converge summary's own
+// poll, the git source read. Unmemoised, each of those re-rendered every card,
+// and every card's DateTooltip formats its instant through toLocaleString,
+// which builds a fresh Intl formatter per call - thousands of them per
+// keystroke. The props are all stable across those renders: TanStack's
+// structural sharing keeps an unchanged agent's object and an unchanged
+// summary's object by reference across polls, and the rest are booleans.
+const AgentCard = memo(function AgentCard({
   agent,
   summary,
   summaryPending,
@@ -71,6 +85,15 @@ function AgentCard({
   // cannot describe one outage two ways.
   summaryUnavailable: boolean
   patch: boolean
+  // Not read. The time of the last successful fleet poll, passed only so a
+  // card re-renders on each one: "last seen 4m ago" is computed against the
+  // browser's clock at render, so an offline host - whose object structural
+  // sharing keeps identical poll after poll - would otherwise freeze its
+  // relative time once memo stopped the unrelated re-renders that used to
+  // advance it. One re-render per successful poll is the cadence a live fleet
+  // already had (heartbeats change some agent on nearly every poll); what memo
+  // removes is everything in between.
+  refreshedAt: number
 }) {
   const facts = agent.facts ?? {}
 
@@ -80,7 +103,16 @@ function AgentCard({
       params={{ agentId: agent.id }}
       className="focus-ring group block rounded-xl"
     >
-      <Card className="p-0 transition-all hover:bg-muted/30 hover:shadow-sm hover:ring-foreground/25">
+      {/* content-visibility lets the browser skip layout and paint for cards
+          scrolled out of view, which on a fleet of thousands is most of them -
+          on first render and again on every poll that touches their text. On
+          the Card and not the li or the Link: it implies paint containment,
+          which would clip the Link's outset focus ring, while the Card already
+          clips its own contents (overflow-hidden) and its own hover ring and
+          shadow are not contents. The intrinsic height is the card's
+          single-line height, and `auto` swaps in the measured height once a
+          card has rendered, so the scrollbar does not jump as cards wrap. */}
+      <Card className="p-0 transition-all [contain-intrinsic-size:auto_72px] [content-visibility:auto] hover:bg-muted/30 hover:shadow-sm hover:ring-foreground/25">
         {/* Wraps rather than clips on a phone: an operator checking the fleet from
             a handset still gets the whole row, stacked. */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3.5">
@@ -180,7 +212,7 @@ function AgentCard({
       </Card>
     </Link>
   )
-}
+})
 
 // A cheap fleet-wide convergence snapshot from the per-agent summaries already
 // loaded for the cards: one proportion bar of applied vs not-applied resources
@@ -204,7 +236,11 @@ function AgentCard({
 // fleet that no longer contains it. Iterating the fleet makes the denominator
 // the fleet, and the hosts with nothing on record are stated rather than
 // quietly left out of both halves of the fraction.
-function FleetConvergence({
+//
+// Memoised for the same reason as AgentCard: both props keep their identity
+// across a keystroke, so the walk over the whole fleet runs when the fleet or
+// the summaries change and not on every letter typed into the search box.
+const FleetConvergence = memo(function FleetConvergence({
   agents,
   summaries,
 }: {
@@ -270,7 +306,7 @@ function FleetConvergence({
       </div>
     </Card>
   )
-}
+})
 
 // View is the fleet list.
 //
@@ -329,9 +365,19 @@ export function View() {
   const { data: gitSource } = useQuery(gitSourceQuery())
   const { enabled: patchEnabled } = usePatchFeature()
 
-  const all = fleet.data ?? []
-  const agents = all.filter((agent) => matches(agent, filter, gitSource?.last_sha))
+  const all = fleet.data ?? NO_AGENTS
   const status = filter.status
+  const sourceSha = gitSource?.last_sha
+  // Keyed on the filter's primitives rather than `filter`, which
+  // fromSearchParams rebuilds every render. So the pass over the fleet runs when
+  // the fleet, the settled query, the status or the source commit changes - not
+  // on each keystroke ahead of the debounce, and not when only the summaries
+  // polled - and the predicate is compiled once per pass rather than
+  // re-normalising the query for every agent.
+  const agents = useMemo(
+    () => all.filter(compileFilter({ query: filter.query, status }, sourceSha)),
+    [all, filter.query, status, sourceSha],
+  )
   const hasFilter = filter.query !== '' || status !== 'all'
   const showToolbar = all.length > 0 || hasFilter
 
@@ -487,6 +533,26 @@ export function View() {
               title="could not load agents"
               hint="the request to the controlplane failed; it may be unreachable."
             />
+            {/* The poll keeps asking every ten seconds on its own, but an
+                operator who has just fixed the thing that was down should not
+                have to sit out the interval to find out. Disabled and busy
+                while a fetch is in flight, poll or click, so a second press
+                cannot stack a second request behind the first. */}
+            <div className="flex justify-center">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void fleet.refetch()}
+                disabled={fleet.isFetching}
+                aria-busy={fleet.isFetching}
+              >
+                <RefreshCw
+                  aria-hidden
+                  className={cn(fleet.isFetching && 'animate-spin motion-reduce:animate-none')}
+                />
+                {fleet.isFetching ? 'retrying…' : 'try again'}
+              </Button>
+            </div>
           </Card>
         ) : agents.length === 0 && !hasFilter ? (
           <Card className="py-16">
@@ -530,6 +596,7 @@ export function View() {
                   summaryPending={summary.isPending}
                   summaryUnavailable={summariesFailed}
                   patch={patchEnabled}
+                  refreshedAt={fleet.dataUpdatedAt}
                 />
               </li>
             ))}

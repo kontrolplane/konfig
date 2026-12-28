@@ -2,6 +2,7 @@ import { Activity, ServerOff } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import type { StreamStatus as Status } from '@/features/events/stream'
+import { cn } from '@/lib/utils'
 
 // What the badge says for each state of the connection, and the variant it
 // wears. Written as one table rather than a chain of ternaries in the markup
@@ -19,10 +20,14 @@ function reading(status: Status, everOpened: boolean, paused: boolean) {
     // operator can tell a slow replay from a slow connect.
     case 'replaying':
       return { label: 'catching up', variant: 'secondary' as const }
+    // `success`, not the solid `default` this used to wear: the dashboard's
+    // stream badges were already green for "live", so the same stream read as
+    // a green pill on one page and a solid primary one on the next. Healthy is
+    // the outcome family's green everywhere else in the console too.
     case 'live':
       return paused
         ? { label: 'paused', variant: 'secondary' as const }
-        : { label: 'live', variant: 'default' as const }
+        : { label: 'live', variant: 'success' as const }
     case 'reconnecting':
       return everOpened
         ? { label: 'stream dropped', variant: 'error' as const }
@@ -48,10 +53,16 @@ export function StreamBadge({
   paused: boolean
 }) {
   const { label, variant } = reading(status, everOpened, paused)
+  // Only while rows are actually arriving: a paused tail is open but not
+  // moving, and a pulse there would contradict the word beside it.
+  const moving = status === 'live' && !paused
 
   return (
     <Badge role="status" variant={variant} className="gap-1.5">
-      <Activity aria-hidden className="size-3" />
+      {/* The pulse is a second signal for "live", beside the word and the
+          colour, and it is decoration - aria-hidden, and motion-safe so a
+          reader who asked for reduced motion keeps the word and loses nothing. */}
+      <Activity aria-hidden className={cn('size-3', moving && 'motion-safe:animate-pulse')} />
       {label}
     </Badge>
   )

@@ -169,15 +169,26 @@ type CountReading = { state: 'pending' } | { state: 'unknown' } | { state: 'know
 // nothing in the cache, `isLoading` is false, `data` is undefined, and a branch
 // written on it falls through to the reading for "answered". Here that reading
 // is a zero.
-function countOf<T>(query: UseQueryResult<T[]>): CountReading {
+function countOf(query: UseQueryResult<number>): CountReading {
   if (query.isPending) return { state: 'pending' }
   // `data === undefined` while neither pending nor errored is not a state v5
   // documents, but it is what a cleared cache looks like for one render, and
   // the honest answer to it is "cannot say" rather than zero. Kept after the
   // two flags rather than instead of them, which is the `!data` test §1 bans.
   if (query.isError || query.data === undefined) return { state: 'unknown' }
-  return { state: 'known', count: query.data.length }
+  return { state: 'known', count: query.data }
 }
+
+// The hub only ever reads a list's length, so that is all it subscribes to.
+// The tab below reads the same cache entry in full, and every refetch whose
+// rows changed (a schedule's last run, a reactor's edited pattern) hands this
+// observer a new array - which, read whole, re-rendered the header, all three
+// cards and the flow panel to print the same three numbers. Selected down to a
+// number, an unchanged count compares equal and the observer stays quiet. Module-level so the selector is one stable function:
+// an inline arrow is a new select on every render, which v5 re-runs each time.
+const selectCount = (rows: readonly unknown[]) => rows.length
+
+const selectPathname = (location: { pathname: string }) => location.pathname
 
 // The count on one nav card. The same pill the page header uses: this rendered
 // its own with different padding and no vertical padding, so one pill was
@@ -222,10 +233,13 @@ function NavCount({ label, reading }: { label: Section['label']; reading: CountR
 // Which section is open decides which mechanism is explained below the nav.
 // Reactors are the index route, so they are the fallback rather than a match.
 export function Layout() {
-  const { pathname } = useLocation()
-  const reactors = useQuery(reactorsQuery())
-  const orchestrations = useQuery(orchestrationsQuery())
-  const schedules = useQuery(schedulesQuery())
+  // Only the pathname decides the active card, so only the pathname is
+  // subscribed to: the whole location object also changes on a search-param or
+  // hash update, or a history push to the same path, none of which move it.
+  const pathname = useLocation({ select: selectPathname })
+  const reactors = useQuery({ ...reactorsQuery(), select: selectCount })
+  const orchestrations = useQuery({ ...orchestrationsQuery(), select: selectCount })
+  const schedules = useQuery({ ...schedulesQuery(), select: selectCount })
 
   const counts: Record<Section['label'], CountReading> = {
     reactors: countOf(reactors),

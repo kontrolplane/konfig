@@ -9,6 +9,15 @@
     <link rel="icon" type="image/png" sizes="196x196" href="/favicons/favicon-196x196.png" />
     <link rel="apple-touch-icon" sizes="128x128" href="/favicons/favicon-128x128.png" />
     <title>konfig</title>
+    <!--
+      Browser chrome colour (status bar, address bar) on mobile. One per OS
+      scheme so the first parse is right before any script runs; the inline
+      script below and src/lib/theme.ts then repoint both at the console's own
+      theme preference, which can disagree with the OS. --background as hex,
+      kept in sync with THEME_COLOR in src/lib/theme.ts.
+    -->
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)" />
 
     <!--
       Per-deployment configuration, read by src/lib/runtime-config.ts before the
@@ -34,8 +43,13 @@
           var stored = localStorage.getItem('theme')
           var theme = stored === 'light' || stored === 'system' ? stored : 'dark'
           var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
-          if (theme === 'dark' || (theme === 'system' && prefersDark)) {
+          var dark = theme === 'dark' || (theme === 'system' && prefersDark)
+          if (dark) {
             document.documentElement.classList.add('dark')
+          }
+          var metas = document.querySelectorAll('meta[name="theme-color"]')
+          for (var i = 0; i < metas.length; i++) {
+            metas[i].setAttribute('content', dark ? '#0a0a0a' : '#ffffff')
           }
         } catch (e) {
           document.documentElement.classList.add('dark')

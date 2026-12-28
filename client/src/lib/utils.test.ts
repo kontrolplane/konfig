@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { cn, relativeTime } from './utils'
+import { cn, relativeTime, relativeUntil } from './utils'
 import { subtextClass } from '@/components/typography'
 
 // `cn` is called by every component in the console, and the whole reason it is
@@ -209,5 +209,29 @@ describe('cn and the custom font-size steps', () => {
   it('leaves the t-shirt-sized steps alone', () => {
     expect(cn('text-2xs', 'text-muted-foreground')).toContain('text-2xs')
     expect(cn('text-xs', 'text-muted-foreground')).toContain('text-xs')
+  })
+})
+
+// The future-facing reading for a schedule's next run. Its whole difference from
+// relativeTime is direction, so the boundaries are pinned the same way.
+describe('relativeUntil', () => {
+  const ahead = (ms: number) => relativeUntil(new Date(Date.now() + ms).toISOString())
+
+  it('counts forward in the same steps relativeTime counts back', () => {
+    expect(ahead(5 * 60_000)).toBe('in 5m')
+    expect(ahead(59 * 60_000)).toBe('in 59m')
+    expect(ahead(8 * 3_600_000 + 60_000)).toBe('in 8h')
+    expect(ahead(6 * 86_400_000 + 60_000)).toBe('in 6d')
+    expect(ahead(400 * 86_400_000)).toBe('in 1y')
+  })
+
+  it('rounds a part-minute up rather than saying in 0m', () => {
+    expect(ahead(20_000)).toBe('in 1m')
+  })
+
+  it('reads an instant already passed as due, and garbage as unknown', () => {
+    expect(ahead(-30_000)).toBe('due now')
+    expect(relativeUntil(undefined)).toBe('unknown')
+    expect(relativeUntil('not a date')).toBe('unknown')
   })
 })

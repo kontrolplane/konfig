@@ -1,11 +1,13 @@
+import { memo, useMemo } from 'react'
 import { Link, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
+import { CopyIcon } from 'lucide-react'
 import type { Job, JobAgentResult } from '@/lib/api/types'
 import { jobQuery } from '@/features/jobs/queries'
 import { countText, hasFailed, jobRollup, resultRank } from '@/features/jobs/rollup'
 import { StateReport } from '@/features/agents/components/StateReport'
 import { convergeOutcome, parseConvergeSummary } from '@/features/agents/converge'
-import { cn } from '@/lib/utils'
+import { cn, copyToClipboard } from '@/lib/utils'
 import { DateTooltip } from '@/components/DateTooltip'
 import { PayloadView } from '@/components/PayloadView'
 import { subtextClass } from '@/components/typography'
@@ -71,7 +73,16 @@ function missingOutput(status: string): string {
 // a `<p>`. An agent's report is not a key/value list, and the page's summary
 // card below is - so they use different primitives rather than one of them
 // emitting invalid markup for the look.
-function AgentResult({ agent }: { agent: JobAgentResult }) {
+//
+// memo because the page polls every three seconds while a job is in flight and
+// can hold a thousand of these. Each one parses its output (convergeOutcome,
+// parseConvergeSummary) and may render a whole StateReport, and before this a
+// poll that changed one agent's status re-parsed and re-rendered all of them.
+// React Query's structural sharing hands back the same object for an agent
+// whose result did not change, so the shallow comparison skips exactly those -
+// and in a running job most agents have either finished or not started, so
+// that is nearly every card on every poll.
+const AgentResult = memo(function AgentResult({ agent }: { agent: JobAgentResult }) {
   const { body, headline } = convergeOutcome(agent.result ?? '', agent.error ?? '')
   const failed = hasFailed(agent)
   // Whether this return is a converge report or a command's output, asked of
@@ -83,7 +94,16 @@ function AgentResult({ agent }: { agent: JobAgentResult }) {
   const isReport = parseConvergeSummary(body) !== undefined
 
   return (
-    <Card className="gap-0 p-0">
+    // content-visibility because this list is unbounded: a fleet-wide job is a
+    // thousand cards, each with an output pane, and laying out and painting all
+    // of them on arrival (and again on every poll that touches the list) was a
+    // long task before the first one could be read. Off-screen cards are
+    // skipped until scrolled near; the intrinsic size is a header and a short
+    // pane, and `auto` remembers each card's real height once rendered so the
+    // scrollbar settles. The same treatment as the agents fleet's cards. Card's
+    // own overflow-hidden means the paint containment this implies clips
+    // nothing that was not already clipped.
+    <Card className="gap-0 p-0 [contain-intrinsic-size:auto_8rem] [content-visibility:auto]">
       {/* flex-wrap, so the two things on this line never compete: the status
           word below is the controlplane's own and has no length limit, and with
           a single nowrap row it won the argument every time - in a 560px
@@ -185,17 +205,17 @@ function AgentResult({ agent }: { agent: JobAgentResult }) {
       </div>
     </Card>
   )
-}
+})
 
 // The job itself, once there is one. Split out so the entity arrives non-null
 // from DetailStates rather than being read through `?.` on every line.
 function JobDetail({ job }: { job: Job }) {
-  const rollup = jobRollup(job)
-  // `?? []` covers both shapes the field takes: the detail endpoint sends an
-  // array, the list endpoint sends a literal `null` (controlplane jobReport
-  // declares Agents with no omitempty), and this page is reachable with a cache
-  // entry from either.
-  const results = job.agents ?? []
+  // Memoised on the job because both walk every agent's result - jobRollup
+  // filters the array twice, the sort below is n log n over a thousand rows -
+  // and a route component re-renders with whatever is above it, not only when
+  // its data changed. With structural sharing `job` is the same object until an
+  // answer actually differs, so these run once per change rather than per render.
+  const rollup = useMemo(() => jobRollup(job), [job])
 
   // Worst first, so the two failures in a hundred returns are at the top of the
   // page instead of ninety-eight rows down it. Array.prototype.sort is stable,
@@ -206,7 +226,15 @@ function JobDetail({ job }: { job: Job }) {
   // The rejected alternative was to keep the arrival order and add a list of
   // links to the failures at the top. That is a second copy of the same rows,
   // and it goes stale on exactly the poll this page exists to watch.
-  const ordered = [...results].sort((a, b) => resultRank(a) - resultRank(b))
+  //
+  // `?? []` covers both shapes the field takes: the detail endpoint sends an
+  // array, the list endpoint sends a literal `null` (controlplane jobReport
+  // declares Agents with no omitempty), and this page is reachable with a cache
+  // entry from either.
+  const ordered = useMemo(
+    () => [...(job.agents ?? [])].sort((a, b) => resultRank(a) - resultRank(b)),
+    [job.agents],
+  )
 
   // Targeted agents with no task row at all. A batched job dispatches its later
   // waves after the earlier ones return, so these are not missing data - they
@@ -286,11 +314,24 @@ function JobDetail({ job }: { job: Job }) {
                   `break-words` on the value: a uuid's hyphens are real break
                   opportunities, so it wraps between groups. A `div` between the
                   `dl` and its `dt`/`dd` is what DetailRow itself emits, so the
-                  card's `divide-y` still draws this row's rule. */}
+                  card's `divide-y` still draws this row's rule.
+                  The copy button is the reason a ticket gets the whole id: a
+                  uuid wrapped over two lines is easy to half-select, and
+                  copyToClipboard toasts either way, so a refused clipboard
+                  write is said rather than leaving the last thing copied to be
+                  pasted. */}
               <div className="px-4 py-2.5 text-sm">
                 <dt className="text-muted-foreground">job id</dt>
-                <dd className="mt-1">
-                  <code className="break-words text-ui">{job.id}</code>
+                <dd className="mt-1 flex items-start gap-2">
+                  <code className="min-w-0 break-words text-ui">{job.id}</code>
+                  <button
+                    type="button"
+                    onClick={() => void copyToClipboard(job.id, 'job id copied')}
+                    aria-label="copy job id"
+                    className="focus-ring ml-auto shrink-0 rounded-sm p-0.5 text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <CopyIcon aria-hidden className="size-3.5" />
+                  </button>
                 </dd>
               </div>
             </DetailCard>

@@ -361,6 +361,9 @@ describe('a failed neighbouring query does not become a fact about the orchestra
 
     expect(failed).toContain('run history could not be loaded')
     expect(failed).not.toContain('has not run yet')
+    // A panel-sized failure with a way out, rather than the page-sized
+    // DetailError card it used to borrow with no retry at all.
+    expect(failed).toContain('retry')
 
     // The other half, and the reason the assertion above is about which state
     // rendered: "has not run yet" is genuinely reachable and is the right answer
@@ -368,6 +371,7 @@ describe('a failed neighbouring query does not become a fact about the orchestra
     const empty = await body('detail', seedDetail([step()]))
     expect(empty).toContain('has not run yet')
     expect(empty).not.toContain('could not be loaded')
+    expect(empty).not.toContain('retry')
     expect(empty).not.toBe(failed)
   })
 
@@ -412,6 +416,7 @@ describe('a failed neighbouring query does not become a fact about the orchestra
 
     expect(failed).toContain('schedules could not be loaded')
     expect(failed).not.toContain('no schedule fires this')
+    expect(failed).toContain('retry')
 
     const manual = await body('detail', seedDetail([step()]))
     expect(manual).toContain('no schedule fires this')

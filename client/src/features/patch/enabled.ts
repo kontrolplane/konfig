@@ -16,6 +16,7 @@
 
 import { useQuery } from '@tanstack/react-query'
 
+import type { VulnerabilityReport } from '@/lib/api/types'
 import { vulnerabilitiesQuery } from './queries'
 
 export interface PatchFeature {
@@ -43,7 +44,21 @@ export interface PatchFeature {
 // `enabled` on its own: a hidden entry is the right answer to both, because an
 // entry pointing at a page that cannot load is worse than no entry. It is the
 // pages that have already been navigated to that owe the distinction.
+//
+// `select` narrows the subscription to the one boolean every caller reads. The
+// sidebar, the fleet list, the dashboard and an agent's page all call this, and
+// without it each of them re-rendered whenever the advisory report changed -
+// thousands of advisories re-matched upstream, none of which alters whether the
+// feature is on. With it, React Query compares the selected boolean and leaves
+// those surfaces alone; the cache entry (and the advisory panel reading the full
+// report from it) is unaffected. Module-level so the reference is stable and the
+// selector is not re-run on every render.
+const selectEnabled = (report: VulnerabilityReport) => report.enabled === true
+
 export function usePatchFeature(): PatchFeature {
-  const { data, isSuccess, isError } = useQuery(vulnerabilitiesQuery())
-  return { enabled: data?.enabled === true, resolved: isSuccess || isError, failed: isError }
+  const { data, isSuccess, isError } = useQuery({
+    ...vulnerabilitiesQuery(),
+    select: selectEnabled,
+  })
+  return { enabled: data === true, resolved: isSuccess || isError, failed: isError }
 }

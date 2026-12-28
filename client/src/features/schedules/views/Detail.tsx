@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { Link, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -33,6 +33,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+import { PanelError } from '@/components/PanelStates'
 
 // Whether the orchestration a schedule points at is known, still being asked
 // for, or was asked for and came back without it. Three readings of the same
@@ -41,10 +42,15 @@ import { cn } from '@/lib/utils'
 // dangling and you have to go and fix konfig.hcl" from "the controlplane did not
 // answer". Only the middle one is an instruction, and it is the one that was
 // invisible.
+//
+// `retry` refetches the orchestrations alone, for the failed reading: the
+// schedule itself loaded, and only the name beside its id is missing.
 type OrchestrationRead = {
   orchestration?: Orchestration
   isPending: boolean
   isError: boolean
+  retry?: () => void
+  retrying?: boolean
 }
 
 // A caution that the schedule will not do what it says. Shared by the "never
@@ -236,7 +242,16 @@ function ScheduleDetail({
   // agentsMatching both read that as no requirements, which is what
   // pkg/targeting.Matches does with it too (`every` over an empty list is true).
   const selector = kind === 'run' ? target.selector : undefined
-  const matched = selector ? agentsMatching(selector, agents) : agents
+  // Memoised because this is a selector evaluated against every agent in the
+  // fleet, and the page re-renders for reasons that change neither input: the
+  // orchestrations query settling, the schedules list refetching on focus. The
+  // fleet query polls every 10s but is structurally shared, so `agents` keeps
+  // its reference until an agent actually changes and the match is not redone
+  // on a poll that brought nothing new.
+  const matched = useMemo(
+    () => (selector ? agentsMatching(selector, agents) : agents),
+    [selector, agents],
+  )
   const args = target.args ?? {}
   const hasArgs = Object.keys(args).length > 0
   const phrase = cronPhrase(schedule.cron)
@@ -380,6 +395,15 @@ function ScheduleDetail({
                 <Badge variant="secondary">{kind}</Badge>
               )}
             </Field>
+            <Field label="next run">
+              {schedule.next_run_at ? (
+                <span className="font-normal">
+                  <DateTooltip date={schedule.next_run_at} future />
+                </span>
+              ) : (
+                <span className="font-normal text-muted-foreground">never</span>
+              )}
+            </Field>
             <Field label="last run">
               {schedule.last_run_at ? (
                 <span className="font-normal">
@@ -479,7 +503,7 @@ function ScheduleDetail({
 // orchestrations query is in. The card's job is to make the pending, failed and
 // dangling readings look different from each other; they were one bare id.
 function OrchestrationTarget({ schedule, read }: { schedule: Schedule; read: OrchestrationRead }) {
-  const { orchestration, isPending, isError } = read
+  const { orchestration, isPending, isError, retry, retrying } = read
   const id = schedule.target.orchestration_id
 
   if (orchestration)
@@ -495,9 +519,16 @@ function OrchestrationTarget({ schedule, read }: { schedule: Schedule; read: Orc
           // hand-built element carried ring-2/ring-ring, so tabbing from the
           // search box onto a row visibly changed the ring. Inset because this
           // link fills its card edge to edge and an outset ring is clipped.
-          className="focus-ring-inset group flex items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
+          className="focus-ring-inset group flex flex-wrap items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
         >
-          <span data-verbatim className="min-w-0 truncate font-medium">
+          {/* break-words with a floor, not `truncate`: this is the one place
+              the page names the orchestration it fires, so a clipped tail
+              left nothing to recover it from - no tooltip, no second copy.
+              The same three calls the run page's orchestration panel makes:
+              the floor says the name comes first, and flex-wrap drops the
+              step count below it rather than squeezing the name into
+              fragments in a narrow tile. */}
+          <span data-verbatim className="min-w-32 flex-1 break-words font-medium">
             {orchestration.name}
           </span>
           <span className={cn(subtextClass, 'ml-auto shrink-0')}>
@@ -550,10 +581,19 @@ function OrchestrationTarget({ schedule, read }: { schedule: Schedule; read: Orc
           an operator to konfig.hcl, and it is the wrong instruction when the
           truth is that the request for the orchestrations failed - the same
           error-versus-empty confusion §1 is about, one panel down. */}
+      {/* A panel with a retry rather than a line of prose: the schedule
+          loaded and only this name is missing, so asking again for the
+          orchestrations is the one useful thing to offer here. */}
       {isError ? (
-        <p className={cn(subtextClass, 'mt-2')}>
-          the orchestrations could not be loaded, so the name of the one this fires is unknown.
-        </p>
+        <div className="mt-2">
+          <PanelError
+            icon={Workflow}
+            title="orchestration unavailable"
+            hint="the name of the orchestration this fires could not be loaded; the request to the controlplane failed."
+            onRetry={retry}
+            retrying={retrying}
+          />
+        </div>
       ) : !id ? (
         <Caution>no orchestration id is set, so this schedule fires nothing</Caution>
       ) : (
@@ -562,6 +602,10 @@ function OrchestrationTarget({ schedule, read }: { schedule: Schedule; read: Orc
     </>
   )
 }
+
+// A stable stand-in while the fleet loads, so the match memo in ScheduleDetail
+// is not handed a fresh empty array (and so recomputed) on every render.
+const NO_AGENTS: Agent[] = []
 
 // A failed schedule list must not be reported as a deleted schedule: the
 // operator would go looking in the git repo for something still declared there,
@@ -600,6 +644,8 @@ export function View() {
           ),
           isPending: orchestrations.isPending,
           isError: orchestrations.isError,
+          retry: () => void orchestrations.refetch(),
+          retrying: orchestrations.isError && orchestrations.isFetching,
         }
         const phrase = cronPhrase(schedule.cron)
 
@@ -629,6 +675,14 @@ export function View() {
                   {schedule.cron}
                 </code>
               ),
+              // The next run before the last: it is the question an operator
+              // planning around a schedule opens the page with. Dropped when
+              // the expression can never fire, which the Caution below says.
+              schedule.next_run_at && (
+                <>
+                  next run <DateTooltip date={schedule.next_run_at} future />
+                </>
+              ),
               schedule.last_run_at ? (
                 <>
                   last run <DateTooltip date={schedule.last_run_at} />
@@ -644,7 +698,7 @@ export function View() {
             <ScheduleDetail
               schedule={schedule}
               read={read}
-              agents={agents ?? []}
+              agents={agents ?? NO_AGENTS}
               known={fleetKnown}
               fleetFailed={fleetFailed}
             />

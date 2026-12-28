@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { Agent, Orchestration, Schedule, Selector } from '@/lib/api/types'
 import { agentsMatching } from '@/lib/selector'
-import { scheduleKind, scheduleTarget, UNKNOWN_KIND_NOTE } from './schedule'
+import { orchestrationNames, scheduleKind, scheduleTarget, UNKNOWN_KIND_NOTE } from './schedule'
 
 // A schedule row's most useful column is "what does this fire", and that column
 // is assembled from two different shapes depending on the schedule's kind. The
@@ -181,5 +181,35 @@ describe('the agents a schedule fires on', () => {
     expect(
       agentsMatching({ requirements: [{ fact: '', operator: 'equals', value: 'web' }] }, fleet),
     ).toHaveLength(0)
+  })
+})
+
+// The list resolves targets through a prebuilt id -> name index rather than a
+// `find` per row. The two forms must agree on every case the array form pins
+// above, including the fallback to the bare id and a duplicated id.
+describe('what a schedule fires, through the name index', () => {
+  const orchestrations = [
+    orchestration('o-1', 'rolling-deploy'),
+    orchestration('o-1', 'shadowed'),
+    orchestration('o-2', 'canary'),
+  ]
+  const names = orchestrationNames(orchestrations)
+
+  it.each([
+    schedule({ kind: 'orchestration', target: { orchestration_id: 'o-1' } }),
+    schedule({ kind: 'orchestration', target: { orchestration_id: 'o-gone' } }),
+    schedule({ kind: 'orchestration', target: {} }),
+    schedule({ kind: 'run', target: { function: 'converge' } }),
+    schedule({ kind: 'something-new', target: { function: 'converge' } }),
+  ])('answers as the array form does (%#)', (s) => {
+    expect(scheduleTarget(s, names)).toBe(scheduleTarget(s, orchestrations))
+  })
+
+  it('keeps the first orchestration for a duplicated id, as find does', () => {
+    expect(names.get('o-1')).toBe('rolling-deploy')
+  })
+
+  it('is empty without orchestrations', () => {
+    expect(orchestrationNames(undefined).size).toBe(0)
   })
 })

@@ -54,6 +54,10 @@ export function DeclaredIn({ path }: { path?: string }) {
           className="focus-ring min-w-0 rounded-sm font-mono break-words underline decoration-border underline-offset-4 hover:decoration-foreground"
         >
           {path}
+          {/* The link leaves the console for the forge in a new tab, which a
+              sighted operator infers from the url and a screen reader user
+              otherwise learns only after focus has gone somewhere else. */}
+          <span className="sr-only"> (opens in a new tab)</span>
         </a>
       ) : (
         <code data-verbatim className="min-w-0 font-mono break-words">

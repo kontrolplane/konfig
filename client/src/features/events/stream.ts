@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { api } from '@/lib/api'
 import type { FleetEvent } from '@/lib/api/types'
@@ -41,6 +41,11 @@ export const REPLAY_GRACE_MS = 1_500
 // of a two-hundred-row table on the page an operator opened during an incident.
 // 60ms is below the threshold where a feed stops feeling live and above the
 // frame budget, so a burst costs one render instead of two hundred.
+//
+// A timer rather than requestAnimationFrame, which would look like the natural
+// fit: rAF does not fire at all in a background tab, and the EventSource keeps
+// delivering there, so the inbox would grow without bound for as long as the
+// operator was looking at another tab and land as one enormous merge on return.
 const FLUSH_MS = 60
 
 const RECONNECT_BASE_MS = 1_000
@@ -90,19 +95,28 @@ export const EMPTY_TAIL: Tail = { events: [], dropped: 0 }
 //   - what falls off the end is counted. A busy fleet overruns the tail in
 //     seconds, and silently discarding events on the page an operator is
 //     watching for one is a misreport: the feed looks complete and is not.
+//
+// Only what can survive the cut is copied. A burst can hand this thousands of
+// events in one batch, and spreading all of them in front of the tail to slice
+// two hundred back off allocated the whole burst twice per flush; past `max`
+// the new events are deduplicated and counted, which is all the count needs.
 export function mergeTail(tail: Tail, incoming: Tail, max = MAX_EVENTS): Tail {
-  const seen = new Set(tail.events.map((event) => event.id))
+  const seen = new Set<string>()
+  for (const event of tail.events) seen.add(event.id)
   const fresh: FleetEvent[] = []
+  let surplus = 0
   for (const event of incoming.events) {
     if (seen.has(event.id)) continue
     seen.add(event.id)
-    fresh.push(event)
+    if (fresh.length < max) fresh.push(event)
+    else surplus += 1
   }
-  if (fresh.length === 0 && incoming.dropped === 0) return tail
+  if (fresh.length === 0 && surplus === 0 && incoming.dropped === 0) return tail
 
-  const events = [...fresh, ...tail.events]
-  const overflow = Math.max(0, events.length - max)
-  return { events: events.slice(0, max), dropped: tail.dropped + incoming.dropped + overflow }
+  const kept = Math.min(tail.events.length, Math.max(0, max - fresh.length))
+  const events = kept === 0 ? fresh : fresh.concat(tail.events.slice(0, kept))
+  const overflow = surplus + (tail.events.length - kept)
+  return { events, dropped: tail.dropped + incoming.dropped + overflow }
 }
 
 // Which of the readings in §1 the feed is in. One function, so the table cannot
@@ -302,6 +316,32 @@ export function useEventStream(): EventStream {
     }
   }, [generation])
 
+  // Stable across renders. They close over refs and state setters only, and a
+  // fresh closure per render would hand every control that takes one a new
+  // prop on each flush of a busy feed - several times a second.
+  const pause = useCallback(() => {
+    pausedRef.current = true
+    setPaused(true)
+  }, [])
+  const resume = useCallback(() => {
+    const buffered = bufferRef.current
+    bufferRef.current = EMPTY_TAIL
+    pausedRef.current = false
+    setHeld(0)
+    setPaused(false)
+    setTail((current) => mergeTail(current, buffered))
+  }, [])
+  const clear = useCallback(() => {
+    // The buffer and the dropped count go with it. A count of what fell out
+    // of a view that has just been emptied describes nothing the operator can
+    // still see, and leaving it on screen would read as events lost from the
+    // rows that are there.
+    bufferRef.current = EMPTY_TAIL
+    setHeld(0)
+    setTail(EMPTY_TAIL)
+  }, [])
+  const reconnect = useCallback(() => setGeneration((current) => current + 1), [])
+
   return {
     events: tail.events,
     dropped: tail.dropped,
@@ -309,27 +349,9 @@ export function useEventStream(): EventStream {
     everOpened,
     held,
     paused,
-    pause: () => {
-      pausedRef.current = true
-      setPaused(true)
-    },
-    resume: () => {
-      const buffered = bufferRef.current
-      bufferRef.current = EMPTY_TAIL
-      pausedRef.current = false
-      setHeld(0)
-      setPaused(false)
-      setTail((current) => mergeTail(current, buffered))
-    },
-    clear: () => {
-      // The buffer and the dropped count go with it. A count of what fell out
-      // of a view that has just been emptied describes nothing the operator can
-      // still see, and leaving it on screen would read as events lost from the
-      // rows that are there.
-      bufferRef.current = EMPTY_TAIL
-      setHeld(0)
-      setTail(EMPTY_TAIL)
-    },
-    reconnect: () => setGeneration((current) => current + 1),
+    pause,
+    resume,
+    clear,
+    reconnect,
   }
 }

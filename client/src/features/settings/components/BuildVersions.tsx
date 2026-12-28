@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangleIcon } from 'lucide-react'
+import { AlertTriangleIcon, Copy, RefreshCw } from 'lucide-react'
 import { isApiError, isTransportError } from '@/lib/api'
-import { cn } from '@/lib/utils'
+import { cn, copyToClipboard } from '@/lib/utils'
 import { controlplaneVersionQuery } from '@/features/settings/queries'
 import {
+  buildSummary,
   compareBuilds,
   consoleBuild,
   isLocalBuild,
@@ -18,6 +19,7 @@ import { SettingsSection } from '@/components/SettingsSection'
 import { subtextClass } from '@/components/typography'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 
 // What is running, on both sides.
@@ -117,12 +119,15 @@ function BuildRow({
   )
 }
 
-// `build` defaults to the stamped console build and is a prop for one reason: a
-// test cannot stamp `__KONFIG_BUILD__`, so vite's define hands every test run
-// the local "dev" build and every rendered reading collapses to "unstamped".
+// `build` defaults to the stamped console build and is a prop for one reason:
+// tests run without a document, so there is no index.html <meta> to read and
+// every test gets the local "dev" build - every rendered reading collapses to
+// "unstamped".
 // The three readings that matter are unreachable from outside otherwise.
 export function BuildVersions({ build = consoleBuild }: { build?: BuildInfo } = {}) {
-  const { data, error, isPending, isError } = useQuery(controlplaneVersionQuery())
+  const { data, error, isPending, isError, isFetching, refetch } = useQuery(
+    controlplaneVersionQuery(),
+  )
 
   // §1's order, resolved once: in flight, then failed, then what was answered.
   const read: ControlplaneRead = isPending
@@ -248,6 +253,20 @@ export function BuildVersions({ build = consoleBuild }: { build?: BuildInfo } = 
                 ? 'the request to the controlplane did not arrive, so the two builds were not compared. this is not a report that they agree.'
                 : 'the controlplane answered, but not with a build it could name, so the two builds were not compared. this is not a report that they agree.'}
             </p>
+            {/* Re-asks the one read this card owns; reloading the page to do it
+                also resets the operator's place in it. */}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-2"
+              onClick={() => void refetch()}
+              disabled={isFetching}
+              aria-busy={isFetching}
+            >
+              <RefreshCw aria-hidden className={isFetching ? 'animate-spin' : ''} />
+              {isFetching ? 'retrying…' : 'try again'}
+            </Button>
           </AlertDescription>
         </Alert>
       )}
@@ -263,6 +282,25 @@ export function BuildVersions({ build = consoleBuild }: { build?: BuildInfo } = 
           a build marked modified was made from a working tree with uncommitted changes: it is a
           local build, and its version names a release its code is not.
         </p>
+      )}
+
+      {/* The card is what a bug report needs, and reading two versions and two
+          hashes off a screen into an issue is where they get transposed. Held
+          back while the controlplane is still being asked, so the clipboard
+          never gets a "not reported" that was really "not yet". A failed read
+          still offers it: "not reported" is then the truth, and the console's
+          half is worth having on its own. */}
+      {read.status !== 'pending' && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="mt-3"
+          onClick={() => copyToClipboard(buildSummary(build, controlplane), 'build details copied')}
+        >
+          <Copy aria-hidden />
+          copy build details
+        </Button>
       )}
     </SettingsSection>
   )

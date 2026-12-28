@@ -35,7 +35,7 @@ export const agentKeys = {
 export const agentsQuery = () =>
   queryOptions({
     queryKey: agentKeys.all,
-    queryFn: () => api.agents.list(),
+    queryFn: ({ signal }) => api.agents.list({ signal }),
     refetchInterval: 10_000,
   })
 
@@ -44,7 +44,7 @@ export const agentsQuery = () =>
 export const latestStateTasksQuery = () =>
   queryOptions({
     queryKey: agentKeys.latestState(),
-    queryFn: () => api.agents.latestStateTasks(),
+    queryFn: ({ signal }) => api.agents.latestStateTasks({ signal }),
     refetchInterval: 10_000,
   })
 
@@ -53,14 +53,14 @@ export const latestStateTasksQuery = () =>
 export const convergeSummaryQuery = () =>
   queryOptions({
     queryKey: agentKeys.summary(),
-    queryFn: () => api.agents.convergeSummary(),
+    queryFn: ({ signal }) => api.agents.convergeSummary({ signal }),
     refetchInterval: 10_000,
   })
 
 export const agentDetailQuery = (id: string) =>
   queryOptions({
     queryKey: agentKeys.detail(id),
-    queryFn: () => api.agents.get(id),
+    queryFn: ({ signal }) => api.agents.get(id, { signal }),
     refetchInterval: 10_000,
   })
 
@@ -69,12 +69,12 @@ export const agentDetailQuery = (id: string) =>
 export const agentTasksQuery = (id: string) =>
   queryOptions({
     queryKey: agentKeys.tasks(id),
-    queryFn: () => api.agents.tasks(id),
+    queryFn: ({ signal }) => api.agents.tasks(id, {}, { signal }),
     refetchInterval: 5_000,
   })
 
 export const agentStateQuery = (id: string) =>
   queryOptions({
     queryKey: agentKeys.state(id),
-    queryFn: () => api.agents.state(id),
+    queryFn: ({ signal }) => api.agents.state(id, { signal }),
   })

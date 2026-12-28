@@ -1,5 +1,6 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { CheckIcon, ChevronDown, ChevronRight, CopyIcon } from 'lucide-react'
+import { toast } from 'sonner'
 import type { DesiredState } from '@/lib/api/types'
 import { buildStateSections, countStateResources, type StateRow } from '@/features/agents/state'
 import { highlightCode, type CodeLanguage } from '@/lib/highlight'
@@ -32,13 +33,13 @@ const INLINE_BODY_LINES = 8
 // Two separate failures came out of that, and neither of them looked like a
 // slow render - they looked like the tab dying.
 //
-// `HIGHLIGHT_CHARS` is the lower of the two because `lib/highlight.ts` is a
-// linear scan that does `rest = rest.slice(n)` per token: every token copies
-// the remainder of the string, so cost is quadratic in length. At a few
-// kilobytes that is free; at two megabytes it is tens of billions of character
-// copies on the main thread, with no yield and no way to cancel it. Above the
-// ceiling the text renders unhighlighted, which is a React text node - escaped
-// by React itself, and linear.
+// `HIGHLIGHT_CHARS` is the lower of the two because tokenising is synchronous
+// main-thread work with no yield and no way to cancel it (lib/highlight.ts runs
+// at roughly 60ms a megabyte in V8), and its output is a span per token, so a
+// highlighted body costs several DOM nodes per word where plain text costs one.
+// At a few kilobytes both are free; at two megabytes they are a frozen tab.
+// Above the ceiling the text renders unhighlighted, which is a React text node
+// - escaped by React itself, and one node.
 //
 // `BODY_CHARS` is what is put in the document at all. The browser will hold a
 // two-megabyte text node, but the pane lives inside a dialog that also holds
@@ -100,9 +101,23 @@ function safeStringify(value: unknown): string {
 // own box, and collapsed when long. The horizontal scroll is deliberately on this
 // container rather than the pane: one long rendered template line must not make
 // the whole dialog scroll sideways.
-function Body({ body, language, label }: { body: string; language?: CodeLanguage; label: string }) {
-  const lines = body.split('\n')
-  const [open, setOpen] = useState(lines.length <= INLINE_BODY_LINES)
+//
+// memo, and the line count memoised, because a Body's props are a string and a
+// label and almost never change while the pane is up - but the pane re-renders
+// on every copy flash and raw toggle. The count was `body.split('\n').length`
+// per render, which for a multi-megabyte stdout allocated an array of every
+// line just to read its length, on each of those re-renders, for each body.
+const Body = memo(function Body({
+  body,
+  language,
+  label,
+}: {
+  body: string
+  language?: CodeLanguage
+  label: string
+}) {
+  const lineCount = useMemo(() => countLines(body), [body])
+  const [open, setOpen] = useState(lineCount <= INLINE_BODY_LINES)
   const paneId = useId()
 
   // What actually reaches the document. A body over the ceiling is cut at it
@@ -128,7 +143,7 @@ function Body({ body, language, label }: { body: string; language?: CodeLanguage
 
   return (
     <div>
-      {lines.length > INLINE_BODY_LINES && (
+      {lineCount > INLINE_BODY_LINES && (
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
@@ -136,7 +151,7 @@ function Body({ body, language, label }: { body: string; language?: CodeLanguage
           aria-controls={paneId}
           // A payload can hold twenty of these buttons, so the accessible name
           // says which resource this one belongs to.
-          aria-label={`${open ? 'hide' : 'show'} ${label}, ${lines.length} lines`}
+          aria-label={`${open ? 'hide' : 'show'} ${label}, ${lineCount} lines`}
           className="focus-ring flex items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground"
         >
           <Chevron aria-hidden className="size-3" />
@@ -147,7 +162,7 @@ function Body({ body, language, label }: { body: string; language?: CodeLanguage
               the controlplane was sent. */}
           <span data-verbatim>{label}</span>
           <span aria-hidden className="tabular-nums">
-            {lines.length} lines
+            {lineCount} lines
           </span>
         </button>
       )}
@@ -173,13 +188,28 @@ function Body({ body, language, label }: { body: string; language?: CodeLanguage
       )}
     </div>
   )
+})
+
+// `split('\n').length` without materialising the lines.
+function countLines(text: string): number {
+  let n = 1
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) n += 1
+  return n
 }
 
 // One resource in a state payload: its name, the path or url it acts on, the
 // fields that decide what it does, and its content when it carries one.
-function ResourceRow({ row }: { row: StateRow }) {
+//
+// memo because a state payload can declare thousands of resources and `row`
+// comes out of a memoised `buildStateSections`, so it is the same object until
+// the payload itself changes; a copy flash or raw toggle on the pane no longer
+// walks every row. content-visibility lets the browser skip layout and paint
+// for the rows scrolled out of the pane, which is most of them on a big host;
+// `auto` in the intrinsic size remembers each row's real height once it has
+// been rendered, so the scrollbar does not jump as rows come into view.
+const ResourceRow = memo(function ResourceRow({ row }: { row: StateRow }) {
   return (
-    <li className="space-y-1 px-3 py-2">
+    <li className="space-y-1 px-3 py-2 [contain-intrinsic-size:auto_3rem] [content-visibility:auto]">
       {/* break-words, not the break-all this carried: a resource name and its
           path both wrap inside the row rather than widening the pane, but they
           break at their own hyphens instead of mid-word. Proved side by side at
@@ -202,7 +232,7 @@ function ResourceRow({ row }: { row: StateRow }) {
       {row.body && <Body body={row.body} language={row.language} label={`${row.name} content`} />}
     </li>
   )
-}
+})
 
 // A field name whose value is a script, so it is highlighted as one. Everything
 // else is left plain: guessing wrong colours a path like a keyword.
@@ -215,7 +245,11 @@ const INLINE_VALUE_CHARS = 60
 
 // One key of a payload that is not a desired state: a function's arguments, an
 // event's data. Scalars sit beside the name, text and nested values get a block.
-function Field({ name, value }: { name: string; value: unknown }) {
+//
+// memo because `value` is read straight off the payload, so it is referentially
+// stable, and a nested value is serialised in render below: without it every
+// copy flash and raw toggle re-ran `safeStringify` over every nested field.
+const Field = memo(function Field({ name, value }: { name: string; value: unknown }) {
   // shrink-0, so a key never wraps: it is the shortest thing in the row and the
   // one an operator scans down. break-words rather than the break-all this
   // carried is only the escape hatch behind that - a key long enough to need
@@ -290,7 +324,7 @@ function Field({ name, value }: { name: string; value: unknown }) {
       <dd className="min-w-0 break-words font-mono text-ui">{String(value)}</dd>
     </div>
   )
-}
+})
 
 // A state task's payload is `{state, test, fast}`. Anything else — a shell
 // command, a package name, an event's data — is read as a flat field list.
@@ -373,7 +407,12 @@ function unknownStateKeys(state: DesiredState): { key: string; value: unknown }[
 //
 // What the payload is, in one line: a state's size and how it was dispatched,
 // or how many fields a function's arguments carry.
-export function PayloadView({
+//
+// The component itself is memo'd because its hosts re-render it on a timer: the
+// job detail page polls every few seconds, and TanStack's structural sharing
+// hands back the same `payload` object while the job has not changed, so the
+// whole pane can skip rather than re-walk the payload on every poll.
+export const PayloadView = memo(function PayloadView({
   payload,
   className,
 }: {
@@ -394,7 +433,16 @@ export function PayloadView({
     [payload],
   )
   const foreign = !!payload && payload !== data
-  const json = useMemo(() => safeStringify(foreign ? payload : data), [foreign, payload, data])
+  // Serialised only when something on screen reads it - the raw pane, or the
+  // body a non-object payload is shown as. The laid-out view never does, and a
+  // state payload carries every managed file, so stringifying it on mount was a
+  // full pass over megabytes for a button most operators never press. The copy
+  // button serialises on click instead (see `serialise`).
+  const serialise = () => safeStringify(foreign ? payload : data)
+  const json = useMemo(
+    () => (raw || foreign ? safeStringify(foreign ? payload : data) : ''),
+    [raw, foreign, payload, data],
+  )
   const state = desiredState(data)
   const sections = useMemo(() => (state ? buildStateSections(state) : []), [state])
 
@@ -410,9 +458,9 @@ export function PayloadView({
     [raw, rawShown],
   )
 
-  const keys = Object.keys(data)
+  const keys = useMemo(() => Object.keys(data), [data])
   // Resource kinds a newer agent sent that this console has no section for.
-  const unknown = state ? unknownStateKeys(state) : []
+  const unknown = useMemo(() => (state ? unknownStateKeys(state) : []), [state])
   let summary: string
   if (state) {
     const count = countStateResources(sections)
@@ -463,14 +511,23 @@ export function PayloadView({
               // clipboard that still held whatever was in it before - on a
               // surface an operator is using as evidence. An unhandled
               // rejection here also surfaced as a console error.
-              navigator.clipboard
-                ?.writeText(json)
+              //
+              // And a failure is said out loud, the way CodeBlock does it.
+              // Resetting the label quietly left the operator to notice that
+              // nothing flashed - and a non-secure context has no
+              // `navigator.clipboard` at all, where the optional chain made the
+              // click do nothing whatsoever. The async wrapper puts that case
+              // through the same catch as a denied permission.
+              void (async () => navigator.clipboard.writeText(json || serialise()))()
                 .then(() => {
                   setCopied(true)
                   clearTimeout(flash.current)
                   flash.current = setTimeout(() => setCopied(false), 1400)
                 })
-                .catch(() => setCopied(false))
+                .catch(() => {
+                  setCopied(false)
+                  toast.error('could not copy to clipboard')
+                })
             }}
             className="focus-ring flex items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground"
           >
@@ -481,6 +538,13 @@ export function PayloadView({
             )}
             {copied ? 'copied' : 'copy'}
           </button>
+          {/* Same reason as CodeBlock's: the button's name is fixed by
+              aria-label, so its visible "copied" never reaches a screen
+              reader. Always mounted and only the text changes, which is what
+              makes the region announce. */}
+          <span role="status" className="sr-only">
+            {copied ? 'payload copied to the clipboard' : ''}
+          </span>
           {/* The laid-out view is a reading of the payload; this is the payload.
               Anything the reading gets wrong has to stay one click away. */}
           <button
@@ -500,7 +564,15 @@ export function PayloadView({
 
       <div id={rawPaneId} className="min-h-0 flex-1 overflow-auto">
         {raw ? (
-          <pre className="overflow-x-auto px-3 py-2.5 font-mono text-2xs leading-relaxed">
+          // A focusable, named region for the same reason as CodeBlock's pane:
+          // raw json is the widest thing this pane draws, and a scroll region
+          // with no tab stop can only be panned with a pointer.
+          <pre
+            tabIndex={0}
+            role="region"
+            aria-label="raw payload json"
+            className="focus-ring-inset overflow-x-auto px-3 py-2.5 font-mono text-2xs leading-relaxed"
+          >
             {/* Only the highlighted path goes through dangerouslySetInnerHTML,
                 and only lib/highlight.ts writes that html: it escapes & < > in
                 every token's text and the only interpolated attribute is its
@@ -605,4 +677,4 @@ export function PayloadView({
       </div>
     </div>
   )
-}
+})

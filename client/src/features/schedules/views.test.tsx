@@ -235,6 +235,56 @@ describe('the schedules list', () => {
   })
 })
 
+describe('the schedules list, in words', () => {
+  // The orchestrations tab next door says "never run" for the same fact; an em
+  // dash here announced as nothing and read as a value the row did not hold.
+  it('says a schedule has never run rather than drawing a dash', async () => {
+    const never = await list({ schedules: [schedule({})], orchestrations: [] })
+    const ran = await list({
+      schedules: [schedule({ last_run_at: '2026-08-02T02:00:00Z' })],
+      orchestrations: [],
+    })
+
+    expect(never).toContain('never run')
+    expect(ran).not.toContain('never run')
+  })
+
+  // The controlplane sends the next run as an instant computed on its own
+  // clock, so the list can count down to it in the reader's terms. Rendered as
+  // a future ("in 8h"), not through relativeTime, which reads anything ahead as
+  // skew and would say "just now" about a run eight hours away.
+  it('counts down to the next run the controlplane computed', async () => {
+    const eightHours = new Date(Date.now() + 8 * 3_600_000 + 60_000).toISOString()
+    const upcoming = await list({
+      schedules: [schedule({ next_run_at: eightHours })],
+      orchestrations: [],
+    })
+    const impossible = await list({ schedules: [schedule({})], orchestrations: [] })
+
+    expect(upcoming).toContain('next run')
+    expect(upcoming).toContain('in 8h')
+    expect(upcoming).not.toContain('just now')
+    // no next_run_at is the controlplane saying the expression never fires
+    expect(impossible).toContain('never')
+  })
+
+  // A schedule that names no target fires nothing, and says so in the reactor
+  // list's words instead of a dash.
+  it('names a missing target per kind', async () => {
+    const noFunction = await list({
+      schedules: [schedule({ target: { function: '' } })],
+      orchestrations: [],
+    })
+    const noOrchestration = await list({
+      schedules: [schedule({ kind: 'orchestration', target: {} })],
+      orchestrations: [],
+    })
+
+    expect(noFunction).toContain('no function set')
+    expect(noOrchestration).toContain('no orchestration set')
+  })
+})
+
 describe('a schedule detail page', () => {
   // The three dead ends, which the page used to reach in the wrong order. A
   // failed schedules request leaves `schedule` undefined for exactly the same
@@ -303,6 +353,9 @@ describe('a schedule detail page', () => {
 
     expect(failed).toContain('could not be loaded')
     expect(failed).not.toContain('no orchestration with this id')
+    // Only the name is missing, so asking again for it is offered in place.
+    expect(failed).toContain('retry')
+    expect(dangling).not.toContain('retry')
 
     // And all four are different pages, so none of them is quietly rendering
     // another one's reading.

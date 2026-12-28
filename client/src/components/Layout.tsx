@@ -87,7 +87,10 @@ export function Layout() {
             on the shell for it: PageHeader descriptions and FlowPanel cap at
             max-w-3xl, the documentation and legal prose at max-w-2xl. A rem cap
             here would also shrink with the 90% root font-size, which is meant to
-            tighten type and spacing density, not narrow the layout. */}
+            tighten type and spacing density, not narrow the layout.
+            The gutter steps down below sm: a flat p-6 spent 48px of a 360px
+            phone on padding, which is the width a hostname or a table's second
+            column needed. */}
         <div
           id={CONTENT_ID}
           // The skip link's target has to be focusable for the browser to move
@@ -95,7 +98,7 @@ export function Layout() {
           // order it exists to shorten.
           tabIndex={-1}
           aria-busy={navigating}
-          className="mx-auto flex w-full min-w-0 flex-1 flex-col gap-4 p-6 md:p-8"
+          className="mx-auto flex w-full min-w-0 flex-1 flex-col gap-4 p-4 sm:p-6 md:p-8"
         >
           <Outlet />
         </div>
