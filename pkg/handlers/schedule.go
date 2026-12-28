@@ -21,9 +21,22 @@ import (
 // it is off by the host's offset. The result goes out in UTC like every other
 // timestamp the api sends; the instant is what matters, not the zone it is
 // written in.
+//
+// The minute it is already in counts when the schedule matches it and has not
+// fired in it yet. cron.Next starts from the following minute, but the sweep
+// only checks every 30s, so at 03:00:05 a `0 3 * * *` has not fired - and
+// reporting tomorrow's 03:00 would tell an operator "in 23h" fifteen seconds
+// before it runs. A last run inside this minute is the sweep's own record that
+// it has.
 func withNextRun(schedule *types.Schedule, now time.Time) {
 	parsed, err := cron.Parse(schedule.Cron)
 	if err != nil {
+		return
+	}
+	minute := now.Truncate(time.Minute)
+	if parsed.Match(now) && (schedule.LastRunAt == nil || schedule.LastRunAt.Before(minute)) {
+		due := minute.UTC()
+		schedule.NextRunAt = &due
 		return
 	}
 	if next, ok := parsed.Next(now); ok {

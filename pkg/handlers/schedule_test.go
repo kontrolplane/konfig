@@ -32,4 +32,21 @@ func TestWithNextRun(t *testing.T) {
 			t.Errorf("cron %q got next run %s, want none", spec, schedule.NextRunAt)
 		}
 	}
+
+	// Early in a minute the schedule matches, before the sweep's tick has fired
+	// it, the next run is this minute - not the same time tomorrow.
+	early := time.Date(2026, 12, 29, 3, 0, 5, 0, plus2)
+	due := types.Schedule{Cron: "0 3 * * *"}
+	withNextRun(&due, early)
+	if want := time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC); due.NextRunAt == nil || !due.NextRunAt.Equal(want) {
+		t.Errorf("next run early in a due minute = %v, want %s", due.NextRunAt, want)
+	}
+
+	// Once the sweep has recorded a run inside this minute, it is tomorrow's.
+	fired := time.Date(2026, 12, 29, 3, 0, 20, 0, plus2).UTC()
+	ran := types.Schedule{Cron: "0 3 * * *", LastRunAt: &fired}
+	withNextRun(&ran, time.Date(2026, 12, 29, 3, 0, 40, 0, plus2))
+	if want := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC); ran.NextRunAt == nil || !ran.NextRunAt.Equal(want) {
+		t.Errorf("next run after firing this minute = %v, want %s", ran.NextRunAt, want)
+	}
 }

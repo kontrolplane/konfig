@@ -420,6 +420,9 @@ func TestNext(t *testing.T) {
 		{"0 0 1 * 5", at(2027, 1, 2, 0, 0), at(2027, 1, 8, 0, 0)},
 		// february 29th waits for the next leap year
 		{"0 0 29 2 *", at(2026, 3, 1, 0, 0), at(2028, 2, 29, 0, 0)},
+		// ...which is eight years across a century that is not one: 2100 has no
+		// february 29th, so after 2096 the next is 2104
+		{"0 0 29 2 *", at(2097, 1, 1, 0, 0), at(2104, 2, 29, 0, 0)},
 		// year rollover
 		{"30 23 31 12 *", at(2026, 12, 31, 23, 30), at(2027, 12, 31, 23, 30)},
 	}

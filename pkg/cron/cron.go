@@ -78,10 +78,12 @@ func (s *Schedule) Match(t time.Time) bool {
 }
 
 // nextHorizon bounds Next's search. Every expression Parse accepts that can
-// fire at all fires within four years (a February 29th is the longest wait),
-// so five years is a ceiling that only an impossible date - "0 0 30 2 *" - can
-// reach, and it turns that case into a clean "never" rather than a loop.
-const nextHorizon = 5 * 366
+// fire at all fires within eight years: a February 29th is the longest wait,
+// and leap days are usually four years apart but eight across a century year
+// that is not a leap year (2096, then 2104 - 2100 has no February 29th). Nine
+// years is a ceiling that only an impossible date - "0 0 30 2 *" - can reach,
+// and it turns that case into a clean "never" rather than a loop.
+const nextHorizon = 9 * 366
 
 // Next returns the first minute strictly after `after` at which the schedule
 // fires, read on `after`'s own clock, and false when it never fires.
