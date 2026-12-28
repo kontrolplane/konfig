@@ -293,12 +293,22 @@ describe('the signed-out redirect', () => {
   // The target comes off the query string, so it is attacker-controlled. A
   // naive check passes both of these and turns the console's sign-in page into
   // an open redirector aimed at a convincing copy of itself.
-  it.each(['https://evil.example/login', '//evil.example/login', 'javascript:alert(1)'])(
-    'refuses to carry %s off-origin',
-    (value) => {
-      expect(safeRedirect(value)).toBeUndefined()
-    },
-  )
+  //
+  // The rest are spellings a prefix check accepts and the browser then rewrites
+  // into "//evil.example": it reads a backslash as a slash and strips tabs and
+  // newlines before it navigates.
+  it.each([
+    'https://evil.example/login',
+    '//evil.example/login',
+    'javascript:alert(1)',
+    '/\\evil.example',
+    '/\\/evil.example',
+    '/\t/evil.example',
+    '/\n/evil.example',
+    '/%5Cevil.example'.replace('%5C', '\\'),
+  ])('refuses to carry %j off-origin', (value) => {
+    expect(safeRedirect(value)).toBeUndefined()
+  })
 
   // And it refuses to point at itself, which would be a loop rather than a
   // destination.
@@ -309,6 +319,13 @@ describe('the signed-out redirect', () => {
 
   it('keeps a same-origin path, search and hash', () => {
     expect(safeRedirect('/agents?status=offline#row-3')).toBe('/agents?status=offline#row-3')
+  })
+
+  // A percent-encoded backslash is just a character in a path segment - the
+  // browser does not decode it into a separator - so it stays on this origin
+  // and is allowed through, as the resolved path.
+  it('keeps an encoded backslash as the harmless path it is', () => {
+    expect(safeRedirect('/%5Cevil.example')).toBe('/%5Cevil.example')
   })
 
   // Whatever /login ends up in the URL, the route has to accept a visitor who

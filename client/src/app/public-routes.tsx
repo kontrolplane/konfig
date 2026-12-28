@@ -38,12 +38,37 @@ export interface LoginSearch {
 // naive check and turn the console's sign-in page into an open redirector
 // pointed at a convincing credential-harvesting copy of itself. A target of
 // /login itself is dropped separately, because honouring it is a loop.
+//
+// A leading "/" that is not "//" is not enough on its own, because the browser
+// normalises the string before it navigates: a backslash is read as a slash in
+// an http(s) url, and tabs and newlines are stripped. "/\evil.example" and
+// "/<tab>/evil.example" both pass the prefix test and arrive as
+// "//evil.example" - another origin - once the sign-in form hands them to
+// window.location.assign. So those characters are refused outright, and what is
+// left is resolved the way the browser will resolve it and must still land on
+// this origin. The returned value is the resolved path, search and hash, so
+// nothing downstream sees a spelling the check did not.
+const SAME_ORIGIN = 'https://konfig.invalid'
+// eslint-disable-next-line no-control-regex
+const UNSAFE_URL_CHARACTERS = /[\\\u0000-\u001f\u007f]/
+
 export function safeRedirect(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   if (!value.startsWith('/') || value.startsWith('//')) return undefined
-  if (value === '/login' || value.startsWith('/login?') || value.startsWith('/login/'))
+  if (UNSAFE_URL_CHARACTERS.test(value)) return undefined
+
+  let resolved: URL
+  try {
+    resolved = new URL(value, SAME_ORIGIN)
+  } catch {
     return undefined
-  return value
+  }
+  if (resolved.origin !== SAME_ORIGIN) return undefined
+
+  const path = resolved.pathname + resolved.search + resolved.hash
+  if (path === '/login' || path.startsWith('/login?') || path.startsWith('/login/'))
+    return undefined
+  return path
 }
 
 export const loginRoute = createRoute({
