@@ -178,6 +178,17 @@ describe('the five ordinary readings', () => {
     expect(body).not.toContain('loading entries')
   })
 
+  // An org-wide action has no target, and the dash standing in for one is
+  // decoration: the sentence beside it is what a screen reader hears, the same
+  // split the detail column makes.
+  it('says in words that an entry records no target', async () => {
+    const { body } = await render({
+      audit: { entries: [entry({ action: 'gitsource.sync', target: undefined })], total: 1 },
+    })
+
+    expect(body).toContain('this entry records no target')
+  })
+
   // The sixth reading is not reachable from a static render: the action, window
   // and search filters live in component state and there is no DOM here to type
   // into or click. What is asserted instead is the configuration the page hands

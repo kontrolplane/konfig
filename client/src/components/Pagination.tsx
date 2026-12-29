@@ -1,11 +1,31 @@
-import { useEffect } from 'react'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { memo, useEffect } from 'react'
+import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 
 // Pagination renders a compact prev/next pager with a result range. Pages are
 // 0-indexed; it renders nothing when everything fits on one page.
-export function Pagination({
+
+// Thousands grouped in the range line. "showing 1001 to 1025 of 12840" is a
+// count an operator has to parse digit by digit, on the line whose only job is
+// saying how much there is. Built once: a formatter per render resolves locale
+// data every time.
+let countFormat: Intl.NumberFormat | undefined
+function formatCount(n: number) {
+  countFormat ??= new Intl.NumberFormat()
+  return countFormat.format(n)
+}
+
+// Past this many pages the pager grows first/last controls. Three pages are two
+// clicks end to end and the extra pair would be chrome; an audit log or a long
+// task history is dozens, and walking back to the newest page one click at a
+// time is the thing an operator gives up on.
+const JUMP_PAGES = 3
+
+// memo because it sits under a polling table and every caller passes
+// primitives plus a state setter (stable), so a poll that changes rows but not
+// the page or the total no longer re-renders the pager and its two buttons.
+export const Pagination = memo(function Pagination({
   page,
   limit,
   total,
@@ -76,9 +96,20 @@ export function Pagination({
       {/* tabular-nums so the range does not jitter as the counts change width
           under a poll - the same reason the page indicator has it. */}
       <span className={cn('tabular-nums', busy && 'opacity-60')}>
-        showing {from} to {to} of {total}
+        showing {formatCount(from)} to {formatCount(to)} of {formatCount(total)}
       </span>
       <div className="flex items-center gap-2">
+        {pageCount > JUMP_PAGES && (
+          <Button
+            variant="outline"
+            size="icon-sm"
+            aria-label="first page"
+            disabled={current <= 0}
+            onClick={() => onPageChange(0)}
+          >
+            <ChevronsLeft aria-hidden />
+          </Button>
+        )}
         <Button
           variant="outline"
           size="icon-sm"
@@ -94,7 +125,7 @@ export function Pagination({
             them. It doubles as the marker for which page is current - there are
             no per-page buttons here for aria-current to sit on. */}
         <span role="status" className="tabular-nums">
-          page {current + 1} of {pageCount}
+          page {formatCount(current + 1)} of {formatCount(pageCount)}
         </span>
         <Button
           variant="outline"
@@ -105,7 +136,18 @@ export function Pagination({
         >
           <ChevronRight aria-hidden />
         </Button>
+        {pageCount > JUMP_PAGES && (
+          <Button
+            variant="outline"
+            size="icon-sm"
+            aria-label="last page"
+            disabled={current + 1 >= pageCount}
+            onClick={() => onPageChange(pageCount - 1)}
+          >
+            <ChevronsRight aria-hidden />
+          </Button>
+        )}
       </div>
     </nav>
   )
-}
+})

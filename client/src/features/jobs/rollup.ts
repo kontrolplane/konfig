@@ -111,6 +111,27 @@ export function resultRank(agent: JobAgentResult): number {
   return RANK.get(agent.status) ?? UNRANKED
 }
 
+// Whether a job still has agents to hear from, which is what decides how hard
+// the list polls (see jobsQuery).
+//
+// Asked separately from jobRollup rather than read off its `reading`, because
+// `mixed` covers both a finished partial run and one still in flight, and the
+// difference is the whole question here. The same precedence as jobRollup's
+// `finished`: the controlplane's verdict when it sent one, derived from the
+// counts when it did not. A job with no targets has nothing to await, and one
+// whose counts were never sent reads as settled - another poll will not make
+// the controlplane start sending a summary it does not have.
+//
+// It does not build the rollup's strings: the list asks this of every row on
+// every poll, and only needs the yes or no.
+export function jobInFlight(job: Job): boolean {
+  const total = job.total ?? job.targets
+  if (total === undefined || total === 0) return false
+  if (job.complete !== undefined) return !job.complete
+  const answered = job.agents ? job.agents.filter(hasAnswered).length : job.returned
+  return answered !== undefined && answered < total
+}
+
 export function jobRollup(job: Job): JobRollup {
   // Which of the two endpoints answered decides which field is the truth, and
   // they do not overlap. GET /jobs/{id} sends every agent's result but leaves

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildSummary,
   compareBuilds,
   isIdentified,
   isLocalBuild,
   readBuilds,
+  readStampedBuild,
   reportedVersion,
   shortCommit,
   type BuildInfo,
@@ -228,5 +230,68 @@ describe('reportedVersion', () => {
     // Not a string, so not a version - and returning it would have React
     // rendering whatever object a proxy answered with.
     expect(reportedVersion({ version: { tag: 'v1' } } as unknown as BuildInfo)).toBe('not reported')
+  })
+})
+
+// What "copy build details" puts on the clipboard. It is read by someone about
+// to check out a commit, so it carries the full hash, and it must never invent
+// a version for a side that did not report one.
+describe('buildSummary', () => {
+  it('names both sides with their full commits', () => {
+    expect(buildSummary(build('v1.2.0'), build('v1.1.0', { commit: 'fedcba9876543210' }))).toBe(
+      'console: v1.2.0 (commit abcdef1234567890)\ncontrolplane: v1.1.0 (commit fedcba9876543210)',
+    )
+  })
+
+  it('says "not reported" for a controlplane it was not told about', () => {
+    expect(buildSummary(build('v1.2.0'), undefined)).toBe(
+      'console: v1.2.0 (commit abcdef1234567890)\ncontrolplane: not reported (commit unknown)',
+    )
+  })
+
+  it('marks a modified build and adds the runtime when the controlplane names one', () => {
+    const summary = buildSummary(
+      build('v1.2.0', { modified: true }),
+      build('v1.2.0', { go: 'go1.26.0', platform: 'linux/amd64' }),
+    )
+    expect(summary).toContain('console: v1.2.0 (commit abcdef1234567890, modified)')
+    expect(summary).toContain('controlplane runtime: go1.26.0 linux/amd64')
+  })
+
+  // Off the wire, like every other field here: a number where a string belongs
+  // must not throw during a click handler any more than during render.
+  it('survives a malformed controlplane payload', () => {
+    const malformed = { version: 3, commit: 7, go: {}, platform: null } as unknown as BuildInfo
+    expect(buildSummary(build('v1.2.0'), malformed)).toContain(
+      'controlplane: not reported (commit unknown)',
+    )
+  })
+})
+
+// The console's identity lives in a <meta> tag in index.html rather than in the
+// bundle (vite.config.ts says why). Every way of not finding a usable tag has to
+// read as the unstamped "dev" build, never throw: this runs at module load, and
+// a throw there is a blank console.
+describe('readStampedBuild', () => {
+  const docWith = (content: string | null) => ({
+    querySelector: (selector: string) =>
+      selector === 'meta[name="konfig-build"]' && content !== null
+        ? ({ getAttribute: (name: string) => (name === 'content' ? content : null) } as Element)
+        : null,
+  })
+  const dev = { version: 'dev', commit: 'unknown', date: 'unknown' }
+
+  it('reads the build the tag carries', () => {
+    const stamped = build('v1.4.0', { modified: false })
+    expect(readStampedBuild(docWith(JSON.stringify(stamped)))).toEqual(stamped)
+  })
+
+  it('falls back to dev with no document, no tag, an empty tag, or a malformed one', () => {
+    expect(readStampedBuild(undefined)).toEqual(dev)
+    expect(readStampedBuild(docWith(null))).toEqual(dev)
+    expect(readStampedBuild(docWith(''))).toEqual(dev)
+    expect(readStampedBuild(docWith('{not json'))).toEqual(dev)
+    expect(readStampedBuild(docWith('"v1.4.0"'))).toEqual(dev)
+    expect(readStampedBuild(docWith('null'))).toEqual(dev)
   })
 })

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  clashIndex,
   clashesFor,
+  compareKeys,
   dataAsJson,
   entriesOf,
   fullText,
@@ -174,6 +176,60 @@ describe('a key named after something on Object.prototype', () => {
     const other = value({ name: 'other', data: { toString: 'y' }, priority: 99 })
 
     expect(overriddenKeys(mine, [mine, other], fleet)).toEqual(['toString'])
+  })
+})
+
+// The index is only ever a speed-up, so the contract is that it changes no
+// answer: same sets, same order, same agents, same wins and ties, for every set
+// in a list - including the awkward keys above and a set no agent matches.
+describe('clashIndex', () => {
+  const fleet = [
+    agent('web-01', { role: 'web', env: 'prod' }),
+    agent('web-02', { role: 'web', env: 'staging' }),
+    agent('db-01', { role: 'db', env: 'prod' }),
+  ]
+  const role = (r: string) => ({
+    requirements: [{ fact: 'role', operator: 'equals' as const, value: r }],
+  })
+  const all = [
+    value({ name: 'base', data: { a: '1', b: '2', c: '3' }, priority: 0 }),
+    value({ name: 'web', data: { a: '9', b: '8' }, priority: 10, selector: role('web') }),
+    value({ name: 'db', data: { a: '7', c: '6' }, priority: 10, selector: role('db') }),
+    value({ name: 'tie', data: { b: '5' }, priority: 10, selector: role('web') }),
+    value({ name: 'nobody', data: { a: '0' }, priority: 50, selector: role('cache') }),
+    value({
+      name: 'awkward',
+      data: JSON.parse('{"toString":"x","__proto__":"y","a":"z"}') as Record<string, string>,
+      priority: 5,
+    }),
+  ]
+
+  it('answers exactly what the unindexed walk answers', () => {
+    const index = clashIndex(all, fleet)
+    for (const v of all) {
+      expect(clashesFor(v, all, fleet, index)).toEqual(clashesFor(v, all, fleet))
+      expect(overriddenKeys(v, all, fleet, index)).toEqual(overriddenKeys(v, all, fleet))
+      expect(index.matched(v)).toEqual(fleet.filter((a) => index.matches(v, a)))
+    }
+  })
+
+  // Built from other arrays, an index would answer from data the caller no
+  // longer holds; it is ignored instead, so the result follows the arguments.
+  it('is ignored when it was built from a different fleet or list', () => {
+    const stale = clashIndex(all, [])
+    const fresh = clashesFor(all[0], all, fleet)
+
+    expect(clashesFor(all[0], all, fleet, stale)).toEqual(fresh)
+    expect(clashesFor(all[0], all, fleet, clashIndex(all.slice(0, 2), fleet))).toEqual(fresh)
+  })
+})
+
+describe('compareKeys', () => {
+  // A shared collator in place of localeCompare per comparison, which is the
+  // same collation by definition; this pins that it stays the same order.
+  it('orders keys exactly as localeCompare does', () => {
+    const keys = ['b', 'A', 'a', 'B', '_x', 'Z9', 'z10', 'é', 'e', 'LOG_LEVEL', 'log_level']
+    expect([...keys].sort(compareKeys)).toEqual([...keys].sort((a, b) => a.localeCompare(b)))
   })
 })
 

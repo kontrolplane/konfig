@@ -1,5 +1,6 @@
-import { AlertTriangle, ChevronRight, FileText, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, ChevronRight, FileText, RefreshCw, type LucideIcon } from 'lucide-react'
 import { type ReactNode, useMemo } from 'react'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/List'
@@ -100,7 +101,10 @@ function RowSection({ icon: Icon, label, rows }: Section) {
     <section className="space-y-3">
       <h3 className={cn(labelClass, 'flex items-center gap-2')}>
         <Icon aria-hidden className="size-4" /> {label}
-        <span className="tabular-nums text-muted-foreground/60">{rows.length}</span>
+        {/* Full muted foreground, not the /60 this was: at the label's 2xs size
+            a 60% tint of a token that only just clears 4.5:1 lands near 2.5:1 in
+            the light theme, and this is a count, not decoration. */}
+        <span className="tabular-nums text-muted-foreground">{rows.length}</span>
       </h3>
       {/* Grid on the card, each row a subgrid: the name column flexes while the
           source and outcome columns share tracks across every row, so provenance
@@ -207,20 +211,27 @@ function RowSection({ icon: Icon, label, rows }: Section) {
 // state was two shapes depending on which tab an operator was standing on. It
 // is the shared EmptyState now, and `tone` is what keeps a failed fetch from
 // reading as an agent with nothing applied.
+//
+// `action` is the next step, under the copy rather than inside it: EmptyState's
+// hint is a paragraph, and a control set into a sentence is one a reader has to
+// find mid-line.
 function Notice({
   icon,
   title,
   tone,
+  action,
   children,
 }: {
   icon: LucideIcon
   title: string
   tone?: 'default' | 'error'
+  action?: ReactNode
   children: ReactNode
 }) {
   return (
     <Card className="py-16">
       <EmptyState icon={icon} title={title} hint={children} tone={tone} />
+      {action && <div className="flex justify-center">{action}</div>}
     </Card>
   )
 }
@@ -268,7 +279,7 @@ export function View() {
   // past both the loading and the error branch into the empty one and told the
   // operator nothing is declared for this machine, on the evidence of a request
   // that had not been sent.
-  const { data: state, isPending, isError } = useAgentState()
+  const { data: state, isPending, isError, isFetching, refetch } = useAgentState()
 
   const header = (
     // The house section label, which is what every other heading on this tab
@@ -329,8 +340,31 @@ export function View() {
             surface in the console uses (List.tsx's ListError, Detail.tsx's
             DetailError) and an operator should not have to work out that the
             control plane and the controlplane are the same machine. */}
-        <Notice tone="error" icon={AlertTriangle} title="could not load the desired state">
-          the request to the controlplane failed. refresh from the header to try again.
+        {/* The retry is here rather than a pointer at the header's refresh
+            icon: the state read does not poll, so this card is where the
+            operator is looking when they want it asked again, and "refresh from
+            the header" sent them hunting for an unlabelled glyph. */}
+        <Notice
+          tone="error"
+          icon={AlertTriangle}
+          title="could not load the desired state"
+          action={
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void refetch()}
+              disabled={isFetching}
+              aria-busy={isFetching}
+            >
+              <RefreshCw
+                aria-hidden
+                className={cn(isFetching && 'animate-spin motion-reduce:animate-none')}
+              />
+              {isFetching ? 'retrying…' : 'try again'}
+            </Button>
+          }
+        >
+          the request to the controlplane failed; it may be unreachable.
         </Notice>
       </div>
     )

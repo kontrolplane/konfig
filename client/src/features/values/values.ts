@@ -55,31 +55,117 @@ export interface KeyClash {
   tie: boolean
 }
 
+// Everything clashesFor asks of the fleet and of the other sets, worked out once
+// per list rather than once per set.
+//
+// The values list calls clashesFor for every set, and on its own each call
+// re-runs this set's selector over the whole fleet, then walks every other set
+// once per key and re-runs *that* set's selector over every agent it shares -
+// keys x sets x matched agents selector evaluations per set, so sets^2 x keys x
+// fleet for the page, recomputed on every 10s fleet poll. With the index each
+// selector meets each agent once (lazily, and cached), "does that set match this
+// agent" is a Set lookup, and "which sets declare this key" is a map read
+// instead of a walk over every set.
+//
+// Tied to the exact `all` and `agents` arrays it was built from: clashesFor
+// ignores an index built from different ones rather than answering from stale
+// data, so passing the wrong one costs the speed-up and never the answer.
+export interface ClashIndex {
+  readonly all: Value[]
+  readonly agents: Agent[]
+  matched(value: Value): Agent[]
+  matches(value: Value, agent: Agent): boolean
+  declaring(key: string): Value[]
+}
+
+export function clashIndex(all: Value[], agents: Agent[]): ClashIndex {
+  const lists = new Map<Value, { list: Agent[]; set: Set<Agent> }>()
+  const entry = (value: Value) => {
+    let hit = lists.get(value)
+    if (!hit) {
+      const list = matchedAgents(value, agents)
+      hit = { list, set: new Set(list) }
+      lists.set(value, hit)
+    }
+    return hit
+  }
+
+  // Built on first use, in `all` order, so the sets a key clashes with come back
+  // in the order the unindexed walk visited them and the stable sort below
+  // breaks ties exactly as it did. Object.keys rather than `for...in` for the
+  // same prototype reason clashesFor spells out.
+  let byKey: Map<string, Value[]> | undefined
+  const declaring = (key: string) => {
+    if (!byKey) {
+      byKey = new Map()
+      for (const other of all) {
+        for (const k of Object.keys(other.data ?? {})) {
+          const list = byKey.get(k)
+          if (list) list.push(other)
+          else byKey.set(k, [other])
+        }
+      }
+    }
+    return byKey.get(key) ?? []
+  }
+
+  return {
+    all,
+    agents,
+    matched: (value) => entry(value).list,
+    matches: (value, agent) => entry(value).set.has(agent),
+    declaring,
+  }
+}
+
 // clashesFor maps each of this set's keys to the other sets declaring it, worst
 // first: real overrides (on shared agents) before conflicts that no agent can
 // see. Feed it the agents to get concrete answers; with an empty list every
 // clash comes back with no agents and the caller words it as a declaration
 // overlap rather than an override.
-export function clashesFor(value: Value, all: Value[], agents: Agent[]): Map<string, KeyClash[]> {
-  const mine = matchedAgents(value, agents)
+//
+// `index` is optional and only ever a speed-up: see ClashIndex.
+export function clashesFor(
+  value: Value,
+  all: Value[],
+  agents: Agent[],
+  index?: ClashIndex,
+): Map<string, KeyClash[]> {
+  const indexed = index && index.all === all && index.agents === agents ? index : undefined
+  const mine = indexed ? indexed.matched(value) : matchedAgents(value, agents)
   const clashes = new Map<string, KeyClash[]>()
+
+  // The agents this set shares with another depend on the pair, not on the key,
+  // so they are worked out once per other set: a pair of sets sharing twenty
+  // keys used to re-run the other set's selector over the fleet twenty times.
+  const sharedWith = new Map<Value, Agent[]>()
+  const shared = (other: Value) => {
+    let hit = sharedWith.get(other)
+    if (!hit) {
+      hit = indexed
+        ? mine.filter((agent) => indexed.matches(other, agent))
+        : mine.filter((agent) => matchesSelector(other.selector, agent.facts ?? {}))
+      sharedWith.set(other, hit)
+    }
+    return hit
+  }
 
   for (const key of Object.keys(value.data ?? {})) {
     const others: KeyClash[] = []
 
-    for (const other of all) {
+    for (const other of indexed ? indexed.declaring(key) : all) {
       // Object.hasOwn rather than `key in`, which was wrong for a real key
       // name: `'toString' in {}` is true, and so is `__proto__`, `valueOf` and
       // `constructor`, because `in` walks the prototype chain. A set declaring
       // a key called any of those was reported as clashing with every other set
       // in the repo - phantom overrides on keys nobody else declares, which is
       // the console inventing dead config. json parsing makes `__proto__` an
-      // own property, so it reaches this loop like any other key.
+      // own property, so it reaches this loop like any other key. (The index
+      // is built from Object.keys, which holds to the same rule.)
       if (other.id === value.id || !Object.hasOwn(other.data ?? {}, key)) continue
-      const shared = mine.filter((agent) => matchesSelector(other.selector, agent.facts ?? {}))
       others.push({
         other,
-        agents: shared,
+        agents: shared(other),
         wins: winsOver(other, value),
         tie: other.priority === value.priority,
       })
@@ -101,8 +187,13 @@ export function clashesFor(value: Value, all: Value[], agents: Agent[]): Map<str
 
 // The keys of this set that another set overrides on at least one agent both
 // match: the part of the set that never takes effect anywhere.
-export function overriddenKeys(value: Value, all: Value[], agents: Agent[]): string[] {
-  const clashes = clashesFor(value, all, agents)
+export function overriddenKeys(
+  value: Value,
+  all: Value[],
+  agents: Agent[],
+  index?: ClashIndex,
+): string[] {
+  const clashes = clashesFor(value, all, agents, index)
   return [...clashes.entries()]
     .filter(([, list]) => list.some((clash) => clash.wins && clash.agents.length > 0))
     .map(([key]) => key)
@@ -189,11 +280,18 @@ function entryFor(key: string, raw: unknown): ValueEntry {
   }
 }
 
+// The order keys are listed in, everywhere in this feature. One shared
+// collator rather than `a.localeCompare(b)` per comparison: with no locale
+// argument localeCompare is specified as a fresh Intl.Collator(undefined) each
+// call, so the output is identical, but sorting a set of thousands of keys paid
+// for n log n collator lookups where this pays for one.
+export const compareKeys = new Intl.Collator().compare
+
 // A value set's data as the page renders it: sorted by key, sealed values
 // already withheld, long values already cut.
 export function entriesOf(value: Value): ValueEntry[] {
   return Object.keys(value.data ?? {})
-    .sort((a, b) => a.localeCompare(b))
+    .sort(compareKeys)
     .map((key) => entryFor(key, (value.data as Record<string, unknown> | undefined)?.[key]))
 }
 
@@ -220,7 +318,7 @@ export function dataAsJson(value: Value): { json: string | null; sealed: number 
   const out: Record<string, unknown> = {}
   let sealed = 0
 
-  for (const key of Object.keys(data).sort((a, b) => a.localeCompare(b))) {
+  for (const key of Object.keys(data).sort(compareKeys)) {
     if (valueKind(data[key]) === 'sealed') {
       out[key] = SEALED_PLACEHOLDER
       sealed++

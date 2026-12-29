@@ -8,8 +8,8 @@
 // and rendered it — so the only signal was a reader noticing that a number looked
 // wrong. Skew between the two halves has to be something the console can say.
 //
-// The console's own identity is stamped at build time by vite (see
-// `vite.config.ts`), from the same environment the Docker build sets.
+// The console's own identity is stamped into index.html at build time by vite
+// (see `vite.config.ts`), from the same environment the Docker build sets.
 
 export interface BuildInfo {
   version: string
@@ -20,15 +20,27 @@ export interface BuildInfo {
   platform?: string
 }
 
-// Injected by vite's `define`. Declared with a fallback rather than assumed, so a
-// console served by a toolchain that did not define it renders "dev" instead of
-// throwing on load — which would be a blank page over a cosmetic feature.
-declare const __KONFIG_BUILD__: BuildInfo | undefined
+const UNSTAMPED: BuildInfo = { version: 'dev', commit: 'unknown', date: 'unknown' }
 
-export const consoleBuild: BuildInfo =
-  typeof __KONFIG_BUILD__ === 'undefined'
-    ? { version: 'dev', commit: 'unknown', date: 'unknown' }
-    : __KONFIG_BUILD__
+// Read from the <meta name="konfig-build"> tag vite writes into index.html (see
+// `vite.config.ts` for why it is not a `define` any more). Every way of not
+// finding it - no document under test, a page served without the tag, a tag
+// whose content is not a JSON object - falls back to "dev" rather than throwing
+// on load, which would be a blank page over a cosmetic feature.
+export function readStampedBuild(doc: Pick<Document, 'querySelector'> | undefined): BuildInfo {
+  const content = doc?.querySelector('meta[name="konfig-build"]')?.getAttribute('content')
+  if (!content) return UNSTAMPED
+  try {
+    const parsed: unknown = JSON.parse(content)
+    return parsed && typeof parsed === 'object' ? (parsed as BuildInfo) : UNSTAMPED
+  } catch {
+    return UNSTAMPED
+  }
+}
+
+export const consoleBuild: BuildInfo = readStampedBuild(
+  typeof document === 'undefined' ? undefined : document,
+)
 
 // A version string that names nothing in particular. A development stack is
 // legitimately mixed — the console rebuilds on every save, the controlplane does
@@ -178,4 +190,30 @@ export function shortCommit(build: BuildInfo | undefined): string {
   }
   const short = build.commit.slice(0, 8)
   return build.modified ? `${short} (modified)` : short
+}
+
+// The build card as plain text, for pasting into a bug report.
+//
+// The full commit rather than shortCommit's eight characters: a report is read
+// by someone about to `git checkout`, and an abbreviated hash is only unique
+// until the repository grows. Each side is one line in the same shape so the
+// two can be compared by eye in a chat window, and the controlplane line says
+// "not reported" for every way of not having been told - the same words the
+// card uses - rather than inventing a version for it.
+export function buildSummary(
+  console: BuildInfo | undefined,
+  controlplane: BuildInfo | undefined,
+): string {
+  const line = (label: string, build: BuildInfo | undefined) => {
+    const commit =
+      typeof build?.commit === 'string' && build.commit !== '' ? build.commit : 'unknown'
+    const modified = isLocalBuild(build) ? ', modified' : ''
+    return `${label}: ${reportedVersion(build)} (commit ${commit}${modified})`
+  }
+  const lines = [line('console', console), line('controlplane', controlplane)]
+  const platform = typeof controlplane?.platform === 'string' ? controlplane.platform : ''
+  const go = typeof controlplane?.go === 'string' ? controlplane.go : ''
+  if (platform || go)
+    lines.push(`controlplane runtime: ${[go, platform].filter(Boolean).join(' ')}`)
+  return lines.join('\n')
 }

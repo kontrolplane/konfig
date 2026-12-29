@@ -15,6 +15,7 @@ answer yet, this says so rather than implying one.
 - [backups](#backups)
 - [rotating secrets](#rotating-secrets)
 - [rollback](#rollback)
+- [schedules and the controlplane's clock](#schedules-and-the-controlplanes-clock)
 - [scripting konfig](#scripting-konfig)
 - [capacity](#capacity)
 - [disaster recovery](#disaster-recovery)
@@ -818,6 +819,33 @@ that exists is n-1 → n forward (`internal/storage/upgrade_test.go`), and only
 for the most recent pair.
 
 ---
+
+## schedules and the controlplane's clock
+
+a `schedule` block's `cron` is matched to the minute against the
+controlplane's own local clock, not utc and not the clock of whoever wrote
+it. that is the zone the process starts in: `TZ` if it is set, otherwise the
+host's (`/etc/localtime`); the official image has no zone of its own, so it
+is utc unless you set `TZ`. the controlplane embeds the zone database, so
+`TZ=Europe/Amsterdam` works on the minimal image too. the zone it settled on
+is logged once at startup, as `schedule watcher starting` with `timezone`
+and `utc_offset`.
+
+because it is wall-clock matching, a daylight-saving change behaves the way
+cron does: on the day the clock skips an hour, a schedule inside that hour
+(`30 2 * * *` in most of europe) does not fire at all, and on the day it
+repeats an hour it fires twice, an hour apart - the 45-second window that
+stops one occurrence firing twice is far too short to catch a repeat an hour
+later. if a run must happen exactly once a day, schedule it outside
+01:00-03:00, or run the controlplane in utc.
+
+every schedule the api returns carries `next_run_at`: the next minute it
+will fire, computed by the controlplane on that same clock and sent as an
+instant. the console shows it as "in 7h", with the exact time in the
+reader's own zone on hover, so nobody has to convert from the
+controlplane's. a schedule with no `next_run_at` is one whose expression no
+calendar satisfies (`0 0 30 2 *`): it syncs, but it will never fire, and
+the console says so on its page.
 
 ## scripting konfig
 

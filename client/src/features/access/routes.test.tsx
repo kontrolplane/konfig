@@ -488,3 +488,36 @@ describe('the first load', () => {
     expect(markup).not.toContain('regenerate')
   })
 })
+
+// The token is re-readable, which is not the same as harmless, so the loaded
+// field says what holding it allows. That sentence belongs to the loaded branch
+// only: the failed and pending readings must not talk about a token nobody has
+// seen. The failed one gets a retry in place of "reload".
+describe('the agent token guidance', () => {
+  it('warns what the token allows once it has arrived', async () => {
+    const body = await organisation()
+
+    expect(body).toContain('anyone holding this token can enrol a host')
+    expect(body).toContain('regenerate it if it leaks')
+  })
+
+  it('offers a retry, and no guidance, when the token could not be read', async () => {
+    const body = await render(Organisation, '/access/organisation', { tokenFails: true })
+
+    expect(body).toContain('try again')
+    expect(body).not.toContain('anyone holding this token')
+  })
+})
+
+// PageHeader owns the h1, so every card on the page is an h2 - the same outline
+// /account and /settings have. h3 straight under the h1 left a level missing.
+describe('the access page outline', () => {
+  it('heads each section at h2', async () => {
+    const markup = await markupOf(Organisation, '/access/organisation')
+
+    expect(markup).not.toContain('<h3')
+    for (const title of ['invite', 'members', 'invitations', 'agent enrolment token']) {
+      expect(markup).toMatch(new RegExp(`<h2[^>]*>${title}</h2>`))
+    }
+  })
+})

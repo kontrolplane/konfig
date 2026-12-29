@@ -238,6 +238,16 @@ async function errorMessage(response: Response): Promise<string> {
   return detail
 }
 
+// What a read accepts beyond its own arguments. Only `signal` for now: a
+// queryFn that forwards TanStack Query's (`queryFn: ({ signal }) =>
+// api.agents.list({ signal })`) lets Query abort the request when the last
+// observer unmounts or the key moves on - a typed-past audit filter, a page the
+// operator paged away from - instead of downloading and parsing a response
+// nobody will read. Optional and trailing on every read, so existing call sites
+// are untouched; request() above already hands a cancellation back to Query as
+// the AbortError it recognises.
+export type RequestOptions = Pick<RequestInit, 'signal'>
+
 // qs builds a query string from the params that have a value.
 //
 // URLSearchParams does the encoding, which is the whole point of using it: the
@@ -263,7 +273,8 @@ export const api = {
     githubLoginUrl: `${BASE_URL}/authentication/github`,
     // Which sign-in methods this controlplane offers, so the login page renders
     // only what works here. Public: read before a session exists.
-    methods: () => request<AuthenticationMethods>('/authentication/methods'),
+    methods: (opts?: RequestOptions) =>
+      request<AuthenticationMethods>('/authentication/methods', opts),
     // Username/password sign-in (BASIC_AUTH_USER/PASSWORD on the controlplane).
     // The server sets the Authorization cookie and returns the same token, which
     // is what `konfig login` stores.
@@ -277,20 +288,23 @@ export const api = {
 
   agents: {
     // No pagination on the server; lists are filtered client-side.
-    list: () => request<Agent[]>('/agents'),
-    get: (id: string) => request<Agent>(`/agents/${encodeURIComponent(id)}`),
+    list: (opts?: RequestOptions) => request<Agent[]>('/agents', opts),
+    get: (id: string, opts?: RequestOptions) =>
+      request<Agent>(`/agents/${encodeURIComponent(id)}`, opts),
     // Task history, newest first. Paged: an agent converging every five minutes
     // for a month holds thousands of rows, each carrying its full result text,
     // so the endpoint serves a page and says how much is behind it.
-    tasks: (id: string, params: { page?: number; limit?: number } = {}) =>
-      request<Page<Task>>(`/agents/${encodeURIComponent(id)}/tasks${qs(params)}`),
+    tasks: (id: string, params: { page?: number; limit?: number } = {}, opts?: RequestOptions) =>
+      request<Page<Task>>(`/agents/${encodeURIComponent(id)}/tasks${qs(params)}`, opts),
     // The latest converge (state) task per agent, for fleet convergence health.
-    latestStateTasks: () => request<Task[]>('/agents/tasks/latest'),
+    latestStateTasks: (opts?: RequestOptions) => request<Task[]>('/agents/tasks/latest', opts),
     // Per-agent applied/not-applied resource counts from each agent's last real
     // converge, keyed by agent id.
-    convergeSummary: () => request<Record<string, ConvergeSummary>>('/agents/converge-summary'),
+    convergeSummary: (opts?: RequestOptions) =>
+      request<Record<string, ConvergeSummary>>('/agents/converge-summary', opts),
     // The desired state currently applied to the agent.
-    state: (id: string) => request<DesiredState>(`/agents/${encodeURIComponent(id)}/state`),
+    state: (id: string, opts?: RequestOptions) =>
+      request<DesiredState>(`/agents/${encodeURIComponent(id)}/state`, opts),
     // Dry-run the agent's current effective desired state; returns a task whose
     // result/error is a per-resource "would change"/"unchanged" report.
     test: (id: string) =>
@@ -306,18 +320,20 @@ export const api = {
         body: '',
       }),
     // Profiles currently applying to this agent.
-    profiles: (id: string) => request<Profile[]>(`/agents/${encodeURIComponent(id)}/profiles`),
+    profiles: (id: string, opts?: RequestOptions) =>
+      request<Profile[]>(`/agents/${encodeURIComponent(id)}/profiles`, opts),
     // The packages this agent reported installed, from its last
     // `query packages`. Empty for an agent that has never run one, which is not
     // the same as an agent with nothing installed.
-    inventory: (id: string) =>
-      request<InstalledPackage[]>(`/agents/${encodeURIComponent(id)}/inventory`),
+    inventory: (id: string, opts?: RequestOptions) =>
+      request<InstalledPackage[]>(`/agents/${encodeURIComponent(id)}/inventory`, opts),
     remove: (id: string) =>
       request<void>(`/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
 
   tasks: {
-    get: (id: string) => request<Task>(`/tasks/${encodeURIComponent(id)}`),
+    get: (id: string, opts?: RequestOptions) =>
+      request<Task>(`/tasks/${encodeURIComponent(id)}`, opts),
   },
 
   // What advisory data says about the packages the fleet reported holding.
@@ -326,8 +342,8 @@ export const api = {
   // vulnerabilities" - lookup not configured, no inventory collected, and a
   // fleet with nothing known against it - and only the last is good news.
   vulnerabilities: {
-    list: (params: { id?: string } = {}) =>
-      request<VulnerabilityReport>(`/vulnerabilities${qs(params)}`),
+    list: (params: { id?: string } = {}, opts?: RequestOptions) =>
+      request<VulnerabilityReport>(`/vulnerabilities${qs(params)}`, opts),
   },
 
   // Fleet jobs: every fan-out, whoever or whatever triggered it. Read-only, so
@@ -335,9 +351,10 @@ export const api = {
   // it is what turns a colleague's CLI run, a schedule, a reactor and an
   // orchestration step into one auditable surface instead of four.
   jobs: {
-    list: (params: { page?: number; limit?: number } = {}) =>
-      request<Page<Job>>(`/jobs${qs(params)}`),
-    get: (id: string) => request<Job>(`/jobs/${encodeURIComponent(id)}`),
+    list: (params: { page?: number; limit?: number } = {}, opts?: RequestOptions) =>
+      request<Page<Job>>(`/jobs${qs(params)}`, opts),
+    get: (id: string, opts?: RequestOptions) =>
+      request<Job>(`/jobs/${encodeURIComponent(id)}`, opts),
     // Per-agent results as they land, then a final done event. An EventSource
     // consumes it, so only the URL lives here.
     streamUrl: (id: string) => `${BASE_URL}/jobs/${encodeURIComponent(id)}/stream`,
@@ -350,7 +367,7 @@ export const api = {
   // a build and never a fleet, so the console can read it before a session
   // exists and warn about skew on the login page.
   version: {
-    get: () => request<BuildInfo>('/version'),
+    get: (opts?: RequestOptions) => request<BuildInfo>('/version', opts),
   },
 
   audit: {
@@ -362,18 +379,21 @@ export const api = {
         limit?: number
         offset?: number
       } = {},
-    ) => request<{ entries: AuditEntry[]; total: number }>(`/audit${qs(params)}`),
+      opts?: RequestOptions,
+    ) => request<{ entries: AuditEntry[]; total: number }>(`/audit${qs(params)}`, opts),
   },
 
   user: {
-    get: () => request<User>('/user'),
+    get: (opts?: RequestOptions) => request<User>('/user', opts),
     update: (patch: Partial<Pick<User, 'first_name' | 'last_name' | 'avatar' | 'avatar_color'>>) =>
       request<User>('/user', { method: 'PATCH', body: JSON.stringify(patch) }),
   },
 
   organisation: {
-    members: (params: { page?: number; limit?: number; query?: string } = {}) =>
-      request<Page<Member>>(`/organisation/members${qs(params)}`),
+    members: (
+      params: { page?: number; limit?: number; query?: string } = {},
+      opts?: RequestOptions,
+    ) => request<Page<Member>>(`/organisation/members${qs(params)}`, opts),
     setMemberRole: (userId: string, role: Role) =>
       request<void>(`/organisation/members/${encodeURIComponent(userId)}`, {
         method: 'PATCH',
@@ -382,7 +402,8 @@ export const api = {
     removeMember: (userId: string) =>
       request<void>(`/organisation/members/${encodeURIComponent(userId)}`, { method: 'DELETE' }),
     // The token an agent sets as AGENT_TOKEN to enrol in this organisation.
-    agentToken: () => request<{ agent_token: string }>('/organisation/agent-token'),
+    agentToken: (opts?: RequestOptions) =>
+      request<{ agent_token: string }>('/organisation/agent-token', opts),
     regenerateAgentToken: () =>
       request<{ agent_token: string }>('/organisation/agent-token', { method: 'POST' }),
   },
@@ -390,7 +411,7 @@ export const api = {
   // Profiles: named, org-scoped config documents applied to agents by a
   // selector. Read-only over the API. Managed as code in a git source.
   profiles: {
-    list: () => request<Profile[]>('/profiles'),
+    list: (opts?: RequestOptions) => request<Profile[]>('/profiles', opts),
     // Converge every online agent the profile matches, now. Like the agent-level
     // converge, this writes no config: it re-applies what git already declared,
     // which is why a git-driven console can offer it without a second source of
@@ -420,13 +441,13 @@ export const api = {
   // (highest priority wins) and exposed to config templates as value.<key>.
   // Read-only over the API. Managed as code in a git source.
   values: {
-    list: () => request<Value[]>('/values'),
+    list: (opts?: RequestOptions) => request<Value[]>('/values', opts),
   },
 
   // Reactors: event-to-action rules. Read-only over the API. Managed as code
   // in a git source.
   reactors: {
-    list: () => request<Reactor[]>('/reactors'),
+    list: (opts?: RequestOptions) => request<Reactor[]>('/reactors', opts),
   },
 
   // The event stream is consumed with an EventSource (see the events page), so
@@ -440,32 +461,32 @@ export const api = {
   // Orchestrations: multi-agent workflows. Definitions are read-only over the
   // API (managed as code in a git source); running one remains an API action.
   orchestrations: {
-    list: () => request<Orchestration[]>('/orchestrations'),
+    list: (opts?: RequestOptions) => request<Orchestration[]>('/orchestrations', opts),
     run: (id: string) =>
       request<OrchestrationRun>(`/orchestrations/${encodeURIComponent(id)}/run`, {
         method: 'POST',
       }),
-    runs: () => request<OrchestrationRun[]>('/orchestration-runs'),
-    getRun: (id: string) =>
-      request<OrchestrationRun>(`/orchestration-runs/${encodeURIComponent(id)}`),
+    runs: (opts?: RequestOptions) => request<OrchestrationRun[]>('/orchestration-runs', opts),
+    getRun: (id: string, opts?: RequestOptions) =>
+      request<OrchestrationRun>(`/orchestration-runs/${encodeURIComponent(id)}`, opts),
   },
 
   // Schedules: cron-triggered runs. Read-only over the API. Managed as code in
   // a git source.
   schedules: {
-    list: () => request<Schedule[]>('/schedules'),
+    list: (opts?: RequestOptions) => request<Schedule[]>('/schedules', opts),
   },
 
   // Modules: reusable, parameterized config bundles included into profiles.
   // Read-only over the API. Managed as code in a git source.
   modules: {
-    list: () => request<Module[]>('/modules'),
+    list: (opts?: RequestOptions) => request<Module[]>('/modules', opts),
   },
 
   // Files: the org file store. A `file` resource references an artifact with
   // source = "konfig://<name>".
   files: {
-    list: () => request<Artifact[]>('/files'),
+    list: (opts?: RequestOptions) => request<Artifact[]>('/files', opts),
     // Content is the raw body (not JSON); returns { name, hash, size }.
     put: (name: string, content: string) =>
       request<{ id: string; name: string; hash: string; size: number }>(
@@ -478,7 +499,7 @@ export const api = {
 
   // Git source: sync the org file store from a git repo's files/ directory.
   gitSource: {
-    get: () => request<GitSource>('/git-source'),
+    get: (opts?: RequestOptions) => request<GitSource>('/git-source', opts),
     // Full-page redirect: install the GitHub App so the controlplane can clone a
     // private repo, then GitHub returns to the setup callback which records it.
     githubInstallUrl: `${BASE_URL}/git-source/github/install`,
@@ -492,14 +513,15 @@ export const api = {
   },
 
   invitations: {
-    list: (params: { page?: number; limit?: number } = {}) =>
-      request<Page<Invitation>>(`/invitations${qs(params)}`),
+    list: (params: { page?: number; limit?: number } = {}, opts?: RequestOptions) =>
+      request<Page<Invitation>>(`/invitations${qs(params)}`, opts),
     create: (body: { email: string; role: Role; team_id: string | null }) =>
       request<Invitation>('/invitations', { method: 'POST', body: JSON.stringify(body) }),
     remove: (invitationId: string) =>
       request<void>(`/invitations/${encodeURIComponent(invitationId)}`, { method: 'DELETE' }),
     // Public: preview an invitation by its token (no session required).
-    preview: (token: string) => request<Invitation>(`/invitations/${encodeURIComponent(token)}`),
+    preview: (token: string, opts?: RequestOptions) =>
+      request<Invitation>(`/invitations/${encodeURIComponent(token)}`, opts),
     accept: (token: string) =>
       request<Invitation>(`/invitations/${encodeURIComponent(token)}/accept`, { method: 'POST' }),
   },

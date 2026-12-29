@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { History } from 'lucide-react'
 import type { OrchestrationRun, OrchestrationRunStatus } from '@/lib/api/types'
@@ -35,6 +35,10 @@ const STATUSES: OrchestrationRunStatus[] = ['running', 'succeeded', 'failed']
 // thousand rows into one table.
 const LIMIT = 25
 
+// A stable empty history for the first render, so the memoised filter below is
+// not recomputed against a fresh `[]` while the query is still pending.
+const NO_RUNS: OrchestrationRun[] = []
+
 // How far a run got: the steps that finished clean, over the steps it declares.
 //
 // It said "<settled>/<total> complete" and counted a failed step and a step the
@@ -60,6 +64,75 @@ function Progress({ run }: { run: OrchestrationRun }) {
   )
 }
 
+// One run's row.
+//
+// memo on the run alone. The history polls every 5s while anything is live,
+// and React Query's structural sharing keeps every run that did not change
+// under the same object - so only the row whose run actually moved re-renders
+// on a tick, rather than all twenty-five with their date tooltips.
+const RunRow = memo(function RunRow({ run }: { run: OrchestrationRun }) {
+  return (
+    <RowLink to="/orchestration-runs/$runId" params={{ runId: run.id }}>
+      {/* whitespace-normal, because TableCell defaults to nowrap and
+          a run carries the orchestration's name, which is as long as
+          the repo made it. Rendered at a 560px container the
+          60-character name held the whole table wider than the card:
+          the steps ratio was cut to "1/6 succ", and the status and
+          started columns were off the card entirely - three of five
+          columns reachable only by scrolling the table sideways,
+          including the outcome, which is the column this page is
+          opened for. Wrapping the name is what makes the table fit,
+          and it is the answer the orchestrations list next door
+          already renders. break-words rather than break-all per §4: a
+          run name is a structured identifier with hyphens to break
+          at, so break-words splits nothing that has one, where
+          break-all would put this column's min-content at a single
+          character and let auto layout collapse it.
+          min-w-40 is §4's floor, and the same value the sibling list
+          settled on: without it every short name wrapped on the
+          desktop render, and a wider floor pushes "5h ago" back off
+          the card edge at 560. */}
+      <RowName
+        to="/orchestration-runs/$runId"
+        params={{ runId: run.id }}
+        className="min-w-40 whitespace-normal break-words"
+      >
+        {run.name}
+      </RowName>
+      {/* No RowFill on this column, and no RowFill in this table at
+          all. It was here, and it is the one place §4 says a fill
+          must never go: RowFill is `w-full max-w-0` plus a truncating
+          block, so the widest column takes its content width and this
+          one absorbs whatever is left - and this one holds a fixed
+          short ratio while the orchestration name is the unbounded
+          value. Rendered at a 560px container the name kept every
+          pixel it wanted and the ratio was shaved to `1/6 …`, which
+          is data clipped with nothing to recover it from.
+          whitespace-nowrap so it cannot be broken instead: it is a
+          phrase this page wrote, and it always fits. Moving the fill
+          onto the name would mean re-typing `w-full max-w-0` plus a
+          truncating block inside RowName's anchor - a hand-rolled
+          copy of a primitive, and it would clip the name instead.
+          Without a fill the table's auto layout spreads the slack and
+          the name, being the widest content, takes most of it; past
+          that the table scrolls inside its own overflow-x-auto
+          container, so a very long name costs a sideways scroll
+          rather than a clipped status. Still reported as a RowName
+          that wants a fill variant. */}
+      <TableCell className="whitespace-nowrap">
+        <Progress run={run} />
+      </TableCell>
+      <TableCell>
+        <RunStatusBadge status={run.status} />
+      </TableCell>
+      <TableCell className="text-muted-foreground">
+        <DateTooltip date={run.created_at} />
+      </TableCell>
+      <RowChevron />
+    </RowLink>
+  )
+})
+
 // Runs accumulate, and the one being looked for is usually a failure or a named
 // orchestration: the same filter pair the agents list uses.
 export function View() {
@@ -75,12 +148,19 @@ export function View() {
   // declared empty on the evidence of a request that was never sent.
   const runs = useQuery(orchestrationRunsQuery())
 
-  const all = runs.data ?? []
+  const all = runs.data ?? NO_RUNS
   const query = search.trim().toLowerCase()
-  const shown = all.filter(
-    (run) =>
-      (status === 'all' || run.status === status) &&
-      (query === '' || run.name.toLowerCase().includes(query)),
+  // A pass over the whole history - a year of runs is thousands of them - so it
+  // is redone when the history or a filter changes, not when the page index
+  // does: paging through the results used to re-filter everything per click.
+  const shown = useMemo(
+    () =>
+      all.filter(
+        (run) =>
+          (status === 'all' || run.status === status) &&
+          (query === '' || run.name.toLowerCase().includes(query)),
+      ),
+    [all, status, query],
   )
   const hasFilter = query !== '' || status !== 'all'
 
@@ -180,64 +260,7 @@ export function View() {
             }}
           >
             {paged.map((run) => (
-              <RowLink key={run.id} to="/orchestration-runs/$runId" params={{ runId: run.id }}>
-                {/* whitespace-normal, because TableCell defaults to nowrap and
-                    a run carries the orchestration's name, which is as long as
-                    the repo made it. Rendered at a 560px container the
-                    60-character name held the whole table wider than the card:
-                    the steps ratio was cut to "1/6 succ", and the status and
-                    started columns were off the card entirely - three of five
-                    columns reachable only by scrolling the table sideways,
-                    including the outcome, which is the column this page is
-                    opened for. Wrapping the name is what makes the table fit,
-                    and it is the answer the orchestrations list next door
-                    already renders. break-words rather than break-all per §4: a
-                    run name is a structured identifier with hyphens to break
-                    at, so break-words splits nothing that has one, where
-                    break-all would put this column's min-content at a single
-                    character and let auto layout collapse it.
-                    min-w-40 is §4's floor, and the same value the sibling list
-                    settled on: without it every short name wrapped on the
-                    desktop render, and a wider floor pushes "5h ago" back off
-                    the card edge at 560. */}
-                <RowName
-                  to="/orchestration-runs/$runId"
-                  params={{ runId: run.id }}
-                  className="min-w-40 whitespace-normal break-words"
-                >
-                  {run.name}
-                </RowName>
-                {/* No RowFill on this column, and no RowFill in this table at
-                    all. It was here, and it is the one place §4 says a fill
-                    must never go: RowFill is `w-full max-w-0` plus a truncating
-                    block, so the widest column takes its content width and this
-                    one absorbs whatever is left - and this one holds a fixed
-                    short ratio while the orchestration name is the unbounded
-                    value. Rendered at a 560px container the name kept every
-                    pixel it wanted and the ratio was shaved to `1/6 …`, which
-                    is data clipped with nothing to recover it from.
-                    whitespace-nowrap so it cannot be broken instead: it is a
-                    phrase this page wrote, and it always fits. Moving the fill
-                    onto the name would mean re-typing `w-full max-w-0` plus a
-                    truncating block inside RowName's anchor - a hand-rolled
-                    copy of a primitive, and it would clip the name instead.
-                    Without a fill the table's auto layout spreads the slack and
-                    the name, being the widest content, takes most of it; past
-                    that the table scrolls inside its own overflow-x-auto
-                    container, so a very long name costs a sideways scroll
-                    rather than a clipped status. Still reported as a RowName
-                    that wants a fill variant. */}
-                <TableCell className="whitespace-nowrap">
-                  <Progress run={run} />
-                </TableCell>
-                <TableCell>
-                  <RunStatusBadge status={run.status} />
-                </TableCell>
-                <TableCell className="text-muted-foreground">
-                  <DateTooltip date={run.created_at} />
-                </TableCell>
-                <RowChevron />
-              </RowLink>
+              <RunRow key={run.id} run={run} />
             ))}
           </ListBody>
         </Table>

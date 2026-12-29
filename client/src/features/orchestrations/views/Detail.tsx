@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { memo, useCallback, useMemo, type ReactNode } from 'react'
 import { Link, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -28,7 +28,7 @@ import { agentsQuery } from '@/features/agents/queries'
 // drifts, and it is the same catalogue the reactor page checks its own function
 // against - see the note on StepFunction below for why a step needs the check.
 import { FLEET_FUNCTIONS } from '@/features/reactors/reactor'
-import { agentsMatching, selectorSummary } from '@/lib/selector'
+import { matchesSelector, selectorSummary } from '@/lib/selector'
 import { describeCron } from '@/features/schedules/cron'
 import { cn } from '@/lib/utils'
 import { subtextClass } from '@/components/typography'
@@ -38,7 +38,6 @@ import { RunStatusBadge } from '@/components/StatusBadge'
 import {
   DetailColumns,
   DetailEmpty,
-  DetailError,
   DetailPage,
   DetailSection,
   DetailStates,
@@ -47,6 +46,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { PanelError } from '@/components/PanelStates'
 
 // The most recent runs shown on the detail page; the runs list has the rest.
 const RECENT_RUNS = 5
@@ -60,7 +60,42 @@ const RECENT_RUNS = 5
 // it forces every panel to carry all three readings - this page reads four
 // queries, so partial failure is the normal case here rather than an edge, and
 // a panel that only sees `data` renders "there are none" for "we could not ask".
-type Panel<T> = { items: T[]; pending: boolean; failed: boolean }
+//
+// `retry` and `retrying` are the failed reading's way out: the panel's own
+// refetch, and whether it is in flight. `retrying` is only ever true while the
+// panel is failed - see the page below - so a routine poll starting and
+// finishing does not hand every memoised panel consumer a new object.
+type Panel<T> = {
+  items: T[]
+  pending: boolean
+  failed: boolean
+  retry?: () => void
+  retrying?: boolean
+}
+
+// One agent as the fan-out count needs it: its facts, and nothing else.
+//
+// The fleet query polls every 10s and every answer carries a fresh heartbeat
+// for somebody, so the raw Agent[] is a new array on nearly every tick even
+// when no agent's facts moved - and each new array re-ran every step's
+// selector over the whole fleet (steps x agents predicate calls on a fleet of
+// thousands). Selecting the facts out lets React Query's structural sharing
+// hand back the *same* array whenever the facts are unchanged, so a heartbeat
+// poll no longer re-renders this page at all.
+type Facts = Record<string, string>
+
+const NO_FACTS: Facts = {}
+
+// Module scope, so React Query sees one select function for the life of the
+// app and memoises its result against the query data rather than re-running
+// it on every render.
+function selectFleetFacts(agents: Agent[]): Facts[] {
+  return agents.map((agent) => agent.facts ?? NO_FACTS)
+}
+
+// One stable empty list for a selector or a `require` that arrives as null, so
+// the memoised fan-out below is not invalidated by a fresh `[]` each render.
+const NONE: never[] = []
 
 // The status badge is the shared RunStatusBadge. This file held a fourth copy of
 // the console's status-to-variant map, and it was the copy that read *everything
@@ -245,13 +280,24 @@ function StepTarget({ requirements }: { requirements: Requirement[] }) {
 // outright unless the fleet query had succeeded, which collapsed "still asking"
 // and "could not ask" into the row simply not being there - and on a page whose
 // whole job is blast radius, a missing blast radius reads as a small one.
-function StepFanout({ requirements, fleet }: { requirements: Requirement[]; fleet: Panel<Agent> }) {
+function StepFanout({ requirements, fleet }: { requirements: Requirement[]; fleet: Panel<Facts> }) {
+  // The one O(fleet) piece of work on the page, so it runs only when the
+  // selector or the fleet's facts actually change - not when a runs poll or a
+  // schedules refetch re-renders the page around it. A count rather than
+  // agentsMatching's filtered array: nothing here reads which agents matched,
+  // and allocating a thousand-element array to take its length is waste.
+  const matched = useMemo(() => {
+    if (fleet.pending || fleet.failed) return 0
+    const selector = { requirements }
+    let count = 0
+    for (const facts of fleet.items) if (matchesSelector(selector, facts)) count++
+    return count
+  }, [requirements, fleet])
+
   if (fleet.pending) return <Skeleton className="h-5 w-24" />
   if (fleet.failed) return <span className={subtextClass}>fleet unavailable</span>
 
-  const matched = agentsMatching({ requirements }, fleet.items)
-
-  if (matched.length === 0)
+  if (matched === 0)
     return (
       <Badge variant="warning">
         <AlertTriangle aria-hidden />0 agents
@@ -260,7 +306,7 @@ function StepFanout({ requirements, fleet }: { requirements: Requirement[]; flee
 
   return (
     <span className={cn(subtextClass, 'tabular-nums')}>
-      {matched.length} agent{matched.length === 1 ? '' : 's'}
+      {matched} agent{matched === 1 ? '' : 's'}
     </span>
   )
 }
@@ -387,7 +433,13 @@ function StepRequires({
 // rail rather than as a tile in a grid, because the order is the object: two
 // steps side by side left an operator inferring the sequence from reading
 // direction alone.
-function StepRow({
+//
+// memo because every prop is stable across a re-render that does not touch
+// this step: the step itself comes out of React Query's structural sharing, the
+// two name sets and the fleet panel are memoised by the page, and index and
+// total are numbers. The runs query polls every 5s while anything is live, and
+// without this each tick re-rendered every row - and re-ran its fan-out.
+const StepRow = memo(function StepRow({
   step,
   index,
   total,
@@ -402,15 +454,15 @@ function StepRow({
   // step, for the `require` gate's two dead-config readings.
   declared: Set<string>
   earlier: Set<string>
-  fleet: Panel<Agent>
+  fleet: Panel<Facts>
 }) {
   // Normalised once here rather than at three call sites below. A selector with
   // no requirements arrives from Go as `null` rather than as an empty list (see
   // lib/selector.ts), and the whole `selector` object is one generated-type
   // promise away from being absent too - and `selectorSummary` throws on that,
   // which would take the page rather than the row.
-  const requirements = step.selector?.requirements ?? []
-  const requires = step.require ?? []
+  const requirements = step.selector?.requirements ?? NONE
+  const requires = step.require ?? NONE
   const last = index === total - 1
 
   return (
@@ -508,7 +560,7 @@ function StepRow({
       </div>
     </li>
   )
-}
+})
 
 // The chain this orchestration sits in: what starts it, the workflow itself, the
 // steps, and the run it leaves behind. The trigger stage names the schedules
@@ -610,7 +662,16 @@ function TriggeredBy({
   orchestration: Orchestration
 }) {
   if (schedules.pending) return <PanelLoading label="schedules" />
-  if (schedules.failed) return <DetailError>schedules could not be loaded</DetailError>
+  if (schedules.failed)
+    return (
+      <PanelError
+        icon={CalendarClock}
+        title="schedules unavailable"
+        hint="schedules could not be loaded; the request to the controlplane failed."
+        onRetry={schedules.retry}
+        retrying={schedules.retrying}
+      />
+    )
 
   if (schedules.items.length === 0)
     return (
@@ -662,8 +723,8 @@ function TriggeredBy({
   )
 }
 
-// The run history, and the reason a failed fetch here gets DetailError rather
-// than the DetailEmpty line it used to share with a genuine absence.
+// The run history, and the reason a failed fetch here gets an error panel
+// rather than the DetailEmpty line it used to share with a genuine absence.
 //
 // "this orchestration has not run yet" is a real state and usually the reason an
 // operator opened the page - it means nobody has ever triggered this, which is
@@ -673,7 +734,16 @@ function TriggeredBy({
 // query, so this panel failing on its own is the normal case rather than an edge.
 function RecentRuns({ runs }: { runs: Panel<OrchestrationRun> }) {
   if (runs.pending) return <PanelLoading label="run history" />
-  if (runs.failed) return <DetailError>run history could not be loaded</DetailError>
+  if (runs.failed)
+    return (
+      <PanelError
+        icon={History}
+        title="run history unavailable"
+        hint="run history could not be loaded; the request to the controlplane failed."
+        onRetry={runs.retry}
+        retrying={runs.retrying}
+      />
+    )
 
   if (runs.items.length === 0) return <DetailEmpty>this orchestration has not run yet.</DetailEmpty>
 
@@ -697,7 +767,11 @@ function RecentRuns({ runs }: { runs: Panel<OrchestrationRun> }) {
   )
 }
 
-function OrchestrationDetail({
+// memo, with every prop memoised by the page, so a poll that changed nothing
+// this page shows (another orchestration's run, a heartbeat) stops at the
+// DetailStates closure instead of re-rendering the flow strip, the aside and
+// the whole step rail.
+const OrchestrationDetail = memo(function OrchestrationDetail({
   orchestration,
   runs,
   schedules,
@@ -706,17 +780,30 @@ function OrchestrationDetail({
   orchestration: Orchestration
   runs: Panel<OrchestrationRun>
   schedules: Panel<Schedule>
-  fleet: Panel<Agent>
+  fleet: Panel<Facts>
 }) {
   const steps = orchestration.steps
-  const declared = new Set(steps.map((s) => s.name))
+
+  // Every name, and for each step the names declared before it, built once per
+  // orchestration in a single pass. The per-row `new Set(steps.slice(0, i))`
+  // this replaces was quadratic in the step count on every render, and - worse
+  // for StepRow's memo - handed each row a brand-new Set every time.
+  const { declared, earlier } = useMemo(() => {
+    const seen: string[] = []
+    const earlier = steps.map((s) => {
+      const before = new Set(seen)
+      seen.push(s.name)
+      return before
+    })
+    return { declared: new Set(seen), earlier }
+  }, [steps])
+
+  const flowStages = useMemo(() => stages(orchestration, schedules), [orchestration, schedules])
+  const label = useMemo(() => flowLabel(orchestration, schedules), [orchestration, schedules])
 
   return (
     <div className="space-y-6">
-      <FlowPanel
-        stages={stages(orchestration, schedules)}
-        label={flowLabel(orchestration, schedules)}
-      >
+      <FlowPanel stages={flowStages} label={label}>
         <p>
           the steps below run one at a time, in this order. each fans its function out to the agents
           its selector matches and the next waits for it to return; a step is skipped when something
@@ -742,9 +829,13 @@ function OrchestrationDetail({
                   // hover like the rest of them.
                   <Link
                     to="/orchestration-runs"
+                    // focus-ring, which this was the one link on the page
+                    // without: tabbing onto it showed nothing at all, so a
+                    // keyboard user could not tell the focus had left the
+                    // section heading.
                     className={cn(
                       subtextClass,
-                      'underline-offset-4 hover:text-foreground hover:underline',
+                      'focus-ring rounded-sm underline-offset-4 hover:text-foreground hover:underline',
                     )}
                   >
                     all runs
@@ -780,7 +871,7 @@ function OrchestrationDetail({
                   index={i}
                   total={steps.length}
                   declared={declared}
-                  earlier={new Set(steps.slice(0, i).map((s) => s.name))}
+                  earlier={earlier[i]}
                   fleet={fleet}
                 />
               ))}
@@ -790,7 +881,7 @@ function OrchestrationDetail({
       </DetailColumns>
     </div>
   )
-}
+})
 
 export function View() {
   const { orchestrationId } = useParams({ strict: false })
@@ -800,17 +891,83 @@ export function View() {
   // "orchestration not found". An operator would go looking in konfig.hcl for a
   // workflow that is still declared there.
   const { data: orchestrations, isPending, isError } = useQuery(orchestrationsQuery())
-  const allRuns = useQuery(orchestrationRunsQuery())
-  const allSchedules = useQuery(schedulesQuery())
-  const agents = useQuery(agentsQuery())
 
-  const orchestration = orchestrations?.find((o) => o.id === orchestrationId)
+  // The neighbouring queries are narrowed with `select` to the slice this page
+  // shows, keyed on the route's id. The runs history and the fleet both poll,
+  // and they are organisation-wide: unselected, every tick for *any*
+  // orchestration's run, or any agent's heartbeat, re-rendered this page.
+  // Selected, React Query structurally shares the narrowed result and only
+  // notifies when it really changed. useCallback because a select function
+  // that changes identity is re-run on every render.
+  //
+  // Filtered on the route param rather than on the loaded orchestration's id,
+  // because that is the id the orchestration is looked up by below - the two
+  // are equal whenever there is an orchestration to render.
+  const selectRuns = useCallback(
+    (runs: OrchestrationRun[]) =>
+      runs.filter((r) => r.orchestration_id === orchestrationId).slice(0, RECENT_RUNS),
+    [orchestrationId],
+  )
+  const selectSchedules = useCallback(
+    (schedules: Schedule[]) =>
+      schedules.filter(
+        (s) => s.kind === 'orchestration' && s.target.orchestration_id === orchestrationId,
+      ),
+    [orchestrationId],
+  )
+  const allRuns = useQuery({ ...orchestrationRunsQuery(), select: selectRuns })
+  const allSchedules = useQuery({ ...schedulesQuery(), select: selectSchedules })
+  const agents = useQuery({ ...agentsQuery(), select: selectFleetFacts })
 
-  const fleet: Panel<Agent> = {
-    items: agents.data ?? [],
-    pending: agents.isPending,
-    failed: agents.isError,
-  }
+  const orchestration = useMemo(
+    () => orchestrations?.find((o) => o.id === orchestrationId),
+    [orchestrations, orchestrationId],
+  )
+
+  // The panels are built here, at the top level, rather than inside the
+  // DetailStates closure where they used to be: a hook cannot run there, and a
+  // panel object rebuilt on every render defeats the memo on everything that
+  // takes one.
+  //
+  // `retrying` is isFetching only while the panel is failed, and false
+  // otherwise. The runs history polls every 5-10s, so isFetching on its own
+  // flips twice per tick and would rebuild the panel - and re-render the whole
+  // memoised detail under it - for a fetch that changes nothing on screen.
+  // `refetch` is bound once per observer, so it is a stable dependency.
+  const fleet = useMemo<Panel<Facts>>(
+    () => ({ items: agents.data ?? NONE, pending: agents.isPending, failed: agents.isError }),
+    [agents.data, agents.isPending, agents.isError],
+  )
+  const { refetch: refetchRuns } = allRuns
+  const runsRetrying = allRuns.isError && allRuns.isFetching
+  const runs = useMemo<Panel<OrchestrationRun>>(
+    () => ({
+      items: allRuns.data ?? NONE,
+      pending: allRuns.isPending,
+      failed: allRuns.isError,
+      retry: () => void refetchRuns(),
+      retrying: runsRetrying,
+    }),
+    [allRuns.data, allRuns.isPending, allRuns.isError, refetchRuns, runsRetrying],
+  )
+  const { refetch: refetchSchedules } = allSchedules
+  const schedulesRetrying = allSchedules.isError && allSchedules.isFetching
+  const schedules = useMemo<Panel<Schedule>>(
+    () => ({
+      items: allSchedules.data ?? NONE,
+      pending: allSchedules.isPending,
+      failed: allSchedules.isError,
+      retry: () => void refetchSchedules(),
+      retrying: schedulesRetrying,
+    }),
+    [
+      allSchedules.data,
+      allSchedules.isPending,
+      allSchedules.isError,
+      refetchSchedules,
+      schedulesRetrying,
+    ],
+  )
 
   return (
     // DetailStates resolves isPending -> isError -> absent -> content in the one
@@ -828,19 +985,6 @@ export function View() {
       backLabel="orchestrations"
     >
       {(orchestration) => {
-        const runs: Panel<OrchestrationRun> = {
-          items: (allRuns.data ?? []).filter((r) => r.orchestration_id === orchestration.id),
-          pending: allRuns.isPending,
-          failed: allRuns.isError,
-        }
-        const schedules: Panel<Schedule> = {
-          items: (allSchedules.data ?? []).filter(
-            (s) => s.kind === 'orchestration' && s.target.orchestration_id === orchestration.id,
-          ),
-          pending: allSchedules.isPending,
-          failed: allSchedules.isError,
-        }
-
         const steps = orchestration.steps.length
         const gated = orchestration.steps.filter((s) => s.require && s.require.length > 0).length
         const batched = orchestration.steps.filter((s) => s.batch).length

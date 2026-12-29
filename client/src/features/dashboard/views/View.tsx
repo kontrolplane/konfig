@@ -1,10 +1,18 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, CircleOff, GitCommitHorizontal, Server } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import {
+  AlertTriangle,
+  CircleOff,
+  GitCommitHorizontal,
+  KeyRound,
+  RefreshCw,
+  Server,
+} from 'lucide-react'
 import { agentsQuery, latestStateTasksQuery } from '@/features/agents/queries'
 import { BEHIND_CONFIG, isBehind, NOT_REPORTING } from '@/features/agents/agent-filter'
 import { gitSourceQuery } from '@/features/files/queries'
-import type { GitSource } from '@/lib/api/types'
+import type { Agent, GitSource } from '@/lib/api/types'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState, ListBody, RowName } from '@/components/List'
 import { DateTooltip } from '@/components/DateTooltip'
@@ -13,6 +21,7 @@ import { usePatchFeature } from '@/features/patch/enabled'
 import { toRow as toPatchRow, totals as patchTotals } from '@/features/patch/posture'
 import { StatusBadge } from '@/components/StatusBadge'
 import { BuildSkewBanner } from '@/features/settings/components/BuildVersions'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Table, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { AlertBanner } from '../components/AlertBanner'
@@ -46,6 +55,75 @@ const AGENT_COLUMNS = 4
 // number of placeholder rows while it loads, so the card is the same height
 // either way.
 const PREVIEW = 8
+
+// Everything the page derives from the fleet list alone, in one place so it can
+// be memoised against the list as a whole.
+//
+// It used to be computed inline on every render: six filters, a sort, a map
+// and three tallies over the whole fleet. The page re-renders on every poll of
+// any of its three queries (the fleet, the latest converges and the git source,
+// each on its own clock) and on every fetch-state change in between, so on a
+// fleet of thousands that was tens of thousands of iterations - and a
+// `new Date()` pair per sort comparison - repeated for answers that had not
+// changed. React Query's structural sharing keeps `fleet.data` the same array
+// until the controlplane actually reports something different, which is what
+// makes the list a sound memo key.
+//
+// The breakdown rows also have to be stable for PieBreakdown's memo to mean
+// anything: a fresh array each render re-renders three recharts trees.
+function summarise(list: Agent[]) {
+  let online = 0
+  let offline = 0
+  let unreachable = 0
+  let reportingSha = 0
+  for (const agent of list) {
+    if (agent.status === 'online') online += 1
+    else if (agent.status === 'offline') offline += 1
+    else if (agent.status === 'unreachable') unreachable += 1
+    if (agent.converged_sha) reportingSha += 1
+  }
+
+  // Each timestamp parsed once rather than twice per comparison; the sort is
+  // still stable, so ties keep the controlplane's order as they did before.
+  const recent = list
+    .map((agent) => ({ agent, seen: +new Date(agent.last_seen) }))
+    .sort((a, b) => b.seen - a.seen)
+    .slice(0, PREVIEW)
+    .map(({ agent }) => agent)
+
+  return {
+    online,
+    offline,
+    unreachable,
+    reportingSha,
+    // Only the banner reads these now. `anyReported` guarded a band of tiles
+    // that would otherwise show a fleet-wide zero across hosts that had never
+    // reported a posture; the banner needs no such guard, because it renders
+    // only when the count is above zero and a host that has said nothing cannot
+    // raise it.
+    patch: patchTotals(list.map(toPatchRow)),
+    byStatus: countBy(list, (agent) => agent.status),
+    byOperatingSystem: countBy(list, (agent) => agent.facts?.os || 'unknown'),
+    byArchitecture: countBy(list, (agent) => agent.facts?.arch || 'unknown'),
+    recent,
+  }
+}
+
+// The first-run sentence, said once for both places a fleet of zero can be
+// reported, so the whole-page panel and the preview table cannot drift into two
+// different instructions.
+//
+// It names how an agent actually joins - the organisation's agent token - rather
+// than `make stack.up`, which is the repository's development stack: on a real
+// install that is a command the operator does not have, on the one page every
+// fresh organisation lands on first. The wording is the events page's, which
+// already says this for its own empty feed.
+const FIRST_RUN_HINT =
+  'an agent joins this organisation by enrolling with its agent token, and appears here once it checks in.'
+
+// A stable empty list for while the fleet read has not answered, so the memo
+// below is not handed a new `[]` (and re-run) on every pending render.
+const NO_AGENTS: Agent[] = []
 
 // Every branch of the page (loading, unreachable, empty, populated) renders
 // through here so the one h1 and the spacing below it never shift as the fleet
@@ -113,11 +191,19 @@ export function View() {
   const source = useQuery(gitSourceQuery())
   const { enabled: patchEnabled } = usePatchFeature()
 
-  const list = fleet.data ?? []
+  const list = fleet.data ?? NO_AGENTS
   const total = list.length
-  const online = list.filter((agent) => agent.status === 'online').length
-  const offline = list.filter((agent) => agent.status === 'offline').length
-  const unreachable = list.filter((agent) => agent.status === 'unreachable').length
+  const {
+    online,
+    offline,
+    unreachable,
+    reportingSha,
+    patch,
+    byStatus,
+    byOperatingSystem,
+    byArchitecture,
+    recent,
+  } = useMemo(() => summarise(list), [list])
 
   const healthPct = total ? Math.round((online / total) * 100) : 0
 
@@ -133,8 +219,13 @@ export function View() {
   // evidence. Nothing is done to `convergeFailed` itself: a count over an empty
   // map is 0 whatever the reason, and it is the tile that has to decide whether
   // that 0 is a fact.
-  const stateByAgent = new Map((states.data ?? []).map((task) => [task.agent_id, task.status]))
-  const convergeFailed = list.filter((agent) => stateByAgent.get(agent.id) === 'failed').length
+  //
+  // Memoised on its two reads only, so the map over every agent's latest task is
+  // rebuilt when either answer changes rather than on each of the page's renders.
+  const convergeFailed = useMemo(() => {
+    const stateByAgent = new Map((states.data ?? []).map((task) => [task.agent_id, task.status]))
+    return list.filter((agent) => stateByAgent.get(agent.id) === 'failed').length
+  }, [list, states.data])
 
   // Drift against the synced commit. Counted over the hosts that have reported
   // one at all, so the tile can say what its number covers: a fleet where half
@@ -146,24 +237,11 @@ export function View() {
   // source and a fleet that is genuinely current all arrived at the same 0.
   // Three of those four are "unknown", and the tile now says so.
   const sourceSha = source.data?.last_sha
-  const reportingSha = list.filter((agent) => agent.converged_sha).length
-  const behind = list.filter((agent) => isBehind(agent, sourceSha)).length
+  const behind = useMemo(
+    () => list.filter((agent) => isBehind(agent, sourceSha)).length,
+    [list, sourceSha],
+  )
   const driftUnknown = source.isPending || source.isError || !sourceSha
-
-  // Only the banner reads these now. `anyReported` guarded a band of tiles that
-  // would otherwise show a fleet-wide zero across hosts that had never reported
-  // a posture; the banner needs no such guard, because it renders only when the
-  // count is above zero and a host that has said nothing cannot raise it.
-  const patchRows = list.map(toPatchRow)
-  const patch = patchTotals(patchRows)
-
-  const byStatus = countBy(list, (agent) => agent.status)
-  const byOperatingSystem = countBy(list, (agent) => agent.facts?.os || 'unknown')
-  const byArchitecture = countBy(list, (agent) => agent.facts?.arch || 'unknown')
-
-  const recent = [...list]
-    .sort((a, b) => +new Date(b.last_seen) - +new Date(a.last_seen))
-    .slice(0, PREVIEW)
 
   // `isSuccess`, not `!isPending && !isError`, and that is the whole branch
   // order of §1 in one condition: the first-run panel is only reachable from a
@@ -175,16 +253,17 @@ export function View() {
   if (fleet.isSuccess && total === 0) {
     return (
       <Page>
-        <Card className="py-16">
-          <EmptyState
-            icon={Server}
-            title="no agents yet"
-            hint={
-              <>
-                start one with <code>make stack.up</code> and it will register itself here.
-              </>
-            }
-          />
+        {/* The next action rides with the empty state rather than being left
+            to the sidebar: an operator on a fresh install has nothing else on
+            this page to do, and the token lives two levels down under access. */}
+        <Card className="items-center gap-6 py-16">
+          <EmptyState icon={Server} title="no agents yet" hint={FIRST_RUN_HINT} />
+          <Button asChild variant="outline" size="sm">
+            <Link to="/access/organisation">
+              <KeyRound aria-hidden />
+              get the agent token
+            </Link>
+          </Button>
         </Card>
       </Page>
     )
@@ -238,13 +317,30 @@ export function View() {
           own queries and their own stream, and a page-level error branch used to
           blank five panels that had data because a sixth read failed. */}
       {fleet.isError ? (
-        <Card className="py-16">
+        <Card className="items-center gap-6 py-16">
           <EmptyState
             tone="error"
             icon={AlertTriangle}
             title="could not load the fleet"
             hint="the controlplane request for the agents failed; the panels below read their own data and are unaffected."
           />
+          {/* The query polls, so the card would clear itself on the next tick
+              the controlplane answers - but an operator who has just restarted
+              it should not have to wait out the interval, and a failed read
+              with no way to ask again reads as a dead end. A refetch rather than
+              an invalidate: nothing was written, so there is no stale cache to
+              throw away. Disabled with a spinning icon while the request is
+              out, the same treatment the audit log's refresh gets. */}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void fleet.refetch()}
+            disabled={fleet.isFetching}
+            aria-busy={fleet.isFetching}
+          >
+            <RefreshCw aria-hidden className={fleet.isFetching ? 'animate-spin' : undefined} />
+            retry
+          </Button>
         </Card>
       ) : (
         <>
@@ -406,15 +502,7 @@ export function View() {
                 colSpan={AGENT_COLUMNS}
                 subject="agents"
                 skeletonRows={PREVIEW}
-                empty={{
-                  icon: Server,
-                  title: 'no agents yet',
-                  hint: (
-                    <>
-                      start one with <code>make stack.up</code> and it will register itself here.
-                    </>
-                  ),
-                }}
+                empty={{ icon: Server, title: 'no agents yet', hint: FIRST_RUN_HINT }}
               >
                 {recent.map((agent) => (
                   <TableRow key={agent.id}>
@@ -449,9 +537,19 @@ export function View() {
                       {agent.name}
                     </RowName>
                     <TableCell className="min-w-32 whitespace-normal break-words text-muted-foreground">
-                      {agent.facts?.os && agent.facts?.arch
-                        ? `${agent.facts.os} / ${agent.facts.arch}`
-                        : '-'}
+                      {agent.facts?.os && agent.facts?.arch ? (
+                        `${agent.facts.os} / ${agent.facts.arch}`
+                      ) : (
+                        <>
+                          {/* A host that has not reported its facts yet. The
+                              dash is for the eye; the word is what a screen
+                              reader needs in a column of platforms. */}
+                          <span aria-hidden className="text-muted-foreground/40">
+                            —
+                          </span>
+                          <span className="sr-only">not reported</span>
+                        </>
+                      )}
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       <DateTooltip date={agent.last_seen} />

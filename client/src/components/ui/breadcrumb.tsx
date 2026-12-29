@@ -38,6 +38,10 @@ function BreadcrumbItem({ className, ...props }: React.ComponentProps<"li">) {
   )
 }
 
+// focus-ring because a breadcrumb segment is a link with no border and no
+// background, so it had nothing but the browser's default outline - tinted to
+// ring/50 by index.css's `outline-ring/50` and measuring well under 3:1 - while
+// the sidebar link beside it carried the console's ring.
 function BreadcrumbLink({
   asChild,
   className,
@@ -50,7 +54,7 @@ function BreadcrumbLink({
   return (
     <Comp
       data-slot="breadcrumb-link"
-      className={cn("transition-colors hover:text-foreground", className)}
+      className={cn("rounded-sm transition-colors focus-ring hover:text-foreground", className)}
       {...props}
     />
   )

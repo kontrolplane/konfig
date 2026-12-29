@@ -130,12 +130,22 @@ export function summarise(reports: { agentId: string; task?: Task }[]): DryRunSu
     }
   }
 
-  const outcomes = [...groups.values()].sort((left, right) => {
-    const byRank = rank(left.verdict) - rank(right.verdict)
-    if (byRank !== 0) return byRank
-    if (left.agents.length !== right.agents.length) return right.agents.length - left.agents.length
-    return left.resource.localeCompare(right.resource)
-  })
+  // Ranked once per group and then sorted, rather than ranked inside the
+  // comparator: `rank` lowercases the verdict, and a comparator runs O(n log n)
+  // times, so a fleet-wide run whose hosts disagree - hundreds of groups -
+  // allocated a fresh lowercased string twice per comparison, and the whole
+  // summary is rebuilt each time a poll lands another host's answer.
+  const outcomes = [...groups.values()]
+    .map((outcome) => ({ outcome, rank: rank(outcome.verdict) }))
+    .sort((left, right) => {
+      const byRank = left.rank - right.rank
+      if (byRank !== 0) return byRank
+      const l = left.outcome
+      const r = right.outcome
+      if (l.agents.length !== r.agents.length) return r.agents.length - l.agents.length
+      return l.resource.localeCompare(r.resource)
+    })
+    .map(({ outcome }) => outcome)
 
   return { returned, failed, unreadable, outcomes }
 }

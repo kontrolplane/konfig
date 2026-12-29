@@ -1,17 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useForm } from 'react-hook-form'
+import { useForm, useFormState, type Control } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { toast } from 'sonner'
-import { AlertTriangleIcon, Check } from 'lucide-react'
+import { AlertTriangleIcon, Check, Copy, RefreshCw } from 'lucide-react'
 import { api, isTransportError } from '@/lib/api'
 import type { User } from '@/lib/api/types'
 import { useAuth } from '@/lib/auth'
 import { userQuery, userKeys } from '@/features/account/queries'
 import { fileToAvatarDataUrl, readableTextColor } from '@/lib/image'
-import { cn } from '@/lib/utils'
+import { cn, copyToClipboard } from '@/lib/utils'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -30,6 +30,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { SettingsSection } from '@/components/SettingsSection'
 import { subtextClass } from '@/components/typography'
 import { UserAvatar } from '@/components/UserAvatar'
+import { DateTooltip } from '@/components/DateTooltip'
 
 // Bounded rather than bare `z.string()`. The schema used to constrain nothing,
 // so zod never produced a message and there was nothing for a resolver to
@@ -88,6 +89,30 @@ function writeFailure(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
 }
 
+// The profile form's submit, on its own so it can own the form's dirty flag.
+//
+// Reading `form.formState.isDirty` in View subscribed the whole page to it:
+// the first keystroke into a name, and the save that clears it again, each
+// re-rendered the picture card, the details list and both fields to flip one
+// button. `useFormState` scoped to this component keeps that subscription here,
+// and the page renders only for the things it actually reads.
+function ProfileSubmit({
+  control,
+  locked,
+  pending,
+}: {
+  control: Control<ProfileValues>
+  locked: boolean
+  pending: boolean
+}) {
+  const { isDirty } = useFormState({ control })
+  return (
+    <Button type="submit" size="lg" disabled={locked || pending || !isDirty} aria-busy={pending}>
+      {pending ? 'updating…' : 'update'}
+    </Button>
+  )
+}
+
 // Both picture mutations write the same avatar, so one line reports whichever
 // failed: a silently unchanged swatch reads as the console ignoring the click.
 export function View() {
@@ -95,7 +120,14 @@ export function View() {
   const queryClient = useQueryClient()
   const fileInput = useRef<HTMLInputElement>(null)
 
-  const { data: user, isPending, isError, error: readError } = useQuery(userQuery())
+  const {
+    data: user,
+    isPending,
+    isError,
+    error: readError,
+    isFetching,
+    refetch,
+  } = useQuery(userQuery())
 
   // Whether the console knows what is currently saved. Every write on this page
   // is a PATCH of fields read from this query, so a read that failed or has not
@@ -203,9 +235,6 @@ export function View() {
   const uploadingPicture = updateAvatar.isPending && !removingPicture
 
   const fullName = [user?.first_name, user?.last_name].filter(Boolean).join(' ')
-  const created = user ? new Date(user.created_at) : undefined
-  const memberSince =
-    created && !Number.isNaN(created.getTime()) ? created.toLocaleDateString() : ''
   // A failed read renders an em dash, never a blank and never a plausible value:
   // an empty cell beside "provider" reads as an account with no provider, which
   // is a thing the console was never told. The same reason PageHeader hides a
@@ -237,11 +266,26 @@ export function View() {
           <AlertDescription>
             <p>
               {isTransportError(readError)
-                ? 'the request to the controlplane did not arrive. reload once it is reachable again.'
-                : 'the request to the controlplane failed; reload to try again.'}{' '}
+                ? 'the request to the controlplane did not arrive.'
+                : 'the request to the controlplane failed.'}{' '}
               editing is disabled until it answers, so a save cannot overwrite a profile the console
               could not read.
             </p>
+            {/* A retry in place of "reload": refetch() re-asks the one read
+                every card here depends on, and a success unlocks the form
+                without the operator losing their place. */}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-2"
+              onClick={() => void refetch()}
+              disabled={isFetching}
+              aria-busy={isFetching}
+            >
+              <RefreshCw aria-hidden className={isFetching ? 'animate-spin' : ''} />
+              {isFetching ? 'retrying…' : 'try again'}
+            </Button>
           </AlertDescription>
         </Alert>
       )}
@@ -428,14 +472,11 @@ export function View() {
               // fought the cva variant to land on a height the scale already
               // had a name for. Submit stays locked until something changes, so
               // the button cannot post a no-op update the page then confirms.
-              <Button
-                type="submit"
-                size="lg"
-                disabled={locked || updateProfile.isPending || !form.formState.isDirty}
-                aria-busy={updateProfile.isPending}
-              >
-                {updateProfile.isPending ? 'updating…' : 'update'}
-              </Button>
+              <ProfileSubmit
+                control={form.control}
+                locked={locked}
+                pending={updateProfile.isPending}
+              />
             }
           >
             {updateProfile.isError && (
@@ -551,8 +592,26 @@ export function View() {
               splitting the 8d12 group across two lines, so an operator
               comparing this id against a controlplane log has to stitch a group
               back together. break-words breaks between groups instead. */}
-          <dd data-verbatim className="min-w-0 break-words font-mono text-ui">
-            {account?.organisation_id ?? unknownValue}
+          {/* A copy button beside it, because the one thing anybody does with
+              an organisation id is paste it somewhere else - a support thread,
+              a controlplane query, a log filter - and selecting a uuid by hand
+              across a wrapped line picks up half of it. Icon-only and named. */}
+          <dd className="flex min-w-0 items-start gap-1.5">
+            <span data-verbatim className="min-w-0 break-words font-mono text-ui">
+              {account?.organisation_id ?? unknownValue}
+            </span>
+            {account?.organisation_id && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="shrink-0 text-muted-foreground"
+                aria-label="copy the organisation id"
+                onClick={() => copyToClipboard(account.organisation_id, 'organisation id copied')}
+              >
+                <Copy aria-hidden />
+              </Button>
+            )}
           </dd>
 
           {role && (
@@ -569,18 +628,22 @@ export function View() {
             {isPending ? <Skeleton className="h-4 w-16" /> : (user?.provider ?? unknownValue)}
           </dd>
 
-          <dt className="text-muted-foreground">member since</dt>
-          <dd data-verbatim className="min-w-0">
+          {/* "joined" rather than "member since", because the value is now the
+              shared DateTooltip's relative phrase ("joined 2y ago") with the
+              exact, zoned instant behind it - the pairing AGENTS.md asks of
+              every date, which a bare toLocaleDateString() did not have. */}
+          <dt className="text-muted-foreground">joined</dt>
+          <dd className="min-w-0">
             {isPending ? (
               <Skeleton className="h-4 w-24" />
-            ) : memberSince && user ? (
-              <time dateTime={user.created_at}>{memberSince}</time>
+            ) : isError ? (
+              // The em dash a failed read gets. DateTooltip answers "unknown"
+              // for a date that is absent or not a date, and the two must stay
+              // apart: one means the console was told nothing, the other that
+              // it could not ask.
+              unknownValue
             ) : (
-              // Loaded, and the date is absent or not a date. "unknown" is the
-              // word the rest of the console uses for a value that never came,
-              // and it is not the em dash a failed read gets: one of these means
-              // the console was told nothing, the other that it could not ask.
-              unknownValue || 'unknown'
+              <DateTooltip date={user?.created_at} />
             )}
           </dd>
         </dl>

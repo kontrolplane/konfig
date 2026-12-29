@@ -35,6 +35,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from '@/components/ui/sidebar'
 
 const overview = [{ title: 'dashboard', to: '/', icon: LayoutPanelLeftIcon }] as const
@@ -147,36 +148,86 @@ function NavList({
   )
 }
 
+// Precomputed rather than filtered per render: the sidebar renders on every
+// navigation, and the answer only ever has two values.
+const fleetWithoutPatch = fleet.filter((item) => item.to !== '/patch')
+
+// Only the pathname, selected, rather than the whole location: the trail is a
+// function of the path alone, and the full location object changes on every
+// search-param write - which list pages do per keystroke in their filter box.
+// Reading all of it re-rendered the whole sidebar (seventeen links, each with a
+// tooltip root) on every character typed into a search field.
+const selectPathname = (location: { pathname: string }) => location.pathname
+
+// On a phone the sidebar is a modal sheet, and ui/sidebar only closes it from
+// its own overlay, Escape or the trigger. Choosing an entry navigated *behind*
+// it: the page changed under a sheet that still covered it, so every trip
+// through the nav cost a second tap to see where it went, and focus stayed
+// trapped in a menu the operator had finished with. Closing it once the path
+// changes is the answer the sheet should have given itself.
+//
+// Its own component, rendering nothing, because useSidebar is a context read
+// that changes on every open and close: read in AppSidebar it would re-render
+// the whole memoised nav on each desktop toggle to serve a phone-only effect.
+// On the path rather than on a link's click, so the back button, a breadcrumb
+// and the logo all close it too.
+//
+// Compared against the last path it saw rather than run on mount, so nothing
+// about it depends on where it happens to be mounted.
+function CloseMobileSidebarOnNavigate({ pathname }: { pathname: string }) {
+  const { setOpenMobile } = useSidebar()
+  const seen = React.useRef(pathname)
+  React.useEffect(() => {
+    if (seen.current === pathname) return
+    seen.current = pathname
+    setOpenMobile(false)
+  }, [pathname, setOpenMobile])
+  return null
+}
+
 // The patch feature is off unless the deployment turned it on, and an entry
 // pointing at a page that answers "not found" is worse than no entry: it reads
 // as a broken console rather than as a feature nobody enabled. Hidden until the
 // controlplane says otherwise, which is also what an unresolved answer should
 // look like.
-export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
-  const { pathname } = useLocation()
-  const trail = pageTrail(pathname)
+//
+// Memoised because Layout re-renders twice per navigation for the loading
+// hairline alone (isLoading on, then off), and the sidebar has nothing to do
+// with either: its own route and feature subscriptions above are what should
+// re-render it.
+export const AppSidebar = React.memo(function AppSidebar({
+  ...props
+}: React.ComponentProps<typeof Sidebar>) {
+  const pathname = useLocation({ select: selectPathname })
+  const trail = React.useMemo(() => pageTrail(pathname), [pathname])
 
   const { enabled: patchEnabled } = usePatchFeature()
-  const fleetItems = patchEnabled ? fleet : fleet.filter((item) => item.to !== '/patch')
+  const fleetItems = patchEnabled ? fleet : fleetWithoutPatch
 
   return (
-    <Sidebar collapsible="offcanvas" {...props}>
-      <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton asChild className="data-[slot=sidebar-menu-button]:p-1.5!">
-              {/* Exact, for the same reason the nav entries are: the brand link
+    <>
+      {/* Beside the Sidebar, not inside it: on a phone the Sidebar's children
+          live in the sheet's content, which Radix unmounts while it is closed,
+          so in there this would mount on every open - and close the sheet the
+          moment it appeared. */}
+      <CloseMobileSidebarOnNavigate pathname={pathname} />
+      <Sidebar collapsible="offcanvas" {...props}>
+        <SidebarHeader>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton asChild className="data-[slot=sidebar-menu-button]:p-1.5!">
+                {/* Exact, for the same reason the nav entries are: the brand link
                   points at the dashboard, and left to itself the router would
                   have it announce "current page" from every route in the app. */}
-              <Link to="/" activeOptions={EXACT_MATCH}>
-                <Logo className="text-base font-semibold" />
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarHeader>
-      <SidebarContent>
-        {/* ui/sidebar builds the whole shell out of divs, so until this wrapper
+                <Link to="/" activeOptions={EXACT_MATCH}>
+                  <Logo className="text-base font-semibold" />
+                </Link>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarHeader>
+        <SidebarContent>
+          {/* ui/sidebar builds the whole shell out of divs, so until this wrapper
             the console's primary navigation was not a landmark: a screen-reader
             user had no way to jump to it, and no way to tell it from the page
             content around it. Named rather than bare, because the header's
@@ -184,43 +235,44 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
             landmarks are indistinguishable in a landmark list.
             flex-1 rather than contents so the access group's mt-auto still has a
             flex column to push against. */}
-        <nav aria-label="console" className="flex flex-1 flex-col">
-          <SidebarGroup>
-            <SidebarGroupContent>
-              <NavList items={overview} trail={trail} />
-            </SidebarGroupContent>
-          </SidebarGroup>
-          {/* The group labels are plain divs; without aria-labelledby they are
+          <nav aria-label="console" className="flex flex-1 flex-col">
+            <SidebarGroup>
+              <SidebarGroupContent>
+                <NavList items={overview} trail={trail} />
+              </SidebarGroupContent>
+            </SidebarGroup>
+            {/* The group labels are plain divs; without aria-labelledby they are
               text that happens to sit above a list rather than its name, and the
               nav reads as 17 undifferentiated links. */}
-          <SidebarGroup>
-            <SidebarGroupLabel id="nav-group-fleet">fleet</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <NavList items={fleetItems} trail={trail} labelledBy="nav-group-fleet" />
-            </SidebarGroupContent>
-          </SidebarGroup>
-          <SidebarGroup>
-            <SidebarGroupLabel id="nav-group-configuration">configuration</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <NavList items={configuration} trail={trail} labelledBy="nav-group-configuration" />
-            </SidebarGroupContent>
-          </SidebarGroup>
-          <SidebarGroup className="mt-auto">
-            <SidebarGroupLabel id="nav-group-access">access</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <NavList items={access} trail={trail} labelledBy="nav-group-access" />
-            </SidebarGroupContent>
-          </SidebarGroup>
-          <SidebarGroup>
-            <SidebarGroupContent>
-              <NavList items={secondary} trail={trail} />
-            </SidebarGroupContent>
-          </SidebarGroup>
-        </nav>
-      </SidebarContent>
-      <SidebarFooter>
-        <NavUser />
-      </SidebarFooter>
-    </Sidebar>
+            <SidebarGroup>
+              <SidebarGroupLabel id="nav-group-fleet">fleet</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <NavList items={fleetItems} trail={trail} labelledBy="nav-group-fleet" />
+              </SidebarGroupContent>
+            </SidebarGroup>
+            <SidebarGroup>
+              <SidebarGroupLabel id="nav-group-configuration">configuration</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <NavList items={configuration} trail={trail} labelledBy="nav-group-configuration" />
+              </SidebarGroupContent>
+            </SidebarGroup>
+            <SidebarGroup className="mt-auto">
+              <SidebarGroupLabel id="nav-group-access">access</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <NavList items={access} trail={trail} labelledBy="nav-group-access" />
+              </SidebarGroupContent>
+            </SidebarGroup>
+            <SidebarGroup>
+              <SidebarGroupContent>
+                <NavList items={secondary} trail={trail} />
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </nav>
+        </SidebarContent>
+        <SidebarFooter>
+          <NavUser />
+        </SidebarFooter>
+      </Sidebar>
+    </>
   )
-}
+})

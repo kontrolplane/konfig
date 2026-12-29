@@ -1,7 +1,8 @@
+import { useMemo } from 'react'
 import { Link, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, FileBracesCorner, Layers, Package, Server } from 'lucide-react'
-import type { Module, Profile } from '@/lib/api/types'
+import type { Agent, Module, Profile } from '@/lib/api/types'
 import { modulesQuery } from '@/features/modules/queries'
 import { profilesQuery } from '@/features/profiles/queries'
 import { agentsQuery } from '@/features/agents/queries'
@@ -10,7 +11,6 @@ import { agentsMatching } from '@/lib/selector'
 import { cn } from '@/lib/utils'
 import { DateTooltip } from '@/components/DateTooltip'
 import { FlowPanel, type FlowStage } from '@/components/Flow'
-import { EmptyState } from '@/components/List'
 import { subtextClass } from '@/components/typography'
 import {
   DetailCard,
@@ -23,8 +23,8 @@ import {
 } from '@/components/Detail'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
-import { Skeleton } from '@/components/ui/skeleton'
 import { DeclaredIn } from '@/components/DeclaredIn'
+import { PanelError, PanelSkeleton } from '@/components/PanelStates'
 
 // This module's own place in the configuration model: who includes it, the
 // module, what it renders with, and how far that reaches. A module has no
@@ -124,7 +124,11 @@ function Parameters({ parameters }: { parameters: Module['parameters'] }) {
                 required
               </Badge>
             ) : (
-              <code className={cn(subtextClass, 'break-words')}>
+              // Foreground rather than muted, matching the value detail page's
+              // key/value rows: the name is the label and the default is the
+              // datum, and with both in the muted step the card read as one
+              // grey column with nothing to anchor the eye.
+              <code className="break-words text-ui">
                 {/* Two renderings of the same fact, because "=" is punctuation
                     a screen reader is free to skip - and skipped, "8080" beside
                     a parameter name reads as its value rather than as its
@@ -154,11 +158,11 @@ function Parameters({ parameters }: { parameters: Module['parameters'] }) {
 // the page - "no profile includes this module" is what sends an operator to
 // their git repo to fix a repo that is fine.
 //
-// EmptyState with `tone="error"` rather than DetailError, which is the primitive
-// §1 names: DetailError is the page-level card (py-16, its own back link) that
-// replaces a whole detail page, and this is one panel of three in a narrow
-// aside. The reading it owes - that the request to the controlplane failed - is
-// in the hint, which is the part that matters.
+// PanelError rather than DetailError, which is the primitive §1 names:
+// DetailError is the page-level card (py-16, its own back link) that replaces a
+// whole detail page, and this is one panel of three in a narrow aside. The
+// reading it owes - that the request to the controlplane failed - is in the
+// hint, which is the part that matters.
 function IncludedBy({
   usedBy,
   known,
@@ -170,28 +174,17 @@ function IncludedBy({
 }) {
   if (failed)
     return (
-      <Card className="py-8">
-        <EmptyState
-          icon={Layers}
-          tone="error"
-          title="profiles unavailable"
-          hint="the request to the controlplane failed, so which profiles include this module is unknown."
-        />
-      </Card>
+      <PanelError
+        icon={Layers}
+        title="profiles unavailable"
+        hint="the request to the controlplane failed, so which profiles include this module is unknown."
+      />
     )
 
-  if (!known)
-    return (
-      <Card aria-busy className="gap-0 p-4">
-        <p role="status" className="sr-only">
-          loading the profiles that include this module
-        </p>
-        <div aria-hidden className="space-y-2">
-          <Skeleton className="h-4 w-2/3" />
-          <Skeleton className="h-4 w-1/2" />
-        </div>
-      </Card>
-    )
+  // The shared placeholder, in the divided-row shape of the list below: the
+  // loose two-bar card this was redrew into a taller list when the profiles
+  // landed.
+  if (!known) return <PanelSkeleton label="the profiles that include this module" />
 
   if (usedBy.length === 0)
     return (
@@ -365,41 +358,83 @@ export function View() {
       backTo="/modules"
       backLabel="modules"
     >
-      {(module) => {
-        const params = module.parameters ?? []
-        const required = requiredCount(params)
-        const usedBy = (profiles ?? []).filter((p) =>
-          (p.includes ?? []).some((inc) => inc.module === module.name),
-        )
-        const reached = new Set(
-          usedBy.flatMap((p) => agentsMatching(p.selector, agents ?? []).map((a) => a.id)),
-        )
-
-        return (
-          <DetailPage
-            backTo="/modules"
-            backLabel="modules"
-            subject="module"
-            title={<span className="font-mono">{module.name}</span>}
-            meta={[
-              `${params.length} parameter${params.length === 1 ? '' : 's'}`,
-              required > 0 && `${required} required`,
-              profilesKnown && `used by ${usedBy.length} profile${usedBy.length === 1 ? '' : 's'}`,
-              <>
-                updated <DateTooltip date={module.updated_at} />
-              </>,
-            ]}
-          >
-            <ModuleDetail
-              module={module}
-              usedBy={usedBy}
-              known={profilesKnown}
-              failed={profilesFailed}
-              reach={fleetKnown ? reached.size : null}
-            />
-          </DetailPage>
-        )
-      }}
+      {(module) => (
+        <ModuleBody
+          module={module}
+          profiles={profiles ?? NO_PROFILES}
+          agents={agents ?? NO_AGENTS}
+          profilesKnown={profilesKnown}
+          profilesFailed={profilesFailed}
+          fleetKnown={fleetKnown}
+        />
+      )}
     </DetailStates>
+  )
+}
+
+// Stable empty lists, so a missing query does not hand the memos below a fresh
+// `[]` identity on every render and defeat them.
+const NO_PROFILES: Profile[] = []
+const NO_AGENTS: Agent[] = []
+
+// The loaded page, as a component of its own rather than inline in DetailStates'
+// render function, so that it can hold hooks. The reach count runs every
+// including profile's selector over the whole fleet - profiles x agents - and it
+// used to do so on every render, which on this page is every 10s fleet poll and
+// every unrelated re-render besides. Memoised on what it reads, it runs when
+// the module, the profiles or the fleet actually change.
+function ModuleBody({
+  module,
+  profiles,
+  agents,
+  profilesKnown,
+  profilesFailed,
+  fleetKnown,
+}: {
+  module: Module
+  profiles: Profile[]
+  agents: Agent[]
+  profilesKnown: boolean
+  profilesFailed: boolean
+  fleetKnown: boolean
+}) {
+  const params = module.parameters ?? []
+  const required = requiredCount(params)
+  const usedBy = useMemo(
+    () => profiles.filter((p) => (p.includes ?? []).some((inc) => inc.module === module.name)),
+    [profiles, module.name],
+  )
+  const reach = useMemo(() => {
+    const reached = new Set<string>()
+    for (const profile of usedBy) {
+      for (const agent of agentsMatching(profile.selector, agents)) reached.add(agent.id)
+    }
+    return reached.size
+  }, [usedBy, agents])
+
+  return (
+    <DetailPage
+      backTo="/modules"
+      backLabel="modules"
+      subject="module"
+      title={<span className="font-mono">{module.name}</span>}
+      documentTitle={module.name}
+      meta={[
+        `${params.length} parameter${params.length === 1 ? '' : 's'}`,
+        required > 0 && `${required} required`,
+        profilesKnown && `used by ${usedBy.length} profile${usedBy.length === 1 ? '' : 's'}`,
+        <>
+          updated <DateTooltip date={module.updated_at} />
+        </>,
+      ]}
+    >
+      <ModuleDetail
+        module={module}
+        usedBy={usedBy}
+        known={profilesKnown}
+        failed={profilesFailed}
+        reach={fleetKnown ? reach : null}
+      />
+    </DetailPage>
   )
 }

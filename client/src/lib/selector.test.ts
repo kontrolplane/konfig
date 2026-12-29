@@ -336,6 +336,30 @@ describe('agentsMatching', () => {
 
     expect(agentsMatching(selector(), fleet)).toHaveLength(3)
   })
+
+  // A glob is compiled once and reused across the fleet. The reuse must not
+  // leak between patterns or between agents: a shared RegExp with state (the
+  // `g` flag's lastIndex) would answer every other agent wrongly, and a cache
+  // keyed on the wrong thing would hand one pattern's answer to another.
+  it('answers every agent the same way when a glob is reused across the fleet', () => {
+    const fleet = Array.from({ length: 50 }, (_, i) =>
+      agent(`node-${i}`, { host: i % 2 === 0 ? `web-${i}` : `db-${i}` }),
+    )
+    const web = selector({ fact: 'host', operator: 'matches', value: 'web-*' })
+    const db = selector({ fact: 'host', operator: 'matches', value: 'db-*' })
+
+    expect(agentsMatching(web, fleet)).toHaveLength(25)
+    expect(agentsMatching(db, fleet)).toHaveLength(25)
+    // Asked again, after the other pattern has been through the cache.
+    expect(agentsMatching(web, fleet).every((a) => (a.facts?.host ?? '').startsWith('web-'))).toBe(
+      true,
+    )
+
+    // A malformed glob stays a non-match however often it is asked.
+    const bad = selector({ fact: 'host', operator: 'matches', value: 'web-[' })
+    expect(agentsMatching(bad, fleet)).toHaveLength(0)
+    expect(agentsMatching(bad, fleet)).toHaveLength(0)
+  })
 })
 
 describe('summaries', () => {

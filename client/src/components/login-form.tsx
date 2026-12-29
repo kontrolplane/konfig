@@ -61,7 +61,7 @@ export const CONTROLPLANE_UNREACHABLE =
 function useAuthenticationMethods() {
   return useQuery({
     queryKey: ['authentication', 'methods'],
-    queryFn: () => api.authentication.methods(),
+    queryFn: ({ signal }) => api.authentication.methods({ signal }),
     staleTime: Infinity,
     retry: false,
   })
@@ -205,8 +205,18 @@ export function CredentialFields({
           render={({ field }) => (
             <FormItem>
               <FormLabel>username</FormLabel>
+              {/* A phone keyboard capitalises and autocorrects a text field by
+                  default, so "levi" went in as "Levi" and was rejected as a
+                  wrong password. Usernames are identifiers, not prose. */}
               <FormControl>
-                <Input autoComplete="username" autoFocus {...field} />
+                <Input
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoFocus
+                  {...field}
+                />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -247,7 +257,7 @@ export function CredentialFields({
   )
 }
 
-function PasswordForm() {
+function PasswordForm({ redirectTo }: { redirectTo?: string }) {
   const form = useForm<CredentialValues>({
     resolver: zodResolver(credentialsSchema),
     defaultValues: { username: '', password: '' },
@@ -278,14 +288,13 @@ function PasswordForm() {
       // on its way out, and a form that re-enables itself mid-navigation is a
       // second sign-in waiting to happen.
       //
-      // Always the root, because there is nothing else to go on: `app/routes.tsx`
-      // throws `redirect({ to: '/login' })` and `lib/api` assigns '/login' on a
-      // 401, neither carrying where the visitor was headed. So a bookmarked deep
-      // link loses its destination at sign-in. Landing it needs the param to be
-      // produced and validated first (`validateSearch` on `loginRoute`), and
-      // reading an unvalidated one off `window.location` here would be an open
-      // redirect off the back of a sign-in - so this stays '/' until it arrives.
-      window.location.assign('/')
+      // Back to where the visitor was headed when the auth gate sent them here,
+      // or the dashboard when nothing was. `redirectTo` is only ever the value
+      // `loginRoute.validateSearch` produced, which has already narrowed it to
+      // a same-origin path that is not /login itself - reading it straight off
+      // `window.location` here would be an open redirect off the back of a
+      // sign-in, which is why it arrives as a prop and not from the url.
+      window.location.assign(redirectTo ?? '/')
     } catch (error) {
       inFlight.current = false
 
@@ -334,14 +343,16 @@ function Methods({
   enabled,
   github,
   basic,
+  redirectTo,
 }: {
   enabled: boolean
   github: boolean
   basic: boolean
+  redirectTo?: string
 }) {
   return (
     <>
-      {basic && <PasswordForm />}
+      {basic && <PasswordForm redirectTo={redirectTo} />}
 
       {basic && github && (
         <div className="flex items-center gap-3 text-ui text-muted-foreground">
@@ -362,7 +373,7 @@ function Methods({
             needed.
           </p>
           <Button asChild variant="outline" className="w-full">
-            <a href="/">continue to the console</a>
+            <a href={redirectTo ?? '/'}>continue to the console</a>
           </Button>
         </div>
       )}
@@ -380,7 +391,13 @@ function Methods({
   )
 }
 
-export function LoginForm({ className, ...props }: ComponentProps<'div'>) {
+// `redirectTo` is optional so the form still renders on its own (the tests do);
+// Login reads it from the validated route search and hands it down.
+export function LoginForm({
+  className,
+  redirectTo,
+  ...props
+}: ComponentProps<'div'> & { redirectTo?: string }) {
   // Kept as the query object rather than destructured: TanStack v5's result is a
   // discriminated union, and reading `isPending` off it is what narrows `data`
   // to defined in the branch below. Pulling the fields into separate consts
@@ -416,6 +433,7 @@ export function LoginForm({ className, ...props }: ComponentProps<'div'>) {
               enabled={methods.data.enabled}
               github={methods.data.github}
               basic={methods.data.basic}
+              redirectTo={redirectTo}
             />
           )}
         </CardContent>

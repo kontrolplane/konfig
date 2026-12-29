@@ -229,6 +229,34 @@ describe('request headers', () => {
   })
 })
 
+// A read takes an optional trailing `{ signal }` so a queryFn can hand Query's
+// AbortSignal to fetch. It has to reach fetch untouched - a signal dropped on
+// the way is a request Query believes it cancelled and the browser keeps
+// downloading - and leaving it out must send exactly what was sent before.
+describe('abort signal propagation', () => {
+  it('hands the signal to fetch, alongside the arguments the read already took', async () => {
+    const spy = stubFetch(() => respond({ status: 200, body: '{"items":[],"total":0}' }))
+    const controller = new AbortController()
+
+    await api.agents.list({ signal: controller.signal })
+    await api.agents.tasks('web-01', { page: 2 }, { signal: controller.signal })
+    await api.audit.list({ limit: 25 }, { signal: controller.signal })
+
+    for (const [, init] of spy.mock.calls) {
+      expect((init as RequestInit).signal).toBe(controller.signal)
+    }
+    expect(spy.mock.calls[1][0]).toBe(`${BASE_URL}/agents/web-01/tasks?page=2`)
+  })
+
+  it('sends no signal when the caller passes none', async () => {
+    const spy = stubFetch(() => respond({ status: 200, body: '[]' }))
+
+    await api.agents.list()
+    expect((spy.mock.calls[0][1] as RequestInit).signal).toBeUndefined()
+    expect((spy.mock.calls[0][1] as RequestInit).credentials).toBe('include')
+  })
+})
+
 describe('qs', () => {
   it('encodes the separators an operator-supplied filter contains', () => {
     // Every one of these is a real value: a fact selector, a search term with

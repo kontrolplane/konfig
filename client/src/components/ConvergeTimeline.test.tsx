@@ -43,6 +43,17 @@ describe('ConvergeTimeline', () => {
     expect(glyphs(html)).toBeGreaterThan(0)
   })
 
+  it('lays out a history too long to spread onto the call stack', () => {
+    // The window's start was found with `Math.min(...times)`, which throws a
+    // RangeError once the array outgrows the engine's argument limit. A long
+    // history has to degrade into a dense lane, never into a thrown panel.
+    const html = draw(converges(200_000, 0.05))
+
+    expect(glyphs(html)).toBeGreaterThan(0)
+    expect(glyphs(html)).toBeLessThanOrEqual(96)
+    expect(html).toContain('200000 converges in the')
+  })
+
   it('draws unchanged converges rather than hiding them', () => {
     const html = draw(converges(3, 120))
 
@@ -334,5 +345,21 @@ describe('ConvergeTimeline', () => {
       expect(html).toContain('unchanged')
       expect(glyphs(html)).toBe(0)
     })
+  })
+})
+
+// The chrome is aria-hidden, so a pointer reader had only colours and a
+// truncated hostname. The lane label carries its full name and the track the
+// same sentence the sr-only read-out gives.
+describe('hover titles', () => {
+  it('titles the lane label and the track', () => {
+    const html = draw(converges(10, 5, { agent: 'web-01.eu-central-1.prod' }))
+
+    expect(html).toContain('title="web-01.eu-central-1.prod"')
+    expect(html).toMatch(/title="web-01\.eu-central-1\.prod: 10 converges in the last/)
+  })
+
+  it('gives the synthetic rails of the waiting state nothing to hover', () => {
+    expect(draw([])).not.toContain('title=')
   })
 })

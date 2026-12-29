@@ -41,9 +41,9 @@ import { fileKeys } from '@/features/files/queries'
 export const sourceGitQuery = () =>
   queryOptions({
     queryKey: fileKeys.gitSource,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       try {
-        return await api.gitSource.get()
+        return await api.gitSource.get({ signal })
       } catch (error) {
         if (isApiError(error) && error.status === 404) return null
         throw error

@@ -78,7 +78,7 @@ function StateCell({ state, expiresAt }: { state: InvitationState; expiresAt: st
       </Badge>
       {dated && (
         <HintTooltip hint={parsed.toLocaleString()} underline={false}>
-          <span className="text-2xs text-muted-foreground">
+          <span className="text-2xs text-muted-foreground tabular-nums">
             {state.kind === 'expired' ? '' : 'expires '}
             {parsed.toLocaleDateString()}
           </span>
@@ -109,7 +109,8 @@ export function InvitationsSection() {
       queryClient.invalidateQueries({ queryKey: invitationKeys.all })
       toast.success('invitation revoked')
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'revoke failed'),
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : 'could not revoke the invitation'),
   })
 
   // Listing invitations is manager-only at the controlplane
@@ -123,6 +124,7 @@ export function InvitationsSection() {
   return (
     <SettingsSection
       title="invitations"
+      titleAs="h2"
       description="links you have created. a link works once, and stops working when it is accepted, revoked, or expires."
     >
       {/* The query container for the actions column's `@xl:flex-nowrap`. It

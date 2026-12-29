@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { Pause, Play, RefreshCw, Trash2 } from 'lucide-react'
@@ -14,6 +14,24 @@ import { EventFilters } from '@/features/events/components/EventFilters'
 import { EventsTable } from '@/features/events/components/EventsTable'
 import { StreamBadge, StreamNotice } from '@/features/events/components/StreamStatus'
 import { feedReading, useEventStream } from '@/features/events/stream'
+
+// Whether an event is a converge that changed nothing, remembered per event.
+//
+// isNoopEvent trims and pattern-matches the event's whole report body, which
+// for a `konfig run` is a command's whole stdout - and the page asks it of
+// every held event every time the tail moves, which on a busy feed is every
+// flush. An event never changes once it has arrived, so the answer is fixed at
+// arrival and a WeakMap lets it go when the event falls off the tail.
+const quiet = new WeakMap<FleetEvent, boolean>()
+
+function isQuiet(event: FleetEvent): boolean {
+  let answer = quiet.get(event)
+  if (answer === undefined) {
+    answer = isNoopEvent(event)
+    quiet.set(event, answer)
+  }
+  return answer
+}
 
 // View tails the fleet's event stream.
 //
@@ -57,19 +75,35 @@ export function View() {
   const { data: agents } = useQuery(agentsQuery())
   const noAgents = agents !== undefined && agents.length === 0
 
-  const unchangedCount = useMemo(() => events.filter(isNoopEvent).length, [events])
-  const visible = useMemo(
-    () => (hideUnchanged ? events.filter((event) => !isNoopEvent(event)) : events),
-    [events, hideUnchanged],
+  // One pass over the tail for the unchanged count, the rows that survive the
+  // toggle and their per-category counts, rather than three. With the toggle
+  // off `visible` is the tail itself, so its identity only moves when the tail
+  // does.
+  const { unchangedCount, visible, counts } = useMemo(() => {
+    let unchanged = 0
+    const kept: FleetEvent[] = []
+    const byCategory: Record<string, number> = {}
+    for (const event of events) {
+      if (isQuiet(event)) {
+        unchanged += 1
+        if (hideUnchanged) continue
+      }
+      kept.push(event)
+      byCategory[event.category] = (byCategory[event.category] ?? 0) + 1
+    }
+    return { unchangedCount: unchanged, visible: hideUnchanged ? kept : events, counts: byCategory }
+  }, [events, hideUnchanged])
+
+  // Memoised so the table's rows are the same array across the renders that
+  // do not move the tail (a status change, the pause buffer's count).
+  const shown = useMemo(
+    () => (category === 'all' ? visible : visible.filter((e) => e.category === category)),
+    [visible, category],
   )
 
-  const counts = useMemo(() => {
-    const byCategory: Record<string, number> = {}
-    for (const event of visible) byCategory[event.category] = (byCategory[event.category] ?? 0) + 1
-    return byCategory
-  }, [visible])
-
-  const shown = category === 'all' ? visible : visible.filter((e) => e.category === category)
+  // Stable, so the memoised dialog does not re-render - and, while open,
+  // re-parse the converge report it is showing - on every flush of the feed.
+  const closeDialog = useCallback(() => setSelected(null), [])
 
   // Whether a filter is currently narrowing the tail, which is what separates
   // "nothing has happened" from "your filters excluded all of it". The
@@ -104,8 +138,15 @@ export function View() {
         }
         action={
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {/* Not a live region: while paused this ticks on every flush of a
+                busy feed, and the badge beside it already announced the pause.
+                toLocaleString because a paused fleet-wide converge reaches the
+                thousands, and "3412 held" is harder to read at a glance than
+                "3,412 held". */}
             {feed.paused && feed.held > 0 && (
-              <span className="text-ui tabular-nums text-muted-foreground">{feed.held} held</span>
+              <span className="text-ui tabular-nums text-muted-foreground">
+                {feed.held.toLocaleString()} held
+              </span>
             )}
             {/* The explanatory half of each control goes through the console's
                 tooltip rather than a native `title`: `title` is keyboard
@@ -113,10 +154,14 @@ export function View() {
                 every other hint in the app honours. */}
             <Tooltip>
               <TooltipTrigger asChild>
+                {/* No aria-pressed. The label already swaps between "pause" and
+                    "resume", and a toggle whose name changes with its state is
+                    read as "resume, toggle button, pressed" - two signals that
+                    disagree about what pressing it does. The changing label is
+                    the one kept, because it is also what a sighted reader sees. */}
                 <Button
                   variant="outline"
                   size="sm"
-                  aria-pressed={feed.paused}
                   onClick={() => (feed.paused ? feed.resume() : feed.pause())}
                 >
                   {feed.paused ? <Play aria-hidden /> : <Pause aria-hidden />}
@@ -192,7 +237,7 @@ export function View() {
         onSelect={setSelected}
       />
 
-      <EventDialog event={selected} onClose={() => setSelected(null)} />
+      <EventDialog event={selected} onClose={closeDialog} />
     </div>
   )
 }

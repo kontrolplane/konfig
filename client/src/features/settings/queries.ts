@@ -11,7 +11,7 @@ export const versionKeys = { controlplane: ['version', 'controlplane'] as const 
 export const controlplaneVersionQuery = () =>
   queryOptions({
     queryKey: versionKeys.controlplane,
-    queryFn: () => api.version.get(),
+    queryFn: ({ signal }) => api.version.get({ signal }),
     staleTime: Infinity,
     retry: false,
   })

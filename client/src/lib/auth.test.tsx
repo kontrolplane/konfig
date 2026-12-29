@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { AuthProvider, currentAccount, useAuth } from './auth'
@@ -239,6 +239,50 @@ describe('currentAccount', () => {
       expect(() => withCookie(shape, currentAccount), shape).not.toThrow()
       expect(withCookie(shape, currentAccount), shape).toBeNull()
     }
+  })
+})
+
+// currentAccount memoises the decode by token, so `beforeLoad` on every
+// navigation is a cookie read and not a base64 + JSON parse. The memo is only
+// worth having if it can never answer for a token other than the one in the jar,
+// and never outlives the token's expiry.
+describe('currentAccount across repeated reads', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  // The same object, not merely an equal one: the provider's `refresh` sets
+  // state to this, and React only skips the re-render on identity.
+  it('answers the same account object while the cookie is unchanged', () => {
+    const jar = `Authorization=${token(VALID)}`
+    const first = withCookie(jar, currentAccount)
+    const second = withCookie(jar, currentAccount)
+    expect(first?.id).toBe('u-1')
+    expect(second).toBe(first)
+  })
+
+  it('follows the cookie when it changes, in both directions', () => {
+    const ada = `Authorization=${token(VALID)}`
+    const grace = `Authorization=${token({ ...VALID, user_id: 'u-2', first_name: 'Grace' })}`
+
+    expect(withCookie(ada, currentAccount)?.id).toBe('u-1')
+    expect(withCookie(grace, currentAccount)?.id).toBe('u-2')
+    // A logout between two reads of the same token.
+    expect(withCookie('', currentAccount)).toBeNull()
+    expect(withCookie(ada, currentAccount)?.id).toBe('u-1')
+  })
+
+  // The decode is cached; the clock is not. A token that was valid on the first
+  // read and has lapsed by the second must read as signed out.
+  it('stops answering once the memoised token expires', () => {
+    vi.useFakeTimers()
+    const now = Date.now()
+    vi.setSystemTime(now)
+    const jar = `Authorization=${token({ ...VALID, exp: Math.floor(now / 1000) + 60 })}`
+
+    expect(withCookie(jar, currentAccount)?.id).toBe('u-1')
+    vi.setSystemTime(now + 61_000)
+    expect(withCookie(jar, currentAccount)).toBeNull()
   })
 })
 

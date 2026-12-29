@@ -8,11 +8,11 @@
 // re-exported here because `@/lib/auth` is the import path the console already
 // uses everywhere and it stays the only one.
 
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api, clearAuthCookie } from '@/lib/api'
 import type { Account } from '@/lib/api/types'
-import { AuthContext, currentAccount } from './auth-session'
+import { AuthContext, currentAccount, type AuthState } from './auth-session'
 
 // Re-exported rather than moved: `@/lib/auth` is the path eight files already
 // import these from, and it stays the one to use.
@@ -48,9 +48,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(() => setAccount(currentAccount()), [])
 
-  return (
-    <AuthContext.Provider value={{ account, isAuthenticated: !!account, logout, refresh }}>
-      {children}
-    </AuthContext.Provider>
+  // Memoised so the context value changes only when the account does. An inline
+  // object literal is a new value on every render of the provider, and every
+  // useAuth consumer - the sidebar's user menu, the manager-gated controls on
+  // each page - re-rendered with it whether or not anyone had signed in or out.
+  const value = useMemo<AuthState>(
+    () => ({ account, isAuthenticated: !!account, logout, refresh }),
+    [account, logout, refresh],
   )
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

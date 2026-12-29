@@ -1,8 +1,8 @@
-import { useCallback, useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { LockIcon, RefreshCw, ScrollTextIcon } from 'lucide-react'
 import { isApiError } from '@/lib/api'
-import { isManager } from '@/lib/api/types'
+import { isManager, type AuditEntry } from '@/lib/api/types'
 import { cn } from '@/lib/utils'
 import { auditQuery } from '@/features/audit/queries'
 import { userQuery } from '@/features/account/queries'
@@ -88,6 +88,249 @@ function chipValue(chip: string): string {
   return at === -1 ? chip : chip.slice(at + 1)
 }
 
+// One entry's row.
+//
+// memo because the page re-renders on every keystroke in the search box, and
+// each row is up to four hint tooltips (radix providers, triggers, an sr-only
+// copy of the hint) plus a detailChips pass and a date tooltip. Typing a name
+// re-rendered every one of the twenty-five rows per character to show the same
+// rows; now a keystroke renders only the rows the filter adds back. The entry objects come
+// from the query cache and keep their identity across renders, so the shallow
+// comparison is "is this the same entry".
+const AuditRow = memo(function AuditRow({ entry }: { entry: AuditEntry }) {
+  const chips = detailChips(entry.detail)
+  const actor = actorLabel(entry)
+  return (
+    // Inert: these rows open nothing, so they do not advertise a
+    // hover the way the navigating lists do.
+    //
+    // No `align-top`, and that is the whole shape of this table
+    // now. It used to be needed because the action cell grew to two
+    // or three lines whenever an entry carried detail, which left
+    // every other cell floating in the middle of a tall row. Every
+    // cell is one line, so the rows are all the same height and the
+    // default middle alignment is correct.
+    <TableRow className="hover:bg-transparent">
+      {/* The action is a closed set - AUDIT_ACTIONS, ten dotted
+          names, the longest of them `orchestration.run` at 17
+          characters - so it never needs to wrap. This cell used to
+          carry `min-w-72 max-w-sm whitespace-normal` and a
+          `break-words` code element, none of which was about the
+          action: the 18rem floor and the wrapping existed to host
+          the detail chips underneath it.
+
+          A definite `w-44` rather than plain nowrap, and the
+          adversarial render is what settled it. Uncapped, this
+          column's min-content is the longest action on the page, and
+          under RowFill's `width: 100%` every non-fill column gets
+          exactly its min-content - so one 32-character action took
+          300px and target collapsed to `web-e…`, `/etc/…`,
+          `platf…`. The primary column starving the one an incident
+          review reads is the wrong trade to make silently, and a
+          controlplane newer than this build can write any action it
+          likes. 11rem holds every action konfig records with ~30px
+          to spare, and pins the column so target cannot be starved
+          by one long row. */}
+      <TableCell>
+        <div className="w-44">
+          {/* The tooltip only where it is earned. Every real action
+              fits, so wrapping all of them would put a fifth button
+              and a fifth tab stop in every row of a 25-row page to
+              recover text that is not truncated. Past the threshold
+              the value is cut, and cut data needs its recourse -
+              the same split the events table's status column
+              makes. */}
+          {entry.action.length > ACTION_INLINE ? (
+            <HintTooltip
+              hint={entry.action}
+              underline={false}
+              className="block max-w-full truncate"
+            >
+              <code className="text-ui font-medium">{entry.action}</code>
+            </HintTooltip>
+          ) : (
+            <code className="text-ui font-medium whitespace-nowrap">{entry.action}</code>
+          )}
+        </div>
+      </TableCell>
+
+      {/* An actor is an address ("levi.van.noort@example.test") or a
+          rule name ("schedule nightly_converge"), either of which
+          can outrun its column. No data-verbatim: a table cell is
+          body text, which index.css deliberately does not
+          lowercase.
+
+          The cap is a definite width on a child, not a `max-w-*` on
+          the cell, and that distinction is load-bearing. RowFill
+          sets `width: 100%` on the target cell, and CSS auto table
+          layout answers a percentage that large by giving every
+          *other* column its **min-content** width - so a cap on the
+          cell could never bind, and the column rendered at the
+          width of its longest unbreakable run. The previous fix put
+          a `min-w-56` floor here, which held a double-barrelled
+          name on one line but did nothing about the ceiling: a long
+          address still widened the column and took the width from
+          target.
+
+          A definite `w-48` on the inner div sets this column's
+          min-content to 12rem whatever the text is, so the column
+          is the same width on every page of the log, and the value
+          truncates with the whole of itself on hover - the same
+          treatment target gets one cell over. The same mechanism as
+          the events table's status column, and for the same reason
+          the cap there had to move off the cell. */}
+      <TableCell>
+        <div className="w-48">
+          <HintTooltip
+            hint={actor}
+            underline={false}
+            className={cn(
+              'block max-w-full truncate',
+              isPerson(entry.actor_kind) ? 'text-foreground' : cn(subtextClass, 'font-mono'),
+            )}
+          >
+            {actor}
+          </HintTooltip>
+        </div>
+      </TableCell>
+
+      {/* A target is an agent id or a hostname and is what an
+          incident review scans this column for, so the truncated
+          value keeps the whole of itself on hover.
+          RowFill (one per table, on the most descriptive column)
+          rather than a hand-set max-w: the column absorbs the
+          table's spare width on a 2560px monitor and gives it back
+          at 375px, where a fixed max-w-xs was what made the row
+          wider than the card. */}
+      <RowFill className={cn(subtextClass, 'font-mono')}>
+        {entry.target ? (
+          <HintTooltip hint={entry.target} underline={false} className="block max-w-full truncate">
+            {entry.target}
+          </HintTooltip>
+        ) : (
+          // An org-wide action (a git source sync, a secrets reveal) has no
+          // single target. The dash is for the eye and the sentence is for a
+          // screen reader, the same split the detail column makes: a bare dash
+          // is announced as "em dash", or not at all.
+          <>
+            <span aria-hidden className="text-muted-foreground/50">
+              —
+            </span>
+            <span className="sr-only">this entry records no target</span>
+          </>
+        )}
+      </RowFill>
+
+      {/* The structured context, in a column of its own.
+          It used to stack under the action, on the reasoning that
+          the keys differ per action so a column would be empty for
+          most rows. The keys do differ - the controlplane fills
+          `detail` per action, and across the ten actions it writes
+          `job_id`, `function`, `error`, `targets`, `run_id`,
+          `cron`, `steps`, `agents`, `bytes` and more - so a column
+          per key is genuinely impossible. But *a* detail column is
+          not, and the cost of the old arrangement was paid on every
+          row: an entry with two chips was three times the height of
+          an entry with none, so scanning the log meant reading down
+          a ragged column of 50px and 150px rows.
+
+          One chip, then `+n more`, rather than as many chips as
+          fit. CSS cannot know how many fit, so the alternative was a
+          nowrap strip clipped at the column edge - which cuts the
+          last chip mid-glyph, and a half-rendered value on a
+          compliance surface reads as a rendering fault rather than
+          as "there is more". A count is a deliberate statement, and
+          it is the console's existing idiom for an overflowing list.
+
+          Nothing is lost to the trade: the hint carries every chip
+          in full, and HintTooltip renders it sr-only as well, so the
+          whole detail map survives both a reader who never hovers
+          and a reader who has tooltips switched off. */}
+      <TableCell>
+        {chips.length === 0 ? (
+          <>
+            {/* Most entries carry no detail at all. A dash says the
+                record is empty; a blank cell reads as a column that
+                failed to render. */}
+            <span aria-hidden className="text-muted-foreground/40">
+              —
+            </span>
+            <span className="sr-only">this entry records no detail</span>
+          </>
+        ) : (
+          <HintTooltip
+            hint={
+              <span className="flex flex-col gap-0.5 font-mono">
+                {chips.map((chip) => (
+                  <span key={chip}>{chip}</span>
+                ))}
+              </span>
+            }
+            underline={false}
+            // `block w-72`, and the width has to be here rather than
+            // on a child. HintTooltip is a real `<button>`, and a
+            // button shrink-to-fits its content even at `display:
+            // block` - a form-control quirk that cost five
+            // iterations on the events table's status column, where
+            // the button sized itself to its 330px content and
+            // dragged the whole column out with it.
+            className="block w-56"
+            contentClassName="max-w-sm"
+          >
+            <span className="flex items-center gap-1">
+              {/* `block` and not the badge's own `inline-flex`:
+                  `text-overflow: ellipsis` is ignored on a flex
+                  container, so a truncating chip has to be a block
+                  with inline content. That also puts the muted key
+                  and its value in one text flow, which is what
+                  makes the key lead the chip - as two flex items
+                  `items-center` centred the key against its value
+                  instead.
+
+                  `shrink min-w-0` overrides the badge base's
+                  `shrink-0` so the count keeps its room, and
+                  `justify-start` is needed because the pill shape
+                  centres its content: centred, an over-long line is
+                  cut at *both* ends rather than ellipsised at the
+                  right one. */}
+              <Badge
+                variant="outline"
+                data-verbatim
+                className="block min-w-0 shrink justify-start truncate"
+              >
+                <span className="text-muted-foreground">{chipKey(chips[0])}</span>
+                {chipValue(chips[0])}
+              </Badge>
+              {chips.length > 1 && (
+                <span className={cn(subtextClass, 'shrink-0 whitespace-nowrap')}>
+                  +{chips.length - 1} more
+                </span>
+              )}
+            </span>
+          </HintTooltip>
+        )}
+      </TableCell>
+
+      <TableCell>
+        {/* data-verbatim for the same reason as the chips: the badge
+            is lowercased chrome and the word inside it is the
+            controlplane's verdict. Today's three outcomes are
+            lowercase already, but an outcome this build has never
+            heard of arrives as itself and is rendered as itself -
+            which is the whole point of the outline variant
+            auditOutcomeVariant answers with. */}
+        <Badge variant={auditOutcomeVariant(entry.outcome)} data-verbatim>
+          {entry.outcome}
+        </Badge>
+      </TableCell>
+
+      <TableCell className="whitespace-nowrap text-muted-foreground">
+        <DateTooltip date={entry.created_at} />
+      </TableCell>
+    </TableRow>
+  )
+})
+
 export function View() {
   // One value, not three: narrowing a filter has to reset the page index, and
   // the window's `since` instant is pinned when it is chosen rather than
@@ -113,23 +356,30 @@ export function View() {
   // request arrived, was understood, and was refused.
   const forbidden = isApiError(error) && error.status === 403
 
-  const fetched = data?.entries ?? []
+  const fetched = data?.entries
   const total = data?.total ?? 0
 
   // The action and window filters are answered by the controlplane; the free-text
   // box narrows the page in hand. This is the one log with an actor and a target
   // column, and those are exactly what an incident review types a name into,
   // which is why it is worth having even scoped to the current page.
+  //
+  // Memoised so the filtered array keeps its identity across renders that did
+  // not change the page or the query - a refresh in flight, a role read
+  // landing - which is what lets the memoised rows below skip those renders.
+  // `fetched` is read raw rather than defaulted to `[]` above it, because a
+  // fresh `[]` per render would defeat the memo on every pending pass.
   const query = search.trim().toLowerCase()
-  const entries =
-    query === ''
-      ? fetched
-      : fetched.filter(
-          (entry) =>
-            entry.action.toLowerCase().includes(query) ||
-            actorLabel(entry).toLowerCase().includes(query) ||
-            (entry.target ?? '').toLowerCase().includes(query),
-        )
+  const entries = useMemo(() => {
+    const rows = fetched ?? []
+    if (query === '') return rows
+    return rows.filter(
+      (entry) =>
+        entry.action.toLowerCase().includes(query) ||
+        actorLabel(entry).toLowerCase().includes(query) ||
+        (entry.target ?? '').toLowerCase().includes(query),
+    )
+  }, [fetched, query])
 
   const hasFilter = query !== '' || filter.action !== 'all' || filter.window !== 'all'
 
@@ -293,237 +543,9 @@ export function View() {
               hint: 'a fleet run, a converge, a sync or a denied attempt will appear here.',
             }}
           >
-            {entries.map((entry) => {
-              const chips = detailChips(entry.detail)
-              return (
-                // Inert: these rows open nothing, so they do not advertise a
-                // hover the way the navigating lists do.
-                //
-                // No `align-top`, and that is the whole shape of this table
-                // now. It used to be needed because the action cell grew to two
-                // or three lines whenever an entry carried detail, which left
-                // every other cell floating in the middle of a tall row. Every
-                // cell is one line, so the rows are all the same height and the
-                // default middle alignment is correct.
-                <TableRow key={entry.id} className="hover:bg-transparent">
-                  {/* The action is a closed set - AUDIT_ACTIONS, ten dotted
-                      names, the longest of them `orchestration.run` at 17
-                      characters - so it never needs to wrap. This cell used to
-                      carry `min-w-72 max-w-sm whitespace-normal` and a
-                      `break-words` code element, none of which was about the
-                      action: the 18rem floor and the wrapping existed to host
-                      the detail chips underneath it.
-
-                      A definite `w-44` rather than plain nowrap, and the
-                      adversarial render is what settled it. Uncapped, this
-                      column's min-content is the longest action on the page, and
-                      under RowFill's `width: 100%` every non-fill column gets
-                      exactly its min-content - so one 32-character action took
-                      300px and target collapsed to `web-e…`, `/etc/…`,
-                      `platf…`. The primary column starving the one an incident
-                      review reads is the wrong trade to make silently, and a
-                      controlplane newer than this build can write any action it
-                      likes. 11rem holds every action konfig records with ~30px
-                      to spare, and pins the column so target cannot be starved
-                      by one long row. */}
-                  <TableCell>
-                    <div className="w-44">
-                      {/* The tooltip only where it is earned. Every real action
-                          fits, so wrapping all of them would put a fifth button
-                          and a fifth tab stop in every row of a 25-row page to
-                          recover text that is not truncated. Past the threshold
-                          the value is cut, and cut data needs its recourse -
-                          the same split the events table's status column
-                          makes. */}
-                      {entry.action.length > ACTION_INLINE ? (
-                        <HintTooltip
-                          hint={entry.action}
-                          underline={false}
-                          className="block max-w-full truncate"
-                        >
-                          <code className="text-ui font-medium">{entry.action}</code>
-                        </HintTooltip>
-                      ) : (
-                        <code className="text-ui font-medium whitespace-nowrap">
-                          {entry.action}
-                        </code>
-                      )}
-                    </div>
-                  </TableCell>
-
-                  {/* An actor is an address ("levi.van.noort@example.test") or a
-                      rule name ("schedule nightly_converge"), either of which
-                      can outrun its column. No data-verbatim: a table cell is
-                      body text, which index.css deliberately does not
-                      lowercase.
-
-                      The cap is a definite width on a child, not a `max-w-*` on
-                      the cell, and that distinction is load-bearing. RowFill
-                      sets `width: 100%` on the target cell, and CSS auto table
-                      layout answers a percentage that large by giving every
-                      *other* column its **min-content** width - so a cap on the
-                      cell could never bind, and the column rendered at the
-                      width of its longest unbreakable run. The previous fix put
-                      a `min-w-56` floor here, which held a double-barrelled
-                      name on one line but did nothing about the ceiling: a long
-                      address still widened the column and took the width from
-                      target.
-
-                      A definite `w-48` on the inner div sets this column's
-                      min-content to 12rem whatever the text is, so the column
-                      is the same width on every page of the log, and the value
-                      truncates with the whole of itself on hover - the same
-                      treatment target gets one cell over. The same mechanism as
-                      the events table's status column, and for the same reason
-                      the cap there had to move off the cell. */}
-                  <TableCell>
-                    <div className="w-48">
-                      <HintTooltip
-                        hint={actorLabel(entry)}
-                        underline={false}
-                        className={cn(
-                          'block max-w-full truncate',
-                          isPerson(entry.actor_kind)
-                            ? 'text-foreground'
-                            : cn(subtextClass, 'font-mono'),
-                        )}
-                      >
-                        {actorLabel(entry)}
-                      </HintTooltip>
-                    </div>
-                  </TableCell>
-
-                  {/* A target is an agent id or a hostname and is what an
-                      incident review scans this column for, so the truncated
-                      value keeps the whole of itself on hover.
-                      RowFill (one per table, on the most descriptive column)
-                      rather than a hand-set max-w: the column absorbs the
-                      table's spare width on a 2560px monitor and gives it back
-                      at 375px, where a fixed max-w-xs was what made the row
-                      wider than the card. */}
-                  <RowFill className={cn(subtextClass, 'font-mono')}>
-                    {entry.target ? (
-                      <HintTooltip
-                        hint={entry.target}
-                        underline={false}
-                        className="block max-w-full truncate"
-                      >
-                        {entry.target}
-                      </HintTooltip>
-                    ) : (
-                      <span className="text-muted-foreground/50">—</span>
-                    )}
-                  </RowFill>
-
-                  {/* The structured context, in a column of its own.
-                      It used to stack under the action, on the reasoning that
-                      the keys differ per action so a column would be empty for
-                      most rows. The keys do differ - the controlplane fills
-                      `detail` per action, and across the ten actions it writes
-                      `job_id`, `function`, `error`, `targets`, `run_id`,
-                      `cron`, `steps`, `agents`, `bytes` and more - so a column
-                      per key is genuinely impossible. But *a* detail column is
-                      not, and the cost of the old arrangement was paid on every
-                      row: an entry with two chips was three times the height of
-                      an entry with none, so scanning the log meant reading down
-                      a ragged column of 50px and 150px rows.
-
-                      One chip, then `+n more`, rather than as many chips as
-                      fit. CSS cannot know how many fit, so the alternative was a
-                      nowrap strip clipped at the column edge - which cuts the
-                      last chip mid-glyph, and a half-rendered value on a
-                      compliance surface reads as a rendering fault rather than
-                      as "there is more". A count is a deliberate statement, and
-                      it is the console's existing idiom for an overflowing list.
-
-                      Nothing is lost to the trade: the hint carries every chip
-                      in full, and HintTooltip renders it sr-only as well, so the
-                      whole detail map survives both a reader who never hovers
-                      and a reader who has tooltips switched off. */}
-                  <TableCell>
-                    {chips.length === 0 ? (
-                      <>
-                        {/* Most entries carry no detail at all. A dash says the
-                            record is empty; a blank cell reads as a column that
-                            failed to render. */}
-                        <span aria-hidden className="text-muted-foreground/40">
-                          —
-                        </span>
-                        <span className="sr-only">this entry records no detail</span>
-                      </>
-                    ) : (
-                      <HintTooltip
-                        hint={
-                          <span className="flex flex-col gap-0.5 font-mono">
-                            {chips.map((chip) => (
-                              <span key={chip}>{chip}</span>
-                            ))}
-                          </span>
-                        }
-                        underline={false}
-                        // `block w-72`, and the width has to be here rather than
-                        // on a child. HintTooltip is a real `<button>`, and a
-                        // button shrink-to-fits its content even at `display:
-                        // block` - a form-control quirk that cost five
-                        // iterations on the events table's status column, where
-                        // the button sized itself to its 330px content and
-                        // dragged the whole column out with it.
-                        className="block w-56"
-                        contentClassName="max-w-sm"
-                      >
-                        <span className="flex items-center gap-1">
-                          {/* `block` and not the badge's own `inline-flex`:
-                              `text-overflow: ellipsis` is ignored on a flex
-                              container, so a truncating chip has to be a block
-                              with inline content. That also puts the muted key
-                              and its value in one text flow, which is what
-                              makes the key lead the chip - as two flex items
-                              `items-center` centred the key against its value
-                              instead.
-
-                              `shrink min-w-0` overrides the badge base's
-                              `shrink-0` so the count keeps its room, and
-                              `justify-start` is needed because the pill shape
-                              centres its content: centred, an over-long line is
-                              cut at *both* ends rather than ellipsised at the
-                              right one. */}
-                          <Badge
-                            variant="outline"
-                            data-verbatim
-                            className="block min-w-0 shrink justify-start truncate"
-                          >
-                            <span className="text-muted-foreground">{chipKey(chips[0])}</span>
-                            {chipValue(chips[0])}
-                          </Badge>
-                          {chips.length > 1 && (
-                            <span className={cn(subtextClass, 'shrink-0 whitespace-nowrap')}>
-                              +{chips.length - 1} more
-                            </span>
-                          )}
-                        </span>
-                      </HintTooltip>
-                    )}
-                  </TableCell>
-
-                  <TableCell>
-                    {/* data-verbatim for the same reason as the chips: the badge
-                        is lowercased chrome and the word inside it is the
-                        controlplane's verdict. Today's three outcomes are
-                        lowercase already, but an outcome this build has never
-                        heard of arrives as itself and is rendered as itself -
-                        which is the whole point of the outline variant
-                        auditOutcomeVariant answers with. */}
-                    <Badge variant={auditOutcomeVariant(entry.outcome)} data-verbatim>
-                      {entry.outcome}
-                    </Badge>
-                  </TableCell>
-
-                  <TableCell className="whitespace-nowrap text-muted-foreground">
-                    <DateTooltip date={entry.created_at} />
-                  </TableCell>
-                </TableRow>
-              )
-            })}
+            {entries.map((entry) => (
+              <AuditRow key={entry.id} entry={entry} />
+            ))}
           </ListBody>
         </Table>
       </ListCard>

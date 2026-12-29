@@ -17,7 +17,7 @@ export function useTestTask(taskId: string | undefined) {
     queryKey: ['tasks', 'detail', taskId ?? ''],
     // Normalised the same way as the key above: `enabled` keeps this from ever
     // running without an id, so there is nothing here to assert away.
-    queryFn: () => api.tasks.get(taskId ?? ''),
+    queryFn: ({ signal }) => api.tasks.get(taskId ?? '', { signal }),
     enabled: Boolean(taskId),
     refetchInterval: (query) => {
       const status = query.state.data?.status
@@ -41,7 +41,7 @@ export function useTestTask(taskId: string | undefined) {
 // `isPending`: the query above is gated on `enabled`, and a disabled query sits
 // at `isPending: true` forever, so v5's `isLoading` (`isPending && isFetching`)
 // is the one that actually means "a request is in flight" here. It covers the
-// dispatch too - AgentDryRunDialog passes `starting || isLoading` - which is why
+// dispatch too - AgentDryRunReport passes `starting || isLoading` - which is why
 // it is one boolean rather than the query object.
 //
 // `isError` is separate and optional because the dialog does not pass it yet: a
@@ -96,7 +96,7 @@ export function TestReport({
       // "running dry run" for both, which is a claim about a run that may not
       // have started.
       <div role="status" className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
-        <Loader2 aria-hidden className="size-4 animate-spin" />
+        <Loader2 aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
         {task?.status === 'pending'
           ? 'dispatched. waiting for the agent to pick up the dry run…'
           : 'running dry run…'}

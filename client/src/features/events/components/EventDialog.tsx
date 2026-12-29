@@ -1,7 +1,11 @@
+import { memo } from 'react'
+import { Copy } from 'lucide-react'
+
 import { DateTooltip } from '@/components/DateTooltip'
 import { PayloadView } from '@/components/PayloadView'
 import { labelClass } from '@/components/typography'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -13,7 +17,7 @@ import { StateReport } from '@/features/agents/components/StateReport'
 import { convergeOutcome } from '@/features/agents/converge'
 import { describe, text } from '@/features/events/describe'
 import type { FleetEvent } from '@/lib/api/types'
-import { cn } from '@/lib/utils'
+import { cn, copyToClipboard } from '@/lib/utils'
 
 // The two dialog panes and the report beside them are one reading surface, so
 // their scroll height is one number: three separate `max-h-[28rem]` literals
@@ -61,18 +65,37 @@ export function EventDetail({ event }: { event: FleetEvent }) {
             </Badge>
           )}
         </DialogTitle>
-        <DialogDescription>
-          {/* break-words, not the break-all this carried. An event id is a
-              uuid: hyphens every four to twelve characters, so there are real
-              break opportunities in it and break-all's "split between any two
-              characters" would slice a group mid-way with one sitting right
-              there (§8 defect 2). In practice neither binds - at the dialog's
-              sm:max-w-5xl a 36-character id is one line at every width, and
-              the render is identical either way - so this is the latent
-              treatment being made the correct one rather than a visible fix. */}
-          <code className="text-ui break-words">{event.id}</code> &middot;{' '}
-          <DateTooltip date={event.timestamp} />
-        </DialogDescription>
+        {/* The copy control sits beside the description rather than inside it:
+            Radix points the dialog's aria-describedby at DialogDescription, and
+            a button in there would have its name read into the description -
+            "<uuid> copy the event id · 3m ago" - every time the dialog opens. */}
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+          <DialogDescription className="min-w-0">
+            {/* break-words, not the break-all this carried. An event id is a
+                uuid: hyphens every four to twelve characters, so there are real
+                break opportunities in it and break-all's "split between any two
+                characters" would slice a group mid-way with one sitting right
+                there (§8 defect 2). In practice neither binds - at the dialog's
+                sm:max-w-5xl a 36-character id is one line at every width, and
+                the render is identical either way - so this is the latent
+                treatment being made the correct one rather than a visible fix. */}
+            <code className="text-ui break-words">{event.id}</code> &middot;{' '}
+            <DateTooltip date={event.timestamp} />
+          </DialogDescription>
+          {/* The id is what an operator pastes into a controlplane log search
+              or a ticket, and selecting a uuid by hand inside a dialog is the
+              fiddliest thing on the page. copyToClipboard toasts on both
+              outcomes, and sonner announces, so the confirmation is spoken as
+              well as shown - the same control the agent token carries. */}
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="copy the event id"
+            onClick={() => void copyToClipboard(event.id, 'event id copied')}
+          >
+            <Copy aria-hidden />
+          </Button>
+        </div>
       </DialogHeader>
 
       <div className="mt-2 grid items-start gap-5 md:grid-cols-2 md:gap-8">
@@ -142,7 +165,18 @@ export function EventDetail({ event }: { event: FleetEvent }) {
 // on close, and the accessible name off DialogTitle. The content is mounted
 // only while an event is selected, so the payload of a two-hundred-row tail is
 // never in the document more than one at a time.
-export function EventDialog({ event, onClose }: { event: FleetEvent | null; onClose: () => void }) {
+//
+// Memoised. The page re-renders on every flush of a live feed, and an open
+// dialog under it is a converge report being re-split and re-laid out several
+// times a second while the operator is trying to read it - for an event that
+// has not changed. Its props are the selected event and a stable callback.
+export const EventDialog = memo(function EventDialog({
+  event,
+  onClose,
+}: {
+  event: FleetEvent | null
+  onClose: () => void
+}) {
   return (
     <Dialog open={!!event} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-5xl">
@@ -150,4 +184,4 @@ export function EventDialog({ event, onClose }: { event: FleetEvent | null; onCl
       </DialogContent>
     </Dialog>
   )
-}
+})

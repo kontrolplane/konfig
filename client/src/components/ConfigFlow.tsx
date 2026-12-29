@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Braces, FileBracesCorner, Layers, Package, Server } from 'lucide-react'
 import { FlowChainPanel, type FlowChain } from '@/components/Flow'
@@ -104,10 +105,19 @@ const chains: Record<ConfigSubject, FlowChain> = {
   },
 }
 
-export function ConfigFlow({ subject, className }: { subject: ConfigSubject; className?: string }) {
+// Memoised for the reason FleetFlow is: a constant chain over string props,
+// above list pages that re-render on every refetch and filter keystroke, where
+// each re-render rebuilt the panel's Links to produce identical markup.
+export const ConfigFlow = memo(function ConfigFlow({
+  subject,
+  className,
+}: {
+  subject: ConfigSubject
+  className?: string
+}) {
   // One documentation anchor for all three: selectors and priority are what
   // these objects have in common and "targeting" is the section that covers
   // them, so it is passed once here rather than repeated on each chain, where a
   // rename of the section would have three places to be found in.
   return <FlowChainPanel chain={chains[subject]} docs="targeting" className={className} />
-}
+})

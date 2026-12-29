@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { PayloadView } from './PayloadView'
@@ -371,5 +371,40 @@ describe('PayloadView', () => {
       // template line must not make the whole dialog scroll sideways.
       expect(html).toContain('overflow-x-auto')
     })
+  })
+
+  describe('work it does not do', () => {
+    // The raw json is only built when something on screen reads it. A state
+    // payload carries every managed file, so serialising it on mount was a full
+    // pass over megabytes for a button most operators never press; copy now
+    // serialises on click instead.
+    it('does not serialise a laid-out payload until raw or copy asks for it', () => {
+      const spy = vi.spyOn(JSON, 'stringify')
+      try {
+        draw({ command: 'echo hi', fast: true, motd: 'x'.repeat(200) })
+        expect(spy).not.toHaveBeenCalled()
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
+    // The count is read without splitting the body into an array of lines, and
+    // has to agree with what that split said, trailing newline included.
+    it('counts the lines of a body exactly as split would', () => {
+      const body = Array.from({ length: 12 }, (_, i) => `l${i}`).join('\n') + '\n'
+      expect(text(draw({ motd: body }))).toContain(`${body.split('\n').length} lines`)
+    })
+  })
+})
+
+// The copy button's name is fixed by aria-label, so its visible "copied" never
+// reaches a screen reader; the status node does, and it has to be mounted
+// while empty for the live region to fire.
+describe('copy feedback', () => {
+  it('has a live region for the copy outcome, present before anything is copied', () => {
+    const markup = draw({ command: 'uptime' })
+
+    expect(markup).toContain('role="status"')
+    expect(markup).not.toContain('copied to the clipboard')
   })
 })

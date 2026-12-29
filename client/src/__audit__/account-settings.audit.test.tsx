@@ -95,8 +95,8 @@ type Roll = 'loaded' | 'pending' | 'failed'
 // settings
 // ---------------------------------------------------------------------------
 
-// A stamped console build. `consoleBuild` reads `__KONFIG_BUILD__`, which vite's
-// define hands every test run as the local "dev" build - so through the page
+// A stamped console build. `consoleBuild` reads index.html's konfig-build
+// <meta>, which no test run has, so it is the local "dev" build - so through the page
 // itself every reading collapses to "unstamped, nothing to compare" and the skew
 // warning, the version badge and the platform row are all unreachable. The
 // `build` prop exists for this (BuildVersions says so), so the readings that

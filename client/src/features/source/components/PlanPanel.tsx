@@ -4,6 +4,7 @@ import { AlertTriangle, GitCompareArrows, Loader2 } from 'lucide-react'
 
 import { api, isTransportError } from '@/lib/api'
 import { PlanResult } from '@/features/source/components/PlanResult'
+import { planHeadline } from '@/features/source/plan'
 import { DetailSection } from '@/components/Detail'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -65,6 +66,12 @@ export function PlanPanel({ branch }: { branch: string }) {
               placeholder="a branch, tag or sha"
               value={ref}
               onChange={(event) => setRef(event.target.value)}
+              // A ref is an identifier: `Feature/x` autocapitalised or
+              // autocorrected on a phone is a branch that does not exist.
+              autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
             />
           </div>
           <Button type="submit" disabled={!ref.trim() || plan.isPending} aria-busy={plan.isPending}>
@@ -79,14 +86,32 @@ export function PlanPanel({ branch }: { branch: string }) {
             panel would otherwise look exactly like a panel nobody had clicked -
             and the previous report is deliberately hidden while it runs, so
             there is nothing else on screen to say work is happening.
-            role="status" because it appears in answer to the operator's click,
-            and it is the surface's one announcement. */}
+            Not itself the live region: see the one below. */}
         {plan.isPending && (
-          <p role="status" className="flex items-center gap-2 text-ui text-muted-foreground">
+          <p className="flex items-center gap-2 text-ui text-muted-foreground">
             <Loader2 aria-hidden className="size-3.5 animate-spin" />
             cloning the ref and rendering each agent's state. this takes as long as a clone.
           </p>
         )}
+
+        {/* The surface's one announcement, mounted for the panel's whole life
+            so its text *changes* rather than arriving with the element - a live
+            region inserted already holding its message is skipped by more than
+            one screen reader, which is what the pending line above used to be.
+            It also carries the half that was never announced at all: the plan
+            finishing. Tens of seconds after the click, the report replaced the
+            spinner in silence, and a screen-reader user had to go looking for
+            whether anything had happened. The headline is the plan in one line
+            and is names and counts only, so the report's no-contents contract
+            holds here too. A failure is not repeated: the Alert below is
+            role="alert" and says it in full. */}
+        <p role="status" className="sr-only">
+          {plan.isPending
+            ? `planning ${plan.variables}`
+            : report
+              ? `plan of ${report.ref} finished: ${planHeadline(report)}`
+              : ''}
+        </p>
 
         {/* A ref that will not clone or will not parse is the most useful plan
             result there is, so it is reported as one rather than as a toast that

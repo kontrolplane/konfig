@@ -1,13 +1,21 @@
+import { memo, useMemo } from 'react'
 import { Link, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, ChevronRight, FileBracesCorner, Layers, Server } from 'lucide-react'
+import {
+  AlertTriangle,
+  ChevronRight,
+  FileBracesCorner,
+  Layers,
+  Server,
+  ServerOff,
+} from 'lucide-react'
 import type { Agent, Include, Module, Profile } from '@/lib/api/types'
 import { profilesQuery } from '@/features/profiles/queries'
 import { modulesQuery } from '@/features/modules/queries'
 import { agentsQuery } from '@/features/agents/queries'
 import { agentsMatching, selectorSummary, summariseAgents } from '@/lib/selector'
 import { layerOrder } from '@/features/profiles/layering'
-import { argDisplay, includeIssues } from '@/features/profiles/profiles'
+import { argDisplay, includeIssues, type IncludeIssue } from '@/features/profiles/profiles'
 import { cn } from '@/lib/utils'
 import { subtextClass } from '@/components/typography'
 import { DateTooltip } from '@/components/DateTooltip'
@@ -22,10 +30,10 @@ import {
   DetailStates,
 } from '@/components/Detail'
 import { Badge } from '@/components/ui/badge'
-import { Skeleton } from '@/components/ui/skeleton'
 import { ConvergeNowButton } from '@/features/agents/components/ConvergeNowButton'
 import { ProfileDryRunDialog } from '@/features/profiles/components/ProfileDryRunDialog'
 import { DeclaredIn } from '@/components/DeclaredIn'
+import { PanelError, PanelSkeleton } from '@/components/PanelStates'
 import { Card } from '@/components/ui/card'
 
 // How a panel on this page reads a query it does not own.
@@ -41,32 +49,18 @@ import { Card } from '@/components/ui/card'
 // this selector" sends an operator to rewrite a selector that is correct.
 type PanelState = 'pending' | 'failed' | 'known'
 
-// The placeholder a panel shows while its query is on its way, in the shape of
-// the card that replaces it so the column does not redraw when the data lands.
-//
-// One role="status" for the surface and aria-hidden on the bars themselves,
-// which is §2's rule and the reason this is a component rather than a Skeleton
-// pasted into three panels: a screen reader reading out six grey rectangles is
-// what happens when each call site decides for itself.
-function PanelSkeleton({ label, rows = 2 }: { label: string; rows?: number }) {
-  return (
-    <div aria-busy>
-      <p role="status" className="sr-only">
-        loading {label}
-      </p>
-      <Card aria-hidden className="gap-0 divide-y divide-border p-0">
-        {/* Keyed by index: these are fixed-length placeholder rows that never
-            reorder, which is the one case §9 sanctions it for (ListLoading does
-            the same). */}
-        {Array.from({ length: rows }, (_, i) => (
-          <div key={i} className="px-4 py-2.5">
-            <Skeleton className="h-4 w-2/3" />
-          </div>
-        ))}
-      </Card>
-    </div>
-  )
-}
+// Stable empty lists, for the reason View.tsx gives: `?? []` inline is a fresh
+// array per render, which is a new identity in every memo below and would turn
+// each of them back into per-render work.
+const NO_PROFILES: Profile[] = []
+const NO_AGENTS: Agent[] = []
+const NO_MODULES: Module[] = []
+const NO_INCLUDES: Include[] = []
+const NO_ISSUES: IncludeIssue[] = []
+
+// PanelSkeleton and PanelError live in src/components/PanelStates.tsx now: the
+// value and module pages each carried a looser copy of the first and a
+// different shape for the second, so the same fleet outage read three ways.
 
 // One module a profile includes, with the args it passes and anything wrong with
 // them. It links through to the module, so a profile reads top-down:
@@ -75,20 +69,26 @@ function PanelSkeleton({ label, rows = 2 }: { label: string; rows?: number }) {
 // A divided row on the same 4/2.5 grid as every other card row on the page,
 // tinted rather than ringed when something is wrong with the args: a ring would
 // draw a box inside a card that is already one.
-function IncludeRow({
+//
+// memo, and the issues handed in rather than worked out here: the page above
+// re-renders on every fleet poll, and each row used to re-run includeIssues and
+// rebuild its args list and Link to draw the same markup. The page computes the
+// issues once per include (it needs the total for its header anyway), so a row
+// now re-renders only when its include, its module or its issues change.
+const IncludeRow = memo(function IncludeRow({
   include,
   module,
-  modulesKnown,
+  issues,
 }: {
   include: Include
   module?: Module
-  // Whether the organisation's modules have loaded. Until they have, every
-  // include would be flagged as naming a module that does not exist, so an
-  // operator opening the page would see a wall of false typos.
-  modulesKnown: boolean
+  // What is wrong with this include. Empty until the organisation's modules
+  // have loaded: before then every include would be flagged as naming a module
+  // that does not exist, so an operator opening the page would see a wall of
+  // false typos.
+  issues: IncludeIssue[]
 }) {
   const args = Object.entries(include.args ?? {})
-  const issues = modulesKnown ? includeIssues(include, module) : []
 
   const body = (
     <>
@@ -211,7 +211,7 @@ function IncludeRow({
       )}
     </li>
   )
-}
+})
 
 // The includes as one card of rows, matching the other cards in this column.
 //
@@ -221,10 +221,13 @@ function IncludeRow({
 function IncludesCard({
   includes,
   modules,
+  issues,
   modulesKnown,
 }: {
   includes: Include[]
   modules: Map<string, Module>
+  // includeIssues per include, index for index.
+  issues: IncludeIssue[][]
   modulesKnown: boolean
 }) {
   return (
@@ -235,7 +238,7 @@ function IncludesCard({
             key={`${include.module}-${i}`}
             include={include}
             module={modules.get(include.module)}
-            modulesKnown={modulesKnown}
+            issues={modulesKnown ? (issues[i] ?? NO_ISSUES) : NO_ISSUES}
           />
         ))}
       </ul>
@@ -251,20 +254,32 @@ function IncludesCard({
 // stack, so the row names where it actually applies. That "on <agents>" note
 // goes on its own line: in a column this narrow it would otherwise squeeze the
 // profile's name out of the row entirely.
-function MergeOrder({
+//
+// Takes the agents this profile matches rather than the whole fleet: the page
+// has already matched them, and this used to match them a second time.
+//
+// The stack is memoised, and it is the most expensive thing on the page: every
+// profile's selector run against every agent this one matches, then a sort.
+// The fleet polls every ten seconds and react-query's structural sharing keeps
+// `mine` the same array when nothing about the fleet changed, so a quiet poll
+// now costs nothing here instead of profiles x agents selector matches.
+const MergeOrder = memo(function MergeOrder({
   profile,
   all,
-  agents,
+  mine,
 }: {
   profile: Profile
   all: Profile[]
-  agents: Agent[]
+  mine: Agent[]
 }) {
-  const mine = agentsMatching(profile.selector, agents)
-  const overlapping = all
-    .map((other) => ({ other, shared: agentsMatching(other.selector, mine) }))
-    .filter(({ other, shared }) => other.id === profile.id || shared.length > 0)
-    .sort((a, b) => layerOrder(a.other, b.other))
+  const overlapping = useMemo(
+    () =>
+      all
+        .map((other) => ({ other, shared: agentsMatching(other.selector, mine) }))
+        .filter(({ other, shared }) => other.id === profile.id || shared.length > 0)
+        .sort((a, b) => layerOrder(a.other, b.other)),
+    [profile.id, all, mine],
+  )
 
   if (mine.length === 0) {
     return (
@@ -300,8 +315,12 @@ function MergeOrder({
           `<a>` is not permitted as a child of `dl`, so the list was invalid
           markup and the rows had no list semantics at all. IncludesCard above
           already does it this way. */}
+      {/* An `ol`, because the position is the content: a `ul` announced the
+          stack as an unordered set of profiles, and the order is the one
+          thing this panel exists to say. The visible number stays, since an
+          `ol` with its markers styled away gives sighted readers nothing. */}
       <Card className="gap-0 p-0">
-        <ul className="divide-y divide-border">
+        <ol className="divide-y divide-border">
           {overlapping.map(({ other, shared }, i) => {
             const current = other.id === profile.id
             const partial = !current && shared.length < mine.length
@@ -342,7 +361,9 @@ function MergeOrder({
             )
 
             return (
-              <li key={other.id}>
+              // aria-current so "this profile" is a state assistive tech can
+              // report, not only a word at the end of the row and a tint.
+              <li key={other.id} aria-current={current ? 'true' : undefined}>
                 {current ? (
                   <div className="bg-muted/40 px-4 py-2.5 text-sm">{row}</div>
                 ) : (
@@ -357,11 +378,39 @@ function MergeOrder({
               </li>
             )
           })}
-        </ul>
+        </ol>
       </Card>
     </div>
   )
-}
+})
+
+// One agent in "applies to". memo on the two strings it draws, not the agent
+// object: every poll hands back a new object for any agent whose heartbeat moved,
+// which is most of them, and re-rendering a router Link per agent per poll to
+// draw the same name is the bulk of what a large match cost this page.
+//
+// content-visibility for the same reason PayloadView gives: a selector that
+// matches the whole fleet is thousands of rows in a column most of which is
+// below the fold, and the browser can skip laying those out until they are
+// scrolled to. `auto` in the intrinsic size remembers a row's real height once
+// it has been drawn, so the scrollbar does not jump.
+const MatchedAgentRow = memo(function MatchedAgentRow({ id, name }: { id: string; name: string }) {
+  return (
+    <li className="[contain-intrinsic-size:auto_2.5rem] [content-visibility:auto]">
+      <Link
+        to="/agents/$agentId"
+        params={{ agentId: id }}
+        className="group focus-ring-inset flex items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
+      >
+        <span className="min-w-0 break-words font-medium">{name}</span>
+        <ChevronRight
+          aria-hidden
+          className="ml-auto size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground"
+        />
+      </Link>
+    </li>
+  )
+})
 
 // This profile's own place in the configuration model: the facts that select it,
 // the profile, what it renders with, and where that lands. The same chain the
@@ -396,22 +445,24 @@ function stages(profile: Profile, includes: number, matched: number, known: bool
 function ProfileDetail({
   profile,
   all,
-  modules,
+  includes,
+  byName,
+  issues,
   modulesState,
   agents,
+  matched,
   fleetState,
 }: {
   profile: Profile
   all: Profile[]
-  modules?: Module[]
+  includes: Include[]
+  byName: Map<string, Module>
+  issues: IncludeIssue[][]
   modulesState: PanelState
   agents: Agent[]
+  matched: Agent[]
   fleetState: PanelState
 }) {
-  const includes = profile.includes ?? []
-  const byName = new Map((modules ?? []).map((m) => [m.name, m]))
-  const matched = agentsMatching(profile.selector, agents)
-
   return (
     <div className="space-y-6">
       <FlowPanel stages={stages(profile, includes.length, matched.length, fleetState === 'known')}>
@@ -472,6 +523,7 @@ function ProfileDetail({
                 <IncludesCard
                   includes={includes}
                   modules={byName}
+                  issues={issues}
                   modulesKnown={modulesState === 'known'}
                 />
               )}
@@ -496,10 +548,15 @@ function ProfileDetail({
               {fleetState === 'pending' ? (
                 <PanelSkeleton label="the fleet" rows={3} />
               ) : fleetState === 'failed' ? (
-                <DetailEmpty>
-                  the fleet could not be loaded from the controlplane, so the agents this profile
-                  applies to are unknown.
-                </DetailEmpty>
+                // PanelError rather than the DetailEmpty this was: the quiet
+                // grey card is this panel's *empty* reading two branches down,
+                // and the value and module pages already drew a failed fleet in
+                // the error tone. One outage, one shape, on all three.
+                <PanelError
+                  icon={ServerOff}
+                  title="fleet unavailable"
+                  hint="the fleet could not be loaded from the controlplane, so the agents this profile applies to are unknown."
+                />
               ) : matched.length === 0 ? (
                 <DetailEmpty>
                   no agent matches this selector, so this profile converges nowhere today.
@@ -510,19 +567,7 @@ function ProfileDetail({
                 <Card className="gap-0 p-0">
                   <ul className="divide-y divide-border">
                     {matched.map((agent) => (
-                      <li key={agent.id}>
-                        <Link
-                          to="/agents/$agentId"
-                          params={{ agentId: agent.id }}
-                          className="group focus-ring-inset flex items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
-                        >
-                          <span className="min-w-0 break-words font-medium">{agent.name}</span>
-                          <ChevronRight
-                            aria-hidden
-                            className="ml-auto size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground"
-                          />
-                        </Link>
-                      </li>
+                      <MatchedAgentRow key={agent.id} id={agent.id} name={agent.name} />
                     ))}
                   </ul>
                 </Card>
@@ -539,12 +584,13 @@ function ProfileDetail({
               {fleetState === 'pending' ? (
                 <PanelSkeleton label="the layer order" rows={3} />
               ) : fleetState === 'failed' ? (
-                <DetailEmpty>
-                  the fleet could not be loaded from the controlplane, so which profiles share these
-                  agents, and in what order they are applied, is unknown.
-                </DetailEmpty>
+                <PanelError
+                  icon={ServerOff}
+                  title="layer order unavailable"
+                  hint="the fleet could not be loaded from the controlplane, so which profiles share these agents, and in what order they are applied, is unknown."
+                />
               ) : (
-                <MergeOrder profile={profile} all={all} agents={agents} />
+                <MergeOrder profile={profile} all={all} mine={matched} />
               )}
             </DetailSection>
 
@@ -570,6 +616,91 @@ function ProfileDetail({
         </DetailSection>
       </DetailColumns>
     </div>
+  )
+}
+
+// One profile's page, once DetailStates has found it. A component of its own
+// rather than the body of DetailStates' function child, so the derived facts
+// can be memoised: a render prop cannot call hooks, and this page re-renders on
+// every fleet poll. Nothing here has to invent a selector or an includes list
+// for a profile that may not exist - which is the same mistake DetailStates'
+// function child exists to prevent, one level down.
+//
+// Each fact is computed here once and handed down. Before this the selector was
+// matched against the whole fleet three times per render (the header, the
+// "applies to" panel and the layer order), and the header's issue count ran a
+// `modules.find` per include on top of the rows each re-running includeIssues.
+function ProfilePage({
+  profile,
+  all,
+  modules,
+  modulesState,
+  agents,
+  fleetState,
+}: {
+  profile: Profile
+  all: Profile[]
+  modules?: Module[]
+  modulesState: PanelState
+  agents: Agent[]
+  fleetState: PanelState
+}) {
+  const includes = profile.includes ?? NO_INCLUDES
+  const byName = useMemo(() => new Map((modules ?? NO_MODULES).map((m) => [m.name, m])), [modules])
+  const matched = useMemo(
+    () => agentsMatching(profile.selector, agents),
+    [profile.selector, agents],
+  )
+  const issues = useMemo(
+    () => includes.map((include) => includeIssues(include, byName.get(include.module))),
+    [includes, byName],
+  )
+  const issueCount = issues.reduce((total, list) => total + list.length, 0)
+
+  return (
+    <DetailPage
+      backTo="/profiles"
+      backLabel="profiles"
+      subject="profile"
+      title={profile.name}
+      badges={<Badge variant="secondary">priority {profile.priority}</Badge>}
+      // Converging a profile applies what git already declares to every agent it
+      // matches, so it writes no configuration and does not reopen the authoring
+      // path the read-only rule closed.
+      actions={
+        <>
+          {/* Preview then apply, in that order and in one place. */}
+          <ProfileDryRunDialog profileId={profile.id} name={profile.name} />
+          <ConvergeNowButton profileId={profile.id} label={profile.name} />
+        </>
+      }
+      meta={[
+        <code className="min-w-0 break-words text-ui">{selectorSummary(profile.selector)}</code>,
+        `${includes.length} module${includes.length === 1 ? '' : 's'}`,
+        fleetState === 'known' && `${matched.length} agent${matched.length === 1 ? '' : 's'}`,
+        modulesState === 'known' && issueCount > 0 && (
+          <span className="inline-flex items-center gap-1.5 text-destructive">
+            <AlertTriangle aria-hidden className="size-3 shrink-0" />
+            {issueCount} include {issueCount === 1 ? 'issue' : 'issues'}
+          </span>
+        ),
+        <>
+          updated <DateTooltip date={profile.updated_at} />
+        </>,
+      ]}
+    >
+      <ProfileDetail
+        profile={profile}
+        all={all}
+        includes={includes}
+        byName={byName}
+        issues={issues}
+        modulesState={modulesState}
+        agents={agents}
+        matched={matched}
+        fleetState={fleetState}
+      />
+    </DetailPage>
   )
 }
 
@@ -621,68 +752,16 @@ export function View() {
       backTo="/profiles"
       backLabel="profiles"
     >
-      {(profile) => {
-        // Derived inside the branch rather than above it, so nothing here has to
-        // invent a selector or an includes list for a profile that may not
-        // exist - which is the same mistake DetailStates' function child exists
-        // to prevent, one level down.
-        const includes = profile.includes ?? []
-        const matched = agentsMatching(profile.selector, agents.data ?? [])
-        const issues = includes.reduce(
-          (total, include) =>
-            total +
-            includeIssues(
-              include,
-              (modules.data ?? []).find((m) => m.name === include.module),
-            ).length,
-          0,
-        )
-
-        return (
-          <DetailPage
-            backTo="/profiles"
-            backLabel="profiles"
-            subject="profile"
-            title={profile.name}
-            badges={<Badge variant="secondary">priority {profile.priority}</Badge>}
-            // Converging a profile applies what git already declares to every agent it
-            // matches, so it writes no configuration and does not reopen the authoring
-            // path the read-only rule closed.
-            actions={
-              <>
-                {/* Preview then apply, in that order and in one place. */}
-                <ProfileDryRunDialog profileId={profile.id} name={profile.name} />
-                <ConvergeNowButton profileId={profile.id} label={profile.name} />
-              </>
-            }
-            meta={[
-              <code className="min-w-0 break-words text-ui">
-                {selectorSummary(profile.selector)}
-              </code>,
-              `${includes.length} module${includes.length === 1 ? '' : 's'}`,
-              fleetState === 'known' && `${matched.length} agent${matched.length === 1 ? '' : 's'}`,
-              modulesState === 'known' && issues > 0 && (
-                <span className="inline-flex items-center gap-1.5 text-destructive">
-                  <AlertTriangle aria-hidden className="size-3 shrink-0" />
-                  {issues} include {issues === 1 ? 'issue' : 'issues'}
-                </span>
-              ),
-              <>
-                updated <DateTooltip date={profile.updated_at} />
-              </>,
-            ]}
-          >
-            <ProfileDetail
-              profile={profile}
-              all={profiles.data ?? []}
-              modules={modules.data}
-              modulesState={modulesState}
-              agents={agents.data ?? []}
-              fleetState={fleetState}
-            />
-          </DetailPage>
-        )
-      }}
+      {(profile) => (
+        <ProfilePage
+          profile={profile}
+          all={profiles.data ?? NO_PROFILES}
+          modules={modules.data}
+          modulesState={modulesState}
+          agents={agents.data ?? NO_AGENTS}
+          fleetState={fleetState}
+        />
+      )}
     </DetailStates>
   )
 }

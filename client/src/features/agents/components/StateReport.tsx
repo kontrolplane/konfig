@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { memo, useId, useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { parseConvergeSummary } from '@/features/agents/converge'
@@ -289,10 +289,9 @@ function Summary({ text }: { text: string }) {
       {quiet ? (
         <>
           <span className="font-medium">unchanged</span>
-          <span className="tabular-nums text-muted-foreground/60">
-            {' '}
-            &middot; {counts.unchanged} managed
-          </span>
+          {/* Not /60: this carries the count, and a 60% tint of muted text
+              is under 4.5:1 in the light theme. */}
+          <span className="tabular-nums"> &middot; {counts.unchanged} managed</span>
           {/* The full line, for anyone the `title` above cannot reach. The
               shortened reading is a visual economy - two of the three numbers
               in "0 changed, 0 failed, 12 unchanged" are zero - and a mouse-only
@@ -314,7 +313,14 @@ function Summary({ text }: { text: string }) {
 // `tone` tints the ring when the run failed overall, and `headline` is the run's
 // own failure ("1 of 34 resource(s) failed"), which the agent sends beside the
 // report rather than inside it.
-export function StateReport({
+//
+// Memoised, and every prop is a string, so it renders when the report does and
+// not when its host does. The parse below walks every line of a report that can
+// run to hundreds of resources and their diffs, and the surfaces that host it
+// re-render for reasons of their own: the task dialog sits under a five-second
+// history poll, the dry-run dialogs under a 1.5s task poll. Almost none of
+// those renders change the text.
+export const StateReport = memo(function StateReport({
   text,
   headline,
   tone = 'muted',
@@ -440,4 +446,4 @@ export function StateReport({
       )}
     </div>
   )
-}
+})

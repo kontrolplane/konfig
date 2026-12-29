@@ -18,7 +18,7 @@ import { router } from '@/router'
 import { AppError } from './AppError'
 import { appRoute } from './routes'
 import { safeRedirect } from './public-routes'
-import { shouldRetryRead } from './query-client'
+import { queryClient, shouldRetryRead } from './query-client'
 
 // The application's global resilience posture: the retry policy every read
 // inherits, the error boundary that stops one bad render taking the console
@@ -131,6 +131,12 @@ describe('every route has an error boundary', () => {
   it('adds no default pending component', () => {
     expect(router.options.defaultPendingComponent).toBeUndefined()
   })
+
+  // Every page is a lazy chunk, so without intent preloading each first visit
+  // to a page waits a round trip for its code after the click.
+  it('preloads route chunks on intent', () => {
+    expect(router.options.defaultPreload).toBe('intent')
+  })
 })
 
 describe('the error page', () => {
@@ -155,6 +161,18 @@ describe('the error page', () => {
 
     expect(text(markup)).toContain("cannot read properties of undefined (reading 'id')")
     expect(markup).toContain('data-verbatim')
+  })
+
+  // A way to carry the message out without selecting it, and only when there
+  // is a message to carry: an error thrown with an empty one has nothing to
+  // copy, and a copy button that copies nothing is a control that lies.
+  it('offers to copy the message, and only when there is one', async () => {
+    expect(text(await render(<AppError error={new Error('boom')} reset={() => {}} />))).toContain(
+      'copy error',
+    )
+    expect(text(await render(<AppError error={new Error('')} reset={() => {}} />))).not.toContain(
+      'copy error',
+    )
   })
 
   // The distinction §8 is about, and the reason this is not just another error
@@ -247,15 +265,49 @@ describe('the signed-out redirect', () => {
     ).toMatchObject({ to: '/login', search: { redirect: '/agents/web-01?tab=tasks' } })
   })
 
+  // The router preloads on hover, which runs this gate too. A hovered link
+  // after the session expired must not empty the cache under the page still on
+  // screen - only the navigation that actually leaves for /login clears it.
+  it('clears the cache on a navigation but not on a preload', () => {
+    const beforeLoad = appRoute.options.beforeLoad as (args: {
+      location: { href: string }
+      preload: boolean
+    }) => unknown
+    const run = (preload: boolean) =>
+      withoutSession(() => {
+        try {
+          beforeLoad({ location: { href: '/agents' }, preload })
+        } catch {
+          // the redirect; asserted on above
+        }
+      })
+
+    queryClient.setQueryData(['probe'], 1)
+    run(true)
+    expect(queryClient.getQueryData(['probe'])).toBe(1)
+
+    run(false)
+    expect(queryClient.getQueryData(['probe'])).toBeUndefined()
+  })
+
   // The target comes off the query string, so it is attacker-controlled. A
   // naive check passes both of these and turns the console's sign-in page into
   // an open redirector aimed at a convincing copy of itself.
-  it.each(['https://evil.example/login', '//evil.example/login', 'javascript:alert(1)'])(
-    'refuses to carry %s off-origin',
-    (value) => {
-      expect(safeRedirect(value)).toBeUndefined()
-    },
-  )
+  //
+  // The rest are spellings a prefix check accepts and the browser then rewrites
+  // into "//evil.example": it reads a backslash as a slash and strips tabs and
+  // newlines before it navigates.
+  it.each([
+    'https://evil.example/login',
+    '//evil.example/login',
+    'javascript:alert(1)',
+    '/\\evil.example',
+    '/\\/evil.example',
+    '/\t/evil.example',
+    '/\n/evil.example',
+  ])('refuses to carry %j off-origin', (value) => {
+    expect(safeRedirect(value)).toBeUndefined()
+  })
 
   // And it refuses to point at itself, which would be a loop rather than a
   // destination.
@@ -266,6 +318,13 @@ describe('the signed-out redirect', () => {
 
   it('keeps a same-origin path, search and hash', () => {
     expect(safeRedirect('/agents?status=offline#row-3')).toBe('/agents?status=offline#row-3')
+  })
+
+  // A percent-encoded backslash is just a character in a path segment - the
+  // browser does not decode it into a separator - so it stays on this origin
+  // and is allowed through, as the resolved path.
+  it('keeps an encoded backslash as the harmless path it is', () => {
+    expect(safeRedirect('/%5Cevil.example')).toBe('/%5Cevil.example')
   })
 
   // Whatever /login ends up in the URL, the route has to accept a visitor who
@@ -289,7 +348,7 @@ function loginValidate() {
 // The tree
 // ---------------------------------------------------------------------------
 
-// §8: every page component is lazy, so a route is a chunk, with three
+// §8: every page component is lazy, so a route is a chunk, with two
 // deliberate exceptions. This is asserted over the assembled tree rather than
 // by reading the feature files, so a route added tomorrow without
 // lazyRouteComponent fails here rather than quietly adding a page to the
@@ -298,10 +357,27 @@ describe('the assembled route tree', () => {
   const EAGER = new Set([
     '__root__', // a bare Outlet, defined inline
     '/app', // the shell, on screen for every authenticated page
-    '/login', // eager on purpose: the one page that cannot afford a chunk request
+    '/app/$', // the catch-all 404, NotFound is already in the entry as the shell's notFoundComponent
   ])
 
-  it('loads every page component lazily except the shell and login', () => {
+  // Login included: eager, it put the form's zod and react-hook-form in the
+  // entry chunk of every signed-in load. main.tsx preloads it when there is no
+  // session instead.
+  // A wrong top-level address used to match nothing under the pathless shell,
+  // so the not-found fell to the root and TanStack drew its bare default "Not
+  // Found" with no sidebar. It has to land on the shell's catch-all; and the
+  // splat must never shadow a real page.
+  it('sends an unknown top-level path to the in-shell catch-all, and nothing real to it', () => {
+    const leaf = (path: string) => router.getMatchedRoutes(path)[2]?.id
+    expect(leaf('/agnets')).toBe('/app/$')
+    expect(leaf('/no/such/page')).toBe('/app/$')
+    expect(leaf('/agents')).not.toBe('/app/$')
+    expect(leaf('/agents/web-01')).not.toBe('/app/$')
+    expect(leaf('/login')).not.toBe('/app/$')
+    expect(leaf('/')).not.toBe('/app/$')
+  })
+
+  it('loads every page component lazily except the shell', () => {
     const eagerPages = Object.keys(router.routesById).filter((id) => {
       if (EAGER.has(id)) return false
       const route = router.routesById[id as keyof typeof router.routesById]

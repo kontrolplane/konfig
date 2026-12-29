@@ -87,7 +87,14 @@ export function Layout() {
             on the shell for it: PageHeader descriptions and FlowPanel cap at
             max-w-3xl, the documentation and legal prose at max-w-2xl. A rem cap
             here would also shrink with the 90% root font-size, which is meant to
-            tighten type and spacing density, not narrow the layout. */}
+            tighten type and spacing density, not narrow the layout.
+            p-6 at every width below md, on purpose. Stepping it down to p-4 on
+            a phone bought 16px of width but moved the content's left edge in
+            from under the header's sidebar trigger and breadcrumb, which stay
+            on their own inset - so every page's title sat visibly left of the
+            row above it. Alignment with the header is the one that is seen on
+            every page; the narrow-screen width is better won inside the
+            components that need it (tables already scroll in their card). */}
         <div
           id={CONTENT_ID}
           // The skip link's target has to be focusable for the browser to move

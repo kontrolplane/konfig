@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { AlertTriangle, CheckCircle2, GitCompareArrows, HelpCircle } from 'lucide-react'
 
 import type { PlanAgent, PlanReport } from '@/lib/api/types'
@@ -56,7 +57,13 @@ const VERDICT_NOTE: Record<PlanVerdict, string | null> = {
     'no agent has reported in, so there was nothing to compare this ref against. this is not a clean plan.',
 }
 
-export function PlanResult({ report }: { report: PlanReport }) {
+// Memoised on the report, which is the mutation's result and so keeps one
+// identity until the next plan lands. PlanPanel re-renders on every keystroke
+// of the ref box - and the previous report stays on screen while the operator
+// types the next ref - so without this each character re-filtered the agents,
+// re-sorted every agent's changes and re-rendered a few hundred cards of mono
+// that could not have changed.
+export const PlanResult = memo(function PlanResult({ report }: { report: PlanReport }) {
   const verdict = planVerdict(report)
   const { badge, variant } = VERDICTS[verdict]
 
@@ -69,6 +76,19 @@ export function PlanResult({ report }: { report: PlanReport }) {
   const quiet = report.agents.length - reporting.length
 
   const note = VERDICT_NOTE[verdict]
+
+  // The fleet's changes in one line - "12 added, 3 removed, 40 changed" -
+  // above the per-agent cards. The headline counts agents, and the cards
+  // count per agent, so the size of the change as a whole (one resource on
+  // every host, or forty on one) was only available by adding up the cards.
+  // changeSummary over every reporting agent's changes rather than a second
+  // counter, so the order and the handling of an unknown verb are the ones
+  // each card already uses. Names and counts, nothing of a resource's content.
+  const totals = changeSummary({
+    agent_id: '',
+    unchanged: 0,
+    changes: reporting.flatMap((agent) => agent.changes),
+  })
 
   return (
     <div className="space-y-3">
@@ -100,6 +120,12 @@ export function PlanResult({ report }: { report: PlanReport }) {
 
       {note && <p className="text-ui text-muted-foreground">{note}</p>}
 
+      {totals && (
+        <p className="text-ui tabular-nums text-muted-foreground">
+          across the fleet: <span className="text-foreground">{totals}</span>
+        </p>
+      )}
+
       {reporting.length > 0 && (
         // The pane is drawn, not just clipped. With no border and no inset, the
         // `max-h-96` cut the last visible line in half against nothing at all:
@@ -129,13 +155,13 @@ export function PlanResult({ report }: { report: PlanReport }) {
           already said the same thing about every agent in the report, and
           "0 agents have nothing to change" is not a sentence. */}
       {reporting.length > 0 && quiet > 0 && (
-        <p className="text-ui text-muted-foreground">
+        <p className="text-ui tabular-nums text-muted-foreground">
           {quiet} {quiet === 1 ? 'agent has' : 'agents have'} nothing to change on this ref.
         </p>
       )}
     </div>
   )
-}
+})
 
 function VerdictIcon({ verdict }: { verdict: PlanVerdict }) {
   const className = 'size-4 shrink-0'
@@ -164,9 +190,17 @@ const ACTION_COLOUR: Record<string, string> = {
   changed: 'text-warning',
 }
 
+// content-visibility for the reason the job detail page gives: `reporting` is
+// unbounded - every agent with something to say, which mid-rollout is the
+// fleet - and the pane above only shows a few cards of it at a time. The
+// browser then skips layout and paint for the cards scrolled out of the pane
+// while they stay in the accessibility tree and in find-in-page, which a
+// windowed list would not. `auto` in the intrinsic size remembers each card's
+// real height once it has been laid out, so the scrollbar settles rather than
+// jumping as cards come into view.
 function AgentChanges({ agent }: { agent: PlanAgent }) {
   return (
-    <div className="min-w-0 rounded-lg border border-border/60 bg-card p-3">
+    <div className="min-w-0 rounded-lg border border-border/60 bg-card p-3 [contain-intrinsic-size:auto_6rem] [content-visibility:auto]">
       <p className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         {/* An agent id is a hostname somebody else chose: it wraps inside the
             card instead of widening it, and there is no lowercasing selector
@@ -175,7 +209,17 @@ function AgentChanges({ agent }: { agent: PlanAgent }) {
             mid-label in the render - `…prod.intern` / `al.kontrolplane.example`
             - when the `.` beside it was a real break opportunity (§4). */}
         <span className="min-w-0 break-words font-mono text-ui font-medium">{agent.agent_id}</span>
-        <span className="text-ui text-muted-foreground">{changeSummary(agent)}</span>
+        {/* An agent that could not be planned says so in words on its own
+            line, not only through the red text of the error below it: its
+            changes are empty, so the summary here used to be blank, and a
+            card with a hostname, nothing beside it and a paragraph of
+            destructive mono reads as broken markup before it reads as a
+            finding. */}
+        {agent.error ? (
+          <span className="text-ui font-medium text-destructive">could not plan</span>
+        ) : (
+          <span className="text-ui tabular-nums text-muted-foreground">{changeSummary(agent)}</span>
+        )}
       </p>
 
       {/* An agent whose state would not render is a finding, not an
@@ -196,18 +240,39 @@ function AgentChanges({ agent }: { agent: PlanAgent }) {
               read and cannot search their repo for. No `min-w-*` floor is needed
               with it: these are list items in a block, not cells whose width
               auto table layout decides. */}
+          {/* The marker in a column of its own, and the id in the foreground.
+              Inline, a wrapped id ran back under its marker, so the left edge
+              of the list - the one place a reader scans for `+` and `-` - was
+              a mix of markers and the tail ends of long paths. And the ids
+              were muted, which set the finding itself at the contrast of
+              chrome; the marker and the sr-only verb carry the action, the id
+              is what is being reported. */}
           {orderedChanges(agent).map((change) => (
-            <li key={change.id} className="break-words font-mono text-2xs text-muted-foreground">
-              <span aria-hidden className={ACTION_COLOUR[change.action] ?? 'text-muted-foreground'}>
+            <li key={change.id} className="flex gap-2 font-mono text-2xs">
+              <span
+                aria-hidden
+                className={cn(
+                  'w-2 shrink-0 text-center font-semibold',
+                  ACTION_COLOUR[change.action] ?? 'text-muted-foreground',
+                )}
+              >
                 {planMarker(change.action)}
-              </span>{' '}
-              {change.id}
-              {/* Spoken rather than left to the colour and the glyph. */}
-              <span className="sr-only"> {change.action}</span>
+              </span>
+              <span className="min-w-0 break-words text-foreground">
+                {change.id}
+                {/* Spoken rather than left to the colour and the glyph. */}
+                <span className="sr-only"> {change.action}</span>
+              </span>
             </li>
           ))}
+          {/* Muted, not muted at 60%: composited over the card, the faded
+              colour works out to roughly 2.4:1 in the light theme and 3.3:1
+              in the dark one, both under the 4.5:1 that text this small
+              needs. Plain muted-foreground clears it in both. */}
           {agent.unchanged > 0 && (
-            <li className="pt-1 text-2xs text-muted-foreground/60">{agent.unchanged} unchanged</li>
+            <li className="pt-1 pl-4 text-2xs tabular-nums text-muted-foreground">
+              {agent.unchanged} unchanged
+            </li>
           )}
         </ul>
       )}

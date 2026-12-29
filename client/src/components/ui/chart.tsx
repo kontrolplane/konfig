@@ -75,9 +75,15 @@ function ChartContainer({
 }) {
   const uniqueId = React.useId()
   const chartId = `chart-${id ?? uniqueId.replace(/:/g, "")}`
+  // Memoised on `config` so the context value keeps its identity across
+  // renders: a fresh `{ config }` each time re-rendered every consumer -
+  // ChartTooltipContent and ChartLegendContent - whenever the container did,
+  // even with the config unchanged, and the tooltip content re-renders on
+  // pointer movement already.
+  const contextValue = React.useMemo(() => ({ config }), [config])
 
   return (
-    <ChartContext.Provider value={{ config }}>
+    <ChartContext.Provider value={contextValue}>
       <div
         data-slot="chart"
         data-chart={chartId}
@@ -100,7 +106,21 @@ function ChartContainer({
   )
 }
 
+// The stylesheet text is built from the config by walking every entry for
+// every theme, so it is memoised on (id, config): a container re-rendering with
+// the same config - a dashboard poll landing - otherwise rebuilt the same
+// string and handed React a new __html object to compare.
 const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
+  const html = React.useMemo(() => chartCss(id, config), [id, config])
+
+  if (html === null) {
+    return null
+  }
+
+  return <style dangerouslySetInnerHTML={{ __html: html }} />
+}
+
+function chartCss(id: string, config: ChartConfig): string | null {
   const colorConfig = Object.entries(config).filter(
     ([, config]) => config.theme ?? config.color
   )
@@ -109,12 +129,9 @@ const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
     return null
   }
 
-  return (
-    <style
-      dangerouslySetInnerHTML={{
-        __html: Object.entries(THEMES)
-          .map(
-            ([theme, prefix]) => `
+  return Object.entries(THEMES)
+    .map(
+      ([theme, prefix]) => `
 ${prefix} [data-chart=${id}] {
 ${colorConfig
   .map(([key, itemConfig]) => {
@@ -126,14 +143,21 @@ ${colorConfig
   .join("\n")}
 }
 `
-          )
-          .join("\n"),
-      }}
-    />
-  )
+    )
+    .join("\n")
 }
 
 const ChartTooltip = RechartsPrimitive.Tooltip
+
+// Number#toLocaleString() constructs an Intl.NumberFormat on every call, and
+// the tooltip formats each payload value on every pointer move across the plot.
+// One default-locale formatter gives the same string without the construction.
+// Lazy so importing the module costs nothing.
+let numberFormat: Intl.NumberFormat | undefined
+function formatNumber(value: number): string {
+  numberFormat ??= new Intl.NumberFormat()
+  return numberFormat.format(value)
+}
 
 function ChartTooltipContent({
   active,
@@ -274,7 +298,7 @@ function ChartTooltipContent({
                       {item.value != null && (
                         <span className="font-mono font-medium text-foreground tabular-nums">
                           {typeof item.value === "number"
-                            ? item.value.toLocaleString()
+                            ? formatNumber(item.value)
                             : String(item.value)}
                         </span>
                       )}

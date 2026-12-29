@@ -22,7 +22,7 @@ export const auditKeys = {
 export const auditQuery = (filter: AuditFilter) =>
   queryOptions({
     queryKey: auditKeys.list(filter),
-    queryFn: () => api.audit.list(filter),
+    queryFn: ({ signal }) => api.audit.list(filter, { signal }),
     // Every filter change and every page turn is a new key - `action`, `since`,
     // `limit` and `offset` are all in it - so without this the whole table was
     // replaced by a skeleton on each one. Three rows of grey where twenty-five

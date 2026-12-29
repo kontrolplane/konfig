@@ -1,4 +1,4 @@
-import { Fragment, useEffect } from 'react'
+import { Fragment, memo, useEffect } from 'react'
 import { Link, useLocation, type LinkProps } from '@tanstack/react-router'
 import { pageTitle, pageTrail } from '@/lib/navigation'
 import { Separator } from '@/components/ui/separator'
@@ -52,12 +52,20 @@ const SEGMENT_ROUTES: Record<string, LinkProps['to']> = {
 // deciding this from the pathname rather than from a link's opinion.
 const EXACT_MATCH = { exact: true } as const
 
+// The pathname alone, for the same reason as app-sidebar: the trail and the
+// title are functions of the path, and subscribing to the whole location
+// re-rendered the header on every search-param write a filter box makes.
+const selectPathname = (location: { pathname: string }) => location.pathname
+
 // The tab and history entry track the route too, not just the page's heading.
 // A segment pointing at the route already open is the current page rather than
 // somewhere to go, so only the ones that lead elsewhere become links - which on
 // a detail route includes the last segment.
-export function SiteHeader() {
-  const { pathname } = useLocation()
+//
+// Memoised so Layout's loading-hairline re-renders (two per navigation) skip
+// it; the pathname subscription is what re-renders it when it matters.
+export const SiteHeader = memo(function SiteHeader() {
+  const pathname = useLocation({ select: selectPathname })
   const segments = pageTrail(pathname)
 
   useEffect(() => {
@@ -121,4 +129,4 @@ export function SiteHeader() {
       </div>
     </header>
   )
-}
+})

@@ -18,5 +18,5 @@ export const userKeys = {
 export const userQuery = () =>
   queryOptions({
     queryKey: userKeys.current,
-    queryFn: () => api.user.get(),
+    queryFn: ({ signal }) => api.user.get({ signal }),
   })

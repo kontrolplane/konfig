@@ -74,10 +74,62 @@ func (s *Schedule) Match(t time.Time) bool {
 	if !s.minute[t.Minute()] || !s.hour[t.Hour()] || !s.month[int(t.Month())] {
 		return false
 	}
+	return s.dayMatches(t)
+}
 
+// nextHorizon bounds Next's search. Every expression Parse accepts that can
+// fire at all fires within eight years: a February 29th is the longest wait,
+// and leap days are usually four years apart but eight across a century year
+// that is not a leap year (2096, then 2104 - 2100 has no February 29th). Nine
+// years is a ceiling that only an impossible date - "0 0 30 2 *" - can reach,
+// and it turns that case into a clean "never" rather than a loop.
+const nextHorizon = 9 * 366
+
+// Next returns the first minute strictly after `after` at which the schedule
+// fires, read on `after`'s own clock, and false when it never fires.
+//
+// It walks days rather than minutes - a day that cannot match is skipped in one
+// step - and builds each candidate with time.Date in `after`'s location, so it
+// sees the same wall clock the controlplane's sweep does
+// (internal/controlplane/schedule.go matches time.Now()). That includes the
+// sweep's behaviour across a daylight-saving change: a minute the clock skips
+// never exists to be matched, so time.Date normalising 02:30 into 03:30 is
+// rejected here rather than reported as a firing that will not happen.
+func (s *Schedule) Next(after time.Time) (time.Time, bool) {
+
+	loc := after.Location()
+	start := after.Truncate(time.Minute).Add(time.Minute)
+	year, month, day := start.Date()
+
+	for offset := 0; offset < nextHorizon; offset++ {
+		date := time.Date(year, month, day+offset, 0, 0, 0, 0, loc)
+		if !s.month[int(date.Month())] || !s.dayMatches(date) {
+			continue
+		}
+		for hour := 0; hour < 24; hour++ {
+			if !s.hour[hour] {
+				continue
+			}
+			for minute := 0; minute < 60; minute++ {
+				if !s.minute[minute] {
+					continue
+				}
+				candidate := time.Date(date.Year(), date.Month(), date.Day(), hour, minute, 0, 0, loc)
+				if candidate.Before(start) || candidate.Hour() != hour || candidate.Minute() != minute {
+					continue
+				}
+				return candidate, true
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+// dayMatches is Match's day rule on its own: the Vixie-cron either-or when both
+// day fields are restricted, both otherwise.
+func (s *Schedule) dayMatches(t time.Time) bool {
 	domMatch := s.dom[t.Day()]
 	dowMatch := s.dow[int(t.Weekday())]
-
 	if !s.domStar && !s.dowStar {
 		return domMatch || dowMatch
 	}

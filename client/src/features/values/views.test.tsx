@@ -221,6 +221,16 @@ describe('a sealed value', () => {
     expect(text).toContain('api_key')
   })
 
+  // The mask is a fixed run of bullets, so it reads as redacted at a glance
+  // without saying anything about the value - not even its length - and it is
+  // hidden from assistive tech, which hears the sentence instead.
+  it('wears a fixed-length mask that carries nothing of the value', async () => {
+    const { markup } = await render('detail', 'sealed')
+
+    expect(markup).toMatch(/aria-hidden="true"[^>]*>••••••••</)
+    expect(markup).not.toContain('•••••••••')
+  })
+
   // Three facts, three readings. A sealed value rendering as an empty pane says
   // "this key has no content", which is false; an empty string is a literal the
   // operator wrote; and a set with no keys at all is a statement about the repo.
@@ -261,6 +271,24 @@ describe('a sealed value', () => {
 
     expect(text).toContain('env://APP_TOKEN')
     expect(text).toContain('from env')
+  })
+})
+
+describe('the values list when the fleet is down', () => {
+  // An override only counts on an agent both sets match, so without the fleet
+  // every set reports none. The column must say it does not know rather than
+  // draw the dash it uses for "nothing here is overridden".
+  it('reports overrides as unknown rather than as none', async () => {
+    const { text } = await render('list', 'fleet-failed')
+
+    expect(text).toContain('which of these keys are overridden is unknown')
+    expect(text).not.toContain('none overridden')
+  })
+
+  it('reports none overridden once the fleet has answered', async () => {
+    const { text } = await render('list', 'sealed')
+
+    expect(text).not.toContain('which of these keys are overridden is unknown')
   })
 })
 

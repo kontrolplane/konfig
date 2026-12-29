@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { memo, useMemo, type ReactNode } from 'react'
 import { Link, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -30,14 +30,13 @@ import {
   type ValueEntry,
   type ValueKind,
 } from '@/features/values/values'
-import { copyToClipboard } from '@/lib/utils'
+import { cn, copyToClipboard } from '@/lib/utils'
+import { subtextClass } from '@/components/typography'
 import { DateTooltip } from '@/components/DateTooltip'
 import { HintTooltip } from '@/components/HintTooltip'
 import { SelectorCard } from '@/components/SelectorCard'
 import { FlowPanel, type FlowStage } from '@/components/Flow'
-import { EmptyState } from '@/components/List'
 import {
-  DetailCard,
   DetailColumns,
   DetailEmpty,
   DetailPage,
@@ -46,7 +45,7 @@ import {
 } from '@/components/Detail'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
-import { Skeleton } from '@/components/ui/skeleton'
+import { PanelError, PanelSkeleton } from '@/components/PanelStates'
 
 // A value the controlplane resolves at dispatch rather than a literal: a sealed
 // ENC[...] box, or an env:// / file:// reference into the controlplane's own
@@ -100,18 +99,20 @@ function clashNote(clashes: KeyClash[], known: boolean): ReactNode {
   const beaten = clashes.filter((clash) => clash.wins && (clash.agents.length > 0 || !known))
   const winner = beaten[0]
 
+  // The qualifying halves inherit the note's muted colour rather than the /70
+  // step below it they used to carry: muted-foreground is already the floor
+  // that clears 4.5:1 at this size, and a step under it is grey text an
+  // operator has to squint at for the one fact (which agents) that matters.
   if (winner) {
     return (
       <>
         <span className="text-foreground/70">overridden by</span> <ClashLink clash={winner} />
         {known ? (
-          <span className="text-muted-foreground/70">on {summariseAgents(winner.agents)}</span>
+          <span>on {summariseAgents(winner.agents)}</span>
         ) : (
-          <span className="text-muted-foreground/70">where both match an agent</span>
+          <span>where both match an agent</span>
         )}
-        {winner.tie && (
-          <span className="text-muted-foreground/70">(same priority, decided by name)</span>
-        )}
+        {winner.tie && <span>(same priority, decided by name)</span>}
       </>
     )
   }
@@ -121,9 +122,7 @@ function clashNote(clashes: KeyClash[], known: boolean): ReactNode {
     return (
       <>
         wins over <ClashLink clash={overlapping[0]} />
-        <span className="text-muted-foreground/70">
-          on {summariseAgents(overlapping[0].agents)}
-        </span>
+        <span>on {summariseAgents(overlapping[0].agents)}</span>
       </>
     )
   }
@@ -133,9 +132,7 @@ function clashNote(clashes: KeyClash[], known: boolean): ReactNode {
   return (
     <>
       also declared by <ClashLink clash={clashes[0]} />
-      <span className="text-muted-foreground/70">
-        (no agent matches both, so neither overrides the other)
-      </span>
+      <span>(no agent matches both, so neither overrides the other)</span>
     </>
   )
 }
@@ -143,10 +140,13 @@ function clashNote(clashes: KeyClash[], known: boolean): ReactNode {
 function ClashLink({ clash }: { clash: KeyClash }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
+      {/* prose-link, the named utility for a link inside a sentence, which
+          is what this note is; focus-ring because a bare underline link had
+          no visible focus at all beyond the browser's outline reset. */}
       <Link
         to="/values/$valueId"
         params={{ valueId: clash.other.id }}
-        className="break-words underline underline-offset-4 hover:text-foreground"
+        className="prose-link focus-ring break-words rounded-sm"
       >
         {clash.other.name}
       </Link>
@@ -178,13 +178,29 @@ function ClashLink({ clash }: { clash: KeyClash }) {
 function ValueText({ entry }: { entry: ValueEntry }) {
   if (entry.kind === 'sealed')
     return (
-      <p className="min-w-0 text-ui text-muted-foreground">
-        contents stay on the controlplane and are never sent to the console.
-      </p>
+      // The mask is the half a sighted operator reads at a glance: a row of
+      // bullets on a muted chip is the shape every password field taught them
+      // means "redacted", where the sentence alone sat in the same grey as an
+      // empty string and a truncation note and had to be read to be told
+      // apart. It is a fixed run of eight, aria-hidden and unselectable, so it
+      // carries nothing of the value - not even its length - into the
+      // accessibility tree, a copy-all or a screenshot; the sentence beside it
+      // is what a screen reader hears.
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+        <span
+          aria-hidden
+          className="shrink-0 select-none rounded-sm bg-muted px-1.5 font-mono text-ui tracking-widest text-muted-foreground"
+        >
+          ••••••••
+        </span>
+        <span className={cn(subtextClass, 'min-w-0')}>
+          contents stay on the controlplane and are never sent to the console.
+        </span>
+      </span>
     )
 
   if (entry.text === '')
-    return <span className="text-ui text-muted-foreground/60">empty string</span>
+    return <span className="text-ui italic text-muted-foreground">empty string</span>
 
   if (entry.multiline)
     return (
@@ -219,7 +235,13 @@ function ValueText({ entry }: { entry: ValueEntry }) {
 
 // One key/value pair. The key column is shared across every row (a subgrid), so
 // keys and values line up into two readable columns however long the values are.
-function DataRow({
+//
+// memo because the page re-renders on every 10s fleet poll and a set can lay out
+// ENTRY_RENDER_LIMIT of these. `entry` comes out of a memo keyed on the set and
+// `copyText` is a string, so the rows whose key nothing else declares (`clashes`
+// undefined - most of them) skip the poll entirely, and only the clashing rows,
+// whose agents may really have moved, render again.
+const DataRow = memo(function DataRow({
   entry,
   copyText,
   clashes,
@@ -241,9 +263,10 @@ function DataRow({
 
   return (
     <div
-      className={`col-span-full grid grid-cols-subgrid items-baseline gap-x-4 px-4 py-2.5 transition-colors hover:bg-muted/20 ${
-        first ? '' : 'border-t border-border'
-      }`}
+      className={cn(
+        'col-span-full grid grid-cols-subgrid items-baseline gap-x-4 px-4 py-2.5 transition-colors hover:bg-muted/20',
+        !first && 'border-t border-border',
+      )}
     >
       <dt className="min-w-0">
         {/* break-all is deliberate here, and it is the one place in this
@@ -255,7 +278,7 @@ function DataRow({
             honours, so break-words would leave min-content at the full 60
             characters, fit-content() would clamp to that floor, and the key
             column would go back to taking three quarters of the card. */}
-        <code className="break-all text-ui text-muted-foreground">{entry.key}</code>
+        <code className={cn(subtextClass, 'break-all')}>{entry.key}</code>
       </dt>
       <dd className="min-w-0">
         {/* flex-wrap, because the marker badge and the value were competing for
@@ -284,11 +307,16 @@ function DataRow({
               ciphertext would put the one string the product promises never to
               hand out onto the clipboard, one keystroke from a pull request. */}
           {copyText !== null && (
+            // `relative before:-inset-1.5` is the hit target, the same trick
+            // ui/button's icon-xs uses: a 12px glyph in 2px of padding painted
+            // a 16px box, under the 24px floor for a pointer target, and
+            // growing the padding would have pushed every value a few pixels
+            // left. The pseudo-element is invisible and moves nothing.
             <button
               type="button"
               onClick={() => copyToClipboard(copyText, `${entry.key} copied`)}
               aria-label={`copy ${entry.key}`}
-              className="focus-ring ml-auto shrink-0 rounded-sm p-0.5 text-muted-foreground/60 transition-colors hover:text-foreground focus-visible:text-foreground"
+              className="focus-ring relative ml-auto shrink-0 rounded-sm p-0.5 text-muted-foreground transition-colors before:absolute before:-inset-1.5 hover:text-foreground focus-visible:text-foreground"
             >
               <Copy aria-hidden className="size-3" />
             </button>
@@ -299,21 +327,21 @@ function DataRow({
             cell that stops mid-value with no note is a value an operator reads
             as complete. */}
         {entry.truncated && (
-          <p className="mt-1 text-ui text-muted-foreground/70">
+          <p className={cn(subtextClass, 'mt-1')}>
             showing the first {VALUE_RENDER_LIMIT.toLocaleString()} of{' '}
             <span className="tabular-nums">{entry.length.toLocaleString()}</span> characters.
           </p>
         )}
 
         {note && (
-          <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-ui text-muted-foreground">
+          <p className={cn(subtextClass, 'mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5')}>
             {note}
           </p>
         )}
       </dd>
     </div>
   )
-}
+})
 
 // This value set's own place in the configuration model: the facts that select
 // it, the set, the keys it contributes, and the agents those keys land on. The
@@ -365,28 +393,14 @@ function AppliesTo({
 }) {
   if (failed)
     return (
-      <Card className="py-8">
-        <EmptyState
-          icon={ServerOff}
-          tone="error"
-          title="fleet unavailable"
-          hint="the request to the controlplane failed, so which agents these keys land on is unknown."
-        />
-      </Card>
+      <PanelError
+        icon={ServerOff}
+        title="fleet unavailable"
+        hint="the request to the controlplane failed, so which agents these keys land on is unknown."
+      />
     )
 
-  if (!known)
-    return (
-      <Card aria-busy className="gap-0 p-4">
-        <p role="status" className="sr-only">
-          loading the fleet
-        </p>
-        <div aria-hidden className="space-y-2">
-          <Skeleton className="h-4 w-2/3" />
-          <Skeleton className="h-4 w-1/2" />
-        </div>
-      </Card>
-    )
+  if (!known) return <PanelSkeleton label="the fleet" rows={3} />
 
   if (matched.length === 0)
     return (
@@ -395,23 +409,34 @@ function AppliesTo({
       </DetailEmpty>
     )
 
+  // A Card + ul rather than DetailCard, which is what this was: DetailCard
+  // wraps its children in a `dl`, and an `<a>` is not permitted as a child of
+  // one, so the panel was invalid markup with no list semantics. The profile
+  // and module pages had already made this move for the same rows.
+  //
+  // break-words rather than truncate on the name, as on the profile page: a
+  // hostname is the only thing identifying the row, and a clipped one had no
+  // tooltip and no second copy anywhere on the page.
   return (
-    <DetailCard>
-      {matched.map((agent) => (
-        <Link
-          key={agent.id}
-          to="/agents/$agentId"
-          params={{ agentId: agent.id }}
-          className="focus-ring-inset group flex items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
-        >
-          <span className="min-w-0 truncate font-medium">{agent.name}</span>
-          <ChevronRight
-            aria-hidden
-            className="ml-auto size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground"
-          />
-        </Link>
-      ))}
-    </DetailCard>
+    <Card className="gap-0 p-0">
+      <ul className="divide-y divide-border">
+        {matched.map((agent) => (
+          <li key={agent.id}>
+            <Link
+              to="/agents/$agentId"
+              params={{ agentId: agent.id }}
+              className="focus-ring-inset group flex items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
+            >
+              <span className="min-w-0 break-words font-medium">{agent.name}</span>
+              <ChevronRight
+                aria-hidden
+                className="ml-auto size-4 shrink-0 text-muted-foreground/40 transition group-hover:translate-x-0.5 group-hover:text-muted-foreground"
+              />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </Card>
   )
 }
 
@@ -435,11 +460,18 @@ function CopyAsJson({ value }: { value: Value }) {
   }
 
   return (
+    // The icon is the same Copy glyph the per-key buttons use, so the two
+    // affordances on this card read as one family; the words stay because
+    // "copy" alone would not say that sealed keys come out redacted as json.
     <button
       type="button"
       onClick={copy}
-      className="focus-ring rounded-sm text-ui text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+      className={cn(
+        subtextClass,
+        'focus-ring inline-flex items-center gap-1.5 rounded-sm underline-offset-4 hover:text-foreground hover:underline',
+      )}
     >
+      <Copy aria-hidden className="size-3 shrink-0" />
       copy as json
     </button>
   )
@@ -448,7 +480,8 @@ function CopyAsJson({ value }: { value: Value }) {
 function ValueDetail({
   value,
   entries,
-  all,
+  clashes,
+  matched,
   agents,
   known,
   fleetFailed,
@@ -456,9 +489,12 @@ function ValueDetail({
   value: Value
   // Handed in rather than recomputed: the page above already needs them for its
   // meta line, and entriesOf sorts, so computing it twice is the one cost here
-  // that grows faster than the number of keys.
+  // that grows faster than the number of keys. The same goes for `matched`,
+  // which this page used to work out once here and once again for the meta
+  // line, each a pass of the selector over the whole fleet.
   entries: ValueEntry[]
-  all: Value[]
+  clashes: Map<string, KeyClash[]>
+  matched: Agent[]
   agents: Agent[]
   known: boolean
   // The fleet fetch failed rather than merely not having landed yet: "loading…"
@@ -466,8 +502,6 @@ function ValueDetail({
   fleetFailed: boolean
 }) {
   const shown = entries.slice(0, ENTRY_RENDER_LIMIT)
-  const clashes = clashesFor(value, all, agents)
-  const matched = matchedAgents(value, agents)
 
   return (
     <div className="space-y-6">
@@ -482,11 +516,11 @@ function ValueDetail({
           these keys are merged with every other set matching the same agent, highest priority last,
           and the result is what <code className="text-ui">value.&lt;key&gt;</code> resolves to in
           that agent&apos;s{' '}
-          <Link to="/profiles" className="underline underline-offset-4 hover:text-foreground">
+          <Link to="/profiles" className="prose-link">
             profile
           </Link>{' '}
           and{' '}
-          <Link to="/modules" className="underline underline-offset-4 hover:text-foreground">
+          <Link to="/modules" className="prose-link">
             module
           </Link>{' '}
           documents. a value set reaches an agent on its own selector, not through a profile, so
@@ -505,7 +539,7 @@ function ValueDetail({
               label="applies to"
               action={
                 known && (
-                  <span className="text-ui tabular-nums text-muted-foreground">
+                  <span className={cn(subtextClass, 'tabular-nums')}>
                     {matched.length} of {agents.length}
                   </span>
                 )
@@ -514,7 +548,7 @@ function ValueDetail({
               <AppliesTo matched={matched} known={known} failed={fleetFailed} />
             </DetailSection>
 
-            <p className="text-ui text-muted-foreground">
+            <p className={subtextClass}>
               created <DateTooltip date={value.created_at} /> &middot; updated{' '}
               <DateTooltip date={value.updated_at} />
             </p>
@@ -556,7 +590,7 @@ function ValueDetail({
                     nothing else. */}
                 {entries.length > shown.length && (
                   <div className="col-span-full border-t border-border px-4 py-2.5">
-                    <p className="text-ui text-muted-foreground">
+                    <p className={subtextClass}>
                       showing <span className="tabular-nums">{shown.length.toLocaleString()}</span>{' '}
                       of <span className="tabular-nums">{entries.length.toLocaleString()}</span>{' '}
                       keys. copy as json for the whole set.
@@ -602,59 +636,109 @@ export function View() {
       backTo="/values"
       backLabel="values"
     >
-      {(value) => {
-        const entries = entriesOf(value)
-        const sealed = entries.filter((entry) => entry.kind === 'sealed').length
-        const dispatched = entries.filter(
-          (entry) => entry.kind === 'env' || entry.kind === 'file',
-        ).length
-        const matched = matchedAgents(value, agents ?? [])
-
-        return (
-          <DetailPage
-            backTo="/values"
-            backLabel="values"
-            title={value.name}
-            badges={<Badge variant="secondary">priority {value.priority}</Badge>}
-            meta={[
-              // A selector can name several facts, so it has to be allowed to
-              // break rather than push the meta line off a narrow screen -
-              // but on word boundaries. break-all, which is what this was,
-              // split `konfig-edge-dynamic-configuration-reloader-sa` across
-              // two lines as `...configurati` / `on-reloader-sa` while there
-              // was a comma and a space to wrap at a few characters earlier, so
-              // the one part of the line an operator has to read exactly was
-              // the part rendered wrong.
-              <code className="break-words text-ui">{selectorSummary(value.selector)}</code>,
-              `${entries.length} key${entries.length === 1 ? '' : 's'}`,
-              // Sealed keys are counted here rather than folded into the
-              // markers total: "3 resolved at dispatch" is the mechanism, but
-              // "2 sealed" is the fact an operator has to know before pasting
-              // anything off this page anywhere.
-              sealed > 0 && (
-                <>
-                  <Lock aria-hidden className="size-3" />
-                  {sealed} sealed
-                </>
-              ),
-              dispatched > 0 && `${dispatched} resolved at dispatch`,
-              fleetKnown && `${matched.length} agent${matched.length === 1 ? '' : 's'}`,
-              <>
-                updated <DateTooltip date={value.updated_at} />
-              </>,
-            ]}
-          >
-            <ValueDetail
-              value={value}
-              entries={entries}
-              all={values ?? []}
-              agents={agents ?? []}
-              known={fleetKnown}
-              fleetFailed={fleetFailed}
-            />
-          </DetailPage>
-        )
-      }}
+      {(value) => (
+        <ValueBody
+          value={value}
+          all={values ?? NO_VALUES}
+          agents={agents ?? NO_AGENTS}
+          fleetKnown={fleetKnown}
+          fleetFailed={fleetFailed}
+        />
+      )}
     </DetailStates>
+  )
+}
+
+// Stable empty lists, so a missing fleet does not hand the memos below a fresh
+// `[]` identity on every render and defeat them.
+const NO_VALUES: Value[] = []
+const NO_AGENTS: Agent[] = []
+
+// The loaded page, as a component of its own rather than inline in DetailStates'
+// render function, so that it can hold hooks: the derivations here were redone
+// on every render of the page, and the page renders on every 10s fleet poll.
+//
+// Split on what each one reads. `entries` and the two counts read only the set,
+// which does not poll, so they are worked out once per set - entriesOf sorts and
+// slices every value, the one cost on this page that grows with the set's size.
+// `matched` and `clashes` read the fleet and are redone when it changes, where
+// they used to be three selector passes and one clash walk per render.
+function ValueBody({
+  value,
+  all,
+  agents,
+  fleetKnown,
+  fleetFailed,
+}: {
+  value: Value
+  all: Value[]
+  agents: Agent[]
+  fleetKnown: boolean
+  fleetFailed: boolean
+}) {
+  const { entries, sealed, dispatched } = useMemo(() => {
+    const entries = entriesOf(value)
+    let sealed = 0
+    let dispatched = 0
+    for (const entry of entries) {
+      if (entry.kind === 'sealed') sealed++
+      else if (entry.kind === 'env' || entry.kind === 'file') dispatched++
+    }
+    return { entries, sealed, dispatched }
+  }, [value])
+
+  // No ClashIndex here, deliberately: the index answers "does that set match
+  // this agent" by running that set's selector over the whole fleet, which pays
+  // off on the list (every set needs its matches anyway) and is pure waste for
+  // one set, where clashesFor only has to test the other sets against the
+  // agents this one already matches.
+  const matched = useMemo(() => matchedAgents(value, agents), [value, agents])
+  const clashes = useMemo(() => clashesFor(value, all, agents), [value, all, agents])
+
+  return (
+    <DetailPage
+      backTo="/values"
+      backLabel="values"
+      subject="value"
+      title={value.name}
+      badges={<Badge variant="secondary">priority {value.priority}</Badge>}
+      meta={[
+        // A selector can name several facts, so it has to be allowed to
+        // break rather than push the meta line off a narrow screen -
+        // but on word boundaries. break-all, which is what this was,
+        // split `konfig-edge-dynamic-configuration-reloader-sa` across
+        // two lines as `...configurati` / `on-reloader-sa` while there
+        // was a comma and a space to wrap at a few characters earlier, so
+        // the one part of the line an operator has to read exactly was
+        // the part rendered wrong.
+        <code className="break-words text-ui">{selectorSummary(value.selector)}</code>,
+        `${entries.length} key${entries.length === 1 ? '' : 's'}`,
+        // Sealed keys are counted here rather than folded into the
+        // markers total: "3 resolved at dispatch" is the mechanism, but
+        // "2 sealed" is the fact an operator has to know before pasting
+        // anything off this page anywhere.
+        sealed > 0 && (
+          <>
+            <Lock aria-hidden className="size-3 shrink-0" />
+            <span className="tabular-nums">{sealed} sealed</span>
+          </>
+        ),
+        dispatched > 0 && `${dispatched} resolved at dispatch`,
+        fleetKnown && `${matched.length} agent${matched.length === 1 ? '' : 's'}`,
+        <>
+          updated <DateTooltip date={value.updated_at} />
+        </>,
+      ]}
+    >
+      <ValueDetail
+        value={value}
+        entries={entries}
+        clashes={clashes}
+        matched={matched}
+        agents={agents}
+        known={fleetKnown}
+        fleetFailed={fleetFailed}
+      />
+    </DetailPage>
   )
 }

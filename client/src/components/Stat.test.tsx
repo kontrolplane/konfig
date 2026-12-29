@@ -252,5 +252,23 @@ describe('Stat', () => {
     it('renders no anchor at all without one', () => {
       expect(tile()).not.toContain('<a ')
     })
+
+    // The tile sits edge to edge inside an overflow-hidden card, so an outset
+    // ring is clipped; and the ring is a box-shadow, painted under its own
+    // element's children - so the surface has to be on the link, not on the
+    // div inside it, or the ring is drawn and then covered.
+    it('gives a linked tile a visible inset focus ring', async () => {
+      const markup = await routed(
+        <Stat label="agents" value={12} icon={<Server className="size-4" />} to="/agents" />,
+      )
+      const anchor = /<a[^>]*class="([^"]*)"/.exec(markup)?.[1] ?? ''
+      expect(anchor).toContain('focus-ring-inset')
+      expect(anchor).toContain('bg-card')
+      expect(/<a[^>]*>\s*<div[^>]*class="[^"]*bg-card/.test(markup)).toBe(false)
+    })
+
+    it('keeps the surface on the cell when there is no link', () => {
+      expect(tile()).toContain('bg-card')
+    })
   })
 })

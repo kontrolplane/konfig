@@ -467,3 +467,23 @@ describe('cronNeverFires', () => {
     expect(performance.now() - started).toBeLessThan(500)
   })
 })
+
+// The readings are memoised by the expression string (see memoBySpec), which
+// is only safe while the answer is shared read-only and identical to a fresh
+// computation. Pinned so a later edit cannot make one caller's mutation, or a
+// stale entry, show up on another surface.
+describe('memoised readings', () => {
+  it('hands every caller the same frozen phrase for the same expression', () => {
+    const first = cronPhrase('*/15 * * * *')
+    expect(cronPhrase('*/15 * * * *')).toBe(first)
+    expect(Object.isFrozen(first)).toBe(true)
+  })
+
+  it('keeps answering correctly past the cache bound', () => {
+    for (let minute = 0; minute < 60; minute++)
+      for (let hour = 0; hour < 6; hour++) cronPhrase(`${minute} ${hour} * * *`)
+    expect(cronPhrase('0 2 * * *')).toEqual({ text: 'every day at 02:00', anchored: true })
+    expect(cronNeverFires('0 0 30 2 *')).toBe('february has no 30th day')
+    expect(cronPhrase('not a cron')).toBeNull()
+  })
+})

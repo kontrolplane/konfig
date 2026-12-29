@@ -1,13 +1,22 @@
 import type { ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
-import { AlertTriangle, ExternalLink, Lock } from 'lucide-react'
+import { AlertTriangle, Copy, ExternalLink, Lock } from 'lucide-react'
 
 import { api } from '@/lib/api'
 import type { GitSource } from '@/lib/api/types'
 import { browseUrl, looksLikeAuthError, redactedRepo } from '@/features/source/repo'
+import { cn, copyToClipboard } from '@/lib/utils'
+import { subtextClass } from '@/components/typography'
 import { DateTooltip } from '@/components/DateTooltip'
 import { DetailCard, DetailSection } from '@/components/Detail'
+import { HintTooltip } from '@/components/HintTooltip'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+
+// The console's link-in-a-sentence look plus its focus ring, for the inline
+// links this card carries. They had the underline and no ring of their own, so
+// tabbing onto "reconfigure" drew the browser's default outline in a card where
+// every other control draws the console's.
+const INLINE_LINK = 'focus-ring rounded-sm underline underline-offset-4 hover:text-foreground'
 
 // The two tracks these rows share, and the reason this card does not use
 // DetailRow.
@@ -91,13 +100,13 @@ export function RepositoryCard({ source, manager }: { source: GitSource; manager
                 this looks like a private repository.{' '}
                 {manager && (
                   <>
-                    <a href={api.gitSource.githubInstallUrl} className="underline">
+                    <a href={api.gitSource.githubInstallUrl} className={INLINE_LINK}>
                       connect a github app
                     </a>
                     , or read the{' '}
                   </>
                 )}
-                <Link to="/documentation" hash="github-app" className="underline">
+                <Link to="/documentation" hash="github-app" className={INLINE_LINK}>
                   setup walkthrough
                 </Link>
                 .
@@ -124,7 +133,12 @@ export function RepositoryCard({ source, manager }: { source: GitSource; manager
                 (§4), so the render now reads `…/kontrolplane-` / `platform/`
                 rather than break-all's arbitrary `…/kontrolplan` / `ane-`. */}
             {url ? (
-              <a href={url} target="_blank" rel="noreferrer" className="hover:underline">
+              <a
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                className="focus-ring rounded-sm hover:underline"
+              >
                 <code className="break-words text-ui">{repo}</code>
                 <ExternalLink
                   aria-hidden
@@ -160,10 +174,31 @@ export function RepositoryCard({ source, manager }: { source: GitSource; manager
           <Row label="commit">
             {source.last_sha ? (
               // Abbreviated to stay on one line, with the full 40 characters
-              // on hover: an operator comparing against the repo needs it.
-              <code className="text-ui font-normal" title={source.last_sha}>
-                {source.last_sha.slice(0, 7)}
-              </code>
+              // in the hint: an operator comparing against the repo needs it.
+              // HintTooltip rather than the native `title` this carried, for
+              // the reasons the files page gives for its hash column - `title`
+              // cannot be reached from the keyboard and ignores the console's
+              // tooltip preference, and the hint is also sr-only text, so the
+              // full sha survives both. The copy button is the other half of
+              // "comparing against the repo": the next thing done with a sha is
+              // pasting it into `git show`, and selecting 40 characters out of
+              // a tooltip is not something a tooltip allows.
+              <span className="inline-flex items-center justify-end gap-1.5 font-normal">
+                <HintTooltip
+                  hint={<span className="break-all font-mono text-ui">{source.last_sha}</span>}
+                  className="font-mono text-ui"
+                >
+                  {source.last_sha.slice(0, 7)}
+                </HintTooltip>
+                <button
+                  type="button"
+                  onClick={() => copyToClipboard(source.last_sha, 'commit sha copied')}
+                  aria-label="copy the commit sha"
+                  className="focus-ring shrink-0 rounded-sm p-0.5 text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  <Copy aria-hidden className="size-3" />
+                </button>
+              </span>
             ) : (
               <span className="font-normal text-muted-foreground">—</span>
             )}
@@ -176,7 +211,7 @@ export function RepositoryCard({ source, manager }: { source: GitSource; manager
                 {manager && (
                   <a
                     href={api.gitSource.githubInstallUrl}
-                    className="text-ui text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                    className={cn(subtextClass, INLINE_LINK)}
                   >
                     reconfigure
                   </a>
@@ -186,10 +221,7 @@ export function RepositoryCard({ source, manager }: { source: GitSource; manager
               <span className="inline-flex flex-wrap items-center justify-end gap-1.5 font-normal text-muted-foreground">
                 anonymous clone
                 {manager && (
-                  <a
-                    href={api.gitSource.githubInstallUrl}
-                    className="text-ui underline underline-offset-4 hover:text-foreground"
-                  >
+                  <a href={api.gitSource.githubInstallUrl} className={cn('text-ui', INLINE_LINK)}>
                     connect a github app
                   </a>
                 )}

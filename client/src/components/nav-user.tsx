@@ -1,10 +1,18 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { CircleUserRoundIcon, EllipsisVerticalIcon, LogOutIcon } from 'lucide-react'
+import {
+  CircleUserRoundIcon,
+  EllipsisVerticalIcon,
+  LogOutIcon,
+  MonitorIcon,
+  MoonIcon,
+  SunIcon,
+} from 'lucide-react'
 
 import { useAuth } from '@/lib/auth'
+import { setTheme, useTheme, type Theme } from '@/lib/theme'
 import { userQuery } from '@/features/account/queries'
 import { UserAvatar } from '@/components/UserAvatar'
 import {
@@ -12,6 +20,8 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
@@ -22,6 +32,20 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar'
 
+// The same three the settings page offers, in the same order and words, so the
+// two controls read as one preference reached from two places. Icons beside the
+// words rather than instead of them: a sun and a moon are well known, a monitor
+// standing for "follow the OS" is not.
+const THEMES: readonly { value: Theme; icon: typeof SunIcon }[] = [
+  { value: 'light', icon: SunIcon },
+  { value: 'dark', icon: MoonIcon },
+  { value: 'system', icon: MonitorIcon },
+]
+
+function isTheme(value: string): value is Theme {
+  return THEMES.some((option) => option.value === value)
+}
+
 // Name comes from the JWT (account); the /user query is only for the avatar,
 // which is too large to carry in the cookie.
 export function NavUser() {
@@ -30,6 +54,13 @@ export function NavUser() {
   const navigate = useNavigate()
   const { data: user } = useQuery({ ...userQuery(), enabled: !!account })
   const [loggingOut, setLoggingOut] = useState(false)
+  // Subscribed rather than read once, for the reason settings gives: the theme
+  // can change from that page, another tab or the OS, and a radio that names a
+  // theme the console is not painting is worse than no radio.
+  const theme = useTheme()
+  // The label above the radios is a plain div; tying it to the group is what
+  // makes a screen reader say "theme" rather than three unexplained options.
+  const themeLabelId = useId()
 
   if (!account) return null
 
@@ -133,6 +164,43 @@ export function NavUser() {
                 account
               </Link>
             </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            {/* The theme is the one preference an operator reaches for mid-task -
+                a dark console on a projector, a light one in the sun - and the
+                settings page is a navigation away from whatever they were doing.
+                A radio group, so the menu itself says which one is in force
+                (aria-checked plus the check mark, not a tint). The write and its
+                storage warning are settings' own, so a browser that will not
+                keep the choice is told the same thing from either place. */}
+            <DropdownMenuLabel
+              id={themeLabelId}
+              className="text-ui font-normal text-muted-foreground"
+            >
+              theme
+            </DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              aria-labelledby={themeLabelId}
+              value={theme}
+              onValueChange={(value) => {
+                if (!isTheme(value)) return
+                if (!setTheme(value)) {
+                  toast.warning('theme applied, but this browser would not save it for next time.')
+                }
+              }}
+            >
+              {THEMES.map(({ value, icon: Icon }) => (
+                // preventDefault keeps the menu open, so trying all three is
+                // three clicks rather than three trips back into the menu.
+                <DropdownMenuRadioItem
+                  key={value}
+                  value={value}
+                  onSelect={(event) => event.preventDefault()}
+                >
+                  <Icon aria-hidden />
+                  {value}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
             <DropdownMenuSeparator />
             {/* onSelect rather than onClick, and preventDefault so the menu stays
                 open while /logout is in flight. Radix closes on select, which

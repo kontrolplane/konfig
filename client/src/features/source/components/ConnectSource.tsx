@@ -82,11 +82,21 @@ export function ConnectSource({ manager }: { manager: boolean }) {
             <div className="flex flex-col gap-3 sm:flex-row">
               <div className="min-w-0 flex-1 space-y-1.5">
                 <Label htmlFor="repo">repository</Label>
+                {/* An address, not prose: no autocorrect, no spellcheck
+                    squiggles under `kontrolplane`, and no phone capitalising
+                    the scheme into `Https://`. Not type="url", which would
+                    have the browser refuse an scp-style `git@github.com:org/
+                    config.git` that git itself accepts. */}
                 <Input
                   id="repo"
                   placeholder="https://github.com/org/config.git"
                   value={repo}
                   onChange={(e) => setRepo(e.target.value)}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  aria-describedby={credentialed ? 'repo-credential-warning' : undefined}
                 />
               </div>
               <div className="space-y-1.5 sm:w-32">
@@ -96,6 +106,10 @@ export function ConnectSource({ manager }: { manager: boolean }) {
                   placeholder="main"
                   value={branch}
                   onChange={(e) => setBranch(e.target.value)}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                 />
               </div>
             </div>
@@ -105,7 +119,11 @@ export function ConnectSource({ manager }: { manager: boolean }) {
               // url is how a private repo is cloned without an app, and the
               // operator may have no choice. It is a warning because of who
               // else can then read it.
-              <Alert variant="warning">
+              //
+              // aria-describedby from the field points here, so the warning is
+              // read with the field it is about rather than left for a screen
+              // reader to stumble on below it.
+              <Alert variant="warning" id="repo-credential-warning">
                 <AlertTriangle aria-hidden />
                 <AlertTitle>this url carries a credential</AlertTitle>
                 <AlertDescription>
@@ -134,7 +152,7 @@ export function ConnectSource({ manager }: { manager: boolean }) {
               <Link
                 to="/documentation"
                 hash="github-app"
-                className="inline-flex items-center gap-1.5 text-ui text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                className="focus-ring inline-flex items-center gap-1.5 rounded-sm text-ui text-muted-foreground underline underline-offset-4 hover:text-foreground"
               >
                 <Lock aria-hidden className="size-3.5" /> syncing a private repo
               </Link>

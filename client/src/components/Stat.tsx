@@ -86,9 +86,11 @@ export function Stat({
     <div
       aria-busy={loading}
       className={cn(
-        'flex h-full min-w-0 flex-col bg-card px-5 py-4',
+        'flex h-full min-w-0 flex-col px-5 py-4',
         size === 'default' && 'min-h-28',
-        to && 'transition-colors hover:bg-muted/40',
+        // The surface moves to the Link when there is one (see below), so the
+        // link's inset focus ring is painted on top of it instead of under it.
+        !to && 'bg-card',
       )}
     >
       <div className="flex items-center justify-between gap-2">
@@ -154,8 +156,22 @@ export function Stat({
       {sub && <p className="mt-1 min-w-0 text-ui text-muted-foreground tabular-nums">{sub}</p>}
     </div>
   )
+  // focus-ring-inset because the tile is a borderless link filling a cell of
+  // StatBand's hairline grid, inside a card that is overflow-hidden: it had only
+  // the browser's default outline, which the card clipped on the outer tiles.
+  // The inset ring is the one a row link uses for the same edge-to-edge shape.
+  //
+  // The tile's surface lives here rather than on the div inside: an inset
+  // box-shadow is painted with its own element's background, beneath that
+  // element's children, so with bg-card on the child the ring was drawn and
+  // then covered. focus-visible:bg-muted/40 mirrors the hover, so a keyboard
+  // operator gets the same "this tile goes somewhere" cue as a pointer.
   return to ? (
-    <Link to={to} search={search} className="block h-full min-w-0">
+    <Link
+      to={to}
+      search={search}
+      className="focus-ring-inset block h-full min-w-0 bg-card transition-colors hover:bg-muted/40 focus-visible:bg-muted/40"
+    >
       {inner}
     </Link>
   ) : (

@@ -248,6 +248,40 @@ describe('highlightCode', () => {
     expect(highlightCode('a = "x"', unknown)).not.toContain('<span')
   })
 
+  // The scan matches at a cursor into the whole document (one sticky
+  // alternation per rule table) where it used to run `^`-anchored rules over
+  // `rest.slice(n)`. A sticky match can see the character before the cursor,
+  // which the sliced scan never could, so these pin the places that difference
+  // would show: a keyword or number directly after a token that ended on a word
+  // character. The output here is what the sliced scan produced.
+  it('reads a token after a word-ending token exactly as the sliced scan did', () => {
+    expect(highlightCode('1true', 'hcl')).toBe('1<span class="token boolean">true</span>')
+    expect(highlightCode('a=1true', 'json')).toBe('a=1<span class="token boolean">true</span>')
+    expect(tokenFor(highlightCode('"k":-5', 'json'), '-5')).toBe('number')
+    expect(tokenFor(highlightCode('x1 2', 'hcl'), '2')).toBe('number')
+    // The line-head-only rules still only fire at a line head.
+    expect(tokenFor(highlightCode('a // b\n  // c', 'hcl'), '// c')).toBe('comment')
+    expect(highlightCode('a // b', 'hcl')).not.toContain('token comment')
+  })
+
+  // Results are cached (a re-mounted docs sample, a payload body re-expanded),
+  // so a repeat call has to be indistinguishable from a first one - including
+  // the same source under a different language, which is a different answer.
+  it('answers a repeat call identically and keys the cache by language', () => {
+    const source = 'name = "web" # note\n{"a": true}'
+    const first = highlightCode(source, 'hcl')
+    expect(highlightCode(source, 'hcl')).toBe(first)
+    expect(highlightCode(source, 'json')).not.toBe(first)
+    expect(highlightCode(source, 'json')).toBe(highlightCode(source, 'json'))
+
+    // Larger than the cache's whole budget, so it is never stored; it still
+    // has to come back highlighted, and the same on the second call.
+    const big = '{"k": 1}\n'.repeat(150_000)
+    const once = highlightCode(big, 'json')
+    expect(once.startsWith('<span class="token punctuation">{</span>')).toBe(true)
+    expect(highlightCode(big, 'json')).toBe(once)
+  })
+
   // The scan consumes the input one match at a time, so a rule that matched
   // nothing would spin forever - a hung tab on a config document an operator is
   // reading, with no error anywhere. The guard makes that structurally

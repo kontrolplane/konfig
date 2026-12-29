@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Copy, Eye, EyeOff } from 'lucide-react'
+import { Copy, Eye, EyeOff, RefreshCw } from 'lucide-react'
 import { api, isTransportError } from '@/lib/api'
 import { isManager } from '@/lib/api/types'
 import { organisationKeys, agentTokenQuery } from '@/features/access/queries'
@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
+import { subtextClass } from '@/components/typography'
 import { SettingsSection } from '@/components/SettingsSection'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 
@@ -50,7 +51,12 @@ export function AgentTokenSection() {
       // field should not still be showing its contents, and the previous
       // version left `revealed` wherever the operator had put it.
       setRevealed(false)
-      toast.success('agent token regenerated')
+      // The success toast carries the next step, because the rotation is only
+      // half done when it lands: every host still configured with the old string
+      // now fails to enrol, and nothing else on this page says so.
+      toast.success('agent token regenerated', {
+        description: 'update AGENT_TOKEN on any host that has not enrolled yet.',
+      })
     },
     onError: (err) =>
       toast.error(err instanceof Error ? err.message : 'could not regenerate token'),
@@ -59,6 +65,9 @@ export function AgentTokenSection() {
   return (
     <SettingsSection
       title="agent enrolment token"
+      // h2 under the page's h1, as on /account and /settings: the default h3
+      // left a hole in the outline a screen reader reads as a missing section.
+      titleAs="h2"
       description="set this as an agent's AGENT_TOKEN to enrol it in this organisation."
     >
       {token.isPending ? (
@@ -80,12 +89,28 @@ export function AgentTokenSection() {
            "this organisation has no token yet", sending the operator to
            regenerate one and breaking every agent still holding the real one.
            Regenerating is withheld here for the same reason. */
-        <p className="py-2 text-sm text-muted-foreground">
-          could not load the agent token.{' '}
-          {isTransportError(token.error)
-            ? 'the controlplane could not be reached; check that it is running and that you are online.'
-            : 'the request to the controlplane failed; reload to try again.'}
-        </p>
+        /* A retry in place rather than "reload to try again": a reload throws
+           away the rest of the page to re-ask one read. refetch() re-asks only
+           this one, and the button is the only control the branch offers. */
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2">
+          <p className="min-w-0 flex-1 text-sm text-muted-foreground">
+            could not load the agent token.{' '}
+            {isTransportError(token.error)
+              ? 'the controlplane could not be reached; check that it is running and that you are online.'
+              : 'the request to the controlplane failed.'}
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void token.refetch()}
+            disabled={token.isFetching}
+            aria-busy={token.isFetching}
+          >
+            <RefreshCw aria-hidden className={token.isFetching ? 'animate-spin' : ''} />
+            {token.isFetching ? 'retrying…' : 'try again'}
+          </Button>
+        </div>
       ) : (
         <div className="space-y-1.5">
           <Label htmlFor="agent_token">token</Label>
@@ -99,11 +124,17 @@ export function AgentTokenSection() {
               type={revealed ? 'text' : 'password'}
               value={token.data}
               className="min-w-48 flex-1 font-mono text-ui"
+              aria-describedby="agent_token_note"
+              // Not a password the browser should offer to save or fill, and a
+              // spellchecker underlining a random string is noise.
+              autoComplete="off"
+              spellCheck={false}
               onFocus={(e) => e.target.select()}
             />
+            {/* Default size, not sm: these sit on one line with an h-8 input,
+                and h-7 buttons beside it left a visible step on every edge. */}
             <Button
               type="button"
-              size="sm"
               variant="outline"
               aria-label={revealed ? 'hide the agent token' : 'reveal the agent token'}
               aria-pressed={revealed}
@@ -118,7 +149,6 @@ export function AgentTokenSection() {
                 announces, so the confirmation is spoken as well as shown. */}
             <Button
               type="button"
-              size="sm"
               variant="outline"
               aria-label="copy the agent token"
               onClick={() => copyToClipboard(token.data, 'token copied')}
@@ -136,13 +166,25 @@ export function AgentTokenSection() {
                 pendingLabel="regenerating…"
                 onConfirm={() => regenerateToken.mutateAsync()}
                 trigger={
-                  <Button type="button" size="sm" variant="destructive">
+                  <Button type="button" variant="destructive">
                     regenerate
                   </Button>
                 }
               />
             )}
           </div>
+          {/* What the field is, said where it is used. Re-readable is not the
+              same as harmless: anyone holding this string can enrol a host into
+              the organisation, and a token pasted into a repository or a chat
+              is the usual way that happens. Only in the loaded branch - the
+              failed and pending readings must not talk about a token nobody
+              has seen. The next step differs by role because only a manager
+              can rotate it. */}
+          <p id="agent_token_note" className={subtextClass}>
+            anyone holding this token can enrol a host into this organisation. keep it out of
+            repositories and chat,{' '}
+            {manager ? 'and regenerate it if it leaks.' : 'and tell an owner or admin if it leaks.'}
+          </p>
         </div>
       )}
     </SettingsSection>

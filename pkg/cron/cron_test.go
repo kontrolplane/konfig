@@ -395,3 +395,88 @@ func TestParseRejectsMoreSpellings(t *testing.T) {
 		}
 	}
 }
+
+// Next is what the console shows as a schedule's next run, so it has to agree
+// with Match - the sweep's own test - minute for minute: the minute it returns
+// matches, and no minute between `after` and it does.
+func TestNext(t *testing.T) {
+
+	utc := time.UTC
+	at := func(y int, m time.Month, d, h, min int) time.Time { return time.Date(y, m, d, h, min, 0, 0, utc) }
+
+	cases := []struct {
+		spec  string
+		after time.Time
+		want  time.Time
+	}{
+		{"0 3 * * *", at(2026, 12, 28, 19, 10), at(2026, 12, 29, 3, 0)},
+		{"0 3 * * *", at(2026, 12, 29, 2, 59), at(2026, 12, 29, 3, 0)},
+		// strictly after: the minute it is already in has been handled by the sweep
+		{"0 3 * * *", at(2026, 12, 29, 3, 0), at(2026, 12, 30, 3, 0)},
+		{"*/15 * * * *", at(2026, 1, 1, 10, 7), at(2026, 1, 1, 10, 15)},
+		// sunday 04:00, after a monday
+		{"0 4 * * 0", at(2026, 12, 28, 12, 0), at(2027, 1, 3, 4, 0)},
+		// both day fields restricted: the 1st OR a friday, whichever comes first
+		{"0 0 1 * 5", at(2027, 1, 2, 0, 0), at(2027, 1, 8, 0, 0)},
+		// february 29th waits for the next leap year
+		{"0 0 29 2 *", at(2026, 3, 1, 0, 0), at(2028, 2, 29, 0, 0)},
+		// ...which is eight years across a century that is not one: 2100 has no
+		// february 29th, so after 2096 the next is 2104
+		{"0 0 29 2 *", at(2097, 1, 1, 0, 0), at(2104, 2, 29, 0, 0)},
+		// year rollover
+		{"30 23 31 12 *", at(2026, 12, 31, 23, 30), at(2027, 12, 31, 23, 30)},
+	}
+	for _, c := range cases {
+		parsed, err := Parse(c.spec)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", c.spec, err)
+		}
+		got, ok := parsed.Next(c.after)
+		if !ok || !got.Equal(c.want) {
+			t.Errorf("Next(%q, %s) = %s, %v; want %s", c.spec, c.after, got, ok, c.want)
+			continue
+		}
+		if !parsed.Match(got) {
+			t.Errorf("Next(%q) returned %s, which Match rejects", c.spec, got)
+		}
+		for m := c.after.Truncate(time.Minute).Add(time.Minute); m.Before(got) && m.Sub(c.after) < 48*time.Hour; m = m.Add(time.Minute) {
+			if parsed.Match(m) {
+				t.Errorf("Next(%q, %s) skipped %s, which matches", c.spec, c.after, m)
+				break
+			}
+		}
+	}
+}
+
+// A date no calendar has is "never", returned promptly, not a hang.
+func TestNextImpossibleDate(t *testing.T) {
+	parsed, err := Parse("0 0 30 2 *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := parsed.Next(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)); ok {
+		t.Errorf("Next of february 30th = %s, want never", got)
+	}
+}
+
+// Next reads the clock it is handed, as the sweep does, including the minute a
+// spring-forward skips: there is no 02:30 on that day for it to fire at.
+func TestNextFollowsTheWallClock(t *testing.T) {
+	amsterdam, err := time.LoadLocation("Europe/Amsterdam")
+	if err != nil {
+		t.Skip("no tzdata:", err)
+	}
+	parsed, err := Parse("30 2 * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2026-03-29 is the spring-forward day in Europe: 02:00 jumps to 03:00.
+	got, ok := parsed.Next(time.Date(2026, 3, 28, 12, 0, 0, 0, amsterdam))
+	want := time.Date(2026, 3, 30, 2, 30, 0, 0, amsterdam)
+	if !ok || !got.Equal(want) {
+		t.Errorf("Next across spring-forward = %s, %v; want %s", got, ok, want)
+	}
+	if got.Location() != amsterdam {
+		t.Errorf("Next returned %s, want it on the clock it was given", got.Location())
+	}
+}

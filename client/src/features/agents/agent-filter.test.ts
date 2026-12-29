@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   BEHIND_CONFIG,
+  compileFilter,
   fromSearchParams,
   isBehind,
   matches,
@@ -280,5 +281,46 @@ describe('a filter read off a url somebody edited', () => {
     expect(fromSearchParams({ status: 'not' }).status).toBe('all')
     expect(fromSearchParams({ status: 'online ' }).status).toBe('all')
     expect(fromSearchParams({ status: 'ONLINE' }).status).toBe('all')
+  })
+})
+
+// The fleet list compiles the filter once per pass and reuses the predicate over
+// every agent; `matches` is the one-agent form of the same thing. Pinned against
+// each other over every status and a spread of queries, so the compiled path the
+// page uses can never select a different set from the one the tests above
+// describe through `matches`.
+describe('compileFilter', () => {
+  const SOURCE = 'a701ba3'
+  const fleet: Agent[] = [
+    { ...agent('web-01', {}, 'online'), converged_sha: SOURCE },
+    { ...agent('db-01', {}, 'offline'), converged_sha: '0000000' },
+    { ...agent('cache-01', {}, 'unreachable'), id: 'A7F3C2D1' },
+    agent('WEB-PROD-02', {}, 'online'),
+  ]
+  const statuses = [
+    'all',
+    'online',
+    'offline',
+    'unreachable',
+    NOT_REPORTING,
+    BEHIND_CONFIG,
+  ] as const
+  const queries = ['', '  ', 'web', ' WEB ', 'a7f3', '01 a7', 'nothing']
+
+  it('selects exactly what matches selects, for every status and query', () => {
+    for (const status of statuses) {
+      for (const query of queries) {
+        for (const sha of [SOURCE, undefined]) {
+          const filter = { query, status }
+          const keep = compileFilter(filter, sha)
+          expect(fleet.filter(keep)).toEqual(fleet.filter((a) => matches(a, filter, sha)))
+        }
+      }
+    }
+  })
+
+  it('is usable directly as an Array.filter callback', () => {
+    const keep = compileFilter({ query: 'web', status: 'online' })
+    expect(fleet.filter(keep).map((a) => a.name)).toEqual(['web-01', 'WEB-PROD-02'])
   })
 })

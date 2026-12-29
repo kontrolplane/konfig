@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   Activity,
@@ -182,8 +183,19 @@ const chains: Record<FleetSubject, FlowChain> = {
   },
 }
 
-export function FleetFlow({ subject, className }: { subject: FleetSubject; className?: string }) {
+// Memoised on its two string props. The chain is a module constant, so the
+// panel's output only ever changes with `subject`, but it sits at the top of
+// the agents and events pages, which re-render on every poll, stream event and
+// filter keystroke - and each re-render rebuilt every stage and caption Link,
+// each of which resolves its route location again to produce the same href.
+export const FleetFlow = memo(function FleetFlow({
+  subject,
+  className,
+}: {
+  subject: FleetSubject
+  className?: string
+}) {
   // Each of the five has its own documentation section, so each chain names its
   // own anchor - unlike ConfigFlow, whose three objects share one.
   return <FlowChainPanel chain={chains[subject]} className={className} />
-}
+})

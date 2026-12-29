@@ -1,10 +1,16 @@
-import { useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, CalendarClock } from 'lucide-react'
 import type { Schedule } from '@/lib/api/types'
 import { schedulesQuery } from '@/features/schedules/queries'
-import { scheduleKind, scheduleTarget, UNKNOWN_KIND_NOTE } from '@/features/schedules/schedule'
+import {
+  orchestrationNames,
+  scheduleKind,
+  scheduleTarget,
+  UNKNOWN_KIND_NOTE,
+} from '@/features/schedules/schedule'
 import { cronNeverFires, cronPhrase, ZONE_NOTE } from '@/features/schedules/cron'
+import { NextRun } from '@/features/schedules/components/NextRun'
 import { orchestrationsQuery } from '@/features/orchestrations/queries'
 import { DateTooltip } from '@/components/DateTooltip'
 import { HintTooltip } from '@/components/HintTooltip'
@@ -19,9 +25,10 @@ import {
   RowName,
 } from '@/components/List'
 import { Badge } from '@/components/ui/badge'
+import { cn } from '@/lib/utils'
 import { Table, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
-const COLUMNS = 5
+const COLUMNS = 6
 
 // A schedule that can never fire is marked in the list as well as on its detail
 // page, for the same reason the reactor list marks a dead pattern: the list is
@@ -177,7 +184,19 @@ function Fires({ schedule, target }: { schedule: Schedule; target: string }) {
           </code>
         </HintTooltip>
       ) : (
-        <span className="text-muted-foreground/50">&mdash;</span>
+        // In words rather than the em dash this used to be, matching the
+        // reactor list's "no function set": a dash announces as nothing, and a
+        // schedule that names no target is a declaration that fires nothing,
+        // which is a fact the row holds rather than a value it is missing. An
+        // unknown kind has no target vocabulary to speak in, so it says only
+        // that nothing is set.
+        <span className={cn(subtextClass, 'min-w-0 truncate')}>
+          {kind === 'orchestration'
+            ? 'no orchestration set'
+            : kind === 'run'
+              ? 'no function set'
+              : 'no target set'}
+        </span>
       )}
     </span>
   )
@@ -194,15 +213,42 @@ export function View() {
   const { data: orchestrations } = useQuery(orchestrationsQuery())
 
   const query = search.trim().toLowerCase()
-  const all = schedules.data ?? []
-  const shown = all.filter(
-    (s) =>
-      query === '' ||
-      s.name.toLowerCase().includes(query) ||
-      s.cron.toLowerCase().includes(query) ||
-      s.kind.toLowerCase().includes(query) ||
-      (cronPhrase(s.cron)?.text ?? '').toLowerCase().includes(query) ||
-      scheduleTarget(s, orchestrations).toLowerCase().includes(query),
+  const all = schedules.data ?? NO_SCHEDULES
+
+  // Everything a row needs that is derived from the two queries, built once per
+  // change in either of them rather than once per render. The search box
+  // re-renders this page on every keystroke, and each of those used to resolve
+  // every row's target against every orchestration (twice: the cell and the
+  // haystack) and lowercase five strings per row to match against. Query data
+  // is structurally shared, so these references only move when the
+  // controlplane actually sends something different.
+  //
+  // The haystack keeps each field's own `includes` rather than one joined
+  // string: joining would let a query match across the boundary between two
+  // fields ("nightly 0" spanning the name and the cron), which the per-field
+  // test never did.
+  const rows = useMemo(() => {
+    const names = orchestrationNames(orchestrations)
+    return all.map((schedule) => {
+      const target = scheduleTarget(schedule, names)
+      return {
+        schedule,
+        target,
+        haystack: [
+          schedule.name.toLowerCase(),
+          schedule.cron.toLowerCase(),
+          schedule.kind.toLowerCase(),
+          (cronPhrase(schedule.cron)?.text ?? '').toLowerCase(),
+          target.toLowerCase(),
+        ],
+      }
+    })
+  }, [all, orchestrations])
+
+  const shown = useMemo(
+    () =>
+      query === '' ? rows : rows.filter((row) => row.haystack.some((hay) => hay.includes(query))),
+    [rows, query],
   )
 
   return (
@@ -218,6 +264,7 @@ export function View() {
               <TableHead>name</TableHead>
               <TableHead>when</TableHead>
               <TableHead>fires</TableHead>
+              <TableHead>next run</TableHead>
               <TableHead>last run</TableHead>
               {/* The chevron column is an affordance, not data, so it stays out
                   of the header row a screen reader announces. */}
@@ -244,89 +291,8 @@ export function View() {
               hint: "a schedule fires a function or an orchestration on a cron. declare one as a schedule block in your config repo's konfig.hcl; the controlplane syncs it here.",
             }}
           >
-            {shown.map((schedule) => (
-              <RowLink
-                key={schedule.id}
-                to="/schedules/$scheduleId"
-                params={{ scheduleId: schedule.id }}
-              >
-                {/* whitespace-normal on both of the first two cells, because
-                    TableCell is nowrap by default and these are the two that
-                    hold something long. A 62-character schedule name on one
-                    unbreakable line, beside a `when` cell one full sentence
-                    wide, left nothing for the column that says what the
-                    schedule actually fires - see When and RowFill below. Names
-                    here are hyphenated, so normal wrapping already breaks them
-                    at a hyphen; break-words is for the one written in
-                    underscores, which has no break opportunity at all.
-
-                    min-w-56, lowered from min-w-64. In a table with a RowFill
-                    the floor is not a floor, it is the column's width: auto
-                    layout answers `w-full` by giving every other column its
-                    min-content, and a hyphenated name's min-content is its
-                    longest segment ("production", ~75px), so whatever is
-                    written here is what the column takes. At 256px it took
-                    more than any name needed - `nightly-patch` sat in a 256px
-                    column - and the surplus came straight out of `fires`, the
-                    most descriptive column in the table. Rendered at all three
-                    values: 224px is where the 62-character name still wraps to
-                    the same three lines it did at 256px while `fires` gains
-                    32px of the function name back, and 192px is one step too
-                    far - the long name goes to four lines and its row stands
-                    taller than its neighbours again. */}
-                <RowName
-                  to="/schedules/$scheduleId"
-                  params={{ scheduleId: schedule.id }}
-                  className="min-w-56 whitespace-normal break-words"
-                >
-                  {schedule.name}
-                </RowName>
-                {/* A floor beside the whitespace-normal, because letting this
-                    cell wrap is only half of it. The `fires` column is the
-                    RowFill (`w-full max-w-0`), so it claims every spare pixel
-                    and this cell settles at its min-content - which, with the
-                    sentence wrapping, is the width of one cron expression
-                    (~100px). In the typical-content render that laddered every
-                    phrase: "every day at / 02:00 / controlplane / time / 0 2 *
-                    * *" was five lines in a 100px column, "on the 1st of the
-                    month at 01:30" six, and the rows stood 100px tall beside a
-                    `fires` cell and a `last run` cell that were one line each.
-                    min-w-52 is the width of the longest phrasing describeCron
-                    produces ("on the 1st of the month at 01:30"), so the
-                    sentence takes one line and the zone qualifier takes the
-                    second - the reading this cell was designed for. It is a
-                    floor, not a width: `every 15 minutes` still renders at two
-                    lines rather than being padded out. */}
-                <TableCell className="min-w-52 whitespace-normal">
-                  <When cron={schedule.cron} />
-                </TableCell>
-                {/* An orchestration we have not synced yet falls back to its id,
-                    which truncates in the cell, so the full value stays readable
-                    on hover rather than being lost with it.
-
-                    min-w-48 because RowFill is `w-full max-w-0`: it claims the
-                    table's *spare* width, and when the other columns leave none
-                    it collapses to whatever its content can be squeezed to -
-                    which in the desktop render was a clipped badge and a target
-                    at zero width. The floor is on the inner div, which is what
-                    sets the cell's min-content, and it is the width of the
-                    widest kind badge plus enough of the target to recognise it;
-                    the rest is still on the hint. */}
-                <RowFill className="min-w-48">
-                  <Fires schedule={schedule} target={scheduleTarget(schedule, orchestrations)} />
-                </RowFill>
-                {/* A schedule declared but not yet fired has no timestamp, so it
-                    reads as a dash like the other no-value columns; the detail
-                    page is where "never run" is spelled out. */}
-                <TableCell className="text-muted-foreground">
-                  {schedule.last_run_at ? (
-                    <DateTooltip date={schedule.last_run_at} />
-                  ) : (
-                    <span className="text-muted-foreground/50">&mdash;</span>
-                  )}
-                </TableCell>
-                <RowChevron />
-              </RowLink>
+            {shown.map(({ schedule, target }) => (
+              <ScheduleRow key={schedule.id} schedule={schedule} target={target} />
             ))}
           </ListBody>
         </Table>
@@ -334,3 +300,112 @@ export function View() {
     </div>
   )
 }
+
+// A stable empty list, so `schedules.data ?? []` does not hand the memo above a
+// fresh array (and so a fresh set of rows) on every render while pending.
+const NO_SCHEDULES: Schedule[] = []
+
+// One row, memoised on the schedule object and its resolved target. Both are
+// referentially stable across keystrokes (the schedule comes from the query
+// cache, the target is a string), so typing in the search box re-renders only
+// the page shell and the rows entering or leaving the filter - not the
+// tooltip, badge and date subtree of every schedule still on screen.
+const ScheduleRow = memo(function ScheduleRow({
+  schedule,
+  target,
+}: {
+  schedule: Schedule
+  target: string
+}) {
+  return (
+    <RowLink to="/schedules/$scheduleId" params={{ scheduleId: schedule.id }}>
+      {/* whitespace-normal on both of the first two cells, because
+          TableCell is nowrap by default and these are the two that
+          hold something long. A 62-character schedule name on one
+          unbreakable line, beside a `when` cell one full sentence
+          wide, left nothing for the column that says what the
+          schedule actually fires - see When and RowFill below. Names
+          here are hyphenated, so normal wrapping already breaks them
+          at a hyphen; break-words is for the one written in
+          underscores, which has no break opportunity at all.
+
+          min-w-56, lowered from min-w-64. In a table with a RowFill
+          the floor is not a floor, it is the column's width: auto
+          layout answers `w-full` by giving every other column its
+          min-content, and a hyphenated name's min-content is its
+          longest segment ("production", ~75px), so whatever is
+          written here is what the column takes. At 256px it took
+          more than any name needed - `nightly-patch` sat in a 256px
+          column - and the surplus came straight out of `fires`, the
+          most descriptive column in the table. Rendered at all three
+          values: 224px is where the 62-character name still wraps to
+          the same three lines it did at 256px while `fires` gains
+          32px of the function name back, and 192px is one step too
+          far - the long name goes to four lines and its row stands
+          taller than its neighbours again. */}
+      <RowName
+        to="/schedules/$scheduleId"
+        params={{ scheduleId: schedule.id }}
+        className="min-w-56 whitespace-normal break-words"
+      >
+        {schedule.name}
+      </RowName>
+      {/* A floor beside the whitespace-normal, because letting this
+          cell wrap is only half of it. The `fires` column is the
+          RowFill (`w-full max-w-0`), so it claims every spare pixel
+          and this cell settles at its min-content - which, with the
+          sentence wrapping, is the width of one cron expression
+          (~100px). In the typical-content render that laddered every
+          phrase: "every day at / 02:00 / controlplane / time / 0 2 *
+          * *" was five lines in a 100px column, "on the 1st of the
+          month at 01:30" six, and the rows stood 100px tall beside a
+          `fires` cell and a `last run` cell that were one line each.
+          min-w-52 is the width of the longest phrasing describeCron
+          produces ("on the 1st of the month at 01:30"), so the
+          sentence takes one line and the zone qualifier takes the
+          second - the reading this cell was designed for. It is a
+          floor, not a width: `every 15 minutes` still renders at two
+          lines rather than being padded out. */}
+      <TableCell className="min-w-52 whitespace-normal">
+        <When cron={schedule.cron} />
+      </TableCell>
+      {/* An orchestration we have not synced yet falls back to its id,
+          which truncates in the cell, so the full value stays readable
+          on hover rather than being lost with it.
+
+          min-w-48 because RowFill is `w-full max-w-0`: it claims the
+          table's *spare* width, and when the other columns leave none
+          it collapses to whatever its content can be squeezed to -
+          which in the desktop render was a clipped badge and a target
+          at zero width. The floor is on the inner div, which is what
+          sets the cell's min-content, and it is the width of the
+          widest kind badge plus enough of the target to recognise it;
+          the rest is still on the hint. */}
+      <RowFill className="min-w-48">
+        <Fires schedule={schedule} target={target} />
+      </RowFill>
+      {/* The controlplane computes this on the clock the sweep fires on and
+          sends an instant, so unlike the `when` cell it needs no zone
+          qualifier: "in 8h" is true wherever the reader is, and the tooltip
+          gives the time in their own zone. NextRun owns the two readings of
+          an absent value ("never" against "unknown"). */}
+      <TableCell className="text-muted-foreground">
+        <NextRun schedule={schedule} />
+      </TableCell>
+      {/* "never run" in words, the same reading the orchestrations list
+          gives its own last-run column. This was an em dash, and the two
+          tabs sit under one hub a click apart, so the same fact rendered
+          two ways; a dash also announces as nothing at all, while a
+          schedule that has never fired is something the row does know
+          and usually the reason an operator is scanning the column. */}
+      <TableCell className="text-muted-foreground">
+        {schedule.last_run_at ? (
+          <DateTooltip date={schedule.last_run_at} />
+        ) : (
+          <span className={subtextClass}>never run</span>
+        )}
+      </TableCell>
+      <RowChevron />
+    </RowLink>
+  )
+})

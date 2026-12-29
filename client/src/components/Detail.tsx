@@ -1,10 +1,12 @@
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, memo, type ReactNode } from 'react'
 import { Link, type LinkProps } from '@tanstack/react-router'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { CodeBlock } from '@/components/CodeBlock'
 import type { CodeLanguage } from '@/lib/highlight'
+import { useDetailTitle } from '@/lib/use-detail-title'
 import { Skeleton } from '@/components/ui/skeleton'
 import { labelClass } from '@/components/typography'
 
@@ -34,11 +36,15 @@ export function DetailPage({
   meta,
   actions,
   loading = false,
+  documentTitle,
   children,
 }: {
   backTo: LinkProps['to']
   backLabel: string
   title: ReactNode
+  // The entity's name for the browser tab. Defaults to `title` when that is a
+  // plain string; a page that dresses its title in markup passes the name here.
+  documentTitle?: string
   // The noun this page is about, singular and lowercase ('agent', 'profile').
   // Only used to name the loading announcement.
   subject?: string
@@ -54,17 +60,25 @@ export function DetailPage({
   children: ReactNode
 }) {
   const facts = (meta ?? []).filter(Boolean)
+  useDetailTitle(
+    loading ? undefined : (documentTitle ?? (typeof title === 'string' ? title : undefined)),
+  )
 
   return (
     // aria-busy on the container whose content is being swapped, not on the
     // placeholder: it is what tells assistive tech that the title and body it is
     // reading are not the final ones yet.
     <div aria-busy={loading}>
+      {/* focus-ring because this is the first tab stop on every detail page
+          and it had no visible focus at all - the browser's default outline is
+          reset by preflight, so a keyboard user landing on the page could not
+          see where they were. The arrow is hidden: the label already says
+          where the link goes. */}
       <Link
         to={backTo}
-        className="mb-4 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+        className="focus-ring mb-4 inline-flex items-center gap-1.5 rounded-sm text-sm text-muted-foreground transition-colors hover:text-foreground"
       >
-        <ArrowLeft className="size-4" />
+        <ArrowLeft aria-hidden className="size-4" />
         {backLabel}
       </Link>
 
@@ -236,9 +250,21 @@ export function DetailEmpty({ children }: { children: ReactNode }) {
 
 // A document, args payload, or other raw config, rendered as the same
 // highlighted editor pane the documentation uses.
-export function DetailCode({ children, language }: { children: string; language?: CodeLanguage }) {
+//
+// memo because both props are primitives and the document is the biggest
+// subtree on a detail page: the page re-renders on every poll of any query it
+// reads, and TanStack's structural sharing hands back the same string when the
+// document has not changed, so the pane (figure, chrome bar, highlighted body)
+// can skip the render outright.
+export const DetailCode = memo(function DetailCode({
+  children,
+  language,
+}: {
+  children: string
+  language?: CodeLanguage
+}) {
   return <CodeBlock code={children} language={language} />
-}
+})
 
 // Which body a skeleton has to stand in for. The two are not interchangeable:
 // this file's placeholder hardcoded the DetailColumns grid, so the DetailGrid
@@ -318,17 +344,28 @@ export function DetailSkeleton({
 // failed detail page is the browser's back button. DetailNotFound has always
 // offered the link; the two states differing on that was an accident of which
 // one was written first.
+//
+// `onRetry`/`retrying` are the same shape as ListError's: optional, and the one
+// action this state has besides leaving. Reloading the tab to ask again also
+// throws away whatever tab and scroll position the operator was on.
 export function DetailError({
   backTo,
   backLabel,
+  onRetry,
+  retrying = false,
   children,
 }: {
   backTo?: LinkProps['to']
   backLabel?: string
+  onRetry?: () => unknown
+  retrying?: boolean
   children?: ReactNode
 }) {
   return (
-    <Card className="flex flex-col items-center gap-2 py-16 text-center">
+    // px-6: the sentences below are centred prose, and on a 360px phone the
+    // Card's own padding is on CardContent, which this does not use - so the
+    // copy ran edge to edge against the border.
+    <Card className="flex flex-col items-center gap-2 px-6 py-16 text-center">
       <p className="font-medium">{children ?? 'could not load this page'}</p>
       <p className="text-sm text-muted-foreground">
         the request to the controlplane failed; it may be unreachable.
@@ -341,6 +378,19 @@ export function DetailError({
           </>
         )}
       </p>
+      {onRetry && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="mt-2"
+          onClick={() => void onRetry()}
+          disabled={retrying}
+          aria-busy={retrying}
+        >
+          <RefreshCw aria-hidden className={cn(retrying && 'animate-spin')} />
+          retry
+        </Button>
+      )}
     </Card>
   )
 }
@@ -362,7 +412,7 @@ export function DetailNotFound({
   children: ReactNode
 }) {
   return (
-    <Card className="flex flex-col items-center gap-2 py-16 text-center">
+    <Card className="flex flex-col items-center gap-2 px-6 py-16 text-center">
       <p className="font-medium">{children}</p>
       <p className="text-sm text-muted-foreground">
         {hint}{' '}
@@ -409,10 +459,16 @@ export function DetailStates<T>({
   error,
   notFound,
   notFoundHint,
+  onRetry,
+  retrying,
   children,
 }: {
   isPending: boolean
   isError: boolean
+  // Offered on the error state only - see DetailError. Typically the page's
+  // `refetch` (or a function refetching each failed query) and `isFetching`.
+  onRetry?: () => unknown
+  retrying?: boolean
   // Null or undefined is "loaded, and genuinely not there" - but only once
   // isPending and isError are both false, which is what this ordering
   // guarantees.
@@ -463,7 +519,7 @@ export function DetailStates<T>({
 
   if (isError)
     return (
-      <DetailError backTo={backTo} backLabel={backLabel}>
+      <DetailError backTo={backTo} backLabel={backLabel} onRetry={onRetry} retrying={retrying}>
         {error ?? `could not load this ${subject}`}
       </DetailError>
     )

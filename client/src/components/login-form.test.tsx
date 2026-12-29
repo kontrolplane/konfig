@@ -64,6 +64,7 @@ const text = (markup: string) =>
 // every `not.toContain` in this file.
 async function render(
   seed: (client: QueryClient) => void | Promise<void>,
+  props: { redirectTo?: string } = {},
 ): Promise<{ markup: string; body: string }> {
   const client = new QueryClient({ defaultOptions: { queries: RETRYLESS } })
   await seed(client)
@@ -71,7 +72,11 @@ async function render(
   const rootRoute = createRootRoute()
   const router = createRouter({
     routeTree: rootRoute.addChildren([
-      createRoute({ getParentRoute: () => rootRoute, path: '/login', component: LoginForm }),
+      createRoute({
+        getParentRoute: () => rootRoute,
+        path: '/login',
+        component: () => <LoginForm {...props} />,
+      }),
       createRoute({ getParentRoute: () => rootRoute, path: '/legal/terms' }),
       createRoute({ getParentRoute: () => rootRoute, path: '/legal/privacy' }),
     ]),
@@ -99,10 +104,13 @@ const failed = (error: unknown) =>
     client.prefetchQuery({ queryKey: METHODS, queryFn: () => Promise.reject(error) }),
   )
 
-const offered = (methods: { enabled: boolean; github: boolean; basic: boolean }) =>
+const offered = (
+  methods: { enabled: boolean; github: boolean; basic: boolean },
+  props: { redirectTo?: string } = {},
+) =>
   render((client) => {
     client.setQueryData(METHODS, methods)
-  })
+  }, props)
 
 describe('the sign-in methods this controlplane offers', () => {
   // §1 pending. The skeleton stands in for one full-width control because
@@ -183,6 +191,10 @@ describe('the sign-in methods this controlplane offers', () => {
       expect(body).toContain('username')
       expect(body).toContain('password')
       expect(attrs(markup)).toContain('autocomplete="current-password"')
+      // A phone keyboard would otherwise capitalise and autocorrect the
+      // username, which then fails as a wrong password.
+      expect(attrs(markup)).toContain('autocapitalize="none"')
+      expect(attrs(markup)).toContain('spellcheck="false"')
       expect(body).not.toContain('continue with github')
     })
 
@@ -202,6 +214,20 @@ describe('the sign-in methods this controlplane offers', () => {
       expect(body).toContain('authentication is off')
       expect(body).toContain('continue to the console')
       expect(body).not.toContain('no sign-in method is configured')
+    })
+
+    // The deep link the auth gate carried here is honoured on the way through
+    // even when there is nothing to sign in to - and only the validated value
+    // reaches the form, so the bare default is still the dashboard.
+    it('continues to where the visitor was headed, or the dashboard', async () => {
+      const headed = await offered(
+        { enabled: false, github: false, basic: false },
+        { redirectTo: '/agents/a-1?tab=packages' },
+      )
+      expect(headed.markup).toContain('href="/agents/a-1?tab=packages"')
+
+      const bare = await offered({ enabled: false, github: false, basic: false })
+      expect(bare.markup).toMatch(/href="\/"[^>]*>continue to the console/)
     })
 
     // This surface's §1 empty state, and the only reading that is an operator's

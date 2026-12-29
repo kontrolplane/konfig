@@ -196,6 +196,13 @@ describe('the five states of the git source', () => {
     expect(body).not.toContain('connect repository')
   })
 
+  // An error with no way out of it but a reload. The retry is a refetch of the
+  // one read, offered next to the reason it is needed.
+  it('offers a retry on the failure, and only there', async () => {
+    expect(await markup('failed')).toMatch(/<button[^>]*>(?:<svg[\s\S]*?<\/svg>)?retry<\/button>/)
+    expect(await text('configured')).not.toMatch(/\bretry\b/)
+  })
+
   it('does offer the connect form when nothing is genuinely configured', async () => {
     const body = await text('unconfigured')
 
@@ -267,6 +274,22 @@ describe('the inventory', () => {
     const named = /did not answer for (.+?), so those counts/.exec(failed)?.[1]
 
     expect(named).toBe('profiles')
+  })
+})
+
+// The commit is read against the repository, so the whole sha has to be on the
+// page - not only in a native title, which the keyboard cannot reach - and
+// copyable, since the next thing done with it is `git show`.
+describe('the last synced commit', () => {
+  it('shows the short sha and keeps the full one readable', async () => {
+    const body = await text('configured')
+
+    expect(body).toContain('0123456')
+    expect(body).toContain('0123456789abcdef0123456789abcdef01234567')
+  })
+
+  it('offers a labelled copy button for it', async () => {
+    expect(await markup('configured')).toContain('aria-label="copy the commit sha"')
   })
 })
 

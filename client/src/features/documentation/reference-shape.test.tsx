@@ -119,6 +119,21 @@ describe('the documentation reference', () => {
     expect(markup).toMatch(/<nav [^>]*aria-labelledby="contents-label"/)
   })
 
+  it('folds the contents behind a button that says what it controls', () => {
+    // Below lg the columns stack, and seventeen links above the first sentence
+    // were most of a phone screen. ContentsNav's own test holds the mechanics;
+    // this holds that the page actually uses it on the real list.
+    const nav = /<nav[^>]*>([\s\S]*?)<\/nav>/.exec(markup)?.[1] ?? ''
+    expect(nav).toMatch(/<button [^>]*aria-expanded="false"[^>]*aria-controls="contents-list"/)
+    expect(markup).toMatch(/id="contents-list"[^>]*class="[^"]*max-lg:hidden/)
+  })
+
+  it('anchors every section heading to its own section', () => {
+    for (const section of sections) {
+      expect(markup).toMatch(new RegExp(`id="${section.id}-heading"[^>]*><a href="#${section.id}"`))
+    }
+  })
+
   it('uses no vh unit anywhere in its class attributes', () => {
     // The sticky contents column was `lg:max-h-[calc(100vh-3rem)]`. §3 and the
     // eslint config both ban vh outright, and the config's regex
@@ -144,6 +159,26 @@ describe('the documentation reference', () => {
     // And it is reachable without a pointer: a scrollable region needs a tab
     // stop (WCAG 2.1.1).
     expect(pres.filter((attrs) => !attrs.includes('tabindex="0"'))).toEqual([])
+  })
+
+  it('lets the browser skip off-screen section bodies, but never their anchors', () => {
+    // Each body sits in a content-visibility: auto wrapper so the ~2000
+    // elements below the fold are not laid out on first paint. The anchors must
+    // stay outside it: the section id and the heading id belong to elements
+    // that are always laid out, so a #hash jump and the scroll-spy measure
+    // real boxes rather than a placeholder.
+    const wrappers = [...markup.matchAll(/class="([^"]*\[content-visibility:auto\][^"]*)"/g)]
+    expect(wrappers).toHaveLength(sections.length)
+    // A skipped body with no intrinsic size collapses to zero height, which
+    // would make the scrollbar (and every anchor below it) wrong until reached.
+    expect(wrappers.filter((m) => !m[1].includes('[contain-intrinsic-size:auto_'))).toEqual([])
+    for (const section of sections) {
+      const heading = markup.indexOf(`id="${section.id}-heading"`)
+      const sectionStart = markup.indexOf(`id="${section.id}"`)
+      const wrapper = markup.indexOf('[content-visibility:auto]', heading)
+      expect(sectionStart).toBeLessThan(heading)
+      expect(heading).toBeLessThan(wrapper)
+    }
   })
 
   it('caps the body prose at a reading measure', () => {

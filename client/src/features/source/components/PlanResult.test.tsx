@@ -206,3 +206,52 @@ describe('the four readings', () => {
     for (const reading of readings) expect(reading.length).toBeGreaterThan(40)
   })
 })
+
+// How a report reads at a glance, once it is known to be safe to render.
+describe('reading a plan', () => {
+  it('says in words that an agent could not be planned', () => {
+    // Its changes are empty, so the card's summary was blank and the red error
+    // text below it was the only signal - colour carrying the finding.
+    const markup = text(
+      report({
+        no_baseline: 1,
+        agents: [{ agent_id: 'web-02', unchanged: 0, changes: [], error: 'never converged' }],
+      }),
+    )
+
+    expect(markup).toContain('web-02 could not plan')
+    expect(markup).toContain('never converged')
+  })
+
+  it('totals the changes across the fleet, in the per-agent order', () => {
+    const markup = text(
+      report({
+        changed: 2,
+        agents: [
+          {
+            agent_id: 'web-01',
+            unchanged: 3,
+            changes: [
+              { id: 'service.nginx', action: 'changed' },
+              { id: 'package.curl', action: 'added' },
+            ],
+          },
+          {
+            agent_id: 'web-02',
+            unchanged: 3,
+            changes: [
+              { id: 'package.curl', action: 'added' },
+              { id: 'file./etc/motd', action: 'removed' },
+            ],
+          },
+        ],
+      }),
+    )
+
+    expect(markup).toContain('across the fleet: 2 added, 1 removed, 1 changed')
+  })
+
+  it('has no fleet total when nothing would change', () => {
+    expect(text(report())).not.toContain('across the fleet')
+  })
+})

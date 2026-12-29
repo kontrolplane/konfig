@@ -1,7 +1,7 @@
 import { describe as group, expect, it } from 'vitest'
 
 import type { FleetEvent } from '@/lib/api/types'
-import { describe, outcome, text } from './describe'
+import { describe, outcome, reportLine, text } from './describe'
 
 // What one event says in the detail column.
 //
@@ -196,5 +196,42 @@ group('the outcome badge', () => {
 
   it('has no badge for an event that carries no outcome', () => {
     expect(outcome(ev('agent', 'online', {}))).toBeUndefined()
+  })
+})
+
+group('the one line of a report', () => {
+  // Walked rather than split, so these pin that the walk reads the body the
+  // way the split did: blank lines skipped, the summary preferred wherever it
+  // sits and matched without regard to case, the first line otherwise.
+  it('prefers the summary wherever it sits', () => {
+    expect(reportLine('\n  \nnote: partial\nSUMMARY:  2 changed\nsummary: later')).toBe('2 changed')
+  })
+
+  it('falls back to the first non-blank line', () => {
+    expect(reportLine('\n\n  \nfirst\nsecond\n')).toBe('first')
+  })
+
+  // An indented summary is not the report's summary line, as before.
+  it('does not take an indented summary', () => {
+    expect(reportLine('output\n  summary: nested')).toBe('output')
+  })
+
+  it('answers nothing for a blank body', () => {
+    expect(reportLine('')).toBe('')
+    expect(reportLine('\n \n')).toBe('')
+  })
+})
+
+group('describing the same event twice', () => {
+  // Remembered per event object, since the table asks again on every remount.
+  // Two objects with the same id are still two events as far as the cache is
+  // concerned - it is keyed on identity, never on the id.
+  it('answers the same sentence, and keys on the object rather than the id', () => {
+    const first = ev('beacon', 'service_down', { service: 'nginx' })
+    const second = ev('beacon', 'service_down', { service: 'sshd' })
+
+    expect(describe(first)).toBe('nginx stopped')
+    expect(describe(first)).toBe('nginx stopped')
+    expect(describe(second)).toBe('sshd stopped')
   })
 })

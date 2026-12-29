@@ -11,5 +11,5 @@ export const reactorKeys = {
 export const reactorsQuery = () =>
   queryOptions({
     queryKey: reactorKeys.all,
-    queryFn: () => api.reactors.list(),
+    queryFn: ({ signal }) => api.reactors.list({ signal }),
   })

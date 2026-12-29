@@ -24,5 +24,5 @@ export const valueKeys = {
 export const valuesQuery = () =>
   queryOptions({
     queryKey: valueKeys.all,
-    queryFn: () => api.values.list(),
+    queryFn: ({ signal }) => api.values.list({ signal }),
   })

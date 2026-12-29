@@ -1,13 +1,16 @@
-import { useMemo, useState } from 'react'
+import { memo, useDeferredValue, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   CircleHelpIcon,
   DownloadIcon,
   PackageIcon,
+  RefreshCw,
   RotateCcwIcon,
+  ServerOffIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
 } from 'lucide-react'
+import { toast } from 'sonner'
 
 import { agentsQuery } from '@/features/agents/queries'
 import { PatchBadge } from '../components/PatchBadge'
@@ -22,9 +25,18 @@ import {
   type PatchGroup,
   type PatchRow,
 } from '../posture'
+import type { Agent } from '@/lib/api/types'
 import { DateTooltip } from '@/components/DateTooltip'
 import { labelClass } from '@/components/typography'
-import { ListBody, ListCard, ListSearch, RowChevron, RowLink, RowName } from '@/components/List'
+import {
+  EmptyState,
+  ListBody,
+  ListCard,
+  ListSearch,
+  RowChevron,
+  RowLink,
+  RowName,
+} from '@/components/List'
 import { HintTooltip } from '@/components/HintTooltip'
 import { NotFound } from '@/pages/NotFound'
 import { PageHeader } from '@/components/PageHeader'
@@ -79,7 +91,28 @@ function Count({ value, alert }: { value: number | null; alert?: boolean }) {
   )
 }
 
-function HostRow({ row }: { row: PatchRow }) {
+// One PatchRow per agent object, kept for as long as React Query keeps that
+// object. The fleet read polls every ten seconds and structural sharing hands
+// back the same object for every agent whose payload did not change, so caching
+// on it is what lets HostRow's memo below skip those rows on a poll - a fresh
+// `toRow` each time would give every row a new identity and re-render the whole
+// fleet to show the one host whose heartbeat moved. Weak, so a row goes when the
+// cache lets its agent go. Safe because both sides are treated as immutable.
+const ROWS = new WeakMap<Agent, PatchRow>()
+
+function cachedRow(agent: Agent): PatchRow {
+  let row = ROWS.get(agent)
+  if (!row) {
+    row = toRow(agent)
+    ROWS.set(agent, row)
+  }
+  return row
+}
+
+// Memoised: a fleet is thousands of these, and the page re-renders on every
+// keystroke in the host search and every poll. The row prop is identity-stable
+// (see cachedRow), so a row whose host did not change is one reference check.
+const HostRow = memo(function HostRow({ row }: { row: PatchRow }) {
   return (
     <RowLink to="/agents/$agentId" params={{ agentId: row.id }}>
       <TableCell className="w-8 pr-0">
@@ -125,6 +158,14 @@ function HostRow({ row }: { row: PatchRow }) {
       <RowChevron />
     </RowLink>
   )
+})
+
+// Hoisted so ListBody is handed the same object every render rather than a new
+// one per group per keystroke.
+const HOSTS_EMPTY = {
+  icon: ShieldCheckIcon,
+  title: 'no agents are registered',
+  hint: 'an agent reports its patch posture on its heartbeat once KONFIG_PATCH_FACTS_ENABLED is set on it, so this fills in as the fleet enrols.',
 }
 
 function HostTable({
@@ -143,13 +184,19 @@ function HostTable({
     <Table>
       <TableHeader>
         <TableRow className="border-b border-border hover:bg-transparent">
-          <TableHead className="w-8" />
+          {/* The dot column has no visible heading, but a header cell with no
+              name leaves a screen reader announcing each dot's status under
+              nothing. The chevron column beside the last one is decoration,
+              which is why that one is hidden instead, as on the jobs list. */}
+          <TableHead className="w-8">
+            <span className="sr-only">status</span>
+          </TableHead>
           <TableHead>host</TableHead>
           <TableHead>posture</TableHead>
           <TableHead className="text-right">pending</TableHead>
           <TableHead className="text-right">security</TableHead>
           <TableHead className="text-right">last seen</TableHead>
-          <TableHead className="w-10" />
+          <TableHead aria-hidden className="w-10" />
         </TableRow>
       </TableHeader>
       {/* ListBody rather than the four stacked conditions this was: it renders
@@ -168,11 +215,7 @@ function HostTable({
         filtered={filtered}
         colSpan={COLUMNS}
         subject="hosts"
-        empty={{
-          icon: ShieldCheckIcon,
-          title: 'no agents are registered',
-          hint: 'an agent reports its patch posture on its heartbeat once KONFIG_PATCH_FACTS_ENABLED is set on it, so this fills in as the fleet enrols.',
-        }}
+        empty={HOSTS_EMPTY}
       >
         {rows.map((row) => (
           <HostRow key={row.id} row={row} />
@@ -219,14 +262,27 @@ export function GroupHeading({ group }: { group: PatchGroup }) {
   )
 }
 
+// The revoke is deferred a tick rather than run straight after the click:
+// Firefox and Safari start the download asynchronously, and revoking the object
+// url in the same task can cancel it, which left the button looking like it did
+// nothing. The toast is the other half of that - a download is a side effect the
+// page itself never shows, so it says what was written and how many hosts it
+// holds.
 function downloadCSV(rows: PatchRow[]) {
-  const blob = new Blob([toCSV(rows)], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = 'patch-posture.csv'
-  link.click()
-  URL.revokeObjectURL(url)
+  try {
+    const blob = new Blob([toCSV(rows)], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'patch-posture.csv'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 0)
+    toast.success(
+      `exported ${rows.length} ${rows.length === 1 ? 'host' : 'hosts'} to patch-posture.csv`,
+    )
+  } catch {
+    toast.error('could not export the csv')
+  }
 }
 
 // The route stays in the tree - it is assembled statically, so it has to - and
@@ -241,12 +297,12 @@ export function View() {
   // registered": a fleet declared empty because the laptop lost its wifi. The
   // fleet read polls every ten seconds, and `isPending` is false throughout a
   // background refetch, so nothing here flashes a skeleton on a poll either.
-  const { data, isPending, isError } = useQuery(agentsQuery())
+  const { data, isPending, isError, isFetching, refetch } = useQuery(agentsQuery())
   const [groupBy, setGroupBy] = useState('')
   const [search, setSearch] = useState('')
   const patch = usePatchFeature()
 
-  const rows = useMemo(() => (data ?? []).map(toRow), [data])
+  const rows = useMemo(() => (data ?? []).map(cachedRow), [data])
   const counts = useMemo(() => totals(rows), [rows])
   const facts = useMemo(() => groupableFacts(rows), [rows])
 
@@ -254,7 +310,13 @@ export function View() {
   // fleet-wide: they are the fleet's posture, and a band that dropped to zero
   // because somebody typed a hostname would be the same lie as the one a failed
   // fetch used to tell.
-  const wanted = search.trim().toLowerCase()
+  //
+  // Filtered against the deferred copy of the search, so the input repaints on
+  // the keystroke and the table catches up at lower priority. Clearing a search
+  // over a fleet of thousands mounts thousands of rows, and doing that inside the
+  // keystroke's own render holds the box up until every row has mounted.
+  const deferredSearch = useDeferredValue(search)
+  const wanted = deferredSearch.trim().toLowerCase()
   const visible = useMemo(
     () => (wanted ? rows.filter((row) => row.name.toLowerCase().includes(wanted)) : rows),
     [rows, wanted],
@@ -439,10 +501,35 @@ export function View() {
           the shared ListError row: the sentence this page needs is not "we could
           not load hosts" but that none of what is on screen is a claim about
           anybody's patch level. */}
+      {/* EmptyState with the error tone, the shape the audit page's access
+          notice and the other card-level states use, rather than a line of
+          centred text: the destructive circle is what keeps it from reading as
+          the empty fleet it is the opposite of. The retry is the one action the
+          reader has - the read polls, but ten seconds is a long time to stare at
+          a failure with no way to ask again. */}
       {isError ? (
-        <Card className="py-10 text-center text-sm text-muted-foreground">
-          could not load the fleet. the request to the controlplane failed, so this is not a
-          statement about anybody&rsquo;s patch level.
+        <Card className="items-center gap-4 py-10">
+          <EmptyState
+            tone="error"
+            icon={ServerOffIcon}
+            title="could not load the fleet"
+            hint={
+              <>
+                the request to the controlplane failed, so this is not a statement about
+                anybody&rsquo;s patch level.
+              </>
+            }
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void refetch()}
+            disabled={isFetching}
+            aria-busy={isFetching}
+          >
+            <RefreshCw aria-hidden className={isFetching ? 'animate-spin' : undefined} />
+            retry
+          </Button>
         </Card>
       ) : (
         // groupRows builds its groups out of the rows it is given, so with a fact

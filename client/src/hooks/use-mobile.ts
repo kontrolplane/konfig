@@ -24,15 +24,28 @@ export const MOBILE_BREAKPOINT = 768
 // complement of the query Tailwind emits cannot have a gap in it.
 const DESKTOP_QUERY = `(min-width: ${MOBILE_BREAKPOINT}px)`
 
-// Deliberately not cached in a module-scope constant: this module is imported
-// by the sidebar, which is imported by the layout, which is imported by every
-// view test - and those run with no `window` at all, so a `matchMedia` call at
-// module evaluation would throw before a single test rendered. The list is
-// cheap and the snapshot it produces is a boolean, so React's identity check
-// never sees the allocation.
+// Deliberately not created at module evaluation: this module is imported by the
+// sidebar, which is imported by the layout, which is imported by every view test
+// - and those run with no `window` at all, so a `matchMedia` call at import
+// would throw before a single test rendered.
+//
+// It is created lazily and then reused, though. React calls the snapshot on
+// every render of every consumer (and twice in development, to check it is
+// stable), and each `matchMedia` call parses the query and allocates a fresh
+// MediaQueryList for an answer the one already held keeps live. Keyed on the
+// `matchMedia` function itself rather than cached once: a test, or anything
+// else that swaps the global, gets a list from the function now installed
+// instead of one from an environment that no longer exists.
+let cachedFor: Window['matchMedia'] | null = null
+let cachedList: MediaQueryList | null = null
+
 function media(): MediaQueryList | null {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return null
-  return window.matchMedia(DESKTOP_QUERY)
+  if (cachedFor !== window.matchMedia || !cachedList) {
+    cachedFor = window.matchMedia
+    cachedList = window.matchMedia(DESKTOP_QUERY)
+  }
+  return cachedList
 }
 
 // useSyncExternalStore rather than useState + useEffect, which is what this was:

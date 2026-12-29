@@ -830,6 +830,30 @@ func allowedOrigins(config variables.ServerServiceConfiguration) []string {
 	return origins
 }
 
+// taskResultText is the prose a task result event carries in `result`.
+//
+// A converge no longer sends its report twice: the agent leaves `result` empty
+// and the text lives in the structured report (internal/agent resultPayload),
+// and every reader of the tasks table coalesces `report->>'text'` over
+// `result`. The two events built from a task did not, so every state.result and
+// job.returned for a converge went out with an empty result - the events page
+// showed a bare "converged" beside `result: ""`, and a subscriber shipping
+// converge reports elsewhere received none. The report has already been through
+// the resolver's Scrub by the time it is stored, so its text is as safe to
+// publish as `result` was.
+func taskResultText(task types.Task) string {
+	if task.Result != "" || len(task.Report) == 0 {
+		return task.Result
+	}
+	var report struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(task.Report, &report); err != nil {
+		return ""
+	}
+	return report.Text
+}
+
 // watchAgentLiveness marks agents offline once they stop heartbeating. An
 // offline event is emitted for each agent about to flip before the bulk mark,
 // so the events name the agents that went away.
@@ -1652,14 +1676,14 @@ func (cp *Controlplane) handleTaskResult(ctx context.Context, message *types.Mes
 	status := string(task.Status)
 	if task.JobId != "" {
 		cp.emitEvent("job", "returned", task.AgentId, orgId, map[string]interface{}{
-			"job_id": task.JobId, "status": status, "result": task.Result, "error": task.Error,
+			"job_id": task.JobId, "status": status, "result": taskResultText(*task), "error": task.Error,
 		})
 	}
 	cp.recordInventory(ctx, task, orgId)
 
 	if task.TaskType == "state" {
 		cp.emitEvent("state", "result", task.AgentId, orgId, map[string]interface{}{
-			"status": status, "result": task.Result, "error": task.Error,
+			"status": status, "result": taskResultText(*task), "error": task.Error,
 		})
 
 		if task.Status == types.TaskStatusCompleted {

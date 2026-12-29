@@ -397,6 +397,64 @@ describe('a run page with no run to show', () => {
   })
 })
 
+describe('a run as it progresses', () => {
+  const live = run('running', [
+    step(MIGRATE, 'succeeded', { returned: 4, total: 4 }),
+    step(RESTART, 'running', { returned: 2, total: 8 }),
+    step(SMOKE, 'pending'),
+  ])
+  const done = run('succeeded', [
+    step(MIGRATE, 'succeeded', { returned: 4, total: 4 }),
+    step(RESTART, 'succeeded', { returned: 8, total: 8 }),
+    step(SMOKE, 'succeeded', { returned: 1, total: 1 }),
+  ])
+
+  // The page polls until the run settles; a sighted operator is told so, and
+  // the note goes away with the polling.
+  it('says the page is live only while the run is', async () => {
+    expect((await detail({ run: live })).text).toContain('updating live')
+    expect((await detail({ run: done })).text).not.toContain('updating live')
+  })
+
+  // The live region exists in both states, because a node mounted only while
+  // running would vanish at the very transition it is there to announce.
+  it('keeps one status node whose words move with the run', async () => {
+    const running = await detail({ run: live })
+    const settled = await detail({ run: done })
+
+    expect(running.html).toContain('role="status"')
+    expect(running.text).toContain('run running, 1 of 3 steps succeeded')
+    expect(settled.html).toContain('role="status"')
+    expect(settled.text).toContain('run succeeded, 3 of 3 steps succeeded')
+  })
+
+  // The run id appears nowhere else on the page.
+  it('offers the run id to copy', async () => {
+    expect((await detail({ run: done })).text).toContain('copy id')
+  })
+
+  // One strip segment per step, in the same fill the step's own bar takes, so
+  // the summary cannot disagree with the rows under it.
+  it('draws the progression strip from the same readings as the rows', async () => {
+    const stopped = run('failed', [
+      step(MIGRATE, 'succeeded', { returned: 4, total: 4 }),
+      step(RESTART, 'failed', { returned: 6, total: 8 }),
+      step(SMOKE, 'skipped'),
+    ])
+    const { html } = await detail({ run: stopped })
+    const strip = html.match(
+      /<div aria-hidden="true" class="flex flex-wrap gap-1[^"]*">(.*?)<\/div>/,
+    )
+
+    expect(strip).not.toBeNull()
+    const segments = strip![1]
+    expect(segments.match(/<span/g)).toHaveLength(3)
+    expect(segments).toContain('bg-success')
+    expect(segments).toContain('bg-destructive')
+    expect(segments).toContain('bg-muted-foreground/30')
+  })
+})
+
 describe('the runs list', () => {
   const live = run('running', [
     step(MIGRATE, 'succeeded', { returned: 4, total: 4 }),

@@ -13,7 +13,10 @@
 // meaning sunday.
 //
 // What this file deliberately does NOT do is compute a next-fire time, and that
-// is the most important decision in it. pkg/cron's Match reads t.Minute(),
+// is the most important decision in it. The controlplane computes it instead
+// and sends `next_run_at` as an instant (pkg/handlers/schedule.go), because it
+// is the one side that knows its own zone; the reasoning below is why it cannot
+// be done here. pkg/cron's Match reads t.Minute(),
 // t.Hour(), t.Day(), t.Month() and t.Weekday() off whatever time.Time it is
 // handed, and internal/controlplane/schedule.go hands it `time.Now()` - the
 // controlplane host's *local* zone. That zone is not on the wire: types.Schedule
@@ -156,13 +159,41 @@ function parseField(raw: string, min: number, max: number): Field | null {
   return { values: [...values].sort((a, b) => a - b), star: raw === '*', step }
 }
 
+// Every exported reading here is a pure function of the expression string, and
+// the pages call them far more often than there are expressions: the schedules
+// list asks for the phrase and the never-fires check once per row per render,
+// and again per row per keystroke in its search haystack, while the detail page
+// asks for the same phrase from its header, its chain and its body. A konfig
+// repo declares a handful of distinct crons, so the answers are memoised by the
+// spec and each one is parsed once per session rather than on every render.
+//
+// Bounded rather than open-ended, because the spec is wire data and a
+// long-lived tab should not grow a map without limit if something upstream
+// churns through generated expressions. Clearing wholesale at the cap instead of
+// tracking recency: a real repo never reaches it, so the eviction policy only
+// has to be safe, not clever.
+const CACHE_LIMIT = 256
+
+function memoBySpec<T>(fn: (spec: string) => T): (spec: string) => T {
+  const cache = new Map<string, T>()
+  return (spec) => {
+    if (cache.has(spec)) return cache.get(spec) as T
+    const value = fn(spec)
+    if (cache.size >= CACHE_LIMIT) cache.clear()
+    cache.set(spec, value)
+    return value
+  }
+}
+
 // The five fields, or null when any of them is something pkg/cron would reject.
 // Split out from describeCron because three exported readings now need it, and
 // each of them re-parsing was three chances for one to accept an expression the
 // others rejected.
 type Cron = { minute: Field; hour: Field; dom: Field; month: Field; dow: Field }
 
-function parse(spec: string): Cron | null {
+const parse = memoBySpec(parseUncached)
+
+function parseUncached(spec: string): Cron | null {
   const fields = spec.trim().split(/\s+/)
   // 5 exactly. pkg/cron uses strings.Fields and demands five, so the 6-field
   // (seconds) form and the `@daily`/`@hourly` macros are both rejected there -
@@ -271,7 +302,13 @@ export type CronPhrase = {
 // cronPhrase reads a 5-field cron expression back as a sentence fragment
 // ("every 15 minutes", "on weekdays at 06:30"), or null when it cannot be
 // phrased without guessing.
-export function cronPhrase(spec: string): CronPhrase | null {
+//
+// The returned object is shared between every caller asking about the same
+// spec (see memoBySpec), so it is frozen: one call site mutating it would
+// otherwise rewrite the sentence on every other surface that reads it.
+export const cronPhrase: (spec: string) => Readonly<CronPhrase> | null = memoBySpec(phraseUncached)
+
+function phraseUncached(spec: string): Readonly<CronPhrase> | null {
   const cron = parse(spec)
   if (!cron) return null
 
@@ -289,7 +326,7 @@ export function cronPhrase(spec: string): CronPhrase | null {
         ? `${days} ${time.text}`
         : `${time.text} ${days}`
 
-  return { text, anchored }
+  return Object.freeze({ text, anchored })
 }
 
 // describeCron is cronPhrase's text alone, for the callers that only need the
@@ -311,7 +348,9 @@ export function describeCron(spec: string): string | null {
 // as never, too long and the page hangs on the one expression that has no
 // answer. Whether a day-of-month can occur in a month is a table lookup, so
 // there is nothing to search.
-export function cronNeverFires(spec: string): string | null {
+export const cronNeverFires: (spec: string) => string | null = memoBySpec(neverFiresUncached)
+
+function neverFiresUncached(spec: string): string | null {
   const cron = parse(spec)
   // An expression pkg/cron would reject is already not firing, but that is a
   // different fact with a different fix, and the views say it separately. This

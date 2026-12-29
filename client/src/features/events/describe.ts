@@ -18,11 +18,16 @@ import { outcomeVariant } from '@/components/status-variant'
 // which is where an operator goes for the rest.
 const DETAIL_CHARS = 240
 
+// One formatter for the "(N more)" count. Number#toLocaleString builds an
+// Intl.NumberFormat on every call, and this runs once per clipped row; the
+// default locale is what toLocaleString() with no arguments would have used.
+const COUNT = new Intl.NumberFormat()
+
 function clip(value: string): string {
   if (value.length <= DETAIL_CHARS) return value
   // Said rather than left as a silent cut: a sentence that simply stops is
   // indistinguishable from one the controlplane truncated.
-  return `${value.slice(0, DETAIL_CHARS)}… (${(value.length - DETAIL_CHARS).toLocaleString()} more)`
+  return `${value.slice(0, DETAIL_CHARS)}… (${COUNT.format(value.length - DETAIL_CHARS)} more)`
 }
 
 // A payload value as text.
@@ -48,11 +53,28 @@ export function text(value: unknown): string {
 // carries "summary: N changed, M failed, K unchanged"; prefer that wherever it
 // sits, since a partial converge can open with a note line instead. Anything
 // else (a command's output, an error) shows its first line.
+//
+// Walked line by line with indexOf rather than split into an array: the body
+// is a command's whole stdout, which `konfig run` over a big host measures in
+// megabytes, and splitting it allocated a string per line of it (and lowercased
+// every one) to keep a single line. The summary usually opens the report, so
+// the walk usually stops on its first line.
+const SUMMARY_PREFIX = /^summary:\s*/i
+
 export function reportLine(body: string): string {
-  const lines = body.split('\n').filter((line) => line.trim() !== '')
-  const summary = lines.find((line) => line.toLowerCase().startsWith('summary:'))
-  if (summary) return summary.replace(/^summary:\s*/i, '')
-  return lines[0] ?? ''
+  let first: string | undefined
+  let start = 0
+  while (start <= body.length) {
+    const end = body.indexOf('\n', start)
+    const line = body.slice(start, end === -1 ? body.length : end)
+    if (line.trim() !== '') {
+      if (line.slice(0, 8).toLowerCase() === 'summary:') return line.replace(SUMMARY_PREFIX, '')
+      first ??= line
+    }
+    if (end === -1) break
+    start = end + 1
+  }
+  return first ?? ''
 }
 
 // What an event this page has no sentence for says: its payload, and failing
@@ -208,9 +230,22 @@ function sentence(event: FleetEvent): string {
 // an empty cell. That promise is kept here rather than in the switch, so it
 // covers every way a sentence can come out empty and not only the unrecognised
 // category.name - see `sentence` and `payload` above.
+//
+// Remembered per event object. An event off the wire is never mutated - the
+// tail only ever replaces it - so its sentence is fixed the moment it arrives,
+// and the work behind one (a scan of a converge report, a JSON.stringify of a
+// payload) was being redone for every row each time the table remounted it:
+// every category change, every hide-unchanged toggle, every dialog open. A
+// WeakMap, so an event that falls off the tail takes its sentence with it.
+const described = new WeakMap<FleetEvent, string>()
+
 export function describe(event: FleetEvent): string {
+  const cached = described.get(event)
+  if (cached !== undefined) return cached
   const said = sentence(event)
-  return clip(said.trim() !== '' ? said : payload(event))
+  const line = clip(said.trim() !== '' ? said : payload(event))
+  described.set(event, line)
+  return line
 }
 
 // An event's outcome, when it carries one: a failed converge or job return is

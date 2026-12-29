@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { memo, useCallback, useMemo } from 'react'
 import { cn, relativeTime } from '@/lib/utils'
 
 // A converge timeline: one lane per agent, laid out on a real time axis.
@@ -129,16 +129,38 @@ interface Lane {
   to: number
   latest: string
   total: number
+  // How many slots landed on each demanding outcome, for the sr-only read-out.
+  // Counted once while the slots are built rather than with three `.filter`
+  // passes per lane on every render of the panel.
+  failedSlots: number
+  changedSlots: number
+  skippedSlots: number
 }
 
+// The formatters are built once and reused. `toLocaleDateString` with options
+// constructs a fresh Intl.DateTimeFormat on every call, which is the expensive
+// part of formatting a date (locale data resolution), and the axis asked for
+// five of them on every render. Lazy rather than at import so a module that
+// only imports the types pays nothing, and the output is identical: with any
+// date or time component named, neither method adds defaults of its own.
+let dayFormat: Intl.DateTimeFormat | undefined
+let clockFormat: Intl.DateTimeFormat | undefined
+
 function formatTick(ms: number, spanMs: number) {
-  const at = new Date(ms)
   // Past a day and a half, clock times repeat and stop identifying a point;
   // switch the axis to dates rather than render four indistinguishable 09:00s.
-  if (spanMs >= 36 * 60 * 60 * 1000)
-    return at.toLocaleDateString([], { month: 'short', day: 'numeric' })
-  return at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  if (spanMs >= 36 * 60 * 60 * 1000) {
+    dayFormat ??= new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' })
+    return dayFormat.format(ms)
+  }
+  clockFormat ??= new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' })
+  return clockFormat.format(ms)
 }
+
+// Same reasoning as the formatters: `a.localeCompare(b)` with no locale
+// argument is this collator's compare, resolved again on every comparison of
+// the lane sort.
+let laneCollator: Intl.Collator | undefined
 
 // The window as a phrase for the header, so the axis does not have to be read
 // to know whether this is twenty minutes or a fortnight.
@@ -193,12 +215,20 @@ function toSegments(slots: Slot[]): Segment[] {
 }
 
 // Group marks by agent, then collapse each lane's marks into slots.
-function toLanes(marks: ConvergeMark[], start: number, span: number): Lane[] {
-  const byAgent = new Map<string, ConvergeMark[]>()
-  for (const mark of marks) {
-    const existing = byAgent.get(mark.agent)
-    if (existing) existing.push(mark)
-    else byAgent.set(mark.agent, [mark])
+//
+// `instants` is `marks[i].time` already parsed, index for index. The caller
+// needs every instant anyway to find the window's start, and parsing an ISO
+// string is the single most expensive step per mark, so it is done once there
+// rather than once there and again here. The dashboard feeds this from a live
+// stream and recomputes on every arriving converge.
+function toLanes(marks: ConvergeMark[], instants: number[], start: number, span: number): Lane[] {
+  // Indices rather than marks, so each entry can find its parsed instant.
+  const byAgent = new Map<string, number[]>()
+  for (let i = 0; i < marks.length; i += 1) {
+    const agent = marks[i].agent
+    const existing = byAgent.get(agent)
+    if (existing) existing.push(i)
+    else byAgent.set(agent, [i])
   }
 
   const lanes: Lane[] = []
@@ -219,8 +249,9 @@ function toLanes(marks: ConvergeMark[], start: number, span: number): Lane[] {
     let latest = ''
     let latestAt = Number.NEGATIVE_INFINITY
 
-    for (const mark of entries) {
-      const at = new Date(mark.time).getTime()
+    for (const i of entries) {
+      const mark = marks[i]
+      const at = instants[i]
       if (!Number.isFinite(at)) continue
       // Clamped rather than dropped: an agent whose clock runs a minute ahead of
       // the controlplane should pile up on the right edge, not vanish from its
@@ -240,27 +271,40 @@ function toLanes(marks: ConvergeMark[], start: number, span: number): Lane[] {
 
     if (bySlot.size === 0) continue
 
-    const slots = [...bySlot.entries()]
-      .map(([index, slotMarks]) => ({
-        index,
-        marks: slotMarks,
-        outcome: slotMarks.reduce<Outcome>(
-          (worst, mark) => (RANK[outcomeOf(mark)] > RANK[worst] ? outcomeOf(mark) : worst),
-          'unchanged',
-        ),
-        touched: slotMarks.reduce((total, mark) => total + mark.changed + mark.failed, 0),
-      }))
-      .sort((a, b) => a.index - b.index)
+    // One pass per slot for both its worst outcome and its touched count, and
+    // the lane's per-outcome tallies gathered on the way past rather than by
+    // filtering the finished slots again.
+    const slots: Slot[] = []
+    let failedSlots = 0
+    let changedSlots = 0
+    let skippedSlots = 0
+    for (const [index, slotMarks] of bySlot) {
+      let outcome: Outcome = 'unchanged'
+      let touched = 0
+      for (const mark of slotMarks) {
+        const own = outcomeOf(mark)
+        if (RANK[own] > RANK[outcome]) outcome = own
+        touched += mark.changed + mark.failed
+      }
+      if (outcome === 'failed') failedSlots += 1
+      else if (outcome === 'changed') changedSlots += 1
+      else if (outcome === 'skipped') skippedSlots += 1
+      slots.push({ index, marks: slotMarks, outcome, touched })
+    }
+    slots.sort((a, b) => a.index - b.index)
 
     lanes.push({
       agent,
       slots,
       segments: toSegments(slots),
-      hasFailure: slots.some((slot) => slot.outcome === 'failed'),
+      hasFailure: failedSlots > 0,
       from,
       to,
       latest,
       total: entries.length,
+      failedSlots,
+      changedSlots,
+      skippedSlots,
     })
   }
 
@@ -269,11 +313,30 @@ function toLanes(marks: ConvergeMark[], start: number, span: number): Lane[] {
   // arriving event reshuffle the rows under the reader's eyes. Alphabetical
   // within each group means a lane only ever moves when its failure state
   // changes, which is a move worth noticing.
+  laneCollator ??= new Intl.Collator()
+  const collator = laneCollator
   return lanes.sort((a, b) => {
     if (a.hasFailure !== b.hasFailure) return a.hasFailure ? -1 : 1
-    return a.agent.localeCompare(b.agent)
+    return collator.compare(a.agent, b.agent)
   })
 }
+
+// The bare lanes drawn before anything has reported. A module constant rather
+// than rebuilt each render, so the memoised rails below see the same array on
+// every render of a waiting panel and skip reconciling it.
+const EMPTY: Lane[] = Array.from({ length: EMPTY_LANES }, (_, i) => ({
+  agent: `empty-${i}`,
+  slots: [],
+  segments: [],
+  hasFailure: false,
+  from: 0,
+  to: 0,
+  latest: '',
+  total: 0,
+  failedSlots: 0,
+  changedSlots: 0,
+  skippedSlots: 0,
+}))
 
 export interface ConvergeTimelineProps {
   marks: ConvergeMark[]
@@ -299,7 +362,12 @@ export interface ConvergeTimelineProps {
   isError?: boolean
 }
 
-export function ConvergeTimeline({
+// Memoised: both callers hold `marks` in a useMemo, and the pages around them
+// re-render for reasons that have nothing to do with converges - the agent
+// page's history pagination and filter toggles, the dashboard's stream badge
+// and agent list refetches. Each of those used to reconcile every lane, tick
+// and segment (several hundred nodes at eight lanes) to produce the same DOM.
+export const ConvergeTimeline = memo(function ConvergeTimeline({
   marks,
   now,
   maxLanes = DEFAULT_MAX_LANES,
@@ -309,27 +377,49 @@ export function ConvergeTimeline({
   isPending = false,
   isError = false,
 }: ConvergeTimelineProps) {
-  const model = useMemo(() => {
+  // The layout depends on the marks and the clock only. `maxLanes` is a slice
+  // of the result, so it is applied below rather than listed here, where a
+  // change to it would have re-parsed and re-laid-out every lane.
+  const layout = useMemo(() => {
     const end = now ?? Date.now()
-    const times = marks.map((mark) => new Date(mark.time).getTime()).filter(Number.isFinite)
-    const earliest = times.length ? Math.min(...times) : end
+    // One parse per mark, shared with toLanes, and the minimum found in the
+    // same loop. `Math.min(...times)` spread the whole array onto the call
+    // stack, which throws a RangeError past roughly a hundred thousand
+    // arguments - a ceiling a long history page would eventually find.
+    const instants = new Array<number>(marks.length)
+    let earliest = Number.POSITIVE_INFINITY
+    for (let i = 0; i < marks.length; i += 1) {
+      const at = new Date(marks[i].time).getTime()
+      instants[i] = at
+      if (at < earliest) earliest = at
+    }
+    if (!Number.isFinite(earliest)) earliest = end
     // A fleet that converged twice in the last two minutes would otherwise get a
     // two-minute axis, where a single scheduling jitter reads as a huge gap.
     const start = end - earliest < MIN_SPAN_MS ? end - MIN_SPAN_MS : earliest
     const span = Math.max(end - start, 1)
-    const lanes = toLanes(marks, start, span)
 
     return {
-      start,
       span,
-      lanes: lanes.slice(0, maxLanes),
-      hidden: Math.max(0, lanes.length - maxLanes),
+      lanes: toLanes(marks, instants, start, span),
+      // Labels are formatted here, once per layout, rather than in the render
+      // body where every re-render formatted all five again.
       ticks: Array.from({ length: TICKS }, (_, i) => {
         const fraction = i / (TICKS - 1)
-        return { fraction, at: start + span * fraction }
+        return { fraction, label: formatTick(start + span * fraction, span) }
       }),
     }
-  }, [marks, now, maxLanes])
+  }, [marks, now])
+
+  const model = useMemo(
+    () => ({
+      span: layout.span,
+      ticks: layout.ticks,
+      lanes: layout.lanes.slice(0, maxLanes),
+      hidden: Math.max(0, layout.lanes.length - maxLanes),
+    }),
+    [layout, maxLanes],
+  )
 
   // Branched in §1's order - pending, then error, then empty - because any
   // other order shows the wrong reading: `marks` is `[]` while the query is
@@ -360,20 +450,7 @@ export function ConvergeTimeline({
   // lane lands somewhere else the instant the fetch resolves. Only the sentence
   // over them changes, and that sentence is the whole content of the panel.
   const empty = state !== 'data'
-  const lanes: Lane[] = empty
-    ? Array.from({ length: EMPTY_LANES }, (_, i) => ({
-        agent: `empty-${i}`,
-        slots: [],
-        segments: [],
-        hasFailure: false,
-        from: 0,
-        to: 0,
-        latest: '',
-        total: 0,
-      }))
-    : model.lanes
-
-  const labelColumn = showLaneLabels ? 'w-28' : 'w-0'
+  const lanes = empty ? EMPTY : model.lanes
 
   // The label column is dropped entirely in the three non-data states, not just
   // zeroed. There is nothing to put in it - the lanes are synthetic and the
@@ -392,6 +469,11 @@ export function ConvergeTimeline({
   // shift at the moment the first converge lands, which is the trade: the
   // alternative is a permanent empty gutter on every dashboard that is waiting.
   const showLabels = showLaneLabels && !empty
+
+  // Stable per span, so the memoised Rails still skips a re-render that changes
+  // nothing it draws.
+  const span = model.span
+  const laneSummary = useCallback((lane: Lane) => describeLane(lane, span), [span])
 
   return (
     <div className={className} aria-busy={state === 'pending' || undefined}>
@@ -429,85 +511,12 @@ export function ConvergeTimeline({
             </span>
           </p>
         )}
-        <div aria-hidden>
-          <div className="space-y-1">
-            {lanes.map((lane) => (
-              <div key={lane.agent} className="flex items-center gap-3">
-                {showLabels && (
-                  <div
-                    className={cn('shrink-0 truncate text-2xs text-muted-foreground', labelColumn)}
-                  >
-                    <code>{lane.agent}</code>
-                  </div>
-                )}
-                <div className="relative h-7 min-w-0 flex-1">
-                  {model.ticks.map((tick) => (
-                    <div
-                      key={tick.fraction}
-                      className="absolute inset-y-0 w-px bg-border/50"
-                      style={{ left: `${tick.fraction * 100}%` }}
-                    />
-                  ))}
-                  {/* The full window, then the stretch this agent actually
-                    reported across. The difference between the two is the part
-                    worth seeing: bare track on the right is an agent that has
-                    gone quiet. */}
-                  <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-border" />
-                  <div
-                    className="absolute top-1/2 h-0.5 -translate-y-1/2 rounded-full bg-muted-foreground/25"
-                    style={{
-                      left: `${lane.from * 100}%`,
-                      width: `${Math.max(0, lane.to - lane.from) * 100}%`,
-                    }}
-                  />
-                  {lane.segments.map((segment) => (
-                    <span
-                      key={segment.from}
-                      data-mark={segment.outcome}
-                      className={cn(
-                        'absolute top-1/2 h-1 -translate-y-1/2',
-                        OUTCOME[segment.outcome].className,
-                      )}
-                      style={{
-                        left: `${segment.from * 100}%`,
-                        width: `${(segment.to - segment.from) * 100}%`,
-                      }}
-                    />
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="mt-1.5 flex gap-3">
-            {showLabels && <div className={cn('shrink-0', labelColumn)} />}
-            <div className="relative h-4 min-w-0 flex-1">
-              {model.ticks.map((tick, i) => (
-                <span
-                  key={tick.fraction}
-                  className={cn(
-                    'absolute text-2xs tabular-nums text-muted-foreground',
-                    // At 375px the track is ~180px wide once the label column
-                    // is taken out, and five 40px timestamps in it overlap into
-                    // an unreadable smear. The ends carry the window, which is
-                    // what the axis is for; the three interior ticks are
-                    // resolution, and resolution is what a phone gives up.
-                    i !== 0 && i !== TICKS - 1 && 'max-sm:hidden',
-                  )}
-                  style={
-                    i === 0
-                      ? { left: 0 }
-                      : i === TICKS - 1
-                        ? { right: 0 }
-                        : { left: `${tick.fraction * 100}%`, transform: 'translateX(-50%)' }
-                  }
-                >
-                  {formatTick(tick.at, model.span)}
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
+        <Rails
+          lanes={lanes}
+          ticks={model.ticks}
+          showLabels={showLabels}
+          laneSummary={empty ? undefined : laneSummary}
+        />
 
         {/* Outside the aria-hidden chrome: this is the only statement that the
             fleet is larger than what is drawn, and the sr-only read-out below
@@ -520,37 +529,163 @@ export function ConvergeTimeline({
         )}
       </div>
 
-      {/* The line carries no hover affordance at all, so this is not a fallback
-          for one - it is the only place the counts are stated in words, for
-          anyone not reading the colours. Keep it in step with what the lane
-          draws. */}
+      {/* The only place the counts are stated in words for anyone not reading
+          the colours: the lane's hover title says the same sentence, but a
+          title is pointer-only. Both come from describeLane, so they stay in
+          step with each other; keep that in step with what the lane draws. */}
       <ul className="sr-only">
-        {model.lanes.map((lane) => {
-          const failed = lane.slots.filter((slot) => slot.outcome === 'failed').length
-          const changed = lane.slots.filter((slot) => slot.outcome === 'changed').length
-          const skipped = lane.slots.filter((slot) => slot.outcome === 'skipped').length
-
-          return (
-            <li key={lane.agent}>
-              {lane.agent}: {lane.total} converges in the {formatSpan(model.span)}, in {changed}{' '}
-              periods that changed something and {failed} that failed
-              {/* Only stated when there were any. A trailing "and 0 skipped by
-                  a guard" on every lane is noise a reader has to listen past
-                  eight times before reaching the one lane it is true of. */}
-              {skipped > 0 && <>, and {skipped} where a guard skipped something</>}. last converge{' '}
-              {relativeTime(lane.latest)}.
-            </li>
-          )
-        })}
+        {model.lanes.map((lane) => (
+          <li key={lane.agent}>{describeLane(lane, model.span)}</li>
+        ))}
       </ul>
     </div>
   )
+})
+
+interface Tick {
+  fraction: number
+  label: string
 }
+
+// One lane in words: the sr-only read-out's line, and the hover title on the
+// lane's track. Plain text rather than JSX so both can use it.
+function describeLane(lane: Lane, span: number): string {
+  // Only stated when there were any. A trailing "and 0 skipped by a guard" on
+  // every lane is noise a reader has to listen past eight times before
+  // reaching the one lane it is true of.
+  const skipped =
+    lane.skippedSlots > 0 ? `, and ${lane.skippedSlots} where a guard skipped something` : ''
+  return (
+    `${lane.agent}: ${lane.total} converges in the ${formatSpan(span)}, in ` +
+    `${lane.changedSlots} periods that changed something and ${lane.failedSlots} that failed` +
+    `${skipped}. last converge ${relativeTime(lane.latest)}.`
+  )
+}
+
+// The aria-hidden chrome: rails, segments and the axis. Its own memoised
+// component because it is most of the panel's nodes and depends on three
+// things only. The waiting panel passes the EMPTY constant and the layout's
+// ticks, so a change to just the sentence over the rails (the dashboard swaps
+// it as the stream connects and reconnects) re-renders that sentence and not
+// the rails under it.
+const Rails = memo(function Rails({
+  lanes,
+  ticks,
+  showLabels,
+  laneSummary,
+}: {
+  lanes: Lane[]
+  ticks: Tick[]
+  showLabels: boolean
+  // Absent for the synthetic rails of the non-data states, which have nothing
+  // to summarise; see the comment on the track.
+  laneSummary?: (lane: Lane) => string
+}) {
+  // Only ever applied while labels are shown, which needs showLaneLabels, so
+  // the `w-0` the outer component once chose for the other case never reached
+  // the markup.
+  const labelColumn = 'w-28'
+
+  return (
+    <div aria-hidden>
+      <div className="space-y-1">
+        {lanes.map((lane) => (
+          <div key={lane.agent} className="flex items-center gap-3">
+            {/* `title` on both halves of the lane, for the pointer reader the
+                aria-hidden chrome otherwise leaves with only colours. The
+                label column is w-28, so a real hostname (`web-01.eu-central-1
+                .prod`) is an ellipsis by default, and this is the only place
+                its full name is drawn. The track's title is the lane's line
+                from the sr-only read-out, so the two cannot disagree. Native
+                titles rather than a Tooltip: a tooltip per lane is a Radix
+                root per lane on a panel that re-renders as converges stream
+                in, and none of it is reachable by keyboard anyway - the
+                read-out below is the keyboard and screen-reader path. */}
+            {showLabels && (
+              <div
+                className={cn('shrink-0 truncate text-2xs text-muted-foreground', labelColumn)}
+                title={lane.agent}
+              >
+                <code>{lane.agent}</code>
+              </div>
+            )}
+            <div className="relative h-7 min-w-0 flex-1" title={laneSummary?.(lane)}>
+              {ticks.map((tick) => (
+                <div
+                  key={tick.fraction}
+                  className="absolute inset-y-0 w-px bg-border/50"
+                  style={{ left: `${tick.fraction * 100}%` }}
+                />
+              ))}
+              {/* The full window, then the stretch this agent actually
+                    reported across. The difference between the two is the part
+                    worth seeing: bare track on the right is an agent that has
+                    gone quiet. */}
+              <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-border" />
+              <div
+                className="absolute top-1/2 h-0.5 -translate-y-1/2 rounded-full bg-muted-foreground/25"
+                style={{
+                  left: `${lane.from * 100}%`,
+                  width: `${Math.max(0, lane.to - lane.from) * 100}%`,
+                }}
+              />
+              {lane.segments.map((segment) => (
+                <span
+                  key={segment.from}
+                  data-mark={segment.outcome}
+                  className={cn(
+                    'absolute top-1/2 h-1 -translate-y-1/2',
+                    OUTCOME[segment.outcome].className,
+                  )}
+                  style={{
+                    left: `${segment.from * 100}%`,
+                    width: `${(segment.to - segment.from) * 100}%`,
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-1.5 flex gap-3">
+        {showLabels && <div className={cn('shrink-0', labelColumn)} />}
+        <div className="relative h-4 min-w-0 flex-1">
+          {ticks.map((tick, i) => (
+            <span
+              key={tick.fraction}
+              className={cn(
+                'absolute text-2xs tabular-nums text-muted-foreground',
+                // At 375px the track is ~180px wide once the label column
+                // is taken out, and five 40px timestamps in it overlap into
+                // an unreadable smear. The ends carry the window, which is
+                // what the axis is for; the three interior ticks are
+                // resolution, and resolution is what a phone gives up.
+                i !== 0 && i !== TICKS - 1 && 'max-sm:hidden',
+              )}
+              style={
+                i === 0
+                  ? { left: 0 }
+                  : i === TICKS - 1
+                    ? { right: 0 }
+                    : { left: `${tick.fraction * 100}%`, transform: 'translateX(-50%)' }
+              }
+            >
+              {tick.label}
+            </span>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+})
 
 // The order the lane's colours are worth learning in, least to most demanding.
 const LEGEND: Outcome[] = ['unchanged', 'changed', 'skipped', 'failed']
 
-function Legend() {
+// Static, so memoised to render once: it would otherwise be rebuilt every time
+// the panel around it re-renders for a new converge.
+const Legend = memo(function Legend() {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-2xs text-muted-foreground">
       {LEGEND.map((outcome) => (
@@ -564,4 +699,4 @@ function Legend() {
       <span className="text-muted-foreground">gaps are stretches with no converge</span>
     </div>
   )
-}
+})

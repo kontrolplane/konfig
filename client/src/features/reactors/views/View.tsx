@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Zap } from 'lucide-react'
 import type { Reactor } from '@/lib/api/types'
@@ -184,15 +184,35 @@ export function View() {
   // skeleton into "no reactors yet" and told an operator on a dropped connection
   // that the automation they rely on is declared nowhere. ListBody takes the two
   // flags and owns the order.
-  const { data: reactors, isPending, isError } = useQuery(reactorsQuery())
+  const { data: reactors, isPending, isError, refetch, isFetching } = useQuery(reactorsQuery())
 
-  const all = reactors ?? []
-  const shown = all.filter(
-    (r) =>
-      query === '' ||
-      r.name.toLowerCase().includes(query) ||
-      reactorPattern(r).toLowerCase().includes(query) ||
-      reactorTarget(r).toLowerCase().includes(query),
+  const all = reactors ?? NO_REACTORS
+
+  // The lowercased haystack per reactor, built once per change in the list
+  // rather than on every render. The debounce above decides how often the
+  // filter runs; this decides what each run costs, which was a pattern string, a
+  // target lookup and three toLowerCase calls per reactor per pass. Kept as
+  // separate fields so a query can no more match across the name/pattern
+  // boundary than it could before.
+  const haystacks = useMemo(
+    () =>
+      all.map((reactor) => ({
+        reactor,
+        haystack: [
+          reactor.name.toLowerCase(),
+          reactorPattern(reactor).toLowerCase(),
+          reactorTarget(reactor).toLowerCase(),
+        ],
+      })),
+    [all],
+  )
+
+  const shown = useMemo(
+    () =>
+      haystacks
+        .filter(({ haystack }) => query === '' || haystack.some((hay) => hay.includes(query)))
+        .map(({ reactor }) => reactor),
+    [haystacks, query],
   )
 
   return (
@@ -236,7 +256,7 @@ export function View() {
               announcement, neither of which this page carried. The copy is
               unchanged: features/list-failure.test.tsx pins both sentences. */}
           <ListBody
-            state={{ isPending, isError }}
+            state={{ isPending, isError, refetch, isFetching }}
             rows={shown.length}
             filtered={query !== ''}
             colSpan={COLUMNS}
@@ -248,74 +268,7 @@ export function View() {
             }}
           >
             {shown.map((reactor) => (
-              <RowLink
-                key={reactor.id}
-                to="/reactors/$reactorId"
-                params={{ reactorId: reactor.id }}
-              >
-                {/* whitespace-normal with a floor, because TableCell is nowrap
-                    by default: a 61-character reactor name on one unbreakable
-                    line pinned the table ~700px wide, and at a 560px container
-                    (a 1000px window beside the 18rem sidebar) the render showed
-                    the name column alone - `when this event` half cut and `do
-                    this`, `updated` and the chevron scrolled out of the card
-                    entirely. Names here are hyphenated so normal wrapping
-                    already breaks them; break-words is for the one written in
-                    underscores. Same treatment as the schedules list, which
-                    holds the same kind of name. */}
-                <RowName
-                  to="/reactors/$reactorId"
-                  params={{ reactorId: reactor.id }}
-                  className="min-w-56 whitespace-normal break-words"
-                >
-                  {reactor.name}
-                </RowName>
-                <TableCell>
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <Pattern reactor={reactor} />
-                    <DeadMark reactor={reactor} />
-                  </span>
-                </TableCell>
-                {/* A floor and a cap on the cell, rather than RowFill.
-                    RowFill is `w-full max-w-0` with a `truncate` div inside,
-                    and max-width caps a column's min-content contribution as
-                    well as its max-content one: the column is allowed to be
-                    zero. With the name beside it wrapping, the table then fit
-                    the card at a 560px container with nothing left for this
-                    column, and the div - floored at min-w-48 on the render
-                    before this one - overflowed its zero-width cell and painted
-                    the webhook url straight through "5h ago" in the column next
-                    to it. A floor on the *cell* is what reserves width, and the
-                    cap is what keeps an 80-character url from pinning the table
-                    to its max-content; between the two the column holds its
-                    ground and the table's own container scrolls (ui/table).
-                    Losing the fill column costs nothing here: with no `w-full`
-                    anywhere, auto layout hands the spare width back to the name,
-                    which stops wrapping at a laptop width.
-
-                    That absence is also what keeps the `max-w-md` above alive.
-                    Against a RowFill it would be dead code - auto layout
-                    answers `w-full` by handing every other column its
-                    min-content, so a sibling's max-width never gets to bind -
-                    and it is only because this table has no fill column that
-                    the cap does anything.
-
-                    Both min-w-56 floors here were re-rendered with each one
-                    removed: at desktop the layout came back unchanged, because
-                    with no fill column auto layout was already giving these
-                    two columns more than 224px from their own max-content. So
-                    the floors cost the typical row nothing (§8 defect 6 does
-                    not apply) and still hold the narrow container they were
-                    added for. Two 224px floors in one table reads like a lot
-                    and measures as nothing. */}
-                <TableCell className="max-w-md min-w-56 whitespace-normal">
-                  <Effect reactor={reactor} />
-                </TableCell>
-                <TableCell className="text-muted-foreground">
-                  <DateTooltip date={reactor.updated_at} />
-                </TableCell>
-                <RowChevron />
-              </RowLink>
+              <ReactorRow key={reactor.id} reactor={reactor} />
             ))}
           </ListBody>
         </Table>
@@ -323,3 +276,82 @@ export function View() {
     </div>
   )
 }
+
+// A stable empty list, so a pending query does not hand the memo above a fresh
+// array on every render.
+const NO_REACTORS: Reactor[] = []
+
+// One row, memoised on the reactor object, which the query cache keeps
+// referentially stable until the controlplane sends a different one. The
+// `filtering…` status flips on the first keystroke and again when the debounce
+// settles, and each flip re-renders the page; without this every row re-ran its
+// dead-pattern and unknown-function checks and rebuilt its tooltips for a
+// table whose contents had not changed.
+const ReactorRow = memo(function ReactorRow({ reactor }: { reactor: Reactor }) {
+  return (
+    <RowLink to="/reactors/$reactorId" params={{ reactorId: reactor.id }}>
+      {/* whitespace-normal with a floor, because TableCell is nowrap
+          by default: a 61-character reactor name on one unbreakable
+          line pinned the table ~700px wide, and at a 560px container
+          (a 1000px window beside the 18rem sidebar) the render showed
+          the name column alone - `when this event` half cut and `do
+          this`, `updated` and the chevron scrolled out of the card
+          entirely. Names here are hyphenated so normal wrapping
+          already breaks them; break-words is for the one written in
+          underscores. Same treatment as the schedules list, which
+          holds the same kind of name. */}
+      <RowName
+        to="/reactors/$reactorId"
+        params={{ reactorId: reactor.id }}
+        className="min-w-56 whitespace-normal break-words"
+      >
+        {reactor.name}
+      </RowName>
+      <TableCell>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <Pattern reactor={reactor} />
+          <DeadMark reactor={reactor} />
+        </span>
+      </TableCell>
+      {/* A floor and a cap on the cell, rather than RowFill.
+          RowFill is `w-full max-w-0` with a `truncate` div inside,
+          and max-width caps a column's min-content contribution as
+          well as its max-content one: the column is allowed to be
+          zero. With the name beside it wrapping, the table then fit
+          the card at a 560px container with nothing left for this
+          column, and the div - floored at min-w-48 on the render
+          before this one - overflowed its zero-width cell and painted
+          the webhook url straight through "5h ago" in the column next
+          to it. A floor on the *cell* is what reserves width, and the
+          cap is what keeps an 80-character url from pinning the table
+          to its max-content; between the two the column holds its
+          ground and the table's own container scrolls (ui/table).
+          Losing the fill column costs nothing here: with no `w-full`
+          anywhere, auto layout hands the spare width back to the name,
+          which stops wrapping at a laptop width.
+
+          That absence is also what keeps the `max-w-md` above alive.
+          Against a RowFill it would be dead code - auto layout
+          answers `w-full` by handing every other column its
+          min-content, so a sibling's max-width never gets to bind -
+          and it is only because this table has no fill column that
+          the cap does anything.
+
+          Both min-w-56 floors here were re-rendered with each one
+          removed: at desktop the layout came back unchanged, because
+          with no fill column auto layout was already giving these
+          two columns more than 224px from their own max-content. So
+          the floors cost the typical row nothing (§8 defect 6 does
+          not apply) and still hold the narrow container they were
+          added for. Two 224px floors in one table reads like a lot
+          and measures as nothing. */}
+      <TableCell className="max-w-md min-w-56 whitespace-normal">
+        <Effect reactor={reactor} />
+      </TableCell>
+      <TableCell className="text-muted-foreground">
+        <DateTooltip date={reactor.updated_at} />
+      </TableCell>
+      <RowChevron />
+    </RowLink>
+  )
+})

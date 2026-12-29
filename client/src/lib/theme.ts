@@ -43,6 +43,21 @@ export function getTheme(): Theme {
   return current
 }
 
+// The colour a mobile browser paints its own chrome in - the status bar and
+// address bar around the page - read from <meta name="theme-color">. Without one
+// the console sat inside a white Safari bar in dark mode and a grey Chrome one
+// in light, which reads as a web page wrapped around an app rather than the
+// app. These are --background from index.css (oklch(1 0 0) and
+// oklch(0.145 0 0)) as hex, because theme-color support for oklch is patchier
+// than for the stylesheet: on a phone the inset has no margin, so the header
+// row that meets the browser bar is background, not sidebar.
+//
+// index.html ships one meta per OS scheme for the parse before any script, and
+// both are then pointed at the console's *chosen* theme here and in the inline
+// script there: an operator who picked dark on a light OS should not get a
+// light bar over a dark page. Kept in sync with index.html; theme.test pins it.
+export const THEME_COLOR = { light: '#ffffff', dark: '#0a0a0a' } as const
+
 // Guarded for the same reason `storage()` is: this module is imported by the
 // Toaster, so it is evaluated anywhere a view renders - including node, where
 // `window` and `document` are not there at all. Every other export here already
@@ -54,6 +69,10 @@ export function applyTheme(theme: Theme): void {
   const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
   const dark = theme === 'dark' || (theme === 'system' && prefersDark)
   document.documentElement.classList.toggle('dark', dark)
+  // Optional-called because the test doubles for `document` (and any non-dom
+  // host) carry only documentElement; the class above is the part that matters.
+  const metas = document.querySelectorAll?.('meta[name="theme-color"]') ?? []
+  for (const meta of metas) meta.setAttribute('content', THEME_COLOR[dark ? 'dark' : 'light'])
   followSystem()
 }
 
@@ -131,18 +150,25 @@ export function useTheme(): Theme {
 // re-reading the media query itself, which is exactly the drift we are closing.
 export function useResolvedTheme(): 'light' | 'dark' {
   const theme = useTheme()
-  const prefersDark = useSyncExternalStore(
-    (listener) => {
-      const query = window.matchMedia?.('(prefers-color-scheme: dark)')
-      query?.addEventListener('change', listener)
-      return () => query?.removeEventListener('change', listener)
-    },
-    // Guarded like applyTheme: useSyncExternalStore's third argument already
-    // covers a server render, but a browser-shaped environment without
-    // matchMedia (an older test dom) would reach this one and throw.
-    () => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false,
-    () => true,
-  )
+  const prefersDark = useSyncExternalStore(subscribePrefersDark, prefersDarkSnapshot, () => true)
   if (theme === 'system') return prefersDark ? 'dark' : 'light'
   return theme
+}
+
+// Module-scope rather than inline in the hook, and that is the point of them.
+// useSyncExternalStore compares `subscribe` by identity, so an arrow written in
+// the call was a new function on every render, and React tore down the
+// media-query listener and attached a fresh one each time the Toaster rendered -
+// which is every toast. A stable function subscribes once per mount.
+function subscribePrefersDark(listener: () => void): () => void {
+  const query = window.matchMedia?.('(prefers-color-scheme: dark)')
+  query?.addEventListener('change', listener)
+  return () => query?.removeEventListener('change', listener)
+}
+
+// Guarded like applyTheme: useSyncExternalStore's third argument already covers
+// a server render, but a browser-shaped environment without matchMedia (an
+// older test dom) would reach this one and throw.
+function prefersDarkSnapshot(): boolean {
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
 }

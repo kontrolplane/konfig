@@ -5,26 +5,76 @@ import * as React from "react"
 import { labelClass } from "@/components/typography"
 import { cn } from "@/lib/utils"
 
-function Table({ className, ...props }: React.ComponentProps<"table">) {
+// tabular-nums on the table rather than per cell: nearly every column this
+// console tabulates is a count, a duration, a version or a relative time, and
+// the lists poll every 5-10s - with proportional digits a "9s ago" turning into
+// "10s ago" or a count ticking from 11 to 12 shifts the cell's text sideways
+// under the reader, and a column of counts does not line up on its digits.
+// Space Grotesk ships tabular figures and JetBrains Mono is tabular already, so
+// nothing but the digit advance changes. A cell that wants proportional figures
+// can still say `proportional-nums`.
+//
+// scrollbar-subtle on the container (see index.css): a wide table scrolls
+// inside its card rather than pushing the page, and the full-weight platform bar
+// under the last row read as one more row.
+//
+// `stickyHeader` is for the few tables that run long - the live event tail (up
+// to 200 rows), an agent's packages (50 a page), the advisory list. A header
+// cannot stick to the page from inside this container: the horizontal scroll
+// above makes it a scroll box, and a sticky element sticks to its nearest one.
+// Dropping that scroll to get page-level stickiness would push wide tables out
+// of the page on a phone, which is the worse failure, so these tables instead
+// get a height-capped region of their own with the header pinned inside it.
+// The region is a tab stop with a name, because a scrollable area a keyboard
+// cannot reach is content a keyboard user cannot read (and axe's
+// scrollable-region-focusable says so). The pinned header needs an opaque
+// background or rows show through it, and an inset shadow for its rule,
+// because a collapsed table border belongs to the row and scrolls away with it.
+// Its focus ring is drawn by the card around it (index.css), not on itself: an
+// inset ring on the region is painted under the pinned header, which hid the
+// top edge of the one indicator saying where focus is.
+function Table({
+  className,
+  stickyHeader = false,
+  regionLabel,
+  ...props
+}: React.ComponentProps<"table"> & {
+  stickyHeader?: boolean
+  // The region's accessible name when stickyHeader makes it a tab stop.
+  regionLabel?: string
+}) {
   return (
     <div
       data-slot="table-container"
-      className="relative w-full overflow-x-auto"
+      className={cn(
+        "relative w-full overflow-x-auto scrollbar-subtle",
+        stickyHeader &&
+          "outline-none max-h-[min(70svh,56rem)] overflow-y-auto [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10 [&_thead]:bg-card [&_thead]:shadow-[inset_0_-1px_0_var(--color-border)]"
+      )}
+      {...(stickyHeader
+        ? { role: "region", tabIndex: 0, "aria-label": regionLabel }
+        : {})}
     >
       <table
         data-slot="table"
-        className={cn("w-full caption-bottom text-sm", className)}
+        className={cn("w-full caption-bottom text-sm tabular-nums", className)}
         {...props}
       />
     </div>
   )
 }
 
+// `[&_tr]:hover:bg-transparent` because TableRow carries the row hover for every
+// row it renders, the header's included - so pointing at the column names lit
+// them up exactly like a data row, which reads as "this is clickable" on the one
+// row in the table that never is. The descendant selector out-specifies the
+// row's own hover class, so the header opts out without TableRow needing to know
+// where it sits.
 function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
   return (
     <thead
       data-slot="table-header"
-      className={cn("[&_tr]:border-b", className)}
+      className={cn("[&_tr]:border-b [&_tr]:hover:bg-transparent", className)}
       {...props}
     />
   )

@@ -47,7 +47,11 @@ export function SectionCard({
 }) {
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between">
+      {/* gap-2 and a wrapping action slot: a stream panel's slot can hold a
+          reconnect button, its badge and the view-all link at once, and at
+          360px that row no longer fit beside the title. It now drops onto a
+          second line, right-aligned, rather than pushing the card wide. */}
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         {/* asChild so the panel title is the heading it already looks like.
             Eight panels sit under this page's one h1 and not one of them
             claimed a level, so a screen reader had no way to move between
@@ -58,7 +62,7 @@ export function SectionCard({
           <h2>{title}</h2>
         </CardTitle>
         {(status || to) && (
-          <CardAction className="flex items-center gap-2">
+          <CardAction className="ml-auto flex flex-wrap items-center justify-end gap-2">
             {status}
             {to && (
               // Four of these links sit on one page, so the name carries the

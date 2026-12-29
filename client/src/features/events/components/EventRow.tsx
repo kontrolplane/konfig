@@ -1,4 +1,4 @@
-import type { MouseEvent } from 'react'
+import { memo, type MouseEvent } from 'react'
 
 import { DateTooltip } from '@/components/DateTooltip'
 import { HintTooltip } from '@/components/HintTooltip'
@@ -6,7 +6,7 @@ import { ROW_CONTROLS, RowChevron, RowFill } from '@/components/List'
 import { Badge } from '@/components/ui/badge'
 import { TableCell, TableRow } from '@/components/ui/table'
 import { describe, outcome } from '@/features/events/describe'
-import type { FleetEvent } from '@/lib/api/types'
+import { sameRow, type EventRowProps } from '@/features/events/components/row-memo'
 import { relativeTime } from '@/lib/utils'
 
 // How many characters of status fit on one line before the pill is cut.
@@ -23,13 +23,10 @@ const STATUS_INLINE = 13
 // components/List.tsx: the keyboard and screen-reader path is that button, and
 // the row click stays a mouse convenience. A click that landed on a control of
 // its own is left to it rather than opening the dialog twice.
-export function EventRow({
-  event,
-  onSelect,
-}: {
-  event: FleetEvent
-  onSelect: (event: FleetEvent) => void
-}) {
+//
+// Memoised on `sameRow` (row-memo.ts): a row repaints when its event changes or
+// its relative time would read differently, not on every flush of the feed.
+export const EventRow = memo(function EventRow({ event, onSelect }: EventRowProps) {
   const result = outcome(event)
   // Once, not twice. The cell and its tooltip render the same sentence, and for
   // a converge report that sentence is a scan of the whole report body.
@@ -299,4 +296,4 @@ export function EventRow({
       <RowChevron />
     </TableRow>
   )
-}
+}, sameRow)

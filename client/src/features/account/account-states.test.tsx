@@ -244,3 +244,20 @@ describe('the account page', () => {
     expect(body).toContain('png, jpeg, webp or gif, up to 20 mb')
   })
 })
+
+describe('the account page controls', () => {
+  // A retry in place of "reload": the read backs every card on the page.
+  it('offers a retry only when the read failed', async () => {
+    expect(await render('failed')).toContain('try again')
+    expect(await render('unreachable')).toContain('try again')
+    expect(await render('named')).not.toContain('try again')
+    expect(await render('pending')).not.toContain('try again')
+  })
+
+  // The date goes through the shared DateTooltip, so it carries a machine
+  // readable instant like every other date in the console.
+  it('pairs the join date with its exact instant', async () => {
+    expect(await render('named')).toContain('joined')
+    expect(await markupFor('named')).toMatch(/<time[^>]*dateTime="2026-03-04T09:00:00Z"/i)
+  })
+})

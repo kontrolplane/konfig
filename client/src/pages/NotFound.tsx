@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { Link, useLocation } from '@tanstack/react-router'
 import { MapPinOffIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -6,6 +7,15 @@ import { Button } from '@/components/ui/button'
 // so it appears inside the app shell (sidebar + header).
 export function NotFound() {
   const { pathname } = useLocation()
+
+  // lib/navigation has no trail for a path nothing serves, so SiteHeader falls
+  // back to a bare "konfig" - a tab that reads exactly like the dashboard's
+  // neighbour. Set after it, not instead of it: SiteHeader comes first in the
+  // tree, so its effect runs first and this one has the last word, and keyed on
+  // the path so a second wrong address does not lose the title to the first.
+  useEffect(() => {
+    document.title = 'page not found · konfig'
+  }, [pathname])
 
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-4 py-24 text-center">

@@ -44,21 +44,35 @@ export interface AgentFilter {
   status: AgentStatusFilter
 }
 
-// matches reports whether an agent satisfies every part of the filter.
+// compileFilter turns a filter into a predicate, doing the per-filter work once.
+//
+// The fleet list runs the filter over every agent on every keystroke that
+// settles and on every poll, and a fleet can be thousands of hosts. Normalising
+// the query (trim, lowercase) and resolving which status branch applies are the
+// same answer for every agent in the pass, so they are paid once here rather
+// than once per row. What is left per agent is the status compare and, only
+// when there is a query, lowercasing its two fields.
 //
 // sourceSha is only consulted by the drift filter, and is optional so every
 // other caller stays a two-argument call: without it "behind config" matches
 // nothing, which is the honest answer when the commit to compare against is
 // unknown rather than a list of everything.
-export function matches(agent: Agent, filter: AgentFilter, sourceSha?: string): boolean {
-  if (filter.status === NOT_REPORTING) {
-    if (agent.status === 'online') return false
-  } else if (filter.status === BEHIND_CONFIG) {
-    if (!isBehind(agent, sourceSha)) return false
-  } else if (filter.status !== 'all' && agent.status !== filter.status) return false
+export function compileFilter(filter: AgentFilter, sourceSha?: string): (agent: Agent) => boolean {
+  const { status } = filter
+  const statusOk: (agent: Agent) => boolean =
+    status === NOT_REPORTING
+      ? (agent) => agent.status !== 'online'
+      : status === BEHIND_CONFIG
+        ? (agent) => isBehind(agent, sourceSha)
+        : status === 'all'
+          ? () => true
+          : (agent) => agent.status === status
 
   const query = filter.query.trim().toLowerCase()
-  if (query) {
+  if (!query) return statusOk
+
+  return (agent) => {
+    if (!statusOk(agent)) return false
     // Each field on its own, not one string. This was
     // `\`${agent.name} ${agent.id}\`.toLowerCase().includes(query)`, and the
     // space it joined on was matchable: a host named `web-01` with id
@@ -68,12 +82,18 @@ export function matches(agent: Agent, filter: AgentFilter, sourceSha?: string): 
     // a miss is visible, a phantom match is not. Rejected the alternative of
     // joining on a character no query can contain (`\u0000`): it works, and it
     // leaves the next reader believing this is a single-field search.
-    const name = agent.name.toLowerCase()
-    const id = agent.id.toLowerCase()
-    if (!name.includes(query) && !id.includes(query)) return false
+    //
+    // Short-circuits on the name, so the id is only lowercased for a host
+    // whose name did not already match.
+    return agent.name.toLowerCase().includes(query) || agent.id.toLowerCase().includes(query)
   }
+}
 
-  return true
+// matches reports whether an agent satisfies every part of the filter. The
+// one-agent form of compileFilter, for callers asking about a single host; a
+// caller walking a list should compile once and reuse the predicate.
+export function matches(agent: Agent, filter: AgentFilter, sourceSha?: string): boolean {
+  return compileFilter(filter, sourceSha)(agent)
 }
 
 // The URL is the state, so a saved view is just a bookmark.

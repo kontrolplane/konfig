@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { Job, JobAgentResult } from '@/lib/api/types'
-import { countText, jobRollup, resultRank } from './rollup'
+import { countText, jobInFlight, jobRollup, resultRank } from './rollup'
 
 // A job is a command fanned out over NATS, so partial success is the normal
 // case and it is the reading the console kept getting wrong. Two collapses were
@@ -231,5 +231,37 @@ describe('the order results are read in', () => {
 
     expect(resultRank(errored)).toBe(resultRank(result('failed', 'b')))
     expect(jobRollup(detailed(['completed'], { agents: [errored] })).failed).toBe(1)
+  })
+})
+
+// What the list's poll cadence keys on (jobsQuery), so a wrong answer is either
+// a running job that refreshes three times slower than it should or a page of
+// history polled as if something were still answering.
+describe('whether a job is still in flight', () => {
+  it('defers to the controlplane verdict when it sent one', () => {
+    expect(jobInFlight(listed({ complete: false, returned: 40 }))).toBe(true)
+    expect(jobInFlight(listed({ complete: true }))).toBe(false)
+    // Even when the counts disagree: a batched job is not complete until its
+    // later waves return, and the verdict is the controlplane's to give.
+    expect(jobInFlight(listed({ complete: false, returned: 100 }))).toBe(true)
+  })
+
+  it('derives it from the counts when no verdict was sent', () => {
+    expect(jobInFlight(listed({ complete: undefined, returned: 40 }))).toBe(true)
+    expect(jobInFlight(listed({ complete: undefined, returned: 100 }))).toBe(false)
+    expect(jobInFlight(detailed(['completed', 'running'], { complete: undefined }))).toBe(true)
+  })
+
+  // A partial run that finished is `mixed` in the rollup, exactly like one still
+  // running with a failure in it - which is why this is its own question.
+  it('tells a finished partial run apart from a running one', () => {
+    expect(jobRollup(listed({ failed: 2 })).reading).toBe('mixed')
+    expect(jobInFlight(listed({ failed: 2 }))).toBe(false)
+    expect(jobInFlight(listed({ failed: 2, returned: 50, complete: false }))).toBe(true)
+  })
+
+  it('has nothing to await for an untargeted job or one with no summary', () => {
+    expect(jobInFlight(listed({ total: 0, targets: 0, complete: false }))).toBe(false)
+    expect(jobInFlight(listed({ complete: undefined, returned: undefined }))).toBe(false)
   })
 })

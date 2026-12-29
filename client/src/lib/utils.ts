@@ -82,6 +82,31 @@ export function relativeTime(iso: string | null | undefined): string {
   return `${Math.floor(mo / 12)}y ago`
 }
 
+// relativeTime's counterpart for an instant that is meant to be ahead: a
+// schedule's next run. Kept apart rather than teaching relativeTime about the
+// future, because there a future instant is clock skew and "just now" is the
+// deliberate reading - a host a minute ahead must not say "last seen in 1m".
+//
+// An instant already passed reads "due now": the sweep fires within its 30s
+// tick, so the window between the next run coming due and the page refetching
+// a new one is the only time this is seen, and "in 0m" would be a number that
+// means nothing.
+export function relativeUntil(iso: string | null | undefined): string {
+  const at = iso ? new Date(iso).getTime() : NaN
+  if (!Number.isFinite(at) || at <= 0) return 'unknown'
+
+  const min = Math.ceil((at - Date.now()) / 60000)
+  if (min < 1) return 'due now'
+  if (min < 60) return `in ${min}m`
+  const hr = Math.floor(min / 60)
+  if (hr < 24) return `in ${hr}h`
+  const d = Math.floor(hr / 24)
+  if (d < 30) return `in ${d}d`
+  const mo = Math.floor(d / 30)
+  if (mo < 12) return `in ${mo}mo`
+  return `in ${Math.floor(mo / 12)}y`
+}
+
 // Copy text to the clipboard and toast the outcome. Shared by the cluster
 // detail copy actions (id, name, link, kubeconfig).
 export async function copyToClipboard(text: string, message = 'copied') {

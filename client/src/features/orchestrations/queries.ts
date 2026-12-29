@@ -12,7 +12,7 @@ export const orchestrationKeys = {
 export const orchestrationsQuery = () =>
   queryOptions({
     queryKey: orchestrationKeys.all,
-    queryFn: () => api.orchestrations.list(),
+    queryFn: ({ signal }) => api.orchestrations.list({ signal }),
   })
 
 // A run in flight is the one object in this feature that changes without
@@ -38,7 +38,7 @@ const RUNS_POLL_IDLE = 10_000
 export const orchestrationRunsQuery = () =>
   queryOptions({
     queryKey: orchestrationKeys.runs,
-    queryFn: () => api.orchestrations.runs(),
+    queryFn: ({ signal }) => api.orchestrations.runs({ signal }),
     refetchInterval: (query) =>
       query.state.data?.some((run) => run.status === 'running') ? RUNS_POLL_LIVE : RUNS_POLL_IDLE,
   })
@@ -46,7 +46,7 @@ export const orchestrationRunsQuery = () =>
 export const orchestrationRunQuery = (id: string) =>
   queryOptions({
     queryKey: orchestrationKeys.run(id),
-    queryFn: () => api.orchestrations.getRun(id),
+    queryFn: ({ signal }) => api.orchestrations.getRun(id, { signal }),
     // Stops dead when the run settles, which a list of history cannot do: a
     // finished run is immutable, so every further request would answer with the
     // bytes already on screen. The same shape, and the same interval, as a job

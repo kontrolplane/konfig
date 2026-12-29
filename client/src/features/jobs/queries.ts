@@ -1,5 +1,6 @@
 import { queryOptions } from '@tanstack/react-query'
 import { api } from '@/lib/api'
+import { jobInFlight } from '@/features/jobs/rollup'
 
 export const jobKeys = {
   all: ['jobs'] as const,
@@ -21,8 +22,24 @@ export const jobKeys = {
 export const jobsQuery = (page = 1, limit?: number) =>
   queryOptions({
     queryKey: jobKeys.list(page),
-    queryFn: () => api.jobs.list({ page, limit }),
-    refetchInterval: 5_000,
+    queryFn: ({ signal }) => api.jobs.list({ page, limit }, { signal }),
+    // Fast only while something on the page is still answering. A page of
+    // settled history polled every five seconds was twelve list reads a minute
+    // per open tab - each one re-diffed and, whenever any row moved, a
+    // re-render of the table - to be told the same rows again. The fast
+    // cadence is what a run in flight needs, so it keys on exactly that.
+    //
+    // Slowed rather than stopped: a schedule or a reactor can fire at any time
+    // and lands at the top of page 1, and nothing else tells this page a new
+    // job exists (no stream invalidates ['jobs']). So a new run shows up within
+    // fifteen seconds instead of five, and the poll after it sees the run in
+    // flight and returns to five. No data yet (a first load, or a page whose
+    // placeholder is the previous page's rows) counts as active, so the answer
+    // that decides the cadence is not itself a slow one.
+    refetchInterval: (query) => {
+      const items = query.state.data?.items
+      return items === undefined || items.some(jobInFlight) ? 5_000 : 15_000
+    },
     // The key carries the page, so without this every page change is a fresh
     // query with no data and the whole table blinks to a skeleton on the way to
     // rows it mostly already had. Keeping the previous page's rows and marking
@@ -34,7 +51,7 @@ export const jobsQuery = (page = 1, limit?: number) =>
 export const jobQuery = (id: string) =>
   queryOptions({
     queryKey: jobKeys.detail(id),
-    queryFn: () => api.jobs.get(id),
+    queryFn: ({ signal }) => api.jobs.get(id, { signal }),
     // A job's results land over milliseconds for an agent and over minutes for
     // an ssh-reached host, so the page polls while any agent is still to answer
     // - but a complete job is history and cannot change again. Polling one
@@ -44,4 +61,12 @@ export const jobQuery = (id: string) =>
     // so this defers to it rather than re-deriving completeness here and
     // risking a second opinion.
     refetchInterval: (query) => (query.state.data?.complete === true ? false : 3_000),
+    // And for the same reason, a complete job is fresh forever. Without this
+    // the global 30s staleTime applied, so every focus of the tab and every
+    // revisit of a finished run re-downloaded the whole per-agent payload -
+    // a thousand results, output and all - to render the same page. The same
+    // rule ProfileDryRunResults applies to a finished task. An invalidation
+    // still refetches it, since that ignores staleness; an in-flight job keeps
+    // the console's 30s default (app/query-client.ts) and the poll above.
+    staleTime: (query) => (query.state.data?.complete === true ? Infinity : 30_000),
   })

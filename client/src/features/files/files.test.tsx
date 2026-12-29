@@ -244,6 +244,15 @@ describe('sizes and paths as data', () => {
     expect(body).toContain(`${HASH.slice(0, 12)}…`)
     expect(body).toContain(HASH)
   })
+
+  // One copy button per row, each naming its artifact: forty buttons all
+  // called "copy" are indistinguishable in a screen reader's list of controls.
+  it('offers a copy of the whole digest, named for its artifact', async () => {
+    const { markup } = await render()
+
+    expect(markup).toContain(`aria-label="copy the sha256 of ${TRAEFIK}"`)
+    expect(markup).toContain(`aria-label="copy the sha256 of ${MOTD}"`)
+  })
 })
 
 describe('the delete column', () => {
@@ -346,6 +355,15 @@ describe('the five states of the store', () => {
     expect(markup.match(/role="status"/g)?.length ?? 0).toBe(1)
     // "0 B stored" would be a claim about a store that has not answered.
     expect(body).not.toContain('stored')
+  })
+
+  // The first-run panel names the git source as the way in, so it links there
+  // rather than leaving the operator to find the sidebar entry.
+  it('links the first-run panel to the source page', async () => {
+    const { markup, body } = await render({ files: [] })
+
+    expect(body).toContain(ARTIFACTS_EMPTY.title)
+    expect(markup).toMatch(/<a [^>]*href="\/source"[^>]*>connect a git source<\/a>/)
   })
 
   it('does not claim a size for a store that failed', async () => {

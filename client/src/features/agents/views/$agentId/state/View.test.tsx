@@ -108,6 +108,15 @@ describe('the four readings of a state tab with nothing on it', () => {
     expect(body).not.toContain('config repo matches this agent')
   })
 
+  // The state read does not poll, so the card has to offer the retry itself
+  // rather than point at an unlabelled icon in the header.
+  it('offers a retry in place on a failed request', async () => {
+    const body = await failed()
+
+    expect(body).toContain('try again')
+    expect(body).not.toContain('refresh from the header')
+  })
+
   it('sends a genuinely empty state to the config repo, not to the controlplane', async () => {
     const body = await loaded({})
 

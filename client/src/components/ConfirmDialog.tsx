@@ -92,6 +92,14 @@ export function ConfirmDialog({
     <Dialog open={open} onOpenChange={setOpen}>
       {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
       <DialogContent
+        // alertdialog for the destructive tone: it is the role WAI-ARIA reserves
+        // for a modal that interrupts to ask about something consequential, and
+        // screen readers announce it as such - with the description read on
+        // open, not just the title - where a plain dialog is any panel at all.
+        // The non-destructive tone keeps `dialog`, because claiming urgency for
+        // a re-apply is the same overstatement as a red button for it.
+        // RowLink's ROW_CONTROLS already lists both roles.
+        role={tone === 'destructive' ? 'alertdialog' : 'dialog'}
         className="sm:max-w-md"
         // Escape and the close button still work mid-flight: a modal that locks
         // until a fleet-wide operation answers can hold an operator for the

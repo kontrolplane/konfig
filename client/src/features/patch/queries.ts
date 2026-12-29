@@ -15,13 +15,13 @@ export const patchKeys = {
 export const vulnerabilitiesQuery = (id?: string) =>
   queryOptions({
     queryKey: patchKeys.vulnerabilities(id),
-    queryFn: () => api.vulnerabilities.list(id ? { id } : {}),
+    queryFn: ({ signal }) => api.vulnerabilities.list(id ? { id } : {}, { signal }),
     staleTime: 5 * 60_000,
   })
 
 export const agentInventoryQuery = (agentId: string) =>
   queryOptions({
     queryKey: patchKeys.inventory(agentId),
-    queryFn: () => api.agents.inventory(agentId),
+    queryFn: ({ signal }) => api.agents.inventory(agentId, { signal }),
     staleTime: 60_000,
   })

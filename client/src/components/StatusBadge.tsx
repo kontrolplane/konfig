@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import type { AgentStatus, OrchestrationRunStatus, StepStatus, TaskStatus } from '@/lib/api/types'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
@@ -25,17 +26,31 @@ export type { OutcomeStatus, StatusVariant } from '@/components/status-variant'
 // three badges below share that one lookup instead of holding a map each: the
 // unions overlap on four words, and three maps is how one of them ends up
 // answering `destructive` where the others answer `error`.
-export function StatusBadge({ status }: { status: AgentStatus | TaskStatus }) {
+//
+// All four components here are memoised. They are leaves in the hottest rows
+// the console has - every agent, task, run and step - their props are one or
+// two strings, and those lists re-render wholesale on each 5-10s poll. A skipped
+// badge saves the cva + tailwind-merge class resolution; a skipped StatusDot
+// saves a whole Radix tooltip root.
+export const StatusBadge = memo(function StatusBadge({
+  status,
+}: {
+  status: AgentStatus | TaskStatus
+}) {
   return <Badge variant={knownOutcomeVariant(status)}>{status}</Badge>
-}
+})
 
-export function RunStatusBadge({ status }: { status: OrchestrationRunStatus }) {
+export const RunStatusBadge = memo(function RunStatusBadge({
+  status,
+}: {
+  status: OrchestrationRunStatus
+}) {
   return <Badge variant={knownOutcomeVariant(status)}>{status}</Badge>
-}
+})
 
-export function StepStatusBadge({ status }: { status: StepStatus }) {
+export const StepStatusBadge = memo(function StepStatusBadge({ status }: { status: StepStatus }) {
   return <Badge variant={knownOutcomeVariant(status)}>{status}</Badge>
-}
+})
 
 // The leading status light: a small dot with a soft ring, read at a glance in
 // place of a text badge, which is what an agent list wants when the name is the
@@ -101,7 +116,13 @@ const unknownDot = 'bg-transparent ring-2 ring-muted-foreground'
 // keyboard user gets the dot and nothing else. That is a call-site decision, not
 // one this component can make: a surface where hue is the only thing a sighted
 // operator gets should render the word beside the dot.
-export function StatusDot({ status, className }: { status: AgentStatus; className?: string }) {
+export const StatusDot = memo(function StatusDot({
+  status,
+  className,
+}: {
+  status: AgentStatus
+  className?: string
+}) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -116,4 +137,4 @@ export function StatusDot({ status, className }: { status: AgentStatus; classNam
       <TooltipContent>{status}</TooltipContent>
     </Tooltip>
   )
-}
+})

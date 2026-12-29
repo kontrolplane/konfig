@@ -155,6 +155,12 @@ describe('DateTooltip', () => {
   })
 
   it('threads a caller class onto the time element', () => {
-    expect(render(threeHoursAgo, 'text-xs')).toContain('class="text-xs"')
+    expect(render(threeHoursAgo, 'text-xs')).toMatch(/<time[^>]*class="[^"]*\btext-xs\b/)
+  })
+
+  // The label re-renders on the shared tick with nobody touching the page, so
+  // its digits must not change width as "9s ago" becomes "10s ago".
+  it('sets the relative label in tabular figures', () => {
+    expect(render(threeHoursAgo)).toMatch(/<time[^>]*class="[^"]*\btabular-nums\b/)
   })
 })

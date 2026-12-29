@@ -124,22 +124,43 @@ function asString(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
+// A decoded token, before the clock is consulted: the account it names and the
+// instant (ms) it stops being one. Split from decodeAccount so the decoding -
+// the only part that is a pure function of the token - can be memoised by
+// currentAccount, while expiry is still judged against the clock on every read.
+interface Session {
+  account: Account
+  expiresAt: number
+}
+
 // decodeAccount turns one token into the account the console displays, or null
 // if it cannot read one it would be honest to display.
 export function decodeAccount(token: string): Account | null {
+  return liveAccount(decodeSession(token))
+}
+
+// Expiry is checked here as well as on the controlplane, because this is what
+// decides whether the app renders at all: an expired token that still decodes
+// renders the whole shell and then answers every panel with a 401-driven
+// redirect. Rejecting it sends the operator to /login once instead.
+function liveAccount(session: Session | null): Account | null {
+  if (!session || session.expiresAt <= Date.now()) return null
+  return session.account
+}
+
+function decodeSession(token: string): Session | null {
   const claims = decodeClaims(token)
   if (!claims) return null
 
-  // Expiry is checked here as well as on the controlplane, because this is what
-  // decides whether the app renders at all: an expired token that still decodes
-  // renders the whole shell and then answers every panel with a 401-driven
-  // redirect. Rejecting it sends the operator to /login once instead.
+  // No `exp` claim is a session with no expiry, which Infinity says without a
+  // special case at the comparison.
+  let expiresAt = Infinity
   if (claims.exp !== undefined) {
     // A non-numeric `exp` is not "no expiry". `'later' * 1000` is NaN and every
     // comparison against NaN is false, so an unreadable expiry used to read as
     // a session that never ends.
     if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) return null
-    if (claims.exp * 1000 <= Date.now()) return null
+    expiresAt = claims.exp * 1000
   }
 
   // `user_id` is the one claim the controlplane also insists on
@@ -149,7 +170,7 @@ export function decodeAccount(token: string): Account | null {
   const id = asString(claims.user_id)
   if (!id) return null
 
-  return {
+  const account: Account = {
     id,
     organisation_id: asString(claims.organisation_id),
     email: asString(claims.email),
@@ -163,6 +184,7 @@ export function decodeAccount(token: string): Account | null {
     avatar: asString(claims.avatar),
     avatar_color: asString(claims.avatar_color),
   }
+  return { account, expiresAt }
 }
 
 // currentAccount re-reads the cookie on every call, deliberately. It is not
@@ -170,9 +192,25 @@ export function decodeAccount(token: string): Account | null {
 // navigation, and a value captured when the module was first evaluated would
 // still say "signed in" after a logout and "signed out" after a login, for as
 // long as the document lived.
+//
+// What is memoised is the *decode*, keyed on the token string itself. The
+// cookie is still read every time, so a logout, a login or a re-minted token is
+// a different key and is decoded afresh; only an unchanged token skips the
+// base64, UTF-8 and JSON work that `beforeLoad` otherwise repeated on every
+// click. Expiry is judged against the clock on every call, never cached, so a
+// token that lapses mid-session still reads as signed out.
+//
+// The second thing the memo buys is identity. The provider's `refresh` sets
+// state to whatever this returns, and an unchanged cookie now answers the same
+// Account object - which React bails out on - instead of a structurally equal
+// new one that re-rendered every useAuth consumer for nothing.
+let memo: { token: string; session: Session | null } | null = null
+
 export function currentAccount(): Account | null {
   const token = readCookie()
-  return token ? decodeAccount(token) : null
+  if (!token) return null
+  if (memo?.token !== token) memo = { token, session: decodeSession(token) }
+  return liveAccount(memo.session)
 }
 
 export interface AuthState {
