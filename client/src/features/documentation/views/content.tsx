@@ -166,7 +166,7 @@ konfig git-source sync ┘          │
         <p>
           each agent's desired state is rendered from the facts it reported: they pick the values
           and profiles that apply, and the profiles pull in their modules (see{' '}
-          <a href="#targeting">profiles, values &amp; modules</a> and{' '}
+          <a href="#targeting">profiles &amp; values</a> and{' '}
           <a href="#templating">facts &amp; templating</a>).
         </p>
         <Diagram
@@ -196,7 +196,7 @@ desired state`}
           desired state is always pushed: an agent never converges on a timer of its own. how much
           of it travels depends on what asked for it, and on the agent every resource is checked
           before it is touched, so a converge that finds nothing to do costs almost nothing (see{' '}
-          <a href="#requisites">requisites &amp; ordering</a>).
+          <a href="#requisites">requisites</a>).
         </p>
         <Diagram
           code={`desired state
@@ -320,7 +320,7 @@ event ──► controlplane ──► events.<org>.beacon.<event>
         <p>
           an orchestration runs its steps in order, each one a job gated on the ones it requires. a
           schedule fires an orchestration, or a single function, on a cron (see{' '}
-          <a href="#orchestrations">orchestrations &amp; schedules</a>).
+          <a href="#orchestrations">orchestrations</a>).
         </p>
         <Diagram
           code={`schedule (cron, checked every 30s) ──┐
@@ -363,7 +363,7 @@ env://NAME · file:///path ─────────────────�
   },
   {
     id: 'applying',
-    title: 'applying configuration',
+    title: 'applying config',
     body: (
       <>
         <p>
@@ -551,7 +551,7 @@ cron "backup" {
   },
   {
     id: 'requisites',
-    title: 'requisites & ordering',
+    title: 'requisites',
     body: (
       <>
         <p>
@@ -702,7 +702,7 @@ service "traefik" {
         <CodeBlock
           code={`file "motd" {
   path    = "/etc/motd"
-  content = "managed by konfig on \${hostname} (\${os}/\${arch}), env \${value.env}\\n"
+  content = "konfig on \${hostname} (\${os}/\${arch}), env \${value.env}\\n"
 }`}
         />
         <Callout>
@@ -720,7 +720,8 @@ service "traefik" {
         <CodeBlock
           code={`file "env" {
   path    = "/etc/profile.d/app.sh"
-  content = "export CACHE=$\${XDG_CACHE_HOME}/app"   # literal \${...}, not interpolated
+  # a doubled $$ writes a literal \${...}, left for the shell
+  content = "export CACHE=$\${XDG_CACHE_HOME}/app"
 }`}
         />
       </>
@@ -728,7 +729,7 @@ service "traefik" {
   },
   {
     id: 'targeting',
-    title: 'profiles, values & modules',
+    title: 'profiles & values',
     body: (
       <>
         <p>
@@ -801,8 +802,8 @@ requirement {
         </p>
         <CodeBlock
           language="bash"
-          code={`printf '%s' 's3cr3t' | konfig seal     # from stdin, which keeps it out of shell history
-konfig seal --value 's3cr3t'           # or as a flag`}
+          code={`printf '%s' 's3cr3t' | konfig seal   # from stdin: stays out of shell history
+konfig seal --value 's3cr3t'         # or as a flag`}
         />
         <CodeBlock
           code={`value "db-credentials" {
@@ -833,8 +834,8 @@ konfig seal --value 's3cr3t'           # or as a flag`}
         <CodeBlock
           code={`value "app-secrets" {
   data = {
-    db_password = "env://APP_DB_PASSWORD"        # from the controlplane's environment
-    api_key     = "file:///run/secrets/api_key"  # from a mounted secret file
+    db_password = "env://APP_DB_PASSWORD"        # controlplane environment
+    api_key     = "file:///run/secrets/api_key"  # a mounted secret file
   }
 }`}
         />
@@ -860,7 +861,7 @@ konfig seal --value 's3cr3t'           # or as a flag`}
   },
   {
     id: 'config-repo',
-    title: 'the config repo',
+    title: 'config repo',
     body: (
       <>
         <p>
@@ -872,7 +873,7 @@ konfig seal --value 's3cr3t'           # or as a flag`}
         <CodeBlock
           language="bash"
           code={`config-repo/
-  konfig.hcl          # profiles, values, modules, reactors, orchestrations, schedules, ssh_hosts
+  konfig.hcl          # every object: profiles to automation and ssh hosts
   profiles/web.hcl    # a profile's resource document
   modules/nginx.hcl   # a module's resource document
   files/traefik.yml   # an artifact, referenced as konfig://traefik.yml`}
@@ -956,7 +957,7 @@ konfig git-source             # status: last sha, last sync, last error`}
         <CodeBlock
           language="bash"
           code={`konfig validate -d .
-konfig fmt -d . -check      # ci: write nothing, name what needs formatting, exit non-zero
+konfig fmt -d . -check      # ci: write nothing, exit non-zero if unformatted
 konfig fmt -d . -diff       # show what would change
 konfig fmt -d .             # write it`}
         />
@@ -1021,7 +1022,7 @@ welcome to {{ .hostname }} ({{ .os }}/{{ .arch }}), env {{ .value.env }}`}
   },
   {
     id: 'github-app',
-    title: 'private repositories (github app)',
+    title: 'github app',
     body: (
       <>
         <p>
@@ -1086,7 +1087,8 @@ GITHUB_APP_PRIVATE_KEY="$(cat acme-konfig.private-key.pem)"`}
         <CodeBlock
           language="text"
           code={`agent          registered · online · offline · deregistered
-beacon         agent_booted · file_changed · service_up · service_down · disk_high
+beacon         agent_booted · file_changed · service_up
+               service_down · disk_high
 job            returned          one agent's result within a fleet run
 state          result            a converge result
 config         synced · sync_failed
@@ -1104,7 +1106,8 @@ inventory      collected`}
         </p>
         <CodeBlock
           code={`beacon "root_disk" {
-  type        = "disk"     # file (path) · service (service) · disk (mount_point, threshold)
+  # file watches a path, service a unit, disk a mount_point's usage
+  type        = "disk"
   mount_point = "/"
   threshold   = 85         # disk_high once usage reaches 85%
   interval    = 60         # seconds between polls; default 10
@@ -1186,7 +1189,7 @@ go run ./examples/event-consumer -subject 'events.*.state.result'`}
   },
   {
     id: 'orchestrations',
-    title: 'orchestrations & schedules',
+    title: 'orchestrations',
     body: (
       <>
         <p>
@@ -1246,7 +1249,7 @@ go run ./examples/event-consumer -subject 'events.*.state.result'`}
     require  = ["upgrade"]
     batch    = "25%"
     wait {
-      for     = "converged"           # back online and converged with nothing failed
+      for     = "converged"           # online again, nothing failed
       timeout = "20m"
     }
   }
@@ -1335,7 +1338,7 @@ schedule "weekly-deploy" {
   },
   {
     id: 'deployment',
-    title: 'running & modes',
+    title: 'deployment',
     body: (
       <>
         <p>
@@ -1361,7 +1364,8 @@ schedule "weekly-deploy" {
           language="bash"
           code={`# controlplane
 PORT=10720 NATS_URL=nats://controlplane:<password>@nats:4222 \\
-  DATABASE_URL=postgres://... JWT_SIGNING_TOKEN=<32+ random bytes> ./controlplane
+  DATABASE_URL=postgres://... \\
+  JWT_SIGNING_TOKEN=<32+ random bytes> ./controlplane
 
 # agent
 NATS_URL=nats://agent:<password>@nats:4222 AGENT_TOKEN=<org-token> \\
@@ -1532,7 +1536,7 @@ runcmd:
   },
   {
     id: 'access',
-    title: 'organisation & access',
+    title: 'access control',
     body: (
       <>
         <p>
@@ -1665,8 +1669,8 @@ konfig enrolments revoke web-01    # the host must enrol again`}
           language="bash"
           code={`konfig run --fact role=web command 'systemctl reload traefik'
 konfig run --fact role=web --fact env=prod package traefik
-konfig run --fact role=web --batch 25% converge   # in waves, not all at once
-konfig run --fact role=web --targets              # list the matched agents, dispatch nothing`}
+konfig run --fact role=web --batch 25% converge  # in waves
+konfig run --fact role=web --targets             # list matches, send nothing`}
         />
         <p>
           the functions are <code>ping</code>, <code>command</code>, <code>package</code>,{' '}
@@ -1686,9 +1690,9 @@ konfig run --fact role=web --targets              # list the matched agents, dis
         </p>
         <CodeBlock
           language="bash"
-          code={`konfig apply -f traefik.hcl --agent web-01     # per-machine override
-konfig apply --profile "web servers"           # resolve and converge a profile
-konfig test --agent web-01                     # dry-run: per-resource "would change"`}
+          code={`konfig apply -f traefik.hcl --agent web-01  # per-machine override
+konfig apply --profile "web servers"        # resolve and converge a profile
+konfig test --agent web-01                  # dry run: what would change`}
         />
         <p>
           <code>test</code> previews what the controlplane already has. to preview a change that has
@@ -1696,9 +1700,9 @@ konfig test --agent web-01                     # dry-run: per-resource "would ch
         </p>
         <CodeBlock
           language="bash"
-          code={`konfig plan --ref my-branch                    # what this branch would change, fleet-wide
-konfig plan --ref $GITHUB_SHA -o json          # for a pull request comment
-konfig plan --ref main --exit-zero             # report without gating the merge`}
+          code={`konfig plan --ref my-branch            # what this branch would change
+konfig plan --ref $GITHUB_SHA -o json  # for a pull request comment
+konfig plan --ref main --exit-zero     # report without gating the merge`}
         />
         <p>
           the controlplane clones the ref, renders every enrolled agent's would-be state with the

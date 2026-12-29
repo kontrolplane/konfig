@@ -35,6 +35,13 @@ export function Prose({ children, className }: { children: ReactNode; className?
         // restyled by the component wrapping it.
         '[&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-muted',
         '[&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:text-ui',
+        // A chip that wraps at the end of a line is drawn as two pieces, and by
+        // default each piece got only part of the box: the first lost its right
+        // padding and rounded corners, the second its left, so `konfig apply`
+        // split into a half-chip trailing off one line and another starting
+        // the next. clone gives each piece the whole decoration. Forbidding the
+        // break instead would push a long path off the side of a phone.
+        '[&_:not(pre)>code]:box-decoration-clone',
         '[&_ul]:list-disc [&_ul]:space-y-1.5 [&_ul]:pl-5',
         '[&_ol]:list-decimal [&_ol]:space-y-1.5 [&_ol]:pl-5',
         '[&_li]:pl-1',

@@ -83,8 +83,14 @@ export function View() {
                   // Scroll-spy shows the reader's place visually; name it too, so
                   // it is not colour and weight alone.
                   aria-current={activeId === s.id ? 'location' : undefined}
+                  // One line per entry. The titles are kept short enough to fit
+                  // the 14rem column (content.tsx), and this is the backstop:
+                  // a wrapped entry doubled its row in a list scanned by its
+                  // left edge, so a title that ever outgrows the column ends
+                  // in an ellipsis with the whole of it on hover instead.
+                  title={s.title}
                   className={cn(
-                    'focus-ring-inset block border-l-2 py-1.5 pl-4 text-ui transition-colors',
+                    'focus-ring-inset block truncate border-l-2 py-1.5 pl-4 text-ui transition-colors',
                     activeId === s.id
                       ? 'border-foreground font-medium text-foreground'
                       : 'border-border/60 text-muted-foreground hover:border-foreground/40 hover:text-foreground',
