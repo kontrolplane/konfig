@@ -231,8 +231,11 @@ export function View() {
           auto-fit grid, so the row fills cleanly whether memory (linux-only) is
           present or not: an auto-fit grid left the odd fifth tile alone on a
           phone with a bare hairline-coloured cell beside it, where a growing
-          flex item takes the whole last row. */}
-      <StatBand cols="flex flex-wrap [&>*]:flex-[1_1_160px]">
+          flex item takes the whole last row. [&>*]:h-auto because Stat carries
+          h-full for the grid bands, and a percentage height in a flex row stops
+          the tile stretching to its line - with the patch tile's extra line,
+          the shorter tiles left the hairline colour showing beneath them. */}
+      <StatBand cols="flex flex-wrap [&>*]:h-auto [&>*]:flex-[1_1_160px]">
         <Stat
           size="compact"
           label="status"
