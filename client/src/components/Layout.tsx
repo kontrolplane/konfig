@@ -88,9 +88,13 @@ export function Layout() {
             max-w-3xl, the documentation and legal prose at max-w-2xl. A rem cap
             here would also shrink with the 90% root font-size, which is meant to
             tighten type and spacing density, not narrow the layout.
-            The gutter steps down below sm: a flat p-6 spent 48px of a 360px
-            phone on padding, which is the width a hostname or a table's second
-            column needed. */}
+            p-6 at every width below md, on purpose. Stepping it down to p-4 on
+            a phone bought 16px of width but moved the content's left edge in
+            from under the header's sidebar trigger and breadcrumb, which stay
+            on their own inset - so every page's title sat visibly left of the
+            row above it. Alignment with the header is the one that is seen on
+            every page; the narrow-screen width is better won inside the
+            components that need it (tables already scroll in their card). */}
         <div
           id={CONTENT_ID}
           // The skip link's target has to be focusable for the browser to move
@@ -98,7 +102,7 @@ export function Layout() {
           // order it exists to shorten.
           tabIndex={-1}
           aria-busy={navigating}
-          className="mx-auto flex w-full min-w-0 flex-1 flex-col gap-4 p-4 sm:p-6 md:p-8"
+          className="mx-auto flex w-full min-w-0 flex-1 flex-col gap-4 p-6 md:p-8"
         >
           <Outlet />
         </div>
